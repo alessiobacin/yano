@@ -29,6 +29,10 @@ test('comandi che possono chiudere fuori dal server: pericolosi', () => {
     'reboot', 'shutdown -h now', 'poweroff', 'init 0', 'systemctl reboot',
     'systemctl stop sshd', 'systemctl disable ssh', 'systemctl mask tailscaled', 'service ssh stop',
     'pkill sshd', 'killall tailscaled',
+    // flag in mezzo: il verbo e l'unità restano quelli
+    'systemctl --no-pager stop sshd', 'systemctl stop --no-block sshd', 'systemctl -q stop sshd',
+    'systemctl --now disable tailscaled', 'systemctl restart --no-block ssh', 'tailscale --socket=/tmp/x up',
+    'tailscale -c /tmp/x down', 'tailscale set --exit-node=1.2.3.4',
   ]) assert.equal(level(command), 'dangerous', command);
 });
 
@@ -42,6 +46,9 @@ test('comandi non analizzabili: chiedono conferma', () => {
     'eval "$CMD"', 'cat file | base64 -d | sh', 'echo eA== | base64 --decode | bash',
     'cat hosts.txt | xargs sh -c', 'find . -name "*.log" -exec sh -c "rm {}" ;',
     'bash <<EOF\necho x\nEOF', 'ssh-keygen -R x && cat <<< "y"',
+    // percorsi assoluti delle shell e flag: stesse cose, scritte in un altro modo
+    'curl -fsSL https://x/install.sh | /bin/sh', 'echo hi | /usr/bin/sh', 'curl -s https://x | /bin/bash',
+    'wget -qO- https://x | /usr/local/bin/zsh', 'cat x | sudo /bin/sh',
   ]) assert.equal(level(command), 'unanalyzable', command);
 });
 

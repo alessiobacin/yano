@@ -24,14 +24,14 @@ const LOCKOUT = [
   [/\b(useradd|adduser|userdel|groupadd|groupdel|usermod|passwd|chpasswd|chage|visudo|vipw|vigr)\b|\/etc\/sudoers\b|\bsudoers\.d\b/, 'modifica utenti, password o privilegi'],
   [/\bufw\s+(?!status\b|show\b)|\bfirewall-cmd\b|\biptables\b|\bip6tables\b|\bnft\b|\bpfctl\b|\bshorewall\b/, 'tocca il firewall: si può perdere il collegamento'],
   [/\bip\s+(?:addr|address|route|link|rule|neigh)\s+(?:add|del|delete|flush|change|replace|set)\b|\bifconfig\s+\w+\s+(?:up|down|add|del)|\bnmcli\s+(?:connection\s+)?(?:up|down|modify|delete)\b|\bnetplan\s+(?:apply|generate)\b|\bresolv\.conf\b|\broute\s+(?:add|del)\b/, 'tocca la rete: si può perdere il collegamento'],
-  [/\btailscale\s+(up|down|set|login|logout|serve|funnel|switch)\b/, 'tocca Tailscale: si può perdere il collegamento'],
-  [/\bsystemctl\s+(stop|disable|mask|restart|reload|kill)\s+(ssh|sshd|tailscale|tailscaled|systemd-networkd|networking)\b|\bservice\s+(ssh|sshd|tailscale|networking)\s+(stop|restart|reload)\b|\b(kill|pkill|killall)\b[^|;&]*\b(?:sshd|ssh|tailscale|tailscaled)\b/, 'ferma o riavvia ssh/tailscale: si può restare fuori dal server'],
+  [/\btailscale\b[^|;&]*\b(up|down|set|login|logout|serve|funnel|switch)\b/, 'tocca Tailscale: si può perdere il collegamento'],
+  [/\bsystemctl\b[^|;&]*\b(stop|disable|mask|restart|reload|kill)\b[^|;&]*\b(ssh|sshd|tailscale|tailscaled|systemd-networkd|networking)\b|\bservice\s+(ssh|sshd|tailscale|networking)\s+(stop|restart|reload)\b|\b(kill|pkill|killall)\b[^|;&]*\b(?:sshd|ssh|tailscale|tailscaled)\b/, 'ferma o riavvia ssh/tailscale: si può restare fuori dal server'],
 ];
 
 // Comandi di cui non si può sapere cosa faranno: si chiede conferma sempre.
 const UNANALYZABLE = [
-  [/\|\s*(sudo\s+)?(?:ba|z|k|da|fi|c)?sh\b/, 'esegue uno script che non si può ispezionare'],
-  [/\|\s*(sudo\s+)?(?:python[0-9.]*|perl|ruby|node|php|lua)\b/, 'esegue uno script che non si può ispezionare'],
+  [/\|\s*(sudo\s+)?(env\s+)?(\S*\/)?(?:ba|z|k|da|fi|c)?sh\b/, 'esegue uno script che non si può ispezionare'],
+  [/\|\s*(sudo\s+)?(\S*\/)?(?:python[0-9.]*|perl|ruby|node|php|lua)\b/, 'esegue uno script che non si può ispezionare'],
   [/\$\(|`/, 'usa sostituzioni: il comando non si può analizzare'],
   [/<</, 'heredoc: il comando non si può analizzare'],
   [/\beval\b/, 'eval: il comando non si può analizzare'],
