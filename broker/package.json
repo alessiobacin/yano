@@ -1,0 +1,22 @@
+{
+  "name": "ysecret",
+  "version": "0.1.0",
+  "description": "Gestore di segreti per agenti: usano le credenziali senza poterle leggere",
+  "type": "module",
+  "bin": {
+    "ysecret": "bin/ysecret.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "test:unit": "node --test test/vault.test.mjs test/model.test.mjs test/audit.test.mjs test/broker.test.mjs test/ssh.test.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.56.1",
+    "ssh2": "^1.17.0"
+  },
+  "license": "MIT",
+  "private": true
+}

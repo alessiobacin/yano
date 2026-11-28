@@ -1,0 +1,210 @@
+import http from 'node:http';
+import { chmodSync, existsSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { YError } from '../errors.mjs';
+import { appendAudit, readAudit } from '../audit.mjs';
+import { makeRedactor } from '../redact.mjs';
+import { secretValues } from '../model.mjs';
+import { loadVault, vaultStamp, home as defaultHome } from '../vault.mjs';
+import { bearer, json, readJson, sendError } from '../proto.mjs';
+import { requireClient, scopedSecret } from './auth.mjs';
+import { runSsh } from './ssh.mjs';
+import { runLogin } from './web.mjs';
+import { engineKind } from './engine.mjs';
+
+export const VERSION = '0.1.0';
+
+function targetOf(s) {
+  return s.kind === 'ssh' ? { host: s.host, port: s.port, user: s.user } : { origin: s.origin };
+}
+
+function lastUsed(h, name) {
+  const entries = readAudit(h, 500);
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].secret === name && entries[i].result === 'ok') return entries[i].ts;
+  }
+  return null;
+}
+
+function validateArgv(argv) {
+  if (!Array.isArray(argv) || argv.length === 0) throw new YError('BAD_REQUEST', 'argv deve essere un array non vuoto');
+  if (argv.length > 64) throw new YError('BAD_REQUEST', 'argv: massimo 64 argomenti');
+  return argv.map((a) => {
+    if (typeof a !== 'string' || a === '' || Buffer.byteLength(a) > 4096) throw new YError('BAD_REQUEST', 'argv: argomento non valido');
+    return a;
+  });
+}
+
+function timeout(body, def, max) {
+  if (body.timeoutMs === undefined) return def;
+  const t = Number(body.timeoutMs);
+  if (!Number.isFinite(t) || t <= 0 || t > max) throw new YError('BAD_REQUEST', `timeoutMs deve essere tra 1 e ${max}`);
+  return t;
+}
+
+/**
+ * Broker: unico detentore della cassaforte. Nessuna rotta amministrativa.
+ * Due trasporti (socket Unix e 127.0.0.1) sullo stesso handler.
+ */
+export async function startBroker({
+  home = defaultHome(),
+  passphrase,
+  port = 3200,
+  socketPath = join(home, 'broker.sock'),
+  tcp = true,
+  engine = engineKind(),
+} = {}) {
+  let vault = loadVault(home, passphrase);
+  let stamp = vaultStamp(home);
+  const startedAt = Date.now();
+
+  // la cassaforte può essere modificata solo dall'amministrazione locale: si ricarica su cambiamento
+  const current = () => {
+    try {
+      const s = vaultStamp(home);
+      if (s !== stamp) {
+        vault = loadVault(home, passphrase);
+        stamp = s;
+      }
+    } catch {}
+    return vault;
+  };
+
+  const handler = async (req, res) => {
+    const vaultNow = current();
+    const redact = makeRedactor(Object.entries(vaultNow.secrets).flatMap(([n, s]) => secretValues(n, s)));
+    let client = 'unknown';
+    let secretName;
+    let action;
+    let audited = false;
+    const audit = (fields) => {
+      if (audited) return;
+      audited = true;
+      const entry = { ts: new Date().toISOString(), client, ...fields };
+      for (const [k, v] of Object.entries(entry)) if (typeof v === 'string') entry[k] = redact(v);
+      appendAudit(
+        Object.fromEntries(Object.entries(entry).filter(([, v]) => v !== undefined)),
+        home,
+      );
+    };
+
+    try {
+      const path = new URL(req.url, 'http://broker').pathname;
+      const id = requireClient(vaultNow, bearer(req));
+      client = id.client;
+
+      if (req.method === 'GET' && path === '/v1/health') {
+        return json(res, 200, { ok: true, version: VERSION, engine, uptimeSec: Math.round((Date.now() - startedAt) / 1000) });
+      }
+
+      if (req.method === 'GET' && path === '/v1/secrets') {
+        const secrets = Object.entries(vaultNow.secrets)
+          .filter(([n]) => id.allow.includes('*') || id.allow.includes(n))
+          .map(([name, s]) => ({ name, kind: s.kind, target: targetOf(s), lastUsedAt: lastUsed(home, name) }));
+        return json(res, 200, { secrets });
+      }
+
+      if (req.method === 'POST' && path === '/v1/ssh') {
+        action = 'ssh';
+        const body = await readJson(req);
+        secretName = typeof body.secret === 'string' ? body.secret : undefined;
+        const secret = scopedSecret(vaultNow, id, body.secret);
+        if (secret.kind !== 'ssh') throw new YError('BAD_REQUEST', 'il segreto non è di tipo ssh');
+        const argv = validateArgv(body.argv);
+        const timeoutMs = timeout(body, 30000, 300000);
+        const target = `${secret.user}@${secret.host}:${secret.port}`;
+
+        // finché non arriva output non scrivo l'header: così gli errori prima dello stream
+        // (host key, auth, timeout) restano JSON con lo status del contratto
+        let streamed = false;
+        const startStream = () => {
+          if (streamed) return;
+          streamed = true;
+          res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+        };
+        const frame = (o) => {
+          startStream();
+          res.write(JSON.stringify(o) + '\n');
+        };
+        try {
+          const code = await runSsh({
+            secret,
+            argv,
+            home,
+            timeoutMs,
+            onStdout: (d) => frame({ type: 'stdout', data: redact(d) }),
+            onStderr: (d) => frame({ type: 'stderr', data: redact(d) }),
+          });
+          frame({ type: 'exit', code });
+          audit({ secret: secretName, action, target, result: 'ok', exitCode: code });
+          return res.end();
+        } catch (e) {
+          const err = new YError(e?.code ?? 'INTERNAL', redact(e?.message ?? String(e)));
+          audit({ secret: secretName, action, target, result: 'error', errorCode: err.code });
+          if (!streamed) return sendError(res, err);
+          frame({ type: 'error', code: err.code, message: err.message });
+          return res.end();
+        }
+      }
+
+      if (req.method === 'POST' && path === '/v1/login') {
+        action = 'login';
+        const body = await readJson(req);
+        secretName = typeof body.secret === 'string' ? body.secret : undefined;
+        const secret = scopedSecret(vaultNow, id, body.secret);
+        if (secret.kind !== 'web') throw new YError('BAD_REQUEST', 'il segreto non è di tipo web');
+        const timeoutMs = timeout(body, 60000, 180000);
+        // bonifico lo storage state coi soli valori di questo segreto: redigere con quelli
+        // di tutti i segreti potrebbe rompere una sessione legittima per collisione
+        const redactSecret = makeRedactor(secretValues(secretName, secret));
+        try {
+          const out = await runLogin({ secret, home, timeoutMs, kind: engine, redact: redactSecret });
+          audit({ secret: secretName, action, target: secret.origin, result: 'ok' });
+          return json(res, 200, { secret: secretName, ...out });
+        } catch (e) {
+          audit({ secret: secretName, action, target: secret.origin, result: 'error', errorCode: e?.code ?? 'INTERNAL' });
+          throw e;
+        }
+      }
+
+      throw new YError('NOT_FOUND', `rotta non disponibile: ${req.method} ${path}`);
+    } catch (e) {
+      const err = new YError(e?.code ?? 'INTERNAL', redact(e?.message ?? String(e)));
+      audit({ secret: secretName, action, result: 'error', errorCode: err.code });
+      sendError(res, err);
+    }
+  };
+
+  const server = http.createServer(handler);
+  const servers = [];
+  if (tcp) {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', resolve);
+    });
+    servers.push(server);
+  }
+  let seenSocket = null;
+  if (socketPath) {
+    if (existsSync(socketPath)) unlinkSync(socketPath);
+    const sock = http.createServer(handler);
+    await new Promise((resolve, reject) => {
+      sock.once('error', reject);
+      sock.listen(socketPath, resolve);
+    });
+    chmodSync(socketPath, 0o600);
+    seenSocket = socketPath;
+    servers.push(sock);
+  }
+
+  const addr = tcp ? server.address() : null;
+  return {
+    port: addr ? addr.port : null,
+    socketPath: seenSocket,
+    engine,
+    close: async () => {
+      await Promise.all(servers.map((s) => new Promise((r) => s.close(r))));
+      if (seenSocket && existsSync(seenSocket)) unlinkSync(seenSocket);
+    },
+  };
+}
