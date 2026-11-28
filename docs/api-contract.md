@@ -552,3 +552,173 @@ L'esito resta in `~/.yano/context.json` (`{ at, probe: { ... } }`) e viene ripet
 - llmProxy non si configura da qui: se la cache va accesa a monte, il README dice cosa deve fare
   l'utente (campo `provider`, header o impostazioni del proxy), e yano non lo tocca.
 - Nessuna modifica ai prompt dei team oltre al necessario.
+
+---
+
+# Contratto v4 — comandi appesi: timeout e watchdog (task t13)
+
+Versione: **4** (task t13, fase piano). Tocca solo le parti qui elencate. La v2 (broker, segreti,
+rotte HTTP) e la v3 (`submit` con `usage`, `assign` con `context`, sessioni, compattazione) restano
+**vincolanti e invariate**. Nessuna implementazione in questo passo.
+
+Perimetro: **nessuna nuova rotta HTTP**, nessuna modifica al broker dei segreti, nessun campo nuovo in
+`task.json`, **niente frontend**. Cambiano il protocollo interno motore ↔ estensione (messaggi MQTT
+nella stessa inbox), lo stato del battito e le impostazioni di ambiente.
+
+## A. Limite di tempo dei comandi `bash` degli agenti
+
+Il tool `bash` di pi ha `input.timeout` **in secondi e senza default** (verificato: descrizione del
+tool «Timeout in seconds (optional, no default timeout)»): è esattamente la causa del caso t12 (attesa
+di 40 minuti). yano lo limita dal codice, non dal prompt.
+
+Regola, applicata nel gestore `tool_call` dell'estensione per `toolName === "bash"`:
+
+```
+limite      = YANO_BASH_TIMEOUT_MS / 1000           default 600 (10 min)
+input.timeout = min(input.timeout ?? ∞, limite + 60)   // 12 min: rete di sicurezza di pi
+```
+
+- `input` è mutabile e la mutazione vale per l'esecuzione (docs pi `tool_call`).
+- Il valore chiesto dall'agente più basso del limite **si rispetta**: il limite è un tetto, non un minimo.
+- Un timer dell'estensione scatta a `limite`, quindi **prima** di quello di pi: chiude con il nostro
+  messaggio (sotto) e non con l'errore generico del tool.
+- Chiusura di **tutto l'albero**: i discendenti del processo `pi` vengono terminati con SIGTERM e, se
+  superstiti dopo 3 s, con SIGKILL; per ogni discendente si termina anche il suo gruppo di processi
+  (`kill(-pgid)`), così se ne vanno anche i figli che si erano messi in un gruppo proprio. Il processo
+  `pi` non viene toccato.
+- Messaggio all'agente: il risultato del comando diventa un **errore** con, in coda al testo già
+  prodotto, una riga del tipo
+  `Comando interrotto dopo 10 min (limite YANO_BASH_TIMEOUT_MS): processo e figli chiusi. Rilanciarlo in background o a pezzi; per un server usare un timeout esplicito.`
+- `YANO_BASH_TIMEOUT_MS` assente, `0`, negativo o non numerico → 600000.
+
+## B. Battito (`activity`): nuovi campi
+
+`yano/agents/<id>/activity`, JSON, retained, invariato nella forma. Si aggiungono:
+
+```json
+{ "at": 1764500000000, "busy": true, "tool": "bash npm test", "error": "",
+  "toolSince": 1764499400000, "toolName": "bash", "toolCallId": "call_01H…" }
+```
+
+| Campo | Tipo | Significato |
+|---|---|---|
+| `toolSince` | intero (epoch ms) | inizio del comando **più vecchio** ancora in corso; `0` se nessuno |
+| `toolName` | string | nome del tool di quel comando (`bash`, `edit`, …); `""` se nessuno |
+| `toolCallId` | string | id della chiamata di quel comando; `""` se nessuno |
+
+Regole: `toolSince`/`toolName`/`toolCallId` **assenti** (motore o estensione vecchi) → il motore non
+decide mai `unstick` (compatibilità: si comporta come la v3); `toolSince` non numerico o negativo → 0.
+`tool` resta il campo descrittivo già esistente (comando + argomenti, troncato).
+
+## C. Nuovi messaggi motore → agente (stessa inbox, QoS 1)
+
+### `unstick` — interrompi il comando appeso
+
+```json
+{ "type": "unstick", "taskId": "t13", "assignmentId": "t13-3", "toolCallId": "call_01H…",
+  "reason": "strumento in corso da 12 min senza attività nella sessione",
+  "text": "Il comando è appeso da 12 min: è stato interrotto. Rilancialo a pezzi, con un timeout esplicito, o in background." }
+```
+
+Effetto nell'estensione: se c'è un comando in corso **con lo stesso `toolCallId`**, lo chiude come al
+punto A (albero di processi, messaggio d'errore nel risultato, poi `text` come messaggio `steer`).
+`toolCallId` assente o diverso dal comando in corso → nessun processo toccato (un messaggio in ritardo
+non ammazza un comando nuovo). Il campo `text` è facoltativo: senza, si usa una frase standard.
+
+### `reap` — chiudi ciò che è rimasto aperto
+
+```json
+{ "type": "reap", "taskId": "t13", "reason": "fine passo plan" }
+```
+
+Effetto: chiude **tutti** i discendenti del processo `pi` (comando in corso compreso: a fine passo non
+deve girare niente), come al punto A ma senza messaggio all'agente. Lo manda il motore quando il passo
+finisce per una sua decisione (`cancel`, riavvio dell'agente, chiusura del task). Nessun `ok` di
+risposta: se l'agente non è collegato il messaggio non ha effetto e vale la pulizia lato motore (punto D).
+
+### Quando l'estensione fa la pulizia da sola (senza messaggi)
+
+Fine passo normale, senza aspettare il motore:
+
+1. `yano_submit` accettato → reap;
+2. nuovo incarico che arriva su un agente già vivo → reap (avanzi del passo precedente);
+3. `session_shutdown` (agente che si chiude) → reap;
+4. messaggio `cancel` per l'incarico corrente → reap.
+
+## D. Pulizia lato motore (processi orfani)
+
+I discendenti di un `pi` morto non si vedono più dall'estensione. Prima di aprire una tab e dopo averla
+chiusa (`relaunch`, `release`, chiusura del task) il motore cerca i processi dell'host con
+`YANO_AGENT=<id>` nell'ambiente (Linux: `/proc/<pid>/environ`; macOS: `ps eww -A`) e li termina
+(SIGTERM, poi SIGKILL dopo 3 s). Regole di sicurezza:
+
+- si uccide **solo** un pid il cui `YANO_AGENT` è esattamente l'id dell'agente e il cui pid ≠ `process.pid`;
+- mai per nome comando, mai per pattern largo;
+- se `ps`/`/proc` non sono leggibili, la pulizia si salta e resta scritto nel log (nessun fallback
+  distruttivo);
+- nei container (`task.box`) la ricerca vale dentro il container e **non** è coperta in questa versione:
+  resta la pulizia dell'estensione (dichiarato nei limiti del README).
+
+## E. Watchdog: `unstick` prima dell'advisor
+
+`src/watchdog.mjs` riceve dal motore, oltre a `status` e `activityAt`, `toolName`/`toolSince`. Nuova
+decisione, valutata **prima** di `restart` per congelamento, di `block` e di qualunque consulenza:
+
+```
+appeso = toolName === "bash" && toolSince > 0
+         && now - toolSince >= toolStuckMs
+         && activityAt <= toolSince            // nessun evento nella sessione da quando è partito
+```
+
+| Situazione | Azione |
+|---|---|
+| `appeso` e nessun `unstick` già dato per questo `toolSince` | `action: "unstick"`, `kind: "stuck_tool"` |
+| di nuovo appeso, stesso `toolSince`, dopo `unstickGraceMs` | `restart` (l'agente non ha reagito) |
+| di nuovo appeso, stesso `toolSince`, e riavvii finiti | `block` con la diagnosi |
+| `activityAt > toolSince` (l'agente ha prodotto qualcosa dopo l'avvio del comando) | nessuna decisione |
+
+Il motore, su `unstick`: scrive la nota nel diario/log, manda il messaggio `unstick` (punto C) e
+**salta la consulenza dell'advisor per quel giro** (`deadlines()` non viene chiamata per quell'agente):
+prima si toglie il comando di mezzo, poi semmai si chiede aiuto. Ordine invariato per tutto il resto.
+Se nessun comando è in corso, il comportamento è quello della v3, identico.
+
+## F. Impostazioni (ambiente, nessun file nuovo)
+
+| Variabile | Default | Chi la legge | Effetto |
+|---|---|---|---|
+| `YANO_BASH_TIMEOUT_MS` | `600000` | estensione | tetto di un comando `bash` (punto A) |
+| `YANO_WATCH_TOOL_STUCK_MS` | `YANO_BASH_TIMEOUT_MS + 120000` | watchdog | quando un comando è «appeso» (punto E) |
+| `YANO_WATCH_UNSTICK_GRACE_MS` | `120000` | watchdog | attesa fra `unstick` e riavvio |
+| `YANO_WATCH_MAX_UNSTICKS` | `1` | watchdog | `unstick` concessi per lo stesso comando |
+
+`YANO_BASH_TIMEOUT_MS` viene passata dal motore all'agente fra le variabili del suo script di lancio
+(come `YANO_AGENT`), quindi vale anche per i container; i test la impostano bassa.
+
+## G. Criteri di accettazione (verificabili)
+
+1. `YANO_BASH_TIMEOUT_MS` assente o non valida → 600000; `=30000` → 30000; il comando con
+   `input.timeout` assente riceve `input.timeout = limite + 60`; con `input.timeout = 30` resta `30`;
+   con `input.timeout = 9999` diventa `limite + 60`.
+2. Un comando oltre il limite: il suo albero di processi è **tutto morto** (verifica su un server
+   reale in ascolto sulla porta **3230** più un figlio), il risultato del tool è un errore che contiene
+   «interrotto dopo» e i minuti, e il processo `pi` è ancora vivo.
+3. `reap` chiude un comando in corso e i processi lasciati in background; dopo `reap` nessun pid
+   dell'albero è più vivo. `reap` a passo finito (submit, `cancel`, nuovo incarico, shutdown) è la
+   strada normale: il test la copre sul gestore.
+4. Watchdog: battito `busy` con `toolSince` vecchio e nessuna attività → `unstick` (non `nudge`, non
+   `restart`); con `activityAt` successivo a `toolSince` → `none`; stesso `toolSince` dopo la grazia →
+   `restart`; senza `toolSince` → comportamento v3.
+5. Motore: con incarico oltre `limitMin` **e** comando appeso, `guard()` manda `unstick` e **nessun**
+   `advise`; al giro dopo, senza comando appeso, la consulenza torna come in v3.
+6. Motore: `relaunch`/`release` chiamano la pulizia per quell'id agente (verificabile con un doppio
+   iniettato); un pid senza `YANO_AGENT` corrispondente non viene toccato.
+7. `unstick` con `toolCallId` diverso da quello in corso non chiude niente; con lo stesso lo chiude.
+8. Nessun test scrive in `~/.yano` né `~/.ssh` (`YANO_HOME` in cartella temporanea), nessun test parla
+   con host esterni: solo `127.0.0.1` e la porta riservata **3230**.
+
+## H. Cosa NON cambia
+
+- Nessuna nuova rotta HTTP, nessun nuovo endpoint del broker, nessun nuovo file di configurazione.
+- Nessun prompt di team riscritto: il limite è imposto dal codice.
+- Nessun nuovo comando `yano`: si configura con le variabili del punto F.
+- `pi` non si modifica: `input.timeout` è il campo pubblico del suo tool `bash`.
