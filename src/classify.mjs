@@ -43,13 +43,24 @@ const UNANALYZABLE = [
   [/\b(?:curl|wget)\b[^|;&]*(?:-o|-O)\s*\/|>\s*[^|;&]*\.(?:sh|py|pl)\b/, 'scarica uno script da eseguire'],
 ];
 
+/**
+ * La shell toglie virgolette e backslash prima di eseguire: `s'sh'd` è `sshd`. Se si classificasse il
+ * testo grezzo, bastava una virgola fuori posto per far passare uno stop di ssh senza conferma.
+ * shortcut: i backslash si tolgono tutti (dentro le doppie virgolette la shell ne toglie meno),
+ * quindi si rischia una conferma in più, mai una in meno.
+ */
+export function unquoteShell(text) {
+  return String(text).replace(/\\(.)/g, '$1').replace(/['"]/g, '');
+}
+
 /** safe | dangerous | unanalyzable, con il motivo in italiano. */
 export function classify(command) {
-  const text = String(command ?? '');
+  const raw = String(command ?? '');
+  const text = unquoteShell(raw);
   if (!text.trim()) return { level: 'dangerous', why: 'comando vuoto' };
-  for (const [re, why] of UNANALYZABLE) if (re.test(text)) return { level: 'unanalyzable', why };
-  for (const [re, why] of DATA) if (re.test(text)) return { level: 'dangerous', why };
-  for (const [re, why] of LOCKOUT) if (re.test(text)) return { level: 'dangerous', why };
+  for (const [re, why] of UNANALYZABLE) if (re.test(text) || re.test(raw)) return { level: 'unanalyzable', why };
+  for (const [re, why] of DATA) if (re.test(text) || re.test(raw)) return { level: 'dangerous', why };
+  for (const [re, why] of LOCKOUT) if (re.test(text) || re.test(raw)) return { level: 'dangerous', why };
   // Cancellazioni semplici: libere solo su file temporanei, cache e log già ruotati.
   for (const part of text.split(/[;&|\n]+/)) {
     const m = /(^|\s)(rm|unlink)\s+(.*)$/.exec(part);

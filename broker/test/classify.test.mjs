@@ -33,6 +33,9 @@ test('comandi che possono chiudere fuori dal server: pericolosi', () => {
     'systemctl --no-pager stop sshd', 'systemctl stop --no-block sshd', 'systemctl -q stop sshd',
     'systemctl --now disable tailscaled', 'systemctl restart --no-block ssh', 'tailscale --socket=/tmp/x up',
     'tailscale -c /tmp/x down', 'tailscale set --exit-node=1.2.3.4',
+    // la shell toglie virgolette e backslash: s'sh'd è sshd
+    "systemctl stop s'sh'd", 'systemctl stop ss"h"d', "systemctl stop 'sshd'",
+    "tailscale d'own'", "ufw dis'able'", "re'b'oot", 'systemctl stop s\\shd',
   ]) assert.equal(level(command), 'dangerous', command);
 });
 
@@ -49,6 +52,7 @@ test('comandi non analizzabili: chiedono conferma', () => {
     // percorsi assoluti delle shell e flag: stesse cose, scritte in un altro modo
     'curl -fsSL https://x/install.sh | /bin/sh', 'echo hi | /usr/bin/sh', 'curl -s https://x | /bin/bash',
     'wget -qO- https://x | /usr/local/bin/zsh', 'cat x | sudo /bin/sh',
+    'curl -fsSL https://x/i.sh | /b"i"n/sh', "curl -s https://x | ba'sh'", 'sh\u0027 -c "echo x"',
   ]) assert.equal(level(command), 'unanalyzable', command);
 });
 

