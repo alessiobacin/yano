@@ -15,6 +15,7 @@ import * as recurring from "../src/recurring.mjs";
 import * as notify from "../src/notify.mjs";
 import * as mcp from "../src/mcp.mjs";
 import * as env from "../src/env.mjs";
+import * as vault from "../src/vault.mjs";
 import * as teams from "../src/teams.mjs";
 import * as diary from "../src/diary.mjs";
 import * as packFile from "../src/pack.mjs";
@@ -61,6 +62,18 @@ yano env init                scrive il file con tutte le variabili note, da comp
 yano env set <NOME> [--team <team>]   valore chiesto di nascosto
 yano env rm <NOME> | yano env apply
 yano log [progetto] | yano log <task>   diario di cosa è successo
+yano vault                   gestore segreti: stato, segreti e permessi (mai i valori)
+yano vault init              crea la cassaforte e il token del Mac
+yano vault add <nome> [--kind ssh|web …]      aggiunge un segreto (valore chiesto di nascosto)
+yano vault list              nomi, destinazioni e team autorizzati
+yano vault edit <nome> [opzioni] [--password-stdin]   modifica destinazione o credenziale
+yano vault rm <nome>         elimina
+yano vault allow <team> <segreto…|*>         concede (crea il token del container se manca)
+yano vault deny <team> <segreto…|*>          revoca
+yano vault web <team> on|off                 concede o nega il login web
+yano vault token <team> | --host | --rotate  mostra una volta il token del container
+yano vault hostkey add <host[:porta]>        host key da stdin (formato known_hosts)
+yano vault audit [n]         ultime righe del registro del broker
 yano approve <task> [--no]   autorizza o nega un comando che può perdere dati
 yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
 yano mcp key add <nome> [--team <team>] | yano mcp key rm <nome>
@@ -94,6 +107,8 @@ async function up({ foreground = false } = {}) {
   herdr.prepareAgentDirs();
   await applyEnv({ quiet: true });
   await health.startBroker();
+  const secrets = await health.startVault();
+  if (secrets.reason) console.log(`segreti: ${secrets.reason}`);
   for (const team of resident()) box.ensureBox(team);
   // Le immagini dei team già usati si aggiornano adesso: dentro il motore la build fermerebbe tutto.
   for (const team of box.boxTeams()) if (loadTeam(team).onDemand && spawnSync("docker", ["container", "inspect", box.boxName(team)], { stdio: "ignore" }).status === 0) box.buildImage(team);
@@ -145,11 +160,12 @@ async function autostartCommand(action) {
   } else console.log(fs.existsSync(autostart.PLIST) ? "avvio automatico: attivo" : "avvio automatico: non attivo");
 }
 
-function down() {
+async function down() {
   const pid = enginePid();
   if (pid) process.kill(pid, "SIGTERM");
   fs.rmSync(engineFile, { force: true });
   if (fs.existsSync(orchFile)) { herdr.closeTab(readJson(orchFile)); fs.rmSync(orchFile); }
+  await health.stopVault();
   spawnSync("docker", ["stop", "yano-mqtt"]);
   console.log("yano fermato. Le tab dei task in corso restano; `yano close <task>` a motore attivo le chiude.");
 }
@@ -482,6 +498,164 @@ async function envCommand(sub = "list", name, ...rest) {
   } else throw new Error("uso: yano env [list|init|set|rm|apply|path]");
 }
 
+// --- Gestore segreti: solo da terminale. I valori non si passano mai come argomento e non si stampano mai. ---
+const SECRET_FLAGS = {
+  "--kind": "kind", "--host": "host", "--port": "port", "--user": "user", "--auth": "auth", "--key-file": "keyFile",
+  "--origin": "origin", "--login-url": "loginUrl", "--user-selector": "userSelector", "--pass-selector": "passSelector",
+  "--submit-selector": "submitSelector", "--username": "username",
+};
+const BOOL_FLAGS = new Set(["--password-stdin", "--rotate", "--host-token"]);
+
+function secretFlags(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (BOOL_FLAGS.has(arg)) out[arg.slice(2) === "host-token" ? "host" : arg.slice(2)] = true;
+    else if (!SECRET_FLAGS[arg]) throw new Error(`opzione non valida: ${arg}`);
+    else if (argv[i + 1] === undefined) throw new Error(`manca il valore di ${arg}`);
+    else out[SECRET_FLAGS[arg]] = argv[++i];
+  }
+  return out;
+}
+
+async function secretValueFromStdin() {
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(c);
+  return Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
+}
+
+const readValue = (f, label) => (f["password-stdin"] ? secretValueFromStdin() : readSecret(label));
+
+// Il segreto, come lo descrive il broker: solo i campi indicati (per edit si manda solo ciò che cambia).
+async function secretDef(f, { partial = false } = {}) {
+  const kind = f.kind ?? (f.origin || f.loginUrl ? "web" : "ssh");
+  if (kind === "ssh") {
+    const def = { kind, auth: {} };
+    if (f.keyFile) {
+      def.auth = { type: "key", privateKey: fs.readFileSync(f.keyFile, "utf8") };
+    } else if (f.auth === "key") {
+      throw new Error("per una chiave privata serve --key-file <file> (mai incollata nel comando)");
+    } else if (f.auth === "password" || f["password-stdin"] || !partial) {
+      def.auth = { type: "password", password: await readValue(f, "password ssh") };
+    }
+    for (const key of ["host", "user"]) if (f[key] !== undefined) def[key] = f[key];
+    if (f.port !== undefined) def.port = Number(f.port);
+    return def;
+  }
+  const def = { kind, fields: {} };
+  for (const key of ["origin", "loginUrl", "username"]) if (f[key] !== undefined) def[key] = f[key];
+  for (const [key, value] of [["user", f.userSelector], ["pass", f.passSelector], ["submit", f.submitSelector]]) if (value !== undefined) def.fields[key] = value;
+  if (f["password-stdin"] || !partial) def.password = await readValue(f, "password del sito");
+  return def;
+}
+
+const teamOrThrow = (team) => {
+  if (!team || (team !== "orchestrator" && !listTeams().some((t) => t.name === team))) throw new Error(`team sconosciuto: ${team ?? "(nessuno)"}`);
+  return team;
+};
+
+async function vaultCommand(sub, ...rest) {
+  if (sub === "init") {
+    const pass = rest.includes("--passphrase") ? await readSecret("Passphrase della cassaforte (non viene mostrata)") : undefined;
+    const r = vault.init({ secret: pass });
+    console.log(`cassaforte creata: ${r.vault}\nchiave del servizio (0600): ${r.key}\nOra: yano vault add <nome> --kind ssh --host … --user …`);
+    return;
+  }
+  if (sub === "status" || !sub) {
+    const running = vault.pid();
+    console.log(`cassaforte: ${vault.initialized() ? vault.home : "non inizializzata (yano vault init)"}`);
+    console.log(`gestore segreti: ${running ? `attivo (pid ${running}) su ${vault.url()}` : "fermo (yano up)"}`);
+    console.log(`permessi: ${path.join(vault.dir, "policy.json")}`);
+    if (!vault.initialized()) return;
+    for (const [team, rules] of Object.entries(vault.loadPolicy(vault.dir).teams)) console.log(`  ${team.padEnd(16)} segreti: ${rules.secrets.join(", ") || "-"}${rules.web ? " · login web" : ""}`);
+    return;
+  }
+  if (sub === "add") {
+    const [name, ...args] = rest;
+    if (!name) throw new Error("uso: yano vault add <nome> [--kind ssh|web …]");
+    const f = secretFlags(args);
+    vault.addSecret(name, await secretDef(f));
+    console.log(`${name} salvato. Concedilo a un team: yano vault allow <team> ${name}`);
+    return;
+  }
+  if (sub === "list") {
+    const items = vault.list();
+    if (!items.length) return console.log("nessun segreto: yano vault add <nome>");
+    for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(4)} ${s.target.padEnd(40)} team: ${s.teams.join(", ") || "-"}`);
+    console.log(`\nCassaforte: ${vault.home} (i valori non vengono mai mostrati)`);
+    return;
+  }
+  if (sub === "edit") {
+    const [name, ...args] = rest;
+    if (!name) throw new Error("uso: yano vault edit <nome> [--host …] [--user …] [--password-stdin]");
+    const f = secretFlags(args);
+    vault.editSecret(name, await secretDef(f, { partial: true }));
+    console.log(`${name} aggiornato`);
+    return;
+  }
+  if (sub === "rm") {
+    const name = rest[0];
+    if (!name) throw new Error("uso: yano vault rm <nome>");
+    vault.removeSecret(name);
+    console.log(`${name} eliminato`);
+    return;
+  }
+  if (sub === "allow" || sub === "deny") {
+    const [team, ...names] = rest;
+    if (!team || !names.length) throw new Error(`uso: yano vault ${sub} <team> <segreto…|*>`);
+    teamOrThrow(team);
+    const existing = new Set(vault.list().map((s) => s.name));
+    for (const name of names) if (name !== "*" && !existing.has(name)) throw new Error(`segreto sconosciuto: ${name} (yano vault list)`);
+    if (sub === "allow") {
+      const policy = vault.grant(vault.dir, team, names);
+      console.log(`${team}: ${policy.teams[team].secrets.join(", ")}`);
+      if (!vault.agentToken(vault.dir, team)) {
+        const { token } = vault.addTeamToken(vault.dir, team);
+        console.log(`token del team ${team} (mostrato una volta, finisce nel container da solo):\n\n  ${token}\n`);
+        console.log("Riavvia il container del team (yano down e up) perché lo riceva.");
+      } else console.log("Il container riceve il permesso al prossimo avvio.");
+    } else {
+      const policy = vault.revoke(vault.dir, team, names);
+      console.log(`${team}: ${policy.teams[team]?.secrets.join(", ") || "-"}`);
+    }
+    return;
+  }
+  if (sub === "web") {
+    const [team, value] = rest;
+    if (!/^(on|off)$/.test(value ?? "")) throw new Error("uso: yano vault web <team> on|off");
+    vault.setWeb(vault.dir, teamOrThrow(team), value === "on");
+    console.log(`${team}: login web ${value === "on" ? "concesso" : "negato"}`);
+    return;
+  }
+  if (sub === "token") {
+    // Qui "--host" è un interruttore (token del Mac), non il valore dell'host ssh di "add/edit".
+    const flags = rest.filter((a) => a.startsWith("--"));
+    for (const flag of flags) if (!["--host", "--rotate"].includes(flag)) throw new Error(`opzione non valida: ${flag}`);
+    if (flags.includes("--host")) {
+      const { token } = vault.addHostToken(vault.dir, { rotate: flags.includes("--rotate") });
+      console.log(`token del Mac (non entra nei container):\n\n  ${token}`);
+      return;
+    }
+    const f = { rotate: flags.includes("--rotate") };
+    const team = teamOrThrow(rest.find((a) => !a.startsWith("--")));
+    if (vault.agentToken(vault.dir, team) && !f.rotate) throw new Error(`il token di ${team} esiste già: per cambiarlo usa --rotate (il container va riavviato)`);
+    const { token } = vault.addTeamToken(vault.dir, team);
+    console.log(`token di ${team} (mostrato una volta sola):\n\n  ${token}\n\nRiavvia il container del team (yano down e up).`);
+    return;
+  }
+  if (sub === "hostkey") {
+    if (rest[0] !== "add" || !rest[1]) throw new Error("uso: ssh-keyscan -p 22 host | yano vault hostkey add <host[:porta]>");
+    console.log(`host key salvata per ${rest[1]}: ${vault.addHostKey(rest[1], await secretValueFromStdin())}`);
+    return;
+  }
+  if (sub === "audit") {
+    const entries = vault.readLog(Number(rest[0]) || 20);
+    console.log(entries.length ? entries.map((e) => JSON.stringify(e)).join("\n") : "registro vuoto");
+    return;
+  }
+  throw new Error("uso: yano vault [init|status|add|list|edit|rm|allow|deny|web|token|hostkey|audit]");
+}
+
 // Prima configurazione: si incollano le variabili di base, Invio salta o tiene il valore.
 async function setup(option) {
   env.migrateVault();
@@ -589,12 +763,16 @@ try {
   } else if (cmd === "cron") cron(...args);
   else if (cmd === "telegram") await telegramCommand(a, b);
   else if (cmd === "team" || cmd === "teams") await teamCommand(...args);
-  else if (cmd === "env" || cmd === "secret" || cmd === "secrets") await envCommand(...args);
+  else if (cmd === "env" || cmd === "secret" || cmd === "secrets") {
+    if (cmd !== "env") console.error("nota: yano secret è un alias di yano env (variabili). Il gestore dei segreti è yano vault.");
+    await envCommand(...args);
+  }
+  else if (cmd === "vault") await vaultCommand(...args);
   else if (cmd === "setup") await setup(a);
   else if (cmd === "log") logCommand(a, b);
   else if (cmd === "approve") await engine({ op: "approve", taskId: a, ok: b !== "--no", by: `${env.owner()} da terminale` });
   else if (cmd === "mcp") mcpCommand(...args);
-  else if (cmd === "down") down();
+  else if (cmd === "down") await down();
   else if (cmd === "health" || cmd === "doctor") process.exitCode = (await check()).every((c) => c.ok) ? 0 : 1;
   else if (cmd === "logs") process.stdout.write(fs.readFileSync(logFile, "utf8").split("\n").slice(-60).join("\n"));
   else if (cmd === "demo") demo(a);

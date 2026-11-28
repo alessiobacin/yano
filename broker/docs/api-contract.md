@@ -51,6 +51,14 @@ Il token è legato a `client` (nome leggibile, es. `agent-ci`) e a una lista
   stessa risposta di "non autorizzato"? → si usa `404 NOT_FOUND` **solo** se il
   segreto è in `allow`; altrimenti `403`, così un token non mappa la cassaforte).
 
+> **Aggiornamento v2 (integrazione in yano).** Il contratto completo delle parti nuove è in
+> [`docs/api-contract.md`](../../docs/api-contract.md) alla radice del repo: identità per team con
+> `policy.json`/`tokens.json` (in `YSECRET_CONTROL`, default `YSECRET_HOME`), rotta `POST /v1/exec`
+> (comando come stringa, shell remota), classificazione e approvazione dei comandi pericolosi
+> (`428 APPROVAL_REQUIRED`, `403 APPROVAL_DENIED`, regole in `src/classify.mjs`, decisioni in
+> `approvals.json`) e `403 WEB_NOT_ALLOWED` sul login web. La classificazione vale anche per
+> `/v1/ssh`. Le regole qui sotto restano valide.
+
 ## Endpoint
 
 ### GET /v1/health

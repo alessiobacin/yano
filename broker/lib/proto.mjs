@@ -14,7 +14,7 @@ export function sendError(res, err) {
     res.end();
     return;
   }
-  json(res, e.status, { error: { code: e.code, message: e.message } });
+  json(res, e.status, { error: { code: e.code, message: e.message, ...(e.details ?? {}) } });
 }
 
 export function bearer(req) {

@@ -10,6 +10,7 @@ import * as box from "./box.mjs";
 import * as env from "./env.mjs";
 import { BROKER_DIR, writeBrokerConfig } from "./broker.mjs";
 import { PORT } from "./gateway.mjs";
+import * as vault from "./vault.mjs";
 
 const result = (name, ok, detail = "") => ({ name, ok, detail });
 
@@ -121,6 +122,15 @@ export async function checkGateway() {
   }
 }
 
+// Il gestore segreti risponde davvero? Si chiede /v1/health col token del Mac.
+export async function checkVault() {
+  const { ok, detail } = await vault.check();
+  return result("segreti", ok, detail);
+}
+
+export const startVault = () => vault.start();
+export const stopVault = () => vault.stop();
+
 export async function checkLlm() {
   try {
     const models = readJson(path.join(os.homedir(), ".pi", "agent", "models.json"));
@@ -221,7 +231,7 @@ export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
 
 export async function checkAll({ probe = false, boxes = true } = {}) {
   const orchestrator = readJson(orchestratorFile).model;
-  const base = await Promise.all([checkHerdr(), checkBroker(), checkLlm(), checkCli("pi-bolt"), ...(probe ? [probeModel(orchestrator)] : [])]);
+  const base = await Promise.all([checkHerdr(), checkBroker(), checkLlm(), checkVault(), checkCli("pi-bolt"), ...(probe ? [probeModel(orchestrator)] : [])]);
   // boxes: false prima che il motore (e quindi il gateway) sia partito.
   // I team "su richiesta" si controllano quando si crea un loro task.
   const always = listTeams().filter((t) => !t.onDemand);

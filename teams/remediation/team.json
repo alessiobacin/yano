@@ -5,13 +5,16 @@
   "playbook": "incident",
   "workspace": "documents",
   "onDemand": true,
-  "remote": true,
+  "container": {
+    "cpus": 4,
+    "memory": "4g"
+  },
   "agents": {
     "triage": {
       "model": "opencode-go:muse-spark-1.3-contributor",
       "prompt": "triage.md",
       "skills": ["server-remediation"],
-      "cli": { "ssh": "usata da yano_ssh", "tailscale": "elenco dei server", "git": "storia dei repository", "curl": "provare gli indirizzi" },
+      "cli": { "git": "storia dei repository", "curl": "provare gli indirizzi" },
       "mcp": {}
     },
     "fixer": {

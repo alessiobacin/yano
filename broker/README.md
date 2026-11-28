@@ -216,6 +216,23 @@ Il contratto completo (metodi, input, output, errori) è in
 `GET /v1/secrets` (solo metadati), `POST /v1/ssh` (stream NDJSON redatto),
 `POST /v1/login` (storage state). Nessuna rotta amministrativa esiste.
 
+### Dentro yano (v2)
+
+Questo broker è il **gestore segreti di yano**: `yano up` lo avvia fuori dai container,
+`yano down` lo ferma, `yano health` chiede `/v1/health` col token del Mac. In più rispetto alla v1:
+
+- `POST /v1/exec`: comando come stringa, eseguito dalla shell di login dell'host registrato.
+- **Permessi per team**: `policy.json` (chi può usare quale segreto, solo nomi) e `tokens.json`
+  (hash del token di ogni container), in `YSECRET_CONTROL`. Un team senza regole non ha niente.
+- **Conferme applicate qui**: i comandi che possono perdere dati o chiudere fuori dal server (ssh,
+  firewall, rete, utenti e chiavi, riavvio, stop di ssh/Tailscale) e quelli non analizzabili
+  (script remoto, pipe verso una shell, sostituzioni, interpreti con codice in linea) non partono
+  senza una decisione dell'utente, letta da `approvals.json` e valida una volta sola per quel
+  comando su quel server. Le regole stanno in `src/classify.mjs`, condivise con il bash locale di yano.
+- `403 WEB_NOT_ALLOWED` sul login web se il team non ha il permesso.
+
+Il contratto completo è in [`docs/api-contract.md`](../../docs/api-contract.md).
+
 ## Test
 
 ```bash

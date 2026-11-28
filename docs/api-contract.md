@@ -28,7 +28,9 @@ valore di un segreto.** Il broker consegna solo effetti (stdout/stderr redatti, 
 | HTTP/1.1 TCP | `127.0.0.1:3200` (bind loopback) | `Authorization: Bearer <token>` |
 | Socket Unix | `$YSECRET_HOME/broker.sock` (0600) | `Authorization: Bearer <token>` |
 
-`YSECRET_HOME` per yano: `~/.yano/secrets`. Porta configurabile con `YANO_VAULT_PORT` / `YSECRET_PORT`.
+`YSECRET_HOME` per yano: `~/.yano/secrets` (cassaforte, host key, registro). I file di controllo (policy,
+token, approvazioni) stanno in `~/.yano/broker` e il broker li riceve con `YSECRET_CONTROL`.
+Porta configurabile con `YANO_VAULT_PORT` / `YSECRET_PORT` (default 3200; 3210 è la porta dei test).
 Body massimo 64 KiB JSON. `Content-Type: application/json` sui POST.
 Le CLI amministrative (sotto `yano vault`) **non** sono API: girano solo sul Mac, con la chiave
 della cassaforte, e non esiste nessuna rotta `/v1/admin/*` (risposta `404`).
@@ -63,13 +65,15 @@ Tre file, tutti `0600`, tutti nella home del broker (`~/.yano/broker`):
 {
   "version": 1,
   "teams": {
-    "remediation": { "token": "<segreto del container>", "createdAt": "2026-11-28T15:04:05.000Z" }
+    "remediation": { "hash": "<sha256 del token del container>", "createdAt": "2026-11-28T15:04:05.000Z" }
   },
-  "host": { "token": "<solo processi yano sul Mac>" }
+  "host": { "hash": "<solo processi yano sul Mac>", "createdAt": "…" }
 }
 ```
 
-- Il broker calcola `sha256(token)` in memoria e confronta in tempo costante.
+- Nel file che legge il broker ci sono **solo gli hash** (`sha256`), confrontati in tempo costante.
+  Il valore in chiaro sta in `agent-tokens.json` (0600, accanto), perché yano lo deve consegnare al
+  container a ogni avvio: stesso livello di protezione di `~/.yano/.env`, dichiarato nei limiti.
 - Identità ricavata: `team:<nome>` oppure `host`. **Mai** da un campo del body.
 - Il token del team arriva al container solo come variabile d'ambiente (`YANO_VAULT_TOKEN`),
   quella del Mac non entra mai in un container.
@@ -137,7 +141,8 @@ lo stream è già iniziato). Stessi campi, stessa redazione.
 
 #### Classificazione e approvazione (applicata dal broker, non dall'agente)
 
-Prima di aprire la connessione il broker classifica il comando con regole deterministiche:
+Prima di aprire la connessione il broker classifica il comando con regole deterministiche, nello
+stesso modulo che usa yano per il bash locale (`src/classify.mjs`):
 
 | Esito | Cosa | Risposta |
 |---|---|---|
@@ -177,8 +182,9 @@ file `approvals.json`; il container non lo vede e non ha rotte per scriverlo.
 ] }
 ```
 
-Il broker: legge, cerca il digest, marca `usedAt`, riscrive in modo atomico. Oltre 200 voci le più
-vecchie vengono scartate.
+Percorso: `~/.yano/broker/approvals.json` (`YSECRET_CONTROL`). Il broker: legge, cerca il digest,
+marca `usedAt`, riscrive in modo atomico. Oltre 200 voci le più vecchie vengono scartate.
+Un `ok: false` resta valido (chi ha negato non viene richiesto a ogni tentativo).
 
 #### Flusso lato agente (estensione yano)
 
@@ -282,7 +288,7 @@ rompere le installazioni e gli script esistenti.
    un attaccante che controlla il server.
 2. **La passphrase della cassaforte sta in un file `0600`** (`~/.yano/broker/vault.key`) perché il
    broker deve partire senza prompt (`yano up`, avvio automatico). Protegge da copie e backup
-   distratti, non da chi gira con il tuo utente.
+   distratti, non da chi gira con il tuo utente. Lo stesso vale per `agent-tokens.json`.
 3. **Il token del team è una credenziale del container**: chi lo legge può usare i segreti concessi a
    quel team, non gli altri. Ruotalo con `yano vault token <team> --rotate` (i container vanno riavviati).
 4. **Il container raggiunge il broker su `127.0.0.1` bindando il loopback**: su macOS con Docker
