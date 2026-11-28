@@ -304,3 +304,251 @@ rompere le installazioni e gli script esistenti.
   cartella temporanea.
 - Porta riservata al task: **3210**. Il resto usa porte effimere (`listen(0)`).
 - I test del login web si saltano se Obscura non è installata (macOS compreso): vanno dichiarati.
+
+---
+
+# Contratto v3 — contesto delle inferenze (task t12)
+
+Versione: **3** (task t12, fase piano). Tocca solo le parti qui elencate; il resto della v2
+(gestore segreti, broker, trasporti) resta **vincolante e invariato**. Nessuna implementazione in
+questo passo: questo è il contratto che backend (TDD) e test devono rispettare.
+
+Invariante invariato: **nessun riepilogo, campo di stato o riga di diario contiene un segreto**
+(valore di `~/.yano/.env`, `~/.yano/secrets.json`, token del broker, chiave di llmProxy). Il
+riepilogo di compattazione passa dal redattore (`diary.redact`) prima di essere scritto.
+
+## A. `submit` — l'incarico porta anche il consumo
+
+Messaggio MQTT `op: "submit"` (già esistente in v2, corpo invariato) con **nuovo campo facoltativo
+`result.usage`** prodotto dall'estensione `extension/yano.ts`:
+
+```json
+{
+  "op": "submit",
+  "taskId": "t12",
+  "role": "backend",
+  "result": {
+    "assignmentId": "t12-3",
+    "verdict": "done",
+    "summary": "…",
+    "files": ["src/context.mjs"],
+    "models": ["llmproxy/…"],
+    "usage": {
+      "inferences": 42,
+      "input": 310000,
+      "output": 21000,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "maxContext": 118400,
+      "compactions": 1
+    }
+  }
+}
+```
+
+| Campo | Tipo | Significato |
+|---|---|---|
+| `inferences` | intero ≥ 0 | risposte del modello durante **questo incarico** (una per messaggio assistant) |
+| `input` | intero ≥ 0 | somma dei token di prompt non letti da cache (`usage.input`) |
+| `output` | intero ≥ 0 | somma dei token generati, reasoning incluso (`usage.output`) |
+| `cacheRead` | intero ≥ 0 | somma dei token letti da cache (`usage.cacheRead`) |
+| `cacheWrite` | intero ≥ 0 | somma dei token scritti in cache (`usage.cacheWrite`) |
+| `maxContext` | intero ≥ 0 | massimo `usage.totalTokens` di una singola richiesta dell'incarico |
+| `compactions` | intero ≥ 0 | compattazioni avvenute durante l'incarico |
+
+Regole:
+
+- il consumo è **cumulativo per passo**: se il passo torna indietro (giri di correzione) i valori si
+  sommano e `maxContext` è il massimo; il passo conserva la somma totale in `task.steps[id].usage`.
+- `usage` assente, `null`, non oggetto, o con valori negativi / non finiti: quei valori valgono
+  **0**. Non è mai un errore: una consegna non si rifiuta per il conteggio (si perdono solo i numeri).
+- campi sconosciuti in `usage` si ignorano.
+- il conteggio lo fa il codice dell'estensione sull'oggetto `usage` di pi (vedi `docs/message-types.md`
+  di pi): l'agente non lo stima a mano. Se il provider non riporta la cache, `cacheRead` resta `0`
+  e il diario lo dice (non si inventa).
+
+Errori: nessuno nuovo. `submit` può fallire solo per i motivi della v2 (incarico non attivo,
+verdetto non valido…), mai per `usage`.
+
+## B. `assign` — istantanea deterministica dello stato
+
+Messaggio MQTT `type: "assign"` (motore → agente) con **nuovo campo facoltativo `context`**:
+
+```json
+{
+  "type": "assign",
+  "taskId": "t12",
+  "assignmentId": "t12-3",
+  "text": "INCARICO …",
+  "advise": null,
+  "context": {
+    "title": "Contesto delle inferenze",
+    "step": "backend",
+    "round": 1,
+    "kind": "work",
+    "goal": "Implementa il backend in TDD secondo piano e contratto…",
+    "feedback": ["Review: manca il test della soglia"],
+    "delivered": ["src/context.mjs"]
+  }
+}
+```
+
+Serve al riepilogo di compattazione: questi campi vengono **dallo stato del motore** (`engine.brief`,
+`task.steps[id]`), non dalla memoria del modello. `feedback` sono i difetti aperti (le ultime 3 voci,
+le più recenti in fondo); `delivered` i file già consegnati sul passo; `title` è il titolo del task.
+
+Regole: `context` assente → il riepilogo usa solo `text` (compatibile con motori vecchi). Nessun
+segreto: sono gli stessi testi già presenti nel brief, e passano comunque dal redattore.
+
+## C. Convenzione degli id di sessione pi
+
+Ogni agente gira con `pi-bolt --session-id <id>`; l'id è **deterministico e per passo**:
+
+```
+yano-<taskId>-<role>-<stepId>        esempio: yano-t12-backend-plan
+```
+
+- **passo diverso → sessione nuova** (l'agente viene riavviato sulla nuova sessione prima di
+  ricevere l'incarico);
+- **giri di correzione dello stesso passo → stessa sessione** (il passo non cambia);
+- **riavvio dell'agente sullo stesso passo → stessa sessione** (`--session-id` di pi riapre la
+  sessione esistente nella stessa cartella di lavoro, che è il worktree e non cambia).
+- Caratteri ammessi da pi: lettere, numeri, `.`, `_`, `-`; l'id inizia e finisce con lettera o numero.
+  Un ruolo o passo con altri caratteri viene normalizzato sostituendoli con `-`.
+- Ruolo senza incarico al momento dell'avvio: quarta parte `idle` (`yano-t12-qa-idle`); alla prima
+  consegna l'agente viene riavviato sulla sessione del passo vero.
+
+## D. Impostazioni di compattazione scritte da yano
+
+yano scrive le impostazioni pi degli agenti (`settings.json`) sia nel container (`/home/node/yano-agent`,
+via `box.configure`) sia sull'host (`~/.yano/agent`, `~/.yano/agent-orchestrator`, via
+`herdr.prepareAgentDirs`). Blocco aggiunto, con gli altri campi esistenti conservati:
+
+```json
+"compaction": {
+  "enabled": true,
+  "keepRecentTokens": 20000,
+  "summaryMaxTokens": 8000,
+  "modelOverrides": { "llmproxy/<idModello>": { "reserveTokens": 880000 } }
+}
+```
+
+Regola (una sola, deterministica, con `S` = soglia):
+
+1. `S` = `YANO_CONTEXT_TOKENS` se è un intero > 0, altrimenti **120000** (default).
+2. per ogni modello con `contextWindow` noto (`models[].contextWindow` di
+   `~/.pi/agent/models.json` → `providers.llmproxy.models`) e `contextWindow - S > 16384`:
+   `modelOverrides["llmproxy/<id>"].reserveTokens = contextWindow - S`. Così pi compatta sopra
+   `min(contextWindow - reserveTokens, contextWindow * 90%) = S` (vedi `docs/compaction.md` di pi).
+3. modelli con finestra più piccola (`contextWindow - S ≤ 16384`, es. 128k) **non** hanno override:
+   restano sul default di pi (`contextWindow - 16384`, cioè 111616 per 128k), che è già sotto `S`.
+4. `contextWindow` mancante o non numerico → nessun override per quel modello.
+5. `summaryMaxTokens` fisso a 8000: rete di sicurezza se l'hook del punto E non è attivo. Senza,
+   con `reserveTokens` grande il tetto del riepilogo crescerebbe fino al limite di output del modello.
+6. la scrittura è **idempotente** e non tocca gli altri campi del file.
+
+`yano context` (vedi G) stampa i valori effettivi; un valore non valido si vede lì.
+
+## E. Riepilogo di compattazione (hook `session_before_compact`)
+
+L'estensione intercetta la compattazione e restituisce un riepilogo **costruito in codice**, senza
+un'altra inferenza:
+
+```
+# Stato del task (deterministico, da yano)
+Task: <titolo> · passo <step> (<kind>) · giro <round>
+Brief corrente (integrale, tagliato a 4000 caratteri)
+
+## Difetti aperti
+- <feedback, dal più recente>
+
+## File toccati nel worktree
+<git status --short, massimo 40 righe>
+
+## Ultime azioni dell'agente
+<comandi e modifiche dell'incarico, massimo 20 righe>
+
+## Riepilogo precedente
+<preparation.previousSummary, tagliato a 2000 caratteri>
+```
+
+- fonti: `context` del punto B (stato del motore), `git status --short` e `git diff --name-only HEAD`
+  nel worktree, il registro azioni dell'estensione, il riepilogo precedente di pi. **Nessun** testo
+  inventato dal modello.
+- ritorno dell'hook: `{ compaction: { summary, firstKeptEntryId, tokensBefore, details: { step, round, files } } }`;
+  `usage` assente (non c'è inferenza).
+- il testo passa dal redattore; se un file o un comando contiene un segreto, nel riepilogo c'è `***`.
+- con `reason: "overflow"` si usa lo stesso testo (nessun ramo speciale).
+
+## F. `status` e diario
+
+`op: "status"` con `taskId` aggiunge in fondo alla risposta (v2 invariata):
+
+```json
+{ "usage": { "backend": { "inferences": 42, "input": 310000, "output": 21000, "cacheRead": 0,
+                          "cacheWrite": 0, "maxContext": 118400, "compactions": 1 } } }
+```
+
+Il diario (`.yano/logs/<data>-<task>-<slug>.md`) aggiunge, dopo `## Problemi e correzioni`, la
+sezione **`## Consumo per passo`**:
+
+```markdown
+| Passo | Inferenze | Token in | Token out | Da cache | Contesto max | Compattazioni |
+|---|---|---|---|---|---|---|
+| plan | 31 | 180 400 | 12 100 | 0 | 96 300 | 0 |
+| backend | 42 | 310 000 | 21 000 | 0 | 118 400 | 1 |
+| **totale** | 73 | 490 400 | 33 100 | 0 | 118 400 | 1 |
+```
+
+- una riga per passo che ha consegnato almeno una volta, in ordine di flusso; totali in fondo.
+- numeri con separatore delle migliaia leggibile, `-` se il passo non ha consumo registrato.
+- `Da cache = 0` per tutti i passi è il caso normale quando il provider non riporta la cache: il
+  diario non nasconde il dato e il README spiega perché.
+
+## G. `yano context [--probe]` (CLI, non API)
+
+```
+$ yano context
+soglia di compattazione: 120000 token (YANO_CONTEXT_TOKENS)
+modelli: <id> finestra 1000000 → compatta sopra 120000 (reserveTokens 880000)
+         <id> finestra 128000 → compatta sopra 111616 (default di pi)
+sessioni: yano-<task>-<role>-<step>
+cache dei prompt: <esito dell'ultima prova, o "mai provata">
+```
+
+`--probe` fa **due** richieste minime (una manciata di token) a llmProxy, la seconda con lo stesso
+prefisso della prima, e riporta solo numeri:
+
+```
+prova cache (2 richieste): input 12/12, output 2/2, cacheRead 0/0 →
+  il provider non riporta la cache (o non la usa)
+```
+
+regole: **non** stampa chiavi API, **non** stampa l'output grezzo di `llmproxy provider:list`, **non**
+modifica la configurazione di llmProxy; se la chiave o l'indirizzo mancano dice cosa manca e esce 1.
+L'esito resta in `~/.yano/context.json` (`{ at, probe: { ... } }`) e viene ripetuto da `yano context`.
+
+## H. Criteri di accettazione (verificabili)
+
+1. `YANO_CONTEXT_TOKENS` assente → soglia 120000; `=90000` → 90000; `=0`, `=-1`, `=abc` → 120000.
+2. Per un modello con finestra 1000000 l'override vale `reserveTokens = 880000` (compatta a 120000);
+   per 128000 non c'è override (resta 111616); per 200000 l'override è 80000.
+3. `settings.json` scritto da `box.configure` e da `herdr.prepareAgentDirs` contiene il blocco
+   `compaction` del punto D, conserva `defaultProvider`, `defaultModel`, `quietStartup`, e riscriverlo
+   due volte dà lo stesso file.
+4. Il riepilogo di compattazione contiene brief, passo corrente, difetti aperti e file del worktree;
+   con un token finto nel testo il riepilogo contiene `***` e non il token.
+5. `yano-t12-backend-plan` ≠ `yano-t12-backend-backend`; due incarichi dello stesso passo (round 0 e
+   round 1) usano **lo stesso** id; un riavvio sullo stesso passo riapre lo stesso id.
+6. Cambio di passo a parità di ruolo = un riavvio della tab con il nuovo `--session-id`, e l'incarico
+   parte sulla sessione nuova.
+7. `usage` inoltrato alla consegna finisce in `task.steps[id].usage` e nel diario con i sette numeri;
+   `usage` mancante non rompe niente (restano a 0).
+8. Nessun test scrive in `~/.yano` né `~/.ssh`: `YANO_HOME` in cartella temporanea, segreti finti.
+
+## I. Cosa NON cambia
+
+- Nessuna nuova rotta HTTP del broker dei segreti, nessun nuovo file di configurazione.
+- llmProxy non si configura da qui: se la cache va accesa a monte, il README dice cosa deve fare
+  l'utente (campo `provider`, header o impostazioni del proxy), e yano non lo tocca.
+- Nessuna modifica ai prompt dei team oltre al necessario.

@@ -61,9 +61,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   const dispatch = (task, role) => {
     const a = task.assignments[role];
-    if (a && online.has(agentId(task, role))) {
+    if (!a) return;
+    const ref = task.tabs?.[role];
+    // Passo diverso (o tab aperta senza incarico): sessione pi nuova. Si riavvia la tab;
+    // l'incarico parte quando l'agente si ricollega.
+    if (ref && (ref.step ?? "idle") !== a.step) return relaunch(agentId(task, role));
+    if (online.has(agentId(task, role))) {
       const advise = a.kind === "work" ? task.steps[a.step].advise : undefined;
-      return client.send(inbox(agentId(task, role)), { type: "assign", taskId: task.id, assignmentId: a.id, text: engine.brief(task, a), advise });
+      return client.send(inbox(agentId(task, role)), { type: "assign", taskId: task.id, assignmentId: a.id, text: engine.brief(task, a), advise, context: engine.contextOf(task, a) });
     }
   };
 
@@ -125,12 +130,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       boxes.writeFile(task.team, where.promptFile, prompt);
     } else fs.writeFileSync(promptFile, prompt);
     const secrets = env.envFor(task.team, team);
-    const command = herdr.agentCommand({ id, role, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets) }, extensions: team.extensions, ...where });
+    // La sessione pi è quella del passo che l'agente sta per ricevere.
+    const step = task.assignments?.[role]?.step;
+    const command = herdr.agentCommand({ id, role, step, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets) }, extensions: team.extensions, ...where });
     Object.assign(command.env, { YANO_OWNER: env.owner() });
     const script = herdr.launchScript({ ...command, secrets });
     task.tabs ??= {};
     // La tab di Herdr sta sul Mac: per un task nel container parte dal progetto.
-    task.tabs[role] = herdr.openTab({ workspace: team.label ?? team.name, tab: `${role} ${task.id}`, cwd: task.box ? task.root : task.worktree, script });
+    // step dice con quale sessione è stata aperta: se cambia, va riaperta (vedi dispatch).
+    task.tabs[role] = { ...herdr.openTab({ workspace: team.label ?? team.name, tab: `${role} ${task.id}`, cwd: task.box ? task.root : task.worktree, script }), step };
   }
 
   function spawnOrchestrator() {
@@ -500,7 +508,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     async status({ taskId }) {
       if (!taskId) return [...tasks.values()].map(engine.summarize);
       const task = need(taskId);
-      return { ...engine.summarize(task), requestedBy: task.requestedBy, diary: diaryFile(task), pending: task.pending, consults: (task.consults ?? []).map((c) => ({ ...c, stepStatus: task.steps[c.step].status })), agents: Object.fromEntries(Object.entries(watchdog.snapshot()).filter(([k]) => k.startsWith(`${task.id}.`))), blockReasons: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.status === "blocked").map(([k, s]) => [k, s.blockReason])), results: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.summary).map(([k, s]) => [k, s.summary])), log: task.log.slice(-15), online: [...online].filter((a) => a.startsWith(`${task.id}.`)) };
+      return { ...engine.summarize(task), requestedBy: task.requestedBy, diary: diaryFile(task), pending: task.pending, usage: engine.usages(task), consults: (task.consults ?? []).map((c) => ({ ...c, stepStatus: task.steps[c.step].status })), agents: Object.fromEntries(Object.entries(watchdog.snapshot()).filter(([k]) => k.startsWith(`${task.id}.`))), blockReasons: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.status === "blocked").map(([k, s]) => [k, s.blockReason])), results: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.summary).map(([k, s]) => [k, s.summary])), log: task.log.slice(-15), online: [...online].filter((a) => a.startsWith(`${task.id}.`)) };
     },
     async close({ taskId }) {
       const task = need(taskId);

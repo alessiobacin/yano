@@ -11,6 +11,7 @@ import * as env from "./env.mjs";
 import { BROKER_DIR, writeBrokerConfig } from "./broker.mjs";
 import { PORT } from "./gateway.mjs";
 import * as vault from "./vault.mjs";
+import { formatTokens } from "./usage.mjs";
 
 const result = (name, ok, detail = "") => ({ name, ok, detail });
 
@@ -242,3 +243,56 @@ export async function checkAll({ probe = false, boxes = true } = {}) {
 }
 
 export const report = (checks) => checks.map((c) => `${c.ok ? "ok    " : "GUASTO"} ${c.name}${c.detail ? `  (${c.detail})` : ""}`).join("\n");
+
+// --- Cache dei prompt: due richieste vere, e solo numeri in risposta ---
+// Anthropic/llmProxy in forma "messages", OpenAI in forma "chat/completions": si leggono entrambe.
+export function parseCacheUsage(json) {
+  const u = json?.usage ?? {};
+  return {
+    input: u.input_tokens ?? u.prompt_tokens ?? 0,
+    output: u.output_tokens ?? u.completion_tokens ?? 0,
+    cacheRead: u.cache_read_input_tokens ?? u.prompt_tokens_details?.cached_tokens ?? 0,
+    cacheWrite: u.cache_creation_input_tokens ?? 0,
+  };
+}
+
+export function summarizeProbe(requests = []) {
+  const last = requests.at(-1) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const numbers = requests.map((r) => `${formatTokens(r.input)}/${formatTokens(r.cacheRead)}`).join(", ");
+  const cached = last.cacheRead > 0;
+  return {
+    cached,
+    line: cached
+      ? `la seconda richiesta ha riletto ${formatTokens(last.cacheRead)} token dalla cache (input/cache letta: ${numbers})`
+      : `il provider non riporta la cache, o non la usa (input/cache letta: ${numbers || "nessuna risposta"})`,
+  };
+}
+
+// Prefisso lungo abbastanza da poter essere messo in cache (sotto i ~1024 token i provider non la usano).
+const CACHE_PREFIX = Array.from({ length: 180 }, (_v, i) => `Regola ${i}: rispondi nel modo più breve possibile.`).join("\n");
+
+export async function checkCache({ file = path.join(os.homedir(), ".pi", "agent", "models.json"), model } = {}) {
+  const name = "cache dei prompt";
+  let cfg;
+  try { cfg = readJson(file).providers.llmproxy; } catch { return result(name, false, `non misurabile: manca ${path.basename(file)}`); }
+  const chosen = model ?? cfg?.models?.[0]?.id;
+  if (!cfg?.baseUrl || !chosen) return result(name, false, "non misurabile: nessun modello configurato");
+  const send = async () => {
+    const res = await fetch(`${cfg.baseUrl.replace(/\/$/, "")}/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": cfg.apiKey, authorization: `Bearer ${cfg.apiKey}` },
+      body: JSON.stringify({ model: chosen, max_tokens: 8, system: [{ type: "text", text: CACHE_PREFIX, cache_control: { type: "ephemeral" } }], messages: [{ role: "user", content: "Rispondi solo: ok" }] }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return parseCacheUsage(await res.json());
+  };
+  try {
+    const requests = [await send(), await send()];
+    const probe = summarizeProbe(requests);
+    return { ...result(name, true, probe.line), cache: { model: chosen, at: new Date().toISOString(), requests, ...probe } };
+  } catch (err) {
+    // L'errore del provider non contiene mai la chiave: si riporta solo il motivo.
+    return result(name, false, `non misurabile: ${String(err.message).slice(0, 160)}`);
+  }
+}

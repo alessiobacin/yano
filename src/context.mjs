@@ -1,0 +1,51 @@
+// Contesto delle inferenze: quando pi deve compattare, e le impostazioni che lo dicono.
+// Solo calcolo: nessun LLM, nessun effetto fuori dai file che riceve.
+import fs from "node:fs";
+
+export const DEFAULT_TOKENS = 120000;
+// Il minimo che pi tiene da parte per la risposta: sotto, la soglia scenderebbe troppo.
+export const RESERVE = 16384;
+
+// La soglia configurabile: YANO_CONTEXT_TOKENS se è un intero positivo scritto in cifre, altrimenti 120000.
+export function compactTokens(value = process.env.YANO_CONTEXT_TOKENS) {
+  const n = typeof value === "number" ? value : /^\s*\d+\s*$/.test(String(value ?? "")) ? Number(value) : NaN;
+  return Number.isInteger(n) && n > 0 ? n : DEFAULT_TOKENS;
+}
+
+// Blocco "compaction" di pi. La soglia si ottiene con reserveTokens = finestra - soglia:
+// pi compatta sopra min(finestra - reserveTokens, finestra * 90%) (docs/compaction.md di pi).
+// Un modello con finestra piccola non ha override: il default di pi (finestra - 16384) è già sotto.
+export function compactionFor(models = [], threshold = compactTokens()) {
+  const modelOverrides = {};
+  for (const m of models) {
+    const window = m?.contextWindow;
+    if (!m?.id || !Number.isInteger(window) || !(window - threshold > RESERVE)) continue;
+    modelOverrides[`llmproxy/${m.id}`] = { reserveTokens: window - threshold };
+  }
+  return {
+    enabled: true,
+    keepRecentTokens: 20000,
+    // Rete di sicurezza se l'estensione non è attiva: reserveTokens grandi alzerebbero il tetto del riepilogo.
+    summaryMaxTokens: 8000,
+    ...(Object.keys(modelOverrides).length ? { modelOverrides } : {}),
+  };
+}
+
+// La soglia che pi applicherà davvero, per un modello: serve a `yano context` e ai test.
+export const effectiveThreshold = (window, override) => {
+  const reserve = override?.reserveTokens ?? RESERVE;
+  return Math.min(window - reserve, Math.floor((window * 90) / 100));
+};
+
+// settings.json dell'agente: il resto del file resta com'è, il blocco compaction è nostro.
+export const agentSettings = (base = {}, models = [], threshold = compactTokens()) => ({ ...base, compaction: compactionFor(models, threshold) });
+
+// I modelli che llmProxy ha scritto nel models.json del Mac (array di { id, contextWindow, ... }).
+export function readModels(file) {
+  try {
+    const models = JSON.parse(fs.readFileSync(file, "utf8"))?.providers?.llmproxy?.models;
+    return Array.isArray(models) ? models : [];
+  } catch {
+    return [];
+  }
+}

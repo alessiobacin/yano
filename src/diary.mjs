@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { readSecrets } from "./secrets.mjs";
 import * as env from "./env.mjs";
+import { addUsage, emptyUsage, formatTokens } from "./usage.mjs";
 
 const PATTERNS = [
   /(authorization\s*[:=]\s*(?:bearer\s+|basic\s+)?)[^\s"']+/gi,
@@ -38,6 +39,21 @@ export const dirFor = (project) => path.join(project, ".yano", "logs");
 export const fileFor = (task) => path.join(dirFor(task.root), `${started(task).slice(0, 10)}-${task.id}-${slug(task.title)}.md`);
 
 const isProblem = (h) => ["changes_requested", "failed"].includes(h.verdict) || ["blocked", "question", "merge_problem", "watchdog"].includes(h.type) || h.errors?.length > 0;
+
+// Consumo per passo: inferenze, token, cache, contesto massimo, compattazioni. Solo numeri veri.
+function usageTable(task) {
+  const rows = task.playbook.steps.map((d) => [d.id, task.steps[d.id]]).filter(([, s]) => s.usage);
+  if (!rows.length) return [];
+  const cell = (u) => [`${u.inferences}`, formatTokens(u.input), formatTokens(u.output), formatTokens(u.cacheRead), formatTokens(u.maxContext), `${u.compactions}`];
+  const total = rows.reduce((acc, [, s]) => addUsage(acc, s.usage), emptyUsage());
+  return [
+    "", "## Consumo per passo", "",
+    "| Passo | Inferenze | Token in | Token out | Da cache | Contesto max | Compattazioni |",
+    "|---|---|---|---|---|---|---|",
+    ...rows.map(([id, s]) => `| ${id} | ${cell(s.usage).join(" | ")} |`),
+    `| **totale** | ${cell(total).join(" | ")} |`,
+  ];
+}
 
 export function render(task) {
   const history = task.history ?? [];
@@ -91,6 +107,7 @@ export function render(task) {
     const fix = history.slice(history.indexOf(p) + 1).find((h) => h.type === "deliver" && h.step === target && h.kind !== "review");
     lines.push(`  - ${fix ? `Correzione di ${fix.role}: ${line(fix.summary, 400)}` : "Non ancora corretto"}`);
   }
+  lines.push(...usageTable(task));
   if (task.approvals?.length) lines.push("", "## Autorizzazioni", ...task.approvals.map((a) => `- ${time(a.at)} ${a.ok ? "approvato" : "negato"} da ${a.by}: \`${line(a.command, 300)}\``));
   if (task.consults?.length) lines.push("", "## Consulenze dell'advisor", ...task.consults.map((c) => `- ${time(c.at)} ${c.role} su ${c.step}: ${c.reason} (${c.served ?? c.model}${c.usage ? `, ${c.usage.input ?? "?"}/${c.usage.output ?? "?"} token` : ""})`));
   return redact(lines.join("\n") + "\n");

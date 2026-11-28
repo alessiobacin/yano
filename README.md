@@ -187,6 +187,66 @@ Desktop il container lo raggiunge via `host.docker.internal`, su Linux serve una
 arrivi al loopback dell'host, altrimenti lo strumento resta spento con un errore esplicito. Tieni i
 backup.
 
+## Contesto e costi
+
+Un agente che lavora per ore accumula contesto e lo ripaga a ogni richiesta. Yano tiene il contesto
+corto, così le inferenze costano meno e restano centrate sul passo in corso.
+
+**Soglia di compattazione a 120k token**, uguale per tutti i modelli anche quando la finestra è molto
+più grande (con un modello da 1M il default di pi compatterebbe solo a 900k). Si scrive nelle
+impostazioni degli agenti, nel container (`/home/node/yano-agent`) e sul Mac (`~/.yano/agent`,
+`~/.yano/agent-orchestrator`):
+
+```json
+"compaction": {
+  "enabled": true,
+  "keepRecentTokens": 20000,
+  "summaryMaxTokens": 8000,
+  "modelOverrides": { "llmproxy/<modello>": { "reserveTokens": 880000 } }
+}
+```
+
+La soglia si cambia con `YANO_CONTEXT_TOKENS` (default `120000`; un valore senza senso torna al
+default). I modelli con finestra piccola (128k) non hanno override: restano sul default di pi
+(111616), che è già sotto la soglia.
+
+**Una sessione pi per passo.** Ogni agente lavora nella sessione `yano-<task>-<ruolo>-<passo>`: passo
+nuovo, sessione nuova (e contesto vuoto); giri di correzione dello stesso passo e riavvii dell'agente
+restano nella stessa sessione, quindi il lavoro fatto non si perde. Cambiando passo, la tab
+dell'agente si riapre con la sessione del passo nuovo.
+
+**Il riepilogo di compattazione lo scrive yano, non il modello.** Quando il contesto arriva alla
+soglia, pi chiede un riepilogo: l'estensione di yano lo costruisce in codice dai fatti — brief del
+task, passo e giro, difetti aperti, file toccati nel worktree (da `git status`), ultime azioni — più
+il riepilogo precedente. Nessuna inferenza in più, e passa dal redattore: nel riepilogo non finiscono
+password né token. Quello che si perde è la narrazione della conversazione: i messaggi recenti
+restano, il brief resta, i file sono nel worktree.
+
+**Cache dei prompt.** Il diario dice quanti token sono stati riletti dalla cache (`Da cache`). In
+questo ambiente la cache **non è misurabile**: qui non ci sono né `~/.pi/agent/models.json` né
+llmProxy raggiungibile, quindi non è stato possibile verificare se il provider la usi o non la
+riporti. Per misurarla sulla tua macchina:
+
+```bash
+yano context              # soglia effettiva per ogni modello, sessioni, esito dell'ultima prova
+yano context --probe      # due richieste minime a llmProxy: stampa solo numeri, mai chiavi
+```
+
+Se la seconda richiesta rilegge dalla cache, il `Da cache` del diario salirà e non c'è altro da fare.
+Se resta `0`, il provider (o il proxy davanti) non riporta la cache: yano non tocca la configurazione
+di llmProxy, quindi va chiesto a monte — abilitare il prompt caching del provider e lasciar passare
+`cache_read_input_tokens` / `prompt_tokens_details.cached_tokens` nella risposta. Finché non lo fa,
+lo `0` nel diario è un dato vero, non un errore di yano.
+
+Limiti dichiarati: il riepilogo è più asciutto di uno scritto dal modello; un singolo risultato di
+strumento enorme può far compattare un po' prima della soglia; il riavvio della tab al cambio di
+passo costa un avvio di processo per agente.
+
+Verificato davvero, in questo task: pi-bolt con un provider finto e una soglia bassa ha compattato e
+il riepilogo scritto dall'estensione è arrivato nella sessione (`fromHook: true`) con brief, difetti
+aperti e file del worktree, e con i token finti sostituiti da `***`. La cache invece, come detto, qui
+non è misurabile.
+
 ## Diario dei task
 
 In ogni progetto: **`.yano/logs/`** (resta sul tuo computer, non entra nei commit), con `INDEX.md` e un file per task:
@@ -194,7 +254,9 @@ In ogni progetto: **`.yano/logs/`** (resta sul tuo computer, non entra nei commi
 - richiesta e chi l'ha fatta, esito, durata;
 - cronologia: chi (ruolo e modello), cosa, quando, in quanto tempo;
 - strumenti usati, comandi eseguiti, file toccati, errori incontrati;
-- problemi rilevati e **come sono stati corretti**; autorizzazioni; consulenze dell'advisor.
+- problemi rilevati e **come sono stati corretti**; autorizzazioni; consulenze dell'advisor;
+- **consumo per passo**: inferenze, token in ingresso, in uscita, letti da cache, contesto massimo,
+  compattazioni (e il totale del task).
 
 Password, token e chiavi riconoscibili vengono oscurati.
 
@@ -299,6 +361,7 @@ yano cron run r1                     # subito; rm per eliminare
 | Comando | Cosa fa |
 |---|---|
 | `yano up`, `down`, `health`, `logs` | avvio, arresto, controlli, log del motore |
+| `yano context [--probe]` | soglia di compattazione, sessione per passo, prova della cache dei prompt |
 | `yano setup`, `yano env …` | configurazione e variabili |
 | `yano vault …` | gestore segreti: chiavi e password dei server, permessi per team, registro |
 | `yano status [task]`, `yano log …` | stato e diario |

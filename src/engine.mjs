@@ -1,4 +1,5 @@
 import { bareModel } from "./config.mjs";
+import { addUsage } from "./usage.mjs";
 // Motore del playbook: funzioni pure, nessun LLM e nessun I/O.
 // Ogni operazione muta il task e restituisce gli effetti da eseguire.
 // Stati di un passo: pending, queued, working, review_queued, reviewing,
@@ -128,15 +129,18 @@ export function advisorEligible(task, a) {
   return true;
 }
 
-export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], tools, actions, errors }) {
+export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], usage, tools, actions, errors }) {
   const a = task.assignments[role];
   if (task.status !== "running" || !a || a.id !== assignmentId) return { ok: false, error: "incarico non attivo", effects: [] };
   const id = a.step;
   const d = def(task, id);
   const step = task.steps[id];
   const since = (task.history ?? []).findLast((h) => h.type === "assign" && h.role === role && h.step === id)?.at;
-  const entry = { role, step: id, kind: a.kind, since, models, tools, actions, errors };
+  const entry = { role, step: id, kind: a.kind, since, models, usage, tools, actions, errors };
+  // I token spesi si contano su ogni esito, anche quando l'incarico non si chiude bene.
+  const count = () => { if (usage) step.usage = addUsage(step.usage, usage); };
   if (verdict === "stalled") {
+    count();
     record(task, { ...entry, type: "blocked", text: summary });
     delete task.assignments[role];
     step.status = "blocked";
@@ -145,6 +149,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   }
   if (verdict === "needs_user") {
     if (!summary.trim()) return { ok: false, error: "scrivi la domanda in summary", effects: [] };
+    count();
     delete task.assignments[role];
     step.status = "blocked";
     record(task, { ...entry, type: "question", text: summary });
@@ -180,6 +185,8 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     step.authorModels = [...new Set([...step.authorModels, ...models])];
   }
   delete task.assignments[role];
+  // Il consumo si somma sul passo: somma dei giri, contesto massimo, compattazioni comprese.
+  count();
   record(task, { ...entry, type: "deliver", verdict, summary, files, defects });
   log(task, `${role} -> ${id}: ${verdict}${models.length ? ` [${models.join(", ")}]` : ""}`);
   const effects = [];
@@ -293,6 +300,16 @@ export function retry(task, note) {
     record(task, { type: "retry", step: id, text: `Ripreso${note ? ` con indicazioni: ${note}` : ""}` });
   }
   return { ok: true, effects: schedule(task) };
+}
+
+// Il consumo di ogni passo che ne ha uno, per `yano status`.
+export const usages = (task) => Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.usage).map(([id, s]) => [id, s.usage]));
+
+// Istantanea deterministica dello stato del passo: la usa il riepilogo di compattazione dell'agente.
+export function contextOf(task, a) {
+  const d = def(task, a.step);
+  const step = task.steps[a.step];
+  return { title: task.title, step: a.step, round: step.round, kind: a.kind, goal: d.goal, feedback: step.feedback.slice(-3), delivered: step.files.slice(-20) };
 }
 
 export function summarize(task) {

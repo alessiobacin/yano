@@ -3,12 +3,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { HOME, ROOT, BROKER, teamDir, readJson, writeJson } from "./config.mjs";
+import { agentSettings, readModels } from "./context.mjs";
 
 const herdr = (...args) => {
   const out = execFileSync("herdr", args, { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
   try { return JSON.parse(out).result; } catch { return out; }
 };
 const q = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
+
+// Sessione pi per passo: nuovo passo, sessione nuova; giri di correzione e riavvii dello stesso
+// passo riaprono la stessa. I caratteri ammessi da pi sono lettere, numeri, '.', '_' e '-'.
+export const sessionId = (id, step) =>
+  `yano-${String(id).replaceAll(".", "-")}-${String(step ?? "")
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, "") || "idle"}`;
 
 // Configurazione pi isolata: stessi modelli e login, nessuna estensione o MCP globale.
 export const AGENT_DIR = path.join(HOME, "agent");
@@ -22,6 +30,7 @@ export const EXTENSIONS = {
 export function prepareAgentDirs() {
   const source = path.join(os.homedir(), ".pi", "agent");
   const mine = fs.existsSync(path.join(source, "settings.json")) ? readJson(path.join(source, "settings.json")) : {};
+  const models = readModels(path.join(source, "models.json"));
   // All'orchestratore parla l'utente: caveman leggero. Al team: pieno.
   for (const [dir, level] of [[AGENT_DIR, "full"], [ORCHESTRATOR_DIR, "lite"]]) {
     fs.mkdirSync(dir, { recursive: true });
@@ -30,7 +39,9 @@ export function prepareAgentDirs() {
       if (fs.existsSync(path.join(source, f)) && !fs.existsSync(link)) fs.symlinkSync(path.join(source, f), link);
     }
     const settings = path.join(dir, "settings.json");
-    if (!fs.existsSync(settings)) writeJson(settings, { defaultProvider: mine.defaultProvider ?? "llmproxy", defaultModel: mine.defaultModel ?? "llmproxy", quietStartup: true });
+    // La soglia di compattazione è di yano: si riapplica a ogni avvio, il resto del file resta com'è.
+    const base = fs.existsSync(settings) ? readJson(settings) : { defaultProvider: mine.defaultProvider ?? "llmproxy", defaultModel: mine.defaultModel ?? "llmproxy", quietStartup: true };
+    writeJson(settings, agentSettings(base, models));
     const caveman = path.join(dir, "caveman.json");
     if (!fs.existsSync(caveman)) writeJson(caveman, { defaultLevel: level, showStatus: true });
   }
@@ -49,11 +60,11 @@ export function usableMcp(mcp = {}, values = {}) {
 }
 
 // box: l'agente gira nel container del team; percorsi e collegamenti sono quelli di dentro.
-export function agentCommand({ id, role, cwd, team, spec, promptFile, extensions = [], agentDir = AGENT_DIR, box }) {
+export function agentCommand({ id, role, cwd, team, spec, promptFile, step, extensions = [], agentDir = AGENT_DIR, box }) {
   const root = box?.root ?? ROOT;
   const inside = (p) => (box ? path.posix.join(root, path.relative(ROOT, p)) : p);
-  // --session-id: un agente riavviato riprende la sua conversazione.
-  const args = ["--extension", inside(path.join(ROOT, "extension", "yano.ts")), "--no-approve", "--no-skills", "--name", id, "--session-id", `yano-${id.replaceAll(".", "-")}`];
+  // --session-id: la sessione è del passo; un agente riavviato riprende la sua conversazione.
+  const args = ["--extension", inside(path.join(ROOT, "extension", "yano.ts")), "--no-approve", "--no-skills", "--name", id, "--session-id", sessionId(id, step)];
   for (const e of extensions) args.push("--extension", inside(EXTENSIONS[e]));
   args.push("--append-system-prompt", promptFile);
   for (const s of spec.skills ?? []) args.push("--skill", inside(path.join(teamDir(team), "skills", s)));
