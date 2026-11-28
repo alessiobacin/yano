@@ -1,0 +1,53 @@
+// Risultati dei comandi lunghi: al modello arriva un testo corto, l'integrale resta in un file del
+// worktree. Solo logica e file; l'estensione è un adattatore (contratto v5, punto D).
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+export const LIMIT_CHARS = 6000;
+export const LIMIT_LINES = 150;
+const HEAD = 5;
+const TAIL = 40;
+const MAX_ERRORS = 200;
+// Una riga che sembra un errore si tiene anche se sta in mezzo all'output.
+const ERROR_LINE = /error|errore|fail|fatal|exception|traceback|assert|\bnot ok\b|✗|✖|\bpanic\b|\bdenied\b|\bTS\d{4}\b|\bE[A-Z]{4,}\b/i;
+
+// Un comando è fallito solo se lo dice pi o se il codice di uscita non è zero: nessun'altra euristica.
+export const failedOf = (isError, exitCode) => Boolean(isError) || (typeof exitCode === "number" && exitCode !== 0);
+
+// Testo ridotto, o null se è già sotto la soglia (nessuna modifica).
+export function shorten(text, { failed = false, file } = {}) {
+  const lines = String(text).split("\n");
+  if (String(text).length <= LIMIT_CHARS && lines.length <= LIMIT_LINES) return null;
+  const tail = lines.slice(-TAIL);
+  const body = lines.slice(0, -TAIL);
+  const kept = failed ? body.filter((l) => ERROR_LINE.test(l)).slice(0, MAX_ERRORS) : body.slice(0, HEAD);
+  const omitted = body.length - kept.length;
+  const summary = `[output ridotto: ${lines.length} righe, ${Buffer.byteLength(String(text))} byte, esito ${failed ? "errore" : "ok"}; tenute ${failed ? `le righe d'errore (max ${MAX_ERRORS})` : `la testa (${HEAD} righe)`} e la coda (${tail.length}); ${file ? `integrale in ${file}` : "integrale non salvato (cartella fuori da git)"}]`;
+  return [summary, ...kept, ...(omitted > 0 ? [`[… ${omitted} righe omesse …]`] : []), ...tail].join("\n");
+}
+
+// Scrive l'output integrale in <cwd>/.yano/tool-output/, fuori dai commit. null se non si può.
+export function saveFull(text, { cwd = process.cwd(), toolCallId, at = new Date() } = {}) {
+  // toolCallId viene dal client/agente: non si usa mai com'è. Niente separatori, niente "..".
+  const call = String(toolCallId ?? "").replace(/[^A-Za-z0-9._-]/g, "").replace(/\.{2,}/g, ".").slice(0, 60) || "call";
+  const name = `${at.toISOString().replace(/[:.]/g, "-")}-${call}.log`;
+  const dir = path.join(cwd, ".yano", "tool-output");
+  try {
+    // In un worktree .git è un file: il percorso vero dell'exclude lo dice git.
+    const exclude = path.resolve(cwd, execFileSync("git", ["rev-parse", "--git-path", "info/exclude"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
+    const before = fs.existsSync(exclude) ? fs.readFileSync(exclude, "utf8") : "";
+    if (!before.split("\n").includes(".yano/")) {
+      fs.mkdirSync(path.dirname(exclude), { recursive: true });
+      fs.writeFileSync(exclude, `${before}${before && !before.endsWith("\n") ? "\n" : ""}.yano/\n`);
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    const full = path.join(dir, name);
+    fs.writeFileSync(full, text, { mode: 0o600 });
+    // L'output può contenere dati del progetto: permessi espliciti, non quelli dell'umask.
+    fs.chmodSync(full, 0o600);
+    return { file: path.join(".yano", "tool-output", name) };
+  } catch {
+    return null;
+  }
+}

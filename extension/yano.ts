@@ -15,6 +15,14 @@ export default async function (pi: ExtensionAPI) {
   const { compactionSummary, worktreeFiles } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "summary.mjs")).href);
   const procs = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "procs.mjs")).href);
   const { createToolGuard, timeoutText } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolguard.mjs")).href);
+  const { cacheSessionId } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
+  const { shorten, saveFull, failedOf } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolout.mjs")).href);
+  // llmProxy ritrova la cache dei prompt solo con una sessione stabile: quella del passo pi.
+  // Una volta per richiesta; i tentativi successivi riusano gli stessi header.
+  pi.on("before_provider_headers", async (event: any, context: any) => {
+    const id = cacheSessionId(context?.sessionManager?.getSessionId());
+    if (id) event.headers["x-opencode-session"] = id;
+  });
   let ctx: any;
   const owner = process.env.YANO_OWNER || "l'utente";
   let consulting = false;
@@ -104,6 +112,15 @@ export default async function (pi: ExtensionAPI) {
     if (toolguard.shouldTell(event.toolCallId)) {
       // Il comando è stato chiuso da noi: l'agente deve sapere perché e cosa fare.
       return { content: [...(event.content ?? []), { type: "text" as const, text: timeoutText(toolguard.limitMs) }], isError: true };
+    }
+    if (event.toolName === "bash") {
+      // Un comando lungo non deve mangiarsi il contesto: il modello legge poco, l'integrale sta su file.
+      const out = (event.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
+      const failed = failedOf(event.isError, event.details?.exitCode);
+      if (shorten(out, { failed }) !== null) {
+        const saved = saveFull(out, { toolCallId: event.toolCallId });
+        return { content: [{ type: "text" as const, text: shorten(out, { failed, file: saved?.file ?? null }) }] };
+      }
     }
     const images = (event.content ?? []).filter((c: any) => c.type === "image");
     if (!images.length) return;

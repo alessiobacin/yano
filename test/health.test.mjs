@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { checkCache, checkCli, checkMcp, parseCacheUsage, servedModels, summarizeProbe } from "../src/health.mjs";
@@ -56,4 +57,33 @@ test("senza models.json la cache non si misura e lo dice, senza inventare risult
   assert.equal(r.ok, false);
   assert.match(r.detail, /non misurabile/);
   assert.doesNotMatch(r.detail, /sk-|key/i);
+});
+
+test("la prova della cache manda una sessione stabile e legge anche la forma annidata di OpenAI", async (t) => {
+  const sessions = [];
+  let calls = 0;
+  const up = http.createServer((req, res) => {
+    sessions.push(req.headers["x-opencode-session"]);
+    req.resume();
+    req.on("end", () => {
+      calls += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ usage: { input_tokens: 500, input_tokens_details: calls === 1 ? { cached_tokens: 0 } : { cached_tokens: 8 } } }));
+    });
+  });
+  await new Promise((r) => up.listen(3250, "127.0.0.1", r));
+  t.after(() => { up.closeAllConnections(); up.close(); });
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "yano-cache-")), "models.json");
+  fs.writeFileSync(file, JSON.stringify({ providers: { llmproxy: { baseUrl: "http://127.0.0.1:3250", apiKey: "CHIAVE-FINTA", models: [{ id: "finto" }] } } }));
+
+  const r = await checkCache({ file });
+  assert.equal(r.ok, true, r.detail);
+  // Le due richieste sono la stessa sessione: senza, la cache non ritrova il prefisso.
+  assert.deepEqual(sessions, ["yano-probe", "yano-probe"]);
+  assert.match(r.detail, /riletto 8 token dalla cache/);
+  assert.equal(r.cache.requests.at(-1).cacheRead, 8);
+  // Solo numeri: la chiave non esce.
+  assert.doesNotMatch(JSON.stringify(r), /CHIAVE-FINTA/);
+
+  assert.deepEqual(parseCacheUsage({ usage: { input_tokens: 10, input_tokens_details: { cached_tokens: 7 } } }), { input: 10, output: 0, cacheRead: 7, cacheWrite: 0 });
 });

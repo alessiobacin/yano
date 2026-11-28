@@ -814,10 +814,12 @@ output pieno = <cwd>/.yano/tool-output/<stamp>-<call>.log
 ```
 
 - **Sanitize del nome file.** `toolCallId` arriva dal client/agente (dato non fidato) e non è mai usato
-  così com'è: `call = toolCallId.replace(/[^A-Za-z0-9._-]/g, "").slice(0, 60)` e, se il risultato è
-  vuoto, `"call"`. `stamp` è un istante ISO con `:."`→`-`. Il percorso si ottiene solo unendo con
-  `path.join(dir, nome)`, senza fidarsi del nome: niente `..`, niente separatori, nessuna scrittura
-  fuori da `<cwd>/.yano/tool-output/` (verificato con un `toolCallId` tipo `../../etc/passwd`).
+  così com'è: `call = toolCallId.replace(/[^A-Za-z0-9._-]/g, "").replace(/\.{2,}/g, ".").slice(0, 60)` e,
+  se il risultato è vuoto, `"call"`. La seconda sostituzione serve al criterio E4 (nome senza `..`):
+  `"../../etc/passwd"` diventa `.etcpasswd`. `stamp` è un istante ISO con `:."`→`-`. Il percorso si
+  ottiene solo unendo con `path.join(dir, nome)`, senza fidarsi del nome: niente `..`, niente
+  separatori, nessuna scrittura fuori da `<cwd>/.yano/tool-output/` (verificato con un `toolCallId`
+  tipo `../../etc/passwd`).
 - Il file sta nel worktree ma **fuori dai commit**: prima di scrivere, `.yano/` viene aggiunto a
   `<git rev-parse --git-path info/exclude>` se manca (idempotente). Se `git` non risponde (cartella
   non versionata) il file **non** viene scritto e il testo ridotto lo dice; nessuna eccezione all'agente.

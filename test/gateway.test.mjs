@@ -47,3 +47,37 @@ test("il gateway controlla la password, aggiunge la chiave, limita le rotte e pa
   up.closeAllConnections();
   up.close();
 });
+
+test("il gateway inoltra solo un x-opencode-session valido, e nessun altro header del client", { timeout: 10_000 }, async (t) => {
+  const seen = [];
+  const up = http.createServer((req, res) => {
+    seen.push({ ...req.headers });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end("{}");
+  });
+  await new Promise((r) => up.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${up.address().port}`;
+  const gw = await startGateway({ port: 0, llm: () => ({ base, key: "VERA" }), tokens: () => ({ dev: "pw-dev" }) });
+  t.after(() => { gw.closeAllConnections(); gw.close(); up.closeAllConnections(); up.close(); });
+  const call = (session) =>
+    fetch(`http://127.0.0.1:${gw.address().port}/llm/v1/messages`, {
+      method: "POST",
+      headers: { "x-api-key": "pw-dev", "content-type": "application/json", "x-project-path": "/etc", ...(session === undefined ? {} : { "x-opencode-session": session }) },
+      body: "{}",
+    });
+
+  assert.equal((await call("yano-t15-backend-work")).status, 200);
+  assert.equal(seen.at(-1)["x-opencode-session"], "yano-t15-backend-work");
+  assert.equal(seen.at(-1)["x-project-path"], undefined);
+  assert.equal(seen.at(-1)["x-api-key"], "VERA");
+
+  // Valore non conforme: header omesso, richiesta comunque servita.
+  assert.equal((await call("../../../etc/passwd")).status, 200);
+  assert.equal(seen.at(-1)["x-opencode-session"], undefined);
+  assert.equal(seen.at(-1)["x-project-path"], undefined);
+  assert.equal(seen.at(-1)["x-api-key"], "VERA");
+
+  assert.equal((await call("sessione con spazi")).status, 200);
+  assert.equal(seen.at(-1)["x-opencode-session"], undefined);
+  assert.equal(seen.at(-1)["x-api-key"], "VERA");
+});
