@@ -198,7 +198,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     if (verdict === "approved") {
       step.status = "pending";
       // Dopo un conflitto risolto il codice è cambiato: il QA va rifatto.
-      if (step.fix.kind === "conflict") for (const n of d.needs) task.steps[n].status = "pending";
+      if (step.fix.kind === "conflict") recheck(task, d);
     } else if (step.round < MAX_MERGE_FIXES) {
       step.round += 1;
       step.feedback.push(`Review: ${summary}`);
@@ -246,6 +246,16 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
 const MAX_MERGE_FIXES = 2;
 
 // Esito del merge eseguito dal motore. kind: dirty, conflict, updated, user.
+// Il codice è cambiato dopo i controlli: si rifanno tutti quelli che precedono il merge (QA, sicurezza).
+function recheck(task, from, direct = true) {
+  for (const n of from.needs ?? []) {
+    const d = def(task, n);
+    if (!direct && d.kind !== "gate") continue;
+    if (!task.steps[n].skipped) task.steps[n].status = "pending";
+    if (d.kind === "gate") recheck(task, d, false);
+  }
+}
+
 export function merged(task, stepId, { ok, kind, detail = "" }) {
   const step = task.steps[stepId];
   if (step?.status !== "merging") return { ok: false, error: "nessun merge in corso", effects: [] };
@@ -260,7 +270,7 @@ export function merged(task, stepId, { ok, kind, detail = "" }) {
   record(task, { type: "merge_problem", step: stepId, text: `Merge rimandato (${kind}): ${detail}` });
   if (kind === "updated") {
     step.status = "pending";
-    for (const n of def(task, stepId).needs) task.steps[n].status = "pending";
+    recheck(task, def(task, stepId));
   } else if (kind !== "user" && step.round < MAX_MERGE_FIXES) {
     step.round += 1;
     step.fix = { kind: kind === "dirty" ? "cleanup" : "conflict", detail };

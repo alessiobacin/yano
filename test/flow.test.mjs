@@ -53,15 +53,15 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
 
   const task = await call({ op: "create", project, title: "prova", team: "dev" });
   daemon.tasks.get(task.id).advisor = null; // i test non dipendono dal modello scelto in team.json
-  assert.deepEqual(tabs, ["cto", "backend", "frontend", "reviewer", "qa"]);
+  assert.deepEqual(tabs, ["cto", "backend", "frontend", "reviewer", "qa", "security"]);
   assert.deepEqual(commands.map((c) => path.basename(c, ".sh")), tabs.map((r) => `${task.id}.${r}`));
 
   assert.deepEqual([...new Set(workspaces)], ["sviluppo"]);
   // Supervisore: senza orchestratore e CTO collegati, li (ri)avvia.
   await daemon.supervise();
-  assert.deepEqual(tabs.slice(5), ["orchestrator", "backend"]);
+  assert.deepEqual(tabs.slice(6), ["orchestrator", "backend"]);
   assert.deepEqual(closed, ["w:2"]);
-  tabs.length = 5;
+  tabs.length = 6;
 
   // Agenti finti: rispondono a ogni incarico scrivendo un file.
   const agents = [];

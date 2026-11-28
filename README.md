@@ -85,8 +85,11 @@ A ogni team arrivano solo le variabili che dichiara; l'orchestratore le vede tut
    piano e contratto API (backend) → controllo del piano (CTO)
      ├─ backend in TDD ─────────→ review
      └─ frontend sul contratto ─→ review
-   → test end-to-end (QA; i difetti tornano al responsabile) → merge
+   → test end-to-end (QA) → revisione di sicurezza → merge
+   (i difetti tornano al responsabile)
    ```
+
+   La revisione di sicurezza usa un modello diverso da chi ha scritto il codice. Il CTO può approvare di saltarla solo per modifiche piccole che non toccano accessi, dati, input, rete, dipendenze o segreti. È la lettura di un agente con `npm audit`: non sostituisce un'analisi di sicurezza professionale.
 
 4. **Merge automatico** nel branch del progetto. File non committati, conflitti o progetto andato avanti vengono gestiti e ricontrollati. Yano non fa push né deploy se non sono nel brief.
 5. **Quando si ferma.** Solo per decisioni importanti (rischio di perdere dati, azioni irreversibili o verso l'esterno, spese, credenziali mancanti, requisiti in contraddizione) o per un blocco che non riesce a risolvere.
@@ -97,7 +100,7 @@ Il motore sorveglia broker, modelli, CLI, MCP, skill ed estensioni; riavvia gli 
 
 | Team | Cosa fa | Dove gira |
 |---|---|---|
-| `dev` | sviluppo web: piano, backend (TDD), frontend, review, QA nel browser | container |
+| `dev` | sviluppo web: piano, backend (TDD), frontend, review, QA nel browser, revisione di sicurezza | container |
 | `remediation` | ripara guasti su server, progetti e repository | sul Mac (usa il tuo ssh) |
 | `team-builder` | fa ricerca e crea un nuovo agente o team, in un file installabile | container |
 

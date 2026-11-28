@@ -99,6 +99,24 @@
         "curl": "controllare che risponda"
       },
       "mcp": {}
+    },
+    "security": {
+      "model": "opencode-go:muse-spark-1.3-contributor",
+      "prompt": "security.md",
+      "skills": [
+        "security-review"
+      ],
+      "cli": {
+        "git": "vedere cosa è cambiato",
+        "rg": "cercare nel codice",
+        "node": "provare un attacco con uno script",
+        "npm": "npm audit sulle dipendenze",
+        "curl": "provare richieste ostili"
+      },
+      "mcp": {},
+      "excludeTools": [
+        "edit"
+      ]
     }
   },
   "extensions": [

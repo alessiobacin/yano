@@ -58,6 +58,7 @@ test("il QA parte solo a review superate e riapre solo il responsabile", () => {
   send(t, "backend", "done");
   send(t, "reviewer", "approved");
   send(t, "qa", "passed");
+  send(t, "security", "passed");
   assert.equal(t.steps.merge.status, "merging");
   assert.ok(engine.merged(t, "merge", { ok: true }).ok);
   assert.equal(t.status, "done");
@@ -92,6 +93,7 @@ const toMerge = () => {
   send(t, "frontend", "done");
   send(t, "reviewer", "approved");
   send(t, "qa", "passed");
+  send(t, "security", "passed");
   return t;
 };
 
@@ -107,8 +109,10 @@ test("al merge: pulizia e conflitti al CTO e poi controllati; progetto avanzato 
   send(t, "backend", "approved");
   assert.equal(t.assignments.qa.step, "qa");
   send(t, "qa", "passed");
+  send(t, "security", "passed");
   engine.merged(t, "merge", { ok: false, kind: "updated" });
   send(t, "qa", "passed");
+  send(t, "security", "passed");
   engine.merged(t, "merge", { ok: false, kind: "dirty", detail: "?? y" });
   assert.equal(t.steps.merge.status, "blocked");
 });
@@ -161,6 +165,7 @@ test("chi pianifica può saltare i passi inutili, ma solo dopo l'approvazione de
   send(t, "frontend", "done");
   send(t, "reviewer", "approved");
   send(t, "qa", "passed");
+  send(t, "security", "passed");
   assert.equal(t.steps.qa.status, "done");
 });
 
@@ -214,4 +219,15 @@ test("chi controlla non consulta l'advisor e non può coincidere con lui", () =>
 test("keep: ciò che il gate produce in consegne/ viene salvato anche se non lo elenca", () => {
   const t = engine.createTask(loadPlaybook("new-team", "team-builder"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
   assert.deepEqual(t.playbook.steps.find((s) => s.id === "verify").keep, ["consegne"]);
+});
+
+test("prima del merge c'è la revisione di sicurezza; se trova falle si rifanno correzione e QA", () => {
+  const t = toBuild();
+  for (const r of ["backend", "frontend"]) { send(t, r, "done"); send(t, "reviewer", "approved"); }
+  send(t, "qa", "passed");
+  assert.equal(t.assignments.security.step, "security");
+  assert.equal(t.steps.merge.status, "pending");
+  send(t, "security", "failed", { defects: [{ step: "backend", text: "SQL injection" }] });
+  assert.equal(t.assignments.backend.step, "backend");
+  assert.equal(t.steps.qa.status, "pending");
 });
