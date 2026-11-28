@@ -40,7 +40,7 @@ export default async function (pi: ExtensionAPI) {
     const args = event.args ?? {};
     if (event.toolName !== "yano_submit") {
       used.tools[event.toolName] = (used.tools[event.toolName] ?? 0) + 1;
-      const what = args.command ? `${args.host ? `[${args.host}] ` : ""}${args.command}` : ["write", "edit"].includes(event.toolName) ? `${event.toolName} ${args.path ?? ""}` : "";
+      const what = args.command ? `${args.server ? `[${args.server}] ` : ""}${args.command}` : ["write", "edit"].includes(event.toolName) ? `${event.toolName} ${args.path ?? ""}` : "";
       if (what) keep(used.actions, String(what).slice(0, 300), 60);
     }
     beat({ tool: `${event.toolName} ${JSON.stringify(args).slice(0, 160)}` }, true);
@@ -206,17 +206,20 @@ export default async function (pi: ExtensionAPI) {
 
   const [taskId, role] = me.split(".");
 
-  // Team che lavorano su server veri: ssh solo verso la rete Tailscale, comandi rischiosi solo se autorizzati.
-  if (process.env.YANO_REMOTE) {
+  // Server remoti: solo tramite il broker dei segreti, che applica permessi e conferme. Il token è
+  // quello del team: valgono solo i segreti concessi nel playbook di sicurezza del broker.
+  const vaultUrl = process.env.YANO_VAULT_URL;
+  const vaultToken = process.env.YANO_VAULT_TOKEN;
+  if (vaultUrl && vaultToken) {
     const guard = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "guard.mjs")).href);
-    const { execFile } = await import("node:child_process");
-    const refuse = async (command: string, why: string) => {
-      const r: any = await call({ op: "guard", taskId, role, command, why });
+    const refuse = async (server: string, command: string, why: string) => {
+      const r: any = await call({ op: "guard", taskId, role, server, command, why });
       if (r.allowed) return null;
       return r.denied
         ? `Negato: chi ha chiesto il lavoro non autorizza questo comando (${why}). Trova un'altra strada.`
         : `Fermato: ${why}. Serve l'autorizzazione di chi ha chiesto il lavoro. Consegna con verdict "needs_user" spiegando il comando, cosa si perderebbe e l'alternativa.`;
     };
+    // Il bash locale non deve diventare una scorciatoia: niente ssh diretto, niente gestore segreti.
     pi.on("tool_call", async (event: any) => {
       if (event.toolName !== "bash") return;
       const command = String(event.input?.command ?? "");
@@ -225,43 +228,86 @@ export default async function (pi: ExtensionAPI) {
       const why = guard.dataLoss(command);
       // Cancellare file del proprio worktree (percorsi relativi) si recupera da git.
       if (!why || (why === "cancella file" && !/\brm\b[^;&|]*\s(\/|~|\$|\.\.)/.test(command))) return;
-      const reason = await refuse(command, why);
-      if (reason) return { block: true, reason };
+      const r: any = await call({ op: "guard", taskId, role, server: "locale", command, why });
+      if (r.allowed) return;
+      return { block: true, reason: r.denied ? `Negato: chi ha chiesto il lavoro non autorizza \`${command}\` (${why}).` : `Fermato: ${why}. Serve l'autorizzazione di chi ha chiesto il lavoro.` };
     });
+    const api = async (path: string, body?: object) => {
+      const res = await fetch(`${vaultUrl}${path}`, {
+        method: body ? "POST" : "GET",
+        headers: { authorization: `Bearer ${vaultToken}`, ...(body ? { "content-type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(15 * 60_000),
+      });
+      const text = await res.text();
+      if (res.status === 200) return { res, text };
+      let payload: any = {};
+      try { payload = JSON.parse(text); } catch { /* risposta non JSON */ }
+      const err: any = new Error(payload?.error?.message ?? `broker dei segreti: HTTP ${res.status}`);
+      err.code = payload?.error?.code;
+      err.error = payload?.error;
+      err.status = res.status;
+      throw err;
+    };
+    const exec = async (server: string, command: string, timeoutSeconds: number) => {
+      const { text } = await api("/v1/exec", { secret: server, command, timeoutMs: timeoutSeconds * 1000, taskId });
+      let out = "";
+      let err = "";
+      let code = 0;
+      for (const line of text.split("\n").filter(Boolean)) {
+        const frame = JSON.parse(line);
+        if (frame.type === "stdout") out += frame.data;
+        else if (frame.type === "stderr") err += frame.data;
+        else if (frame.type === "exit") code = frame.code;
+        else if (frame.type === "error") err += `\n${frame.code}: ${frame.message}`;
+      }
+      return { out, err, code };
+    };
+    const show = (s: string) => (s.length > 20_000 ? `${s.slice(0, 5000)}\n…\n${s.slice(-15_000)}` : s);
+
     pi.registerTool({
-      name: "yano_hosts",
-      label: "yano hosts",
-      description: "Elenca i server raggiungibili (nodi della rete Tailscale)",
+      name: "yano_servers",
+      label: "yano servers",
+      description: "Elenca i server su cui questo team può operare (quelli registrati e concessi)",
       parameters: Type.Object({}),
       async execute() {
-        return text(guard.tailnet().map((p: any) => `${p.name}  ${p.os}  ${p.online ? "acceso" : "spento"}  ${p.ips[0] ?? ""}`).join("\n"));
+        const { text } = await api("/v1/secrets");
+        const { secrets } = JSON.parse(text);
+        const servers = secrets.filter((s: any) => s.kind === "ssh");
+        if (!servers.length) return text("Nessun server concesso a questo team.");
+        return text(servers.map((s: any) => `${s.name}  ${s.target.user}@${s.target.host}:${s.target.port}`).join("\n"));
       },
     });
     pi.registerTool({
       name: "yano_ssh",
       label: "yano ssh",
-      description: "Esegue un comando su un server della rete Tailscale. Un comando per volta, non interattivo (usa sudo -n). I comandi che possono far perdere dati richiedono autorizzazione",
+      description: "Esegue un comando su un server registrato (vedi yano_servers). I comandi che possono perdere dati o chiudere fuori dal server richiedono l'autorizzazione di chi ha chiesto il lavoro",
       parameters: Type.Object({
-        host: Type.String({ description: "nome Tailscale, IP o alias ssh; anche utente@host" }),
+        server: Type.String({ description: "nome del server, come lo elenca yano_servers" }),
         command: Type.String(),
         timeoutSeconds: Type.Optional(Type.Number({ description: "predefinito 120, massimo 900" })),
       }),
       async execute(_id: string, p: any) {
-        const why = guard.dataLoss(p.command);
-        if (why) {
-          const reason = await refuse(`[${p.host}] ${p.command}`, why);
+        const timeout = Math.min(Math.max(p.timeoutSeconds ?? 120, 5), 900);
+        let r;
+        try {
+          r = await exec(p.server, p.command, timeout);
+        } catch (err: any) {
+          if (err.status !== 428) throw err;
+          const why = err.error?.message ?? "comando da confermare";
+          const reason = await refuse(p.server, p.command, why);
           if (reason) throw new Error(reason);
+          try {
+            r = await exec(p.server, p.command, timeout);
+          } catch (again: any) {
+            if (again.status === 403) throw new Error(`Negato: ${again.message}`);
+            if (again.status === 428) throw new Error("L'autorizzazione non è ancora arrivata: consegna con verdict \"needs_user\".");
+            throw again;
+          }
         }
-        const target = guard.resolveTarget(p.host, undefined, undefined, (process.env.YANO_SSH_USERS ?? "").split(",").filter(Boolean));
-        const timeout = Math.min(Math.max(p.timeoutSeconds ?? 120, 5), 900) * 1000;
-        const r: any = await new Promise((resolve) => {
-          const child = execFile("ssh", [...target.args, "--", p.command], { timeout, maxBuffer: 8 * 1024 * 1024 }, (err: any, stdout, stderr) => resolve({ code: err ? err.code ?? err.signal ?? 1 : 0, stdout, stderr }));
-          child.stdin?.end();
-        });
-        const out = `${r.stdout}${r.stderr ? `\n[stderr]\n${r.stderr}` : ""}`;
-        const shown = out.length > 20_000 ? `${out.slice(0, 5000)}\n…\n${out.slice(-15_000)}` : out;
-        if (r.code !== 0) throw new Error(`${target.peer}: uscita ${r.code}\n${shown}`);
-        return text(`${target.peer}: ok\n${shown}`);
+        const shown = `${r.out}${r.err ? `\n[stderr]\n${r.err}` : ""}`;
+        if (r.code !== 0) throw new Error(`${p.server}: uscita ${r.code}\n${show(shown)}`);
+        return text(`${p.server}: ok\n${show(shown)}`);
       },
     });
   }

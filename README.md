@@ -3,7 +3,7 @@
 Un orchestratore (il tuo assistente personale) e team di agenti [pi-bolt](https://github.com/opensec-git/Pi-Bolt) che lavorano via MQTT dentro [Herdr](https://herdr.dev).
 Parli con l'orchestratore, vi mettete d'accordo, e il lavoro va avanti da solo fino al merge. Il processo lo decide un motore in codice (`src/engine.mjs`, nessun LLM): gli agenti non possono saltare passi e nessuno controlla il proprio lavoro.
 
-- [Installazione](#installazione) · [Primo avvio](#primo-avvio) · [Variabili e segreti](#variabili-e-segreti)
+- [Installazione](#installazione) · [Primo avvio](#primo-avvio) · [Variabili e segreti](#variabili-e-segreti) · [Gestore segreti](#gestore-segreti)
 - [Come lavora](#come-lavora) · [I team](#i-team) · [Diario dei task](#diario-dei-task)
 - [Creare e importare team](#creare-e-importare-team) · [Modelli](#modelli-e-controllo-incrociato) · [Container](#container)
 - [Parlare con Yano da fuori](#parlare-con-yano-da-fuori) · [Sicurezza e limiti](#sicurezza-e-limiti) · [Comandi](#tutti-i-comandi)
@@ -75,6 +75,63 @@ Puoi inserire in anticipo anche le variabili dei team che installerai: quando im
 
 A ogni team arrivano solo le variabili che dichiara; l'orchestratore le vede tutte tranne quelle del motore (llmProxy, Telegram). La chiave di llmProxy non entra nei container: parlano con un gateway locale.
 
+> `yano secret` e `yano secrets` restano **alias di `yano env`** (variabili d'ambiente) e lo dicono
+> quando li usi. Chiavi, password e login ai siti non sono variabili: quelli stanno nel gestore
+> segreti, `yano vault`.
+
+## Gestore segreti
+
+Gli agenti **usano** le chiavi e le password dei server senza poterle leggere. Un servizio sul Mac
+(il *broker*, dentro `broker/`) è l'unico che apre la cassaforte cifrata e che esegue: gli agenti
+chiedono un comando e ricevono solo l'output, redatto. Vale per il team remediation e per ogni team
+che lavora sui server, che girano in container senza `~/.ssh` e senza `remote: true`.
+
+```bash
+yano vault init                        # cassaforte + chiave del servizio (0600) + token del Mac
+yano vault add prod-web --kind ssh --host deploy.example.com --user deploy --auth password
+yano vault add bank --kind web --origin https://app.example.com --login-url … \
+  --user-selector '#email' --pass-selector '#password' --submit-selector 'button[type=submit]' \
+  --username me@example.com
+ssh-keyscan -p 22 deploy.example.com | yano vault hostkey add deploy.example.com
+
+yano vault list                        # nomi, destinazioni e team: mai i valori
+yano vault edit prod-web --user root   # cambia destinazione o credenziale (--password-stdin)
+yano vault rm bank
+
+yano vault allow remediation prod-web  # chi può usare cosa; crea il token del container
+yano vault deny remediation prod-web
+yano vault web remediation on          # login ai siti: permesso per team
+yano vault token remediation --rotate  # nuovo token (il container va riavviato)
+yano vault audit 20                    # chi ha usato cosa, dove, quando
+```
+
+- I segreti si aggiungono **solo da terminale del Mac**, con inserimento nascosto (o
+  `--password-stdin` per l'automazione): il valore non finisce mai in `argv` né in output.
+- Ogni container riceve un **token del suo team**: vale solo per i segreti concessi in
+  `~/.yano/broker/policy.json`, che è il playbook di sicurezza del broker. Team assente dalla policy =
+  negato tutto. Il token del Mac (`yano vault token --host`) resta sul Mac.
+- Lo strumento `yano_ssh` dell'agente accetta il **nome di un server registrato** (li elenca
+  `yano_servers`): host, utente e chiave vengono dal segreto.
+- `yano up` avvia il broker, `yano down` lo ferma, `yano health` chiede davvero `/v1/health` (riga
+  `segreti`). Registro e cassaforte stanno in `~/.yano/secrets`, i file di controllo in `~/.yano/broker`.
+
+### Conferme
+
+I comandi che possono **perdere dati** e quelli che possono **chiuderti fuori dal server**
+(configurazione ssh, firewall, rete, utenti e chiavi autorizzate, riavvio o spegnimento, arresto di
+ssh o Tailscale) **non partono** se prima non li autorizzi. Anche un comando non analizzabile —
+script remoto (`curl … | sh`), pipe verso una shell, sostituzioni, variabili (`$X`), interpreti con codice in linea —
+chiede conferma. Decide il broker, non l'agente, e l'autorizzazione vale **solo per quel comando
+identico su quel server, una volta sola**:
+
+```bash
+yano approve t7         # autorizza
+yano approve t7 --no    # nega (resta negato)
+```
+
+Valgono anche la chat con l'orchestratore e Telegram. `yano approve` scrive la decisione dove la
+legge il broker: senza quella, il comando riceve `428 APPROVAL_REQUIRED` e non viene eseguito.
+
 ## Come lavora
 
 1. **Intesa comune.** L'orchestratore guarda il progetto, chiede solo ciò che non può scoprire, ti ripete cosa ha capito con le assunzioni, e crea il task solo dopo il tuo ok esplicito. È l'unico momento di domande.
@@ -101,7 +158,7 @@ Il motore sorveglia broker, modelli, CLI, MCP, skill ed estensioni; riavvia gli 
 | Team | Cosa fa | Dove gira |
 |---|---|---|
 | `dev` | sviluppo web: piano, backend (TDD), frontend, review, QA nel browser, revisione di sicurezza | container |
-| `remediation` | ripara guasti su server, progetti e repository | sul Mac (usa il tuo ssh) |
+| `remediation` | ripara guasti su server, progetti e repository | container (server via broker, mai ssh dal Mac) |
 | `team-builder` | fa ricerca e crea un nuovo agente o team, in un file installabile | container |
 
 `remediation` e `team-builder` si accendono al primo task. Ogni team è una cartella autonoma `teams/<nome>/` (ruoli, prompt, skill, playbook).
@@ -114,19 +171,21 @@ Scrivi il problema all'orchestratore (chat o Telegram), oppure fallo mandare da 
 
 Flusso: diagnosi senza modifiche → controllo della diagnosi → riparazione → controllo → verifica che il sintomo sia sparito → rapporto in `~/yano-work/remediation/consegne/`.
 
-- Entra con `ssh` **solo** nei nodi della tua rete Tailscale (nome, IP o alias di `~/.ssh/config`; utente e chiave sono quelli della tua configurazione, oppure l'`utente@server` scritto nella richiesta: non ne prova altri).
-- Riavvii, pacchetti, configurazioni e firewall li fa da solo.
-- Se un comando può **far perdere dati** (cancellazioni, volumi, database, `git reset --hard`, dischi…) si ferma e chiede a chi ha inviato la richiesta. L'autorizzazione vale solo per quel comando esatto:
+- Entra **solo nei server registrati** nel gestore segreti, con lo strumento `yano_ssh` (li elenca
+  `yano_servers`): il comando passa dal broker, che applica i permessi del team. Nel container non
+  c'è nessuna chiave ssh e nessun accesso a `~/.ssh`.
+- Riavvii, pacchetti, configurazioni e firewall li fa da solo, **ma** i comandi rischiosi
+  (perdita di dati, ssh, firewall, rete, utenti e chiavi, riavvio, stop di ssh/Tailscale, script
+  non analizzabili) chiedono la tua conferma: vedi [Gestore segreti](#gestore-segreti).
+- Ogni comando eseguito finisce nel registro del broker e nel diario del task.
 
-  ```bash
-  yano approve t7         # autorizza
-  yano approve t7 --no    # nega
-  ```
-
-  oppure rispondi all'orchestratore; un mittente MCP usa lo strumento `approve`.
-- Ogni comando eseguito finisce nel diario.
-
-Il blocco riconosce un elenco di comandi pericolosi: protegge dagli errori, **non è una sandbox**. Un riavvio o una regola firewall sbagliata possono lasciare una macchina irraggiungibile senza che nessuno ti chieda nulla (gli agenti hanno istruzione di non toccare ssh e Tailscale). Tieni i backup.
+**L'elenco dei comandi pericolosi non è una sandbox.** Protegge dagli errori, non da un comando
+innocuo che ne compone uno pericoloso per altre vie (un file di script già sul server, un `make`,
+un alias di root), e non da un agente che decide di aggirarlo: la garanzia vera è che chiavi e
+password non sono nel container. Per la rete il broker ascolta solo su `127.0.0.1`: con Docker
+Desktop il container lo raggiunge via `host.docker.internal`, su Linux serve una rete Docker che
+arrivi al loopback dell'host, altrimenti lo strumento resta spento con un errore esplicito. Tieni i
+backup.
 
 ## Diario dei task
 
@@ -228,8 +287,8 @@ yano cron run r1                     # subito; rm per eliminare
 
 ## Sicurezza e limiti
 
-- L'orchestratore e il team remediation lavorano **sul tuo Mac**, con bash e i tuoi permessi: non sono in una sandbox. Possono leggere ciò che puoi leggere tu, `~/.yano/.env` compreso.
-- Gli agenti di un team possono leggere le variabili che gli concedi.
+- Solo l'orchestratore lavora **sul tuo Mac**, con bash e i tuoi permessi: non è in una sandbox e può leggere ciò che puoi leggere tu, `~/.yano/.env` compreso. I team lavorano in container.
+- Gli agenti di un team possono leggere le variabili che gli concedi; le chiavi e le password dei server restano nel gestore segreti, fuori dai container.
 - Pagine web, log dei server e file importati possono contenere istruzioni ostili: i prompt dicono di ignorarle, ma non è una garanzia.
 - Le CLI assegnate sono dichiarate e controllate, non c'è un blocco sulle altre.
 - Il merge nel branch corrente è automatico.
@@ -240,7 +299,8 @@ yano cron run r1                     # subito; rm per eliminare
 | Comando | Cosa fa |
 |---|---|
 | `yano up`, `down`, `health`, `logs` | avvio, arresto, controlli, log del motore |
-| `yano setup`, `yano env …` | configurazione e segreti |
+| `yano setup`, `yano env …` | configurazione e variabili |
+| `yano vault …` | gestore segreti: chiavi e password dei server, permessi per team, registro |
 | `yano status [task]`, `yano log …` | stato e diario |
 | `yano task <progetto o -> "titolo" ["descrizione"] [team] [playbook]` | crea un task senza orchestratore |
 | `yano retry`, `close`, `approve` | gestione di un task |
@@ -251,8 +311,26 @@ yano cron run r1                     # subito; rm per eliminare
 ## Sviluppo
 
 ```bash
-npm install && npm link
+npm install && npm link                    # yano
+(cd broker && npm install)                 # dipendenze del gestore segreti (ssh2, playwright-core)
 npm test            # motore, MQTT e git veri; agenti e Herdr simulati
+(cd broker && npm test)                    # broker: i test del login web si saltano se manca Obscura
 ```
+
+`npm test` azzera le variabili `YANO_*` dell'ambiente in cui gira (`test/scrub-env.mjs`): dentro un
+container di yano i test userebbero altrimenti i topic e le credenziali dell'agente.
+
+### Sicurezza del gestore segreti (limiti dichiarati)
+
+- La passphrase della cassaforte sta in `~/.yano/broker/vault.key` e i token in chiaro dei container
+  in `~/.yano/broker/agent-tokens.json`, entrambi `0600`: servono a far partire il broker senza
+  domande (`yano up`, avvio automatico). Proteggono da copie e backup distratti, **non** da chi gira
+  con il tuo utente.
+- Chi legge il token di un team può usare i segreti concessi a **quel** team, non gli altri:
+  `yano vault token <team> --rotate` e riavvia il container.
+- La garanzia "l'agente non vede i valori" vale finché l'agente non ha accesso ai file e al processo
+  del broker: per questo i team stanno in container, senza montare `~/.yano`.
+- La sessione web consegnata da un login (cookie e `localStorage` dell'origine) è una **credenziale
+  temporanea**: va trattata come una password.
 
 Stato e configurazione stanno in `~/.yano` (`YANO_HOME` per cambiarlo). Componenti di terzi: [NOTICE.md](NOTICE.md).

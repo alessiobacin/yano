@@ -8,6 +8,7 @@ import path from "node:path";
 import { HOME, ROOT, listTeams, loadTeam } from "./config.mjs";
 import { ensureSecrets } from "./secrets.mjs";
 import { PORT, llmUpstream } from "./gateway.mjs";
+import { vaultEnv } from "./vault.mjs";
 
 export const APP = "/opt/yano";
 export const AGENT_DIR = "/home/node/yano-agent";
@@ -71,6 +72,8 @@ export function boxEnv(team, secrets) {
     YANO_HOME: "/home/node/.yano",
     YANO_MEMORY_URL: `http://host.docker.internal:${PORT}/memory`,
     YANO_TEAM_TOKEN: secrets.gateway[team],
+    // I server si raggiungono solo dal broker dei segreti, e solo se il playbook di sicurezza lo concede.
+    ...vaultEnv(team),
   };
 }
 

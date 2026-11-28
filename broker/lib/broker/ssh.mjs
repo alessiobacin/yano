@@ -34,6 +34,11 @@ function shellQuote(arg) {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
+/** La riga che viene eseguita: si classifica e si approva questa, non un'altra forma. */
+export function commandFromArgv(argv) {
+  return argv.map(shellQuote).join(' ');
+}
+
 function mapSshError(e) {
   const msg = e?.message || String(e);
   if (/verification failed/i.test(msg)) return new YError('HOST_KEY_MISMATCH', 'host key diversa da quella nota');
@@ -45,7 +50,7 @@ function mapSshError(e) {
  * Esegue il comando sull'host/utente registrati. Nessuna opzione ssh arriva dal client.
  * Risolve con il codice di uscita remoto.
  */
-export async function runSsh({ secret, argv, home: h, timeoutMs, onStdout, onStderr }) {
+export async function runSsh({ secret, argv, command: raw, home: h, timeoutMs, onStdout, onStderr }) {
   const keys = lookupHostKeys(h, secret.host, secret.port);
   if (!keys.length) {
     throw new YError(
@@ -53,7 +58,7 @@ export async function runSsh({ secret, argv, home: h, timeoutMs, onStdout, onStd
       `host key di ${secret.host}:${secret.port} non nota: aggiungila con "ysecret hostkey add ${secret.host}"`,
     );
   }
-  const command = argv.map(shellQuote).join(' ');
+  const command = raw ?? commandFromArgv(argv);
   const conn = new Client();
 
   return await new Promise((resolve, reject) => {

@@ -90,6 +90,8 @@ main() {
     git clone --depth 1 "$REPO" "$DIR"
   fi
   (cd "$DIR" && npm ci --omit=dev --legacy-peer-deps --no-audit --no-fund)
+  # il gestore segreti ha dipendenze sue (ssh2, playwright-core)
+  (cd "$DIR/broker" && npm ci --omit=dev --no-audit --no-fund)
   mkdir -p "$BIN"
   chmod +x "$DIR/bin/yano.mjs"
   ln -sf "$DIR/bin/yano.mjs" "$BIN/yano"

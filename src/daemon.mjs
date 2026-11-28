@@ -10,6 +10,7 @@ import * as recurring from "./recurring.mjs";
 import { createNotifier, isQuestion, send as sendTelegram } from "./notify.mjs";
 import { startTelegram } from "./telegram.mjs";
 import * as env from "./env.mjs";
+import * as vault from "./vault.mjs";
 import * as diary from "./diary.mjs";
 import { startMcp } from "./mcp.mjs";
 import { spawn } from "node:child_process";
@@ -23,6 +24,9 @@ import { execFileSync } from "node:child_process";
 
 const ORCH = "orchestrator";
 const RELAUNCH_WINDOW = 10 * 60_000;
+// Cosa può chiedere un agente in container parlando sotto yano/teams/<team>: chiedere il permesso
+// sì (serve al broker), approvare mai: la decisione è dell utente sul Mac.
+export const TEAM_OPS = new Set(["submit", "consult", "consulted", "guard"]);
 
 export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram } = {}) {
   const dir = path.join(HOME, "tasks");
@@ -51,7 +55,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const wtGit = (task) => (task.box ? boxes.worktreeGit(task.team, task.worktree) : undefined);
   const notify = (task, e) => {
     if ((e.event === "blocked" || e.event === "question") && task.steps[e.step]) task.steps[e.step].blockReason = e.reason;
-    const msg = { type: "notify", taskId: task.id, title: task.title, diary: diaryFile(task), pending: task.pending?.command, ...e };
+    const msg = { type: "notify", taskId: task.id, title: task.title, diary: diaryFile(task), pending: task.pending?.label, ...e };
     log(`[${task.id}] ${e.event} ${e.step ?? ""} ${e.reason ?? ""}`);
     return client.send(inbox(ORCH), msg);
   };
@@ -122,7 +126,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     } else fs.writeFileSync(promptFile, prompt);
     const secrets = env.envFor(task.team, team);
     const command = herdr.agentCommand({ id, role, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets) }, extensions: team.extensions, ...where });
-    Object.assign(command.env, { YANO_OWNER: env.owner(), ...(team.remote ? { YANO_REMOTE: "1", YANO_SSH_USERS: [...`${task.title} ${task.description ?? ""}`.matchAll(/(?<![\w.-])([a-z_][\w-]*)@[A-Za-z0-9]/g)].map((m) => m[1]).join(",") } : {}) });
+    Object.assign(command.env, { YANO_OWNER: env.owner() });
     const script = herdr.launchScript({ ...command, secrets });
     task.tabs ??= {};
     // La tab di Herdr sta sul Mac: per un task nel container parte dal progetto.
@@ -464,22 +468,26 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       return { recorded: true };
     },
     // Un comando rischioso passa solo se chi ha chiesto il lavoro lo ha autorizzato, identico.
-    async guard({ taskId, role, command, why }) {
+    async guard({ taskId, role, server, command, why }) {
       const task = need(taskId);
-      const decided = task.approvals?.findLast((a) => a.command === command);
+      const label = server ? `[${server}] ${command}` : command;
+      const decided = task.approvals?.findLast((a) => (a.server ?? null) === (server ?? null) && (a.raw ?? a.command) === command);
       if (decided) return { allowed: decided.ok, denied: !decided.ok };
-      task.pending = { command, why, role, at: new Date().toISOString() };
-      engine.record(task, { type: "watchdog", role, text: `Comando fermato in attesa di autorizzazione (${why}): ${command}` });
+      task.pending = { label, server, command, why, role, at: new Date().toISOString() };
+      engine.record(task, { type: "watchdog", role, text: `Comando fermato in attesa di autorizzazione (${why}): ${label}` });
       save(task);
       return { allowed: false };
     },
     async approve({ taskId, ok = true, by = "utente" }) {
       const task = need(taskId);
       if (!task.pending) throw new Error(`il task ${taskId} non ha nulla da autorizzare`);
-      const { command } = task.pending;
-      (task.approvals ??= []).push({ command, ok: !!ok, by, at: new Date().toISOString() });
+      const { label, server, command } = task.pending;
+      (task.approvals ??= []).push({ command: label, server, raw: command, ok: !!ok, by, at: new Date().toISOString() });
       delete task.pending;
-      const note = ok ? `Autorizzato da ${by}: puoi eseguire esattamente \`${command}\`.` : `${by} NON autorizza \`${command}\`: trova una strada senza perdita di dati, oppure chiudi spiegando cosa resta da fare.`;
+      // La decisione arriva al broker, che è l'unico a eseguire sui server: senza, il comando non parte.
+      // Solo per i server veri: 'locale' è un comando sul Mac, il broker non c'entra.
+      if (server && server !== "locale" && command) vault.recordApproval({ secret: server, command, ok: !!ok, by, taskId });
+      const note = ok ? `Autorizzato da ${by}: puoi eseguire esattamente \`${label}\`.` : `${by} NON autorizza \`${label}\`: trova una strada senza perdita di dati, oppure chiudi spiegando cosa resta da fare.`;
       const r = engine.retry(task, note);
       if (r.ok) await run(task, r.effects);
       else save(task);
@@ -554,7 +562,6 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Chi parla da sotto yano/teams/<team> può toccare solo i task del proprio team.
-  const TEAM_OPS = new Set(["submit", "consult", "consulted"]);
   const parse = (topic) => /^yano\/(?:teams\/([a-z0-9-]+)\/)?(?:agents\/([^/]+)\/(presence|activity)|engine\/inbox)$/.exec(topic) ?? [];
   const owns = (team, id) => {
     const task = tasks.get(id?.split(".")[0]);

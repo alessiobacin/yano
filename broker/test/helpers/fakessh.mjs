@@ -11,6 +11,7 @@ export async function startFakeSsh({ port = 0, user = 'deploy', password = 'pw',
   // il blob di known_hosts è la chiave pubblica in formato wire, non hostKey.public
   const keyB64 = Buffer.from(utils.parseKey(hostKey.private).getPublicSSH()).toString('base64');
   const seen = [];
+  const execs = []; // comandi che il server ha davvero ricevuto
   const server = new Server({ hostKeys: [hostKey.private] }, (client) => {
     client.on('error', () => {}); // un client rifiutato non deve abbattere il server di prova
     let authPassword;
@@ -28,6 +29,7 @@ export async function startFakeSsh({ port = 0, user = 'deploy', password = 'pw',
       client.on('session', (accept) => {
         const session = accept();
         session.on('exec', (acceptExec, rejectExec, info) => {
+          execs.push(info.command);
           const stream = acceptExec();
           if (info.command.startsWith('hang')) return; // comando che non termina mai: serve per il timeout
           if (info.command.startsWith('leak')) {
@@ -52,6 +54,7 @@ export async function startFakeSsh({ port = 0, user = 'deploy', password = 'pw',
     hostKeyBlob: Buffer.from(keyB64, 'base64'),
     keyPair: hostKey,
     seen,
+    execs,
     knownHostsLine(host = '127.0.0.1') {
       const hostPart = address.port === 22 ? host : `[${host}]:${address.port}`;
       return `${hostPart} ssh-ed25519 ${keyB64}`;
