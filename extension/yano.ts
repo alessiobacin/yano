@@ -13,6 +13,8 @@ export default async function (pi: ExtensionAPI) {
   const { askAdvisor, dossier, adviceText } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "advisor.mjs")).href);
   const { emptyUsage, addUsage } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "usage.mjs")).href);
   const { compactionSummary, worktreeFiles } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "summary.mjs")).href);
+  const procs = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "procs.mjs")).href);
+  const { createToolGuard, timeoutText } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolguard.mjs")).href);
   let ctx: any;
   const owner = process.env.YANO_OWNER || "l'utente";
   let consulting = false;
@@ -45,7 +47,7 @@ export default async function (pi: ExtensionAPI) {
   };
 
   // Battito: il motore capisce da qui se l'agente lavora o è fermo, e dove si è fermato.
-  const state: { at: number; busy: boolean; tool: string; error: string } = { at: Date.now(), busy: false, tool: "", error: "" };
+  const state: { at: number; busy: boolean; tool: string; error: string; toolSince: number; toolName: string; toolCallId: string } = { at: Date.now(), busy: false, tool: "", error: "", toolSince: 0, toolName: "", toolCallId: "" };
   let lastBeat = 0;
   const beat = (patch: Partial<typeof state> = {}, force = false) => {
     Object.assign(state, patch, { at: Date.now() });
@@ -56,6 +58,23 @@ export default async function (pi: ExtensionAPI) {
   pi.on("agent_start", async () => beat({ busy: true, error: "" }, true));
   pi.on("agent_settled", async () => beat({ busy: false }, true));
   pi.on("message_update", async () => beat());
+
+  // Un comando appeso non deve fermare l'incarico: tetto di tempo e chiusura di tutto l'albero.
+  const toolguard = createToolGuard({ limitMs: procs.toolTimeoutMs(), kill: () => procs.killTree(process.pid).catch(() => {}) });
+  const toolState = () => {
+    const c = toolguard.current();
+    return { toolSince: c?.since ?? 0, toolName: c?.name ?? "", toolCallId: c?.callId ?? "" };
+  };
+  // A passo finito non deve restare niente in esecuzione: comando in corso compreso.
+  const reapNow = (reason: string) => {
+    if (!toolguard.reap(reason)) procs.killTree(process.pid).catch(() => {});
+    beat(toolState(), true);
+  };
+  // pi conta i timeout in secondi e non ne ha uno: senza tetto il comando attende per sempre.
+  pi.on("tool_call", async (event: any) => {
+    if (event.toolName !== "bash") return;
+    event.input.timeout = toolguard.cap(event.input?.timeout);
+  });
   // Ciò che l'agente fa durante l'incarico: finisce nel diario del progetto.
   const used: { tools: Record<string, number>; actions: string[]; errors: string[] } = { tools: {}, actions: [], errors: [] };
   const resetUsed = () => ((used.tools = {}), (used.actions = []), (used.errors = []));
@@ -67,7 +86,8 @@ export default async function (pi: ExtensionAPI) {
       const what = args.command ? `${args.server ? `[${args.server}] ` : ""}${args.command}` : ["write", "edit"].includes(event.toolName) ? `${event.toolName} ${args.path ?? ""}` : "";
       if (what) keep(used.actions, String(what).slice(0, 300), 60);
     }
-    beat({ tool: `${event.toolName} ${JSON.stringify(args).slice(0, 160)}` }, true);
+    toolguard.start(event.toolCallId, event.toolName);
+    beat({ tool: `${event.toolName} ${JSON.stringify(args).slice(0, 160)}`, ...toolState() }, true);
   });
   pi.on("tool_execution_update", async () => beat());
   pi.on("tool_execution_end", async (event: any) => {
@@ -75,11 +95,16 @@ export default async function (pi: ExtensionAPI) {
       const said = (event.result?.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join(" ");
       keep(used.errors, `${event.toolName}: ${said.slice(-250)}`, 15);
     }
-    beat();
+    toolguard.end(event.toolCallId);
+    beat(toolState(), true);
   });
 
   // Le immagini dentro il risultato di uno strumento non arrivano al modello: si allegano in un messaggio.
   pi.on("tool_result", async (event: any) => {
+    if (toolguard.shouldTell(event.toolCallId)) {
+      // Il comando è stato chiuso da noi: l'agente deve sapere perché e cosa fare.
+      return { content: [...(event.content ?? []), { type: "text" as const, text: timeoutText(toolguard.limitMs) }], isError: true };
+    }
     const images = (event.content ?? []).filter((c: any) => c.type === "image");
     if (!images.length) return;
     pi.sendUserMessage([{ type: "text", text: `Immagine da ${event.input?.path ?? event.toolName}, allegata qui:` }, ...images], { deliverAs: "steer" });
@@ -189,6 +214,8 @@ export default async function (pi: ExtensionAPI) {
         seen.add(m.assignmentId);
         served.clear();
         resetUsed();
+        // Avanzi del passo precedente: a incarico nuovo non deve girare niente.
+        reapNow("nuovo incarico");
         // Contatori a zero solo per un incarico nuovo: i giri di correzione sommano.
         usage = emptyUsage();
         current = { id: m.assignmentId, taskId: m.taskId, reminders: 0 };
@@ -203,7 +230,15 @@ export default async function (pi: ExtensionAPI) {
         say(m.text);
       } else if (m.type === "cancel" && current?.id === m.assignmentId) {
         current = null;
+        reapNow(`incarico ${m.assignmentId} annullato`);
         say(`L'incarico ${m.assignmentId} è annullato: fermati.`);
+      } else if (m.type === "unstick") {
+        // Un messaggio in ritardo non deve uccidere un comando nuovo: conta il toolCallId.
+        if (!toolguard.killNow(m.toolCallId, "unstick")) return;
+        beat(toolState(), true);
+        say(m.text ?? "Il comando è appeso: è stato interrotto. Rilancialo a pezzi, con un timeout esplicito, o in background.");
+      } else if (m.type === "reap") {
+        reapNow(m.reason ?? "fine passo");
       } else if (m.type === "recurring") {
         say(`[richiesta ricorrente ${m.id}, già approvata da ${owner}] ${m.text}\nEseguila ora, senza intervista e senza chiedere conferme.`);
       } else if (m.type === "telegram") {
@@ -227,6 +262,8 @@ export default async function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async () => {
+    // L'agente si chiude: quello che ha lasciato aperto non deve restare vivo.
+    reapNow("agente chiuso");
     if (!client) return;
     await client.send(T.presence(me), { online: false }, { retain: true }).catch(() => {});
     await client.endAsync();
@@ -391,6 +428,8 @@ export default async function (pi: ExtensionAPI) {
     async execute(_id, p) {
       await call({ op: "submit", taskId, role, result: { ...p, models: [...served], usage, tools: used.tools, actions: used.actions, errors: used.errors } });
       if (current?.id === p.assignmentId) current = null;
+      // Passo consegnato: i processi lasciati aperti si chiudono qui.
+      reapNow(`fine incarico ${p.assignmentId}`);
       return text("Consegna accettata. Fermati: il prossimo incarico arriverà da solo.");
     },
   });

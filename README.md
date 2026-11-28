@@ -247,6 +247,63 @@ il riepilogo scritto dall'estensione è arrivato nella sessione (`fromHook: true
 aperti e file del worktree, e con i token finti sostituiti da `***`. La cache invece, come detto, qui
 non è misurabile.
 
+## Comandi appesi: timeout e watchdog
+
+Un comando che non finisce non deve fermare un task. Il tool `bash` di pi non ha un timeout proprio:
+un test con un server rimasto aperto ha tenuto occupato un agente per 40 minuti, e il watchdog — che lo
+vedeva "al lavoro" — ha solo chiesto consulenze inutili all'advisor.
+
+Adesso yano mette un tetto, dal codice (nessun prompt da riscrivere):
+
+```
+limite        = YANO_BASH_TIMEOUT_MS / 1000                    default 600 (10 min)
+input.timeout = min(quello chiesto dall'agente, limite + 60)     // 12 min: rete di sicurezza di pi
+```
+
+Un timeout più basso chiesto dall'agente si rispetta: il limite è un tetto, non un minimo. Quando un
+comando arriva al limite, l'estensione chiude **tutto l'albero dei processi** (SIGTERM, poi SIGKILL
+dopo 3 secondi ai superstiti, gruppo di processi compreso) e il risultato diventa un errore che
+l'agente legge, in coda all'output già prodotto:
+
+```
+Comando interrotto dopo 10 min (limite YANO_BASH_TIMEOUT_MS): processo e figli chiusi.
+Rilanciarlo in background o a pezzi; per un server usare un timeout esplicito.
+```
+
+**Il watchdog interviene prima dell'advisor.** Il battito dell'agente ora dice anche quale comando è
+in corso e da quando (`toolSince`, `toolName`, `toolCallId`). Se il comando è appeso (nessuna attività
+nella sessione da quando è partito) il motore manda `unstick`: il comando viene chiuso e l'agente
+riceve la spiegazione. Finché il comando è appeso **non parte nessuna consulenza**: prima si toglie
+di mezzo il comando, poi semmai si chiede aiuto. Se l'agente non reagisce, dopo la grazia si riavvia,
+e se i riavvii sono finiti il passo si blocca con la diagnosi.
+
+**A fine passo non resta niente in esecuzione.** L'estensione chiude i processi lasciati aperti
+(anche server avviati in background) quando: la consegna `yano_submit` è accettata, arriva un nuovo
+incarico, arriva `cancel`, l'agente si chiude. Il motore fa lo stesso dall'esterno — cercando i
+processi con `YANO_AGENT` **esattamente** uguale all'id dell'agente, mai per nome comando — prima di
+riaprire una tab e quando chiude un task: i discendenti di un `pi` morto, altrimenti, resterebbero
+orfani.
+
+| Variabile | Default | Effetto |
+|---|---|---|
+| `YANO_BASH_TIMEOUT_MS` | `600000` | tetto di un comando `bash`; il motore la passa agli agenti |
+| `YANO_WATCH_TOOL_STUCK_MS` | `YANO_BASH_TIMEOUT_MS + 120000` | quando un comando è considerato appeso |
+| `YANO_WATCH_UNSTICK_GRACE_MS` | `120000` | attesa fra `unstick` e riavvio dell'agente |
+| `YANO_WATCH_MAX_UNSTICKS` | `1` | `unstick` concessi per lo stesso comando |
+
+Limiti dichiarati: la pulizia lato motore guarda solo l'host (fuori dai container: dentro vale quella
+dell'estensione); un discendente già ri-parentato a `init` con un `YANO_AGENT` diverso non viene
+riconosciuto; se `/proc` e `ps` non sono leggibili la pulizia si salta (e resta nel log) invece di
+ripiegare su un pattern largo. Su macOS l'ambiente si legge con una sola `ps eww` e si riconosce solo
+la coda di `NAME=valore` della riga: un processo con valori contenenti spazi non viene riconosciuto
+(meglio non uccidere che uccidere il processo sbagliato). Un comando che produce output regolarmente
+resta "attività": il tetto di tempo lo chiude comunque, l'`unstick` no.
+
+Verificato davvero: un albero con un server in ascolto su `127.0.0.1:3230` e un figlio viene chiuso
+del tutto mentre il processo che l'ha lanciato resta vivo; `reap` non lascia pid superstiti; con un
+incarico oltre il limite del passo **e** un comando appeso arriva `unstick` e nessuna consulenza,
+e la consulenza torna al giro dopo.
+
 ## Diario dei task
 
 In ogni progetto: **`.yano/logs/`** (resta sul tuo computer, non entra nei commit), con `INDEX.md` e un file per task:
