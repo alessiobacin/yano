@@ -32,10 +32,20 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
   const commands = [];
   const workspaces = [];
   const closed = [];
+  const live = new Map();
+  // Un agente riavviato si ripresenta: senza, il motore non gli manderebbe l'incarico sulla
+  // sessione nuova (tab riaperta al cambio di passo). L'etichetta della tab è "<ruolo> <task>".
+  function rejoin(label) {
+    const [role, taskId] = label.split(" ");
+    setTimeout(() => {
+      const id = `${taskId}.${role}`;
+      live.get(id)?.send(T.presence(id), { online: true }, { retain: true }).catch(() => {});
+    }, 30);
+  }
   const fake = {
     agentCommand: real.agentCommand,
     launchScript: real.launchScript,
-    openTab: ({ workspace, tab, script }) => (workspaces.push(workspace), tabs.push(tab.split(" ")[0]), commands.push(script), { tab: `w:${tabs.length}` }),
+    openTab: ({ workspace, tab, script }) => (workspaces.push(workspace), tabs.push(tab.split(" ")[0]), commands.push(script), rejoin(tab), { tab: `w:${tabs.length}` }),
     closeTab: (ref) => closed.push(ref.tab),
     alert: () => {},
   };
@@ -83,6 +93,7 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
       await request(agent, { op: "submit", taskId: task.id, role, result: { assignmentId: m.assignmentId, verdict, summary: `ok ${step}`, files, models: [type === "review" || type === "gate" ? "b" : "a"] } });
     });
     await agent.subscribeAsync(T.inbox(id), { qos: 1 });
+    live.set(id, agent);
     await agent.send(T.presence(id), { online: true }, { retain: true });
   }
 

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { HOME, ROOT, listTeams, loadTeam } from "./config.mjs";
+import { agentSettings } from "./context.mjs";
 import { ensureSecrets } from "./secrets.mjs";
 import { PORT, llmUpstream } from "./gateway.mjs";
 import { vaultEnv } from "./vault.mjs";
@@ -93,13 +94,16 @@ const state = (team) => {
 export const running = (team) => !!state(team)?.running;
 const hasAgents = (team) => tryDocker(["exec", boxName(team), "sh", "-c", "grep -qsz '^YANO_AGENT=' /proc/[0-9]*/environ"]).status === 0;
 
+// settings.json dell'agente nel container: modelli e soglia di compattazione.
+export const piSettings = (models) => JSON.stringify(agentSettings({ defaultProvider: "llmproxy", defaultModel: "llmproxy", quietStartup: true }, models), null, 2);
+
 // Modelli e impostazioni di pi: la chiave è la password del team, quella vera resta sul Mac.
 function configure(team, secrets) {
   const host = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".pi", "agent", "models.json"), "utf8")).providers.llmproxy;
   llmUpstream(); // fallisce subito se manca la configurazione del Mac
   const llmproxy = { api: host.api, baseUrl: `http://host.docker.internal:${PORT}/llm`, apiKey: secrets.gateway[team], models: host.models };
   writeFile(team, `${AGENT_DIR}/models.json`, JSON.stringify({ providers: { llmproxy } }, null, 2));
-  writeFile(team, `${AGENT_DIR}/settings.json`, JSON.stringify({ defaultProvider: "llmproxy", defaultModel: "llmproxy", quietStartup: true }));
+  writeFile(team, `${AGENT_DIR}/settings.json`, piSettings(host.models));
   writeFile(team, `${AGENT_DIR}/caveman.json`, JSON.stringify({ defaultLevel: "full", showStatus: true }));
 }
 

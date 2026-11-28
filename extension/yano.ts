@@ -1,4 +1,6 @@
 // Unica estensione pi-bolt di yano: orchestratore e membri dei team.
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -9,6 +11,8 @@ export default async function (pi: ExtensionAPI) {
   if (!me) return;
   const { connect, request, T } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "bus.mjs")).href);
   const { askAdvisor, dossier, adviceText } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "advisor.mjs")).href);
+  const { emptyUsage, addUsage } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "usage.mjs")).href);
+  const { compactionSummary, worktreeFiles } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "summary.mjs")).href);
   let ctx: any;
   const owner = process.env.YANO_OWNER || "l'utente";
   let consulting = false;
@@ -19,6 +23,26 @@ export default async function (pi: ExtensionAPI) {
 
   let client: any;
   let current: { id: string; taskId: string; reminders: number } | null = null;
+  // Consumo dell'incarico corrente: lo contano gli eventi di pi, non la memoria dell'agente.
+  let usage: any = emptyUsage();
+  // Brief e stato del passo, dall'ultimo incarico: sono la materia del riepilogo di compattazione.
+  // Restano su disco: dopo un riavvio la sessione è la stessa e il riepilogo deve saperlo ancora.
+  let brief = "";
+  let stepContext: any = {};
+  const contextFile = path.join(process.env.YANO_HOME || path.join(os.homedir(), ".yano"), "run", `${me}.context.json`);
+  const rememberBrief = () => {
+    try {
+      fs.mkdirSync(path.dirname(contextFile), { recursive: true });
+      fs.writeFileSync(contextFile, JSON.stringify({ brief: brief.slice(0, 8000), context: stepContext }));
+    } catch { /* un riepilogo più povero non deve fermare l'agente */ }
+  };
+  const recallBrief = () => {
+    try {
+      const saved = JSON.parse(fs.readFileSync(contextFile, "utf8"));
+      brief = saved.brief ?? "";
+      stepContext = saved.context ?? {};
+    } catch { /* primo incarico: non c'è ancora niente */ }
+  };
 
   // Battito: il motore capisce da qui se l'agente lavora o è fermo, e dove si è fermato.
   const state: { at: number; busy: boolean; tool: string; error: string } = { at: Date.now(), busy: false, tool: "", error: "" };
@@ -60,6 +84,17 @@ export default async function (pi: ExtensionAPI) {
     if (!images.length) return;
     pi.sendUserMessage([{ type: "text", text: `Immagine da ${event.input?.path ?? event.toolName}, allegata qui:` }, ...images], { deliverAs: "steer" });
   });
+
+  // Compattazione: il riepilogo lo costruisce yano dai fatti (brief, stato del motore, git), senza
+  // un'altra inferenza. Perdita dichiarata: la narrazione della conversazione precedente.
+  pi.on("session_before_compact", async (event: any) => {
+    const prep = event.preparation ?? {};
+    // Senza incarico (l'orchestratore che parla con l'utente) vale il riepilogo normale di pi.
+    if (!brief) return;
+    const summary = compactionSummary({ title: stepContext.title ?? "", brief, context: stepContext, dirtyFiles: worktreeFiles(process.cwd()), actions: used.actions, previous: prep.previousSummary ?? "" });
+    return { compaction: { summary, firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: { step: stepContext.step ?? null, round: stepContext.round ?? null } } };
+  });
+  pi.on("session_compact", async () => { usage = addUsage(usage, { compactions: 1 }); });
   const seen = new Set<string>();
   // Ultimo testo dell'orchestratore: se è una domanda e l'utente non c'è, parte l'avviso.
   let spoken = "";
@@ -68,6 +103,8 @@ export default async function (pi: ExtensionAPI) {
   pi.on("message_end", async (event: any) => {
     const m = event.message;
     if (m?.role === "assistant" && (m.responseModel || m.model)) served.add(m.responseModel || m.model);
+    // Una inferenza per risposta, con i token che il provider dichiara (cache compresa).
+    if (m?.role === "assistant" && m.usage) usage = addUsage(usage, { ...m.usage, inferences: 1 });
     if (m?.role === "assistant") {
       const said = (Array.isArray(m.content) ? m.content : []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n").trim();
       if (said) spoken = said;
@@ -116,12 +153,17 @@ export default async function (pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event: any, context: any) => {
     ctx = context;
+    recallBrief();
     if (client) return;
     // clean: false: gli avvisi spediti durante un riavvio non si perdono.
     client = connect({ clientId: `yano-${me}`, clean: false, will: { topic: T.presence(me), payload: JSON.stringify({ online: false }), qos: 1, retain: true } });
     client.on("connect", async () => {
-      await client.subscribeAsync(T.inbox(me), { qos: 1 });
-      await client.send(T.presence(me), { online: true }, { retain: true });
+      // Un processo breve (o un riavvio) può chiudere il collegamento mentre si pubblica:
+      // senza catch l'errore non gestito ammazza l'agente.
+      try {
+        await client.subscribeAsync(T.inbox(me), { qos: 1 });
+        await client.send(T.presence(me), { online: true }, { retain: true });
+      } catch { /* si ricollegherà */ }
       beat({}, true);
     });
     client.on("message", (topic: string, payload: Buffer) => {
@@ -129,6 +171,9 @@ export default async function (pi: ExtensionAPI) {
       const m = JSON.parse(payload.toString());
       // Un richiamo per un incarico mai ricevuto vale come consegna dell'incarico.
       if (m.type === "advise" && seen.has(m.assignmentId)) {
+        if (m.brief) brief = m.brief;
+        if (m.context) stepContext = m.context;
+        if (m.brief || m.context) rememberBrief();
         consult(m.assignmentId, m.reason).then((r) => {
           if (current?.id !== m.assignmentId) return;
           if (r.advice) pi.sendUserMessage(r.advice, { deliverAs: "steer" });
@@ -136,16 +181,24 @@ export default async function (pi: ExtensionAPI) {
         });
       } else if (m.type === "nudge" && seen.has(m.assignmentId)) {
         if (current?.id === m.assignmentId) current.reminders = 0;
+        if (m.brief) brief = m.brief;
+        if (m.context) stepContext = m.context;
+        if (m.brief || m.context) rememberBrief();
         say(m.text);
       } else if (["assign", "nudge", "advise"].includes(m.type) && !seen.has(m.assignmentId)) {
         seen.add(m.assignmentId);
         served.clear();
         resetUsed();
+        // Contatori a zero solo per un incarico nuovo: i giri di correzione sommano.
+        usage = emptyUsage();
         current = { id: m.assignmentId, taskId: m.taskId, reminders: 0 };
-        const brief = m.type === "assign" ? m.text : m.brief;
+        brief = m.type === "assign" ? m.text : m.brief ?? "";
+        stepContext = m.context ?? {};
+        rememberBrief();
+        const given = brief;
         // Dopo una seconda bocciatura prima si ascolta l'advisor, poi si lavora.
-        if (m.advise) consult(m.assignmentId, m.advise).then((r) => current?.id === m.assignmentId && say(r.advice ? `${brief}\n\n${r.advice}` : brief));
-        else say(brief);
+        if (m.advise) consult(m.assignmentId, m.advise).then((r) => current?.id === m.assignmentId && say(r.advice ? `${given}\n\n${r.advice}` : given));
+        else say(given);
       } else if (m.type === "hurry" && current?.id === m.assignmentId) {
         say(m.text);
       } else if (m.type === "cancel" && current?.id === m.assignmentId) {
@@ -336,7 +389,7 @@ export default async function (pi: ExtensionAPI) {
       defects: Type.Optional(Type.Array(Type.Object({ step: Type.String(), text: Type.String() }))),
     }),
     async execute(_id, p) {
-      await call({ op: "submit", taskId, role, result: { ...p, models: [...served], tools: used.tools, actions: used.actions, errors: used.errors } });
+      await call({ op: "submit", taskId, role, result: { ...p, models: [...served], usage, tools: used.tools, actions: used.actions, errors: used.errors } });
       if (current?.id === p.assignmentId) current = null;
       return text("Consegna accettata. Fermati: il prossimo incarico arriverà da solo.");
     },

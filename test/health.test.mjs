@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkCli, checkMcp, servedModels } from "../src/health.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { checkCache, checkCli, checkMcp, parseCacheUsage, servedModels, summarizeProbe } from "../src/health.mjs";
 import { plist } from "../src/autostart.mjs";
 
 const server = `process.stdin.on("data", (d) => { for (const l of String(d).split("\\n").filter(Boolean)) { const m = JSON.parse(l); if (m.id) console.log(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { tools: [{}, {}] } })); } });`;
@@ -28,4 +31,29 @@ test("il LaunchAgent esegue yano boot, si riavvia solo se cade e protegge i cara
 test("si legge il modello che ha risposto davvero", () => {
   const out = [JSON.stringify({ type: "message_end", message: { role: "assistant", model: "x:y", responseModel: "y" } }), "rumore"].join("\n");
   assert.deepEqual(servedModels(out), ["y"]);
+});
+
+test("la prova della cache legge solo numeri, in tutte e due le forme di usage", () => {
+  assert.deepEqual(parseCacheUsage({ usage: { input_tokens: 12, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 5 } }), { input: 12, output: 2, cacheRead: 0, cacheWrite: 5 });
+  assert.deepEqual(parseCacheUsage({ usage: { prompt_tokens: 10, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 8 } } }), { input: 10, output: 1, cacheRead: 8, cacheWrite: 0 });
+  assert.deepEqual(parseCacheUsage({}), { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+});
+
+test("l'esito della prova dice se la cache funziona o se il provider non la riporta", () => {
+  const none = summarizeProbe([{ input: 1800, output: 2, cacheRead: 0, cacheWrite: 0 }, { input: 1800, output: 2, cacheRead: 0, cacheWrite: 0 }]);
+  assert.equal(none.cached, false);
+  assert.match(none.line, /non riporta la cache/);
+  const works = summarizeProbe([{ input: 1800, output: 2, cacheRead: 0, cacheWrite: 1800 }, { input: 1800, output: 2, cacheRead: 1790, cacheWrite: 0 }]);
+  assert.equal(works.cached, true);
+  assert.match(works.line, /riletto 1 790 token dalla cache/);
+  // Nessun numero inventato quando il provider non risponde affatto.
+  assert.equal(summarizeProbe([]).cached, false);
+});
+
+test("senza models.json la cache non si misura e lo dice, senza inventare risultati", async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "yano-cache-")), "models.json");
+  const r = await checkCache({ file });
+  assert.equal(r.ok, false);
+  assert.match(r.detail, /non misurabile/);
+  assert.doesNotMatch(r.detail, /sk-|key/i);
 });

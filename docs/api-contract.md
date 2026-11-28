@@ -382,6 +382,7 @@ Messaggio MQTT `type: "assign"` (motore → agente) con **nuovo campo facoltativ
   "text": "INCARICO …",
   "advise": null,
   "context": {
+    "title": "Contesto delle inferenze",
     "step": "backend",
     "round": 1,
     "kind": "work",
@@ -394,7 +395,7 @@ Messaggio MQTT `type: "assign"` (motore → agente) con **nuovo campo facoltativ
 
 Serve al riepilogo di compattazione: questi campi vengono **dallo stato del motore** (`engine.brief`,
 `task.steps[id]`), non dalla memoria del modello. `feedback` sono i difetti aperti (le ultime 3 voci,
-le più recenti in fondo); `delivered` i file già consegnati sul passo.
+le più recenti in fondo); `delivered` i file già consegnati sul passo; `title` è il titolo del task.
 
 Regole: `context` assente → il riepilogo usa solo `text` (compatibile con motori vecchi). Nessun
 segreto: sono gli stessi testi già presenti nel brief, e passano comunque dal redattore.

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { ROOT, HOME, BROKER, AUTO_MODEL, listTeams, loadPlaybook, loadTeam, modelRuleErrors, teamRuleErrors, orchestratorFile, teamDir, writeJson, readJson } from "../src/config.mjs";
 import * as health from "../src/health.mjs";
+import { compactTokens, compactionFor, effectiveThreshold, readModels } from "../src/context.mjs";
 import { connect, request } from "../src/bus.mjs";
 import * as herdr from "../src/herdr.mjs";
 import * as autostart from "../src/autostart.mjs";
@@ -28,6 +29,7 @@ const has = (bin) => spawnSync("/usr/bin/env", ["bash", "-c", `command -v "$1"`,
 const USAGE = `yano up                      controlla i servizi e avvia broker, motore e orchestratore
 yano autostart on|off|status  avvio automatico al login
 yano health                  controlla davvero tutti i servizi
+yano context [--probe]       soglia di compattazione, sessioni per passo, prova della cache
 yano logs                    ultime righe del motore
 yano status [task]           stato dei task
 yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook]
@@ -99,6 +101,31 @@ async function check({ boxes = true } = {}) {
   console.log(health.report(checks));
   console.log(`${enginePid() ? "ok    " : "FERMO "} motore`);
   return checks;
+}
+
+// Soglia, sessioni e cache: cosa fa yano per non far crescere il contesto (e cosa non si può misurare qui).
+async function contextCommand(args = []) {
+  const threshold = compactTokens();
+  const file = path.join(os.homedir(), ".pi", "agent", "models.json");
+  const models = readModels(file);
+  const compaction = compactionFor(models, threshold);
+  const saved = path.join(HOME, "context.json");
+  console.log(`soglia di compattazione: ${threshold} token (YANO_CONTEXT_TOKENS)`);
+  if (!models.length) console.log(`modelli: nessuno in ${file} (llmProxy non è configurato qui)`);
+  for (const m of models) {
+    const override = compaction.modelOverrides?.[`llmproxy/${m.id}`];
+    console.log(`  ${m.id}  finestra ${m.contextWindow} → compatta sopra ${effectiveThreshold(m.contextWindow, override)}${override ? ` (reserveTokens ${override.reserveTokens})` : " (default di pi)"}`);
+  }
+  console.log("sessioni: yano-<task>-<role>-<step>, una per passo e la stessa nei giri di correzione");
+  if (args.includes("--probe")) {
+    const r = await health.checkCache({ file });
+    console.log(`cache dei prompt: ${r.ok ? r.cache.line : r.detail}`);
+    writeJson(saved, { at: new Date().toISOString(), probe: r.ok ? r.cache : { error: r.detail } });
+    if (!r.ok) process.exitCode = 1;
+    return;
+  }
+  const last = fs.existsSync(saved) ? readJson(saved)?.probe : null;
+  console.log(`cache dei prompt: ${last?.line ?? last?.error ?? "mai provata (yano context --probe)"}`);
 }
 
 async function up({ foreground = false } = {}) {
@@ -780,6 +807,7 @@ try {
   else if (cmd === "model") await modelCommand(...args);
   else if (cmd === "shots") console.log(shots(...args).join("\n"));
   else if (cmd === "status") await engine({ op: "status", taskId: a });
+  else if (cmd === "context") await contextCommand(args);
   else if (cmd === "task") {
     if (!a || !b) throw new Error("uso: yano task <progetto|-> \"titolo\" [\"descrizione\"] [team] [playbook]");
     const [team = "dev", playbook] = args.slice(3);
