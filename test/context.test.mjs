@@ -7,6 +7,8 @@ import path from "node:path";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-ctx-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// Anche la home dell'utente è finta: sul Mac ~/.pi/agent/models.json cambierebbe le impostazioni attese.
+process.env.HOME = path.join(tmp, "utente");
 
 const { DEFAULT_TOKENS, compactTokens, compactionFor, agentSettings, readModels, effectiveThreshold } = await import("../src/context.mjs");
 
