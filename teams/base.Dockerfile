@@ -1,0 +1,16 @@
+# Parte da yano-base (la costruisce yano). Aggiungi qui solo ciò che serve a questo team.
+ARG YANO_BASE=yano-base:latest
+FROM ${YANO_BASE}
+ARG TEAM
+
+COPY bin ./bin
+COPY src ./src
+COPY extension ./extension
+COPY playbooks ./playbooks
+COPY teams/advisor.md ./teams/advisor.md
+COPY teams/${TEAM} ./teams/${TEAM}
+
+# L'agente gira come utente normale: il codice deve restare leggibile anche se sul Mac i file sono privati.
+RUN chmod -R a+rX /opt/yano && mkdir -p /work && chown node:node /work
+USER node
+WORKDIR /work

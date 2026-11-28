@@ -1,0 +1,113 @@
+{
+  "name": "dev",
+  "label": "sviluppo",
+  "description": "Sviluppo software web: piano e contratto, backend in TDD e frontend in parallelo, code review, test end-to-end.",
+  "playbook": "feature",
+  "container": {
+    "cpus": 6,
+    "memory": "8g"
+  },
+  "agents": {
+    "cto": {
+      "model": "opencode-go:muse-spark-1.3-contributor",
+      "prompt": "cto.md",
+      "skills": [
+        "technical-architecture-and-delegation"
+      ],
+      "cli": {
+        "git": "storia e stato del repository",
+        "rg": "ricerca nel codice"
+      },
+      "mcp": {}
+    },
+    "backend": {
+      "model": "opencode-go:deepseek-v4.1-flash",
+      "prompt": "backend.md",
+      "skills": [
+        "nextjs-development"
+      ],
+      "cli": {
+        "node": "eseguire script",
+        "npm": "dipendenze e script",
+        "curl": "provare le API"
+      },
+      "mcp": {
+        "context7": {
+          "command": "npx",
+          "args": [
+            "-y",
+            "@upstash/context7-mcp"
+          ],
+          "exposure": "deferred"
+        }
+      }
+    },
+    "frontend": {
+      "model": "opencode-go:deepseek-v4.1-flash",
+      "prompt": "frontend.md",
+      "skills": [
+        "nextjs-development",
+        "impeccable",
+        "design-taste-frontend",
+        "redesign-existing-projects",
+        "unslop",
+        "vercel-react-best-practices"
+      ],
+      "cli": {
+        "node": "eseguire script",
+        "npm": "dipendenze e script",
+        "playwright-cli": "guardare la propria interfaccia: screenshot desktop e mobile"
+      },
+      "mcp": {
+        "context7": {
+          "command": "npx",
+          "args": [
+            "-y",
+            "@upstash/context7-mcp"
+          ],
+          "exposure": "deferred"
+        }
+      }
+    },
+    "reviewer": {
+      "model": "opencode-go:muse-spark-1.3-contributor",
+      "prompt": "reviewer.md",
+      "skills": [
+        "ponytail-review"
+      ],
+      "cli": {
+        "git": "vedere le differenze",
+        "rg": "ricerca nel codice"
+      },
+      "mcp": {},
+      "excludeTools": [
+        "edit",
+        "write"
+      ]
+    },
+    "qa": {
+      "model": "opencode-go:muse-spark-1.3-contributor",
+      "prompt": "qa.md",
+      "skills": [
+        "qa-and-release",
+        "visual-ux-audit",
+        "ui-defect-report"
+      ],
+      "cli": {
+        "playwright-cli": "test end-to-end nel browser (playwright-cli --help)",
+        "npm": "avviare l'app",
+        "curl": "controllare che risponda"
+      },
+      "mcp": {}
+    }
+  },
+  "extensions": [
+    "ponytail",
+    "caveman"
+  ],
+  "advisor": {
+    "maxPerStep": 2,
+    "maxPerTask": 5,
+    "model": "group:kimi-k3.1-pro"
+  }
+}

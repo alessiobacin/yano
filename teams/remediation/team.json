@@ -1,0 +1,34 @@
+{
+  "name": "remediation",
+  "label": "remediation",
+  "description": "Ripara guasti su server (via ssh nella rete Tailscale), progetti e repository: diagnosi, riparazione, verifica. Chiede il permesso solo se si rischia di perdere dati.",
+  "playbook": "incident",
+  "workspace": "documents",
+  "onDemand": true,
+  "remote": true,
+  "agents": {
+    "triage": {
+      "model": "opencode-go:muse-spark-1.3-contributor",
+      "prompt": "triage.md",
+      "skills": ["server-remediation"],
+      "cli": { "ssh": "usata da yano_ssh", "tailscale": "elenco dei server", "git": "storia dei repository", "curl": "provare gli indirizzi" },
+      "mcp": {}
+    },
+    "fixer": {
+      "model": "opencode-go:deepseek-v4.1-flash",
+      "prompt": "fixer.md",
+      "skills": ["server-remediation"],
+      "cli": { "git": "modifiche e storia", "curl": "provare gli indirizzi" },
+      "mcp": {}
+    },
+    "verifier": {
+      "model": "opencode-go:muse-spark-1.3-contributor",
+      "prompt": "verifier.md",
+      "skills": ["server-remediation"],
+      "cli": { "git": "differenze", "curl": "provare gli indirizzi" },
+      "mcp": {}
+    }
+  },
+  "extensions": ["caveman"],
+  "advisor": { "maxPerStep": 2, "maxPerTask": 5, "model": "group:kimi-k3.1-pro" }
+}

@@ -1,0 +1,615 @@
+#!/usr/bin/env node
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { ROOT, HOME, BROKER, AUTO_MODEL, listTeams, loadPlaybook, loadTeam, modelRuleErrors, teamRuleErrors, orchestratorFile, teamDir, writeJson, readJson } from "../src/config.mjs";
+import * as health from "../src/health.mjs";
+import { connect, request } from "../src/bus.mjs";
+import * as herdr from "../src/herdr.mjs";
+import * as autostart from "../src/autostart.mjs";
+import { git } from "../src/git.mjs";
+import { shots } from "../src/shots.mjs";
+import * as box from "../src/box.mjs";
+import * as recurring from "../src/recurring.mjs";
+import * as notify from "../src/notify.mjs";
+import * as mcp from "../src/mcp.mjs";
+import * as env from "../src/env.mjs";
+import * as teams from "../src/teams.mjs";
+import * as diary from "../src/diary.mjs";
+import * as packFile from "../src/pack.mjs";
+import readline from "node:readline";
+
+const [cmd, ...args] = process.argv.slice(2);
+
+const has = (bin) => spawnSync("/usr/bin/env", ["bash", "-c", `command -v "$1"`, "_", bin]).status === 0;
+
+const USAGE = `yano up                      controlla i servizi e avvia broker, motore e orchestratore
+yano autostart on|off|status  avvio automatico al login
+yano health                  controlla davvero tutti i servizi
+yano logs                    ultime righe del motore
+yano status [task]           stato dei task
+yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook]
+yano retry <task> ["nota"]   riprende i passi bloccati
+yano close <task>            chiude gli agenti del task
+yano model                   modelli assegnati e disponibili
+yano model set <team> <ruolo> <modello>
+yano model set orchestrator <modello>
+yano model set <team> advisor <modello|off>   consulente per i task che non si chiudono
+yano cli add <team> <ruolo> <comando> "a cosa serve"
+yano cli list [team]
+yano shots <url> [cartella]  screenshot desktop e mobile, chiaro e scuro
+yano demo <cartella>         crea l'app di prova con errori
+yano build [team]            costruisce o aggiorna il container dei team
+yano cron                    richieste ricorrenti all'orchestratore
+yano cron add "<quando>" "<testo>"    quando: "HH:MM" o cron, es. "0 9 * * 1"
+yano cron edit <id> [--when "…"] [--text "…"] [--on|--off]
+yano cron rm <id>            elimina
+yano cron run <id>           la esegue subito
+yano telegram setup|status|test|off|after <minuti>   avvisi e risposte via Telegram
+yano team                    team installati
+yano team list [sorgente]    team disponibili in una cartella o pacchetto
+yano team import <file|sorgente> [nome…] [--all] [--as <nome>] [--no-build] [--yes]
+yano team pack <cartella> [file]     controlla un team e ne fa un file unico
+yano team diff <team>        differenze con l'origine
+yano team update <team> <file…>      riprende dall'origine i file indicati
+yano team enable <team> <mcp>        accende un MCP importato
+yano team rm <team>          elimina un team importato
+yano setup                   prima configurazione guidata
+yano env                     variabili di ~/.yano/.env: quali ci sono e chi le usa (mai i valori)
+yano env init                scrive il file con tutte le variabili note, da compilare
+yano env set <NOME> [--team <team>]   valore chiesto di nascosto
+yano env rm <NOME> | yano env apply
+yano log [progetto] | yano log <task>   diario di cosa è successo
+yano approve <task> [--no]   autorizza o nega un comando che può perdere dati
+yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
+yano mcp key add <nome> [--team <team>] | yano mcp key rm <nome>
+yano down                    ferma motore, orchestratore e broker`;
+
+const engineFile = path.join(HOME, "run", "engine.json");
+const orchFile = path.join(HOME, "run", "orchestrator.json");
+const logFile = path.join(HOME, "engine.log");
+
+// Il processo del motore, se è vivo ed è davvero il nostro.
+function enginePid() {
+  if (!fs.existsSync(engineFile)) return null;
+  const { pid } = readJson(engineFile);
+  const r = spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
+  return r.stdout.includes("daemon.mjs") ? pid : null;
+}
+
+// I team importati (onDemand) si accendono al primo task.
+const resident = () => box.boxTeams().filter((t) => !loadTeam(t).onDemand);
+
+async function check({ boxes = true } = {}) {
+  const checks = await health.checkAll({ probe: true, boxes });
+  console.log(health.report(checks));
+  console.log(`${enginePid() ? "ok    " : "FERMO "} motore`);
+  return checks;
+}
+
+async function up({ foreground = false } = {}) {
+  if (enginePid()) throw new Error("yano è già attivo (yano health per lo stato, yano down per fermarlo)");
+  env.migrateVault();
+  herdr.prepareAgentDirs();
+  await applyEnv({ quiet: true });
+  await health.startBroker();
+  for (const team of resident()) box.ensureBox(team);
+  // Le immagini dei team già usati si aggiornano adesso: dentro il motore la build fermerebbe tutto.
+  for (const team of box.boxTeams()) if (loadTeam(team).onDemand && spawnSync("docker", ["container", "inspect", box.boxName(team)], { stdio: "ignore" }).status === 0) box.buildImage(team);
+  // I team in container si controllano dopo: il loro gateway parte col motore.
+  const checks = await check({ boxes: false });
+  const vital = checks.filter((c) => !c.ok && ["herdr", "mqtt", "cli pi-bolt", "llmproxy", `modello ${readJson(orchestratorFile).model}`, "estensione caveman"].includes(c.name));
+  if (vital.length) throw new Error("servizi essenziali guasti (vedi sopra): non avvio");
+  fs.mkdirSync(path.dirname(engineFile), { recursive: true });
+  // L'orchestratore riparte sempre da una tab nuova (la conversazione viene ripresa).
+  if (fs.existsSync(orchFile)) { herdr.closeTab(readJson(orchFile)); fs.rmSync(orchFile); }
+  const childEnv = { ...process.env, YANO_HOME: HOME, YANO_BROKER: BROKER };
+  delete childEnv.NODE_ENV;
+  const daemon = [path.join(ROOT, "src", "daemon.mjs")];
+  const out = fs.openSync(logFile, "a");
+  const child = spawn(process.execPath, daemon, { cwd: ROOT, env: childEnv, detached: !foreground, stdio: ["ignore", out, out] });
+  console.log(`yano avviato (motore in sottofondo, log: ${logFile}). In Herdr apri il workspace "yano".`);
+  for (const team of resident()) {
+    for (let i = 0; i < 20 && !(await health.checkGateway()).ok; i++) await new Promise((r) => setTimeout(r, 500));
+    console.log(health.report(await health.checkTeam(team, 0, { probe: true })));
+  }
+  if (!foreground) return child.unref();
+  // Sotto launchd: si resta in attesa, così un crash del motore lo fa riavviare.
+  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
+  const code = await new Promise((resolve) => child.on("exit", (c) => resolve(c ?? 1)));
+  process.exitCode = code;
+}
+
+async function boot() {
+  console.log(`${new Date().toISOString()} avvio automatico`);
+  if (enginePid()) return console.log("yano è già attivo");
+  await autostart.prerequisites();
+  await up({ foreground: true });
+}
+
+async function autostartCommand(action) {
+  if (action === "on") {
+    autostart.enable();
+    console.log(`Avvio automatico attivato (dal prossimo login): ${autostart.PLIST}`);
+    if (!enginePid()) console.log("Per usarlo subito: yano up");
+  } else if (action === "off") {
+    const running = enginePid();
+    const stopped = autostart.disable();
+    console.log("Avvio automatico disattivato.");
+    // Se yano girava sotto launchd, si è fermato con lui: lo riavvio a mano.
+    if (running && stopped) {
+      for (let i = 0; i < 20 && enginePid(); i++) await new Promise((r) => setTimeout(r, 500));
+      if (!enginePid()) await up();
+    }
+  } else console.log(fs.existsSync(autostart.PLIST) ? "avvio automatico: attivo" : "avvio automatico: non attivo");
+}
+
+function down() {
+  const pid = enginePid();
+  if (pid) process.kill(pid, "SIGTERM");
+  fs.rmSync(engineFile, { force: true });
+  if (fs.existsSync(orchFile)) { herdr.closeTab(readJson(orchFile)); fs.rmSync(orchFile); }
+  spawnSync("docker", ["stop", "yano-mqtt"]);
+  console.log("yano fermato. Le tab dei task in corso restano; `yano close <task>` a motore attivo le chiude.");
+}
+
+async function engine(msg) {
+  const client = connect({ reconnectPeriod: 0 });
+  try {
+    await new Promise((res, rej) => { client.once("connect", res); client.once("error", rej); client.once("close", () => rej(new Error(`broker non raggiungibile (${BROKER})`))); });
+    // Creare un task può richiedere la build dell'immagine del team.
+    const r = await request(client, msg, msg.op === "create" ? 900_000 : undefined);
+    if (!r.ok) throw new Error(r.error);
+    console.log(JSON.stringify(r.data, null, 2));
+  } finally { client.end(true); }
+}
+
+function cli(sub, team = "dev", role, command, note) {
+  if (sub === "add") {
+    const t = loadTeam(team);
+    if (!t.agents[role]) throw new Error(`ruolo sconosciuto: ${role}`);
+    if (!command || !note) throw new Error("uso: yano cli add <team> <ruolo> <comando> \"a cosa serve\"");
+    (t.agents[role].cli ??= {})[command] = note;
+    writeJson(path.join(teamDir(team), "team.json"), t);
+    console.log(`${command} aggiunta a ${team}/${role}${has(command) ? "" : " (attenzione: non è installata)"}. Vale per i nuovi task.`);
+  } else for (const [r, a] of Object.entries(loadTeam(team).agents)) console.log(`${r}: ${Object.keys(a.cli ?? {}).join(", ")}`);
+}
+
+async function modelCommand(sub, ...rest) {
+  if (sub !== "set") {
+    console.log(`orchestrator: ${readJson(orchestratorFile).model}`);
+    for (const t of listTeams()) {
+      console.log(`team ${t.name}:`);
+      for (const [role, a] of Object.entries(t.agents)) console.log(`  ${role.padEnd(10)} ${a.model ?? AUTO_MODEL}`);
+      console.log(`  ${"advisor".padEnd(10)} ${t.advisor?.model ?? "(spento)"}`);
+      for (const e of teamRuleErrors(t)) console.log(`  ATTENZIONE ${e}`);
+    }
+    console.log(`\ndisponibili su llmProxy:\n  ${(await health.listModels()).join("\n  ")}`);
+    return;
+  }
+  const orchestrator = rest[0] === "orchestrator";
+  const [teamName, role, wanted] = orchestrator ? [null, null, rest[1]] : rest;
+  if (!wanted) throw new Error("uso: yano model set <team> <ruolo> <modello>  |  yano model set orchestrator <modello>");
+  if (role === "advisor" && wanted === "off") {
+    const team = loadTeam(teamName);
+    team.advisor = { ...team.advisor, model: null };
+    writeJson(path.join(teamDir(teamName), "team.json"), team);
+    return console.log(`${teamName}/advisor spento. Vale per i nuovi task.`);
+  }
+  // Basta il nome senza provider, se è univoco.
+  const matches = (await health.listModels()).filter((m) => m === wanted || m.endsWith(`:${wanted}`));
+  if (matches.length !== 1) throw new Error(matches.length ? `nome ambiguo: ${matches.join(", ")}` : `modello non disponibile: ${wanted} (vedi yano model)`);
+  if (orchestrator) {
+    writeJson(orchestratorFile, { model: matches[0] });
+    return console.log(`orchestrator -> ${matches[0]}. Vale al prossimo yano down + up.`);
+  }
+  const team = loadTeam(teamName);
+  if (role === "advisor") {
+    team.advisor = { maxPerStep: 2, maxPerTask: 5, ...team.advisor, model: matches[0] };
+    const errors = teamRuleErrors(team).filter((e) => e.startsWith("advisor"));
+    if (errors.length) throw new Error(errors.join("; "));
+    const probe = await health.probeModel(matches[0]);
+    if (!probe.ok) throw new Error(`il modello non risponde come richiesto: ${probe.detail}`);
+    writeJson(path.join(teamDir(teamName), "team.json"), team);
+    return console.log(`${teamName}/advisor -> ${matches[0]}. Vale per i nuovi task.`);
+  }
+  if (!team.agents[role]) throw new Error(`ruolo sconosciuto: ${role}`);
+  team.agents[role].model = matches[0];
+  writeJson(path.join(teamDir(teamName), "team.json"), team);
+  console.log(`${teamName}/${role} -> ${matches[0]}. Vale per i nuovi task.`);
+  // Si può cambiare un ruolo alla volta: i task partono solo quando la regola torna rispettata.
+  for (const e of teamRuleErrors(team)) console.log(`ATTENZIONE ${e}`);
+}
+
+const sourcesFile = path.join(HOME, "sources.json");
+// Chiede le variabili che il team usa e che non sono già nel .env.
+async function askVariables(name) {
+  const missing = env.teamVariables(loadTeam(name)).filter((v) => !env.read()[v.name] && !env.CORE.some((c) => c.name === v.name));
+  if (!missing.length) return;
+  if (!process.stdin.isTTY) return console.log(`    variabili da impostare: ${missing.map((v) => `yano env set ${v.name}`).join("; ")}`);
+  console.log(`    Variabili di ${name} (Invio = salta; restano in ${env.file}):`);
+  for (const v of missing) {
+    const secret = v.secret ?? /KEY|TOKEN|SECRET|PASS|PWD/.test(v.name);
+    const answer = await ask(`    ${v.name}${v.required ? " (necessaria)" : ""}${v.description ? ` — ${v.description}` : ""}${v.example ? ` es. ${v.example}` : ""}: `, { secret });
+    if (answer) env.set(v.name, answer);
+    else if (v.required) console.log(`    manca ${v.name}: yano env set ${v.name}`);
+  }
+}
+
+async function teamCommand(sub, ...rest) {
+  const lastSource = fs.existsSync(sourcesFile) ? readJson(sourcesFile).last : undefined;
+  if (!sub) {
+    for (const t of listTeams()) console.log(`${t.name.padEnd(32)} ${Object.keys(t.agents).length} agenti${t.onDemand ? ", su richiesta" : ""}${t.origin ? ", importato" : ""}\n    playbook: ${(t.playbooks ?? [t.playbook]).join(", ")}`);
+    return;
+  }
+  if (sub === "pack") {
+    if (!rest[0]) throw new Error("uso: yano team pack <cartella> [file]");
+    console.log(`creato: ${packFile.pack(rest[0], rest[1])}`);
+  } else if (sub === "list") {
+    const source = rest[0] ?? lastSource;
+    if (!source) throw new Error("uso: yano team list <cartella o pacchetto>");
+    const have = new Set(listTeams().map((t) => t.origin?.pack ?? t.name));
+    for (const p of teams.readSource(source)) console.log(`${have.has(p.name) ? "✓" : " "} ${p.name.padEnd(32)} ${String(p.agents).padStart(2)} agenti  ${p.description.slice(0, 90)}`);
+    writeJson(sourcesFile, { last: path.resolve(source) });
+  } else if (sub === "import") {
+    const names = [];
+    let all = false;
+    let as;
+    let build = true;
+    let yes = false;
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === "--all") all = true;
+      else if (rest[i] === "--as" && rest[i + 1]) as = rest[++i];
+      else if (rest[i] === "--no-build") build = false;
+      else if (rest[i] === "--yes") yes = true;
+      else names.push(rest[i]);
+    }
+    const source = names[0] && fs.existsSync(names[0]) ? names.shift() : lastSource;
+    if (!source) throw new Error("uso: yano team import <sorgente> [nome…] [--all]");
+    const found = teams.readSource(source);
+    writeJson(sourcesFile, { last: path.resolve(source) });
+    let wanted = found;
+    if (names.length) {
+      wanted = names.map((n) => {
+        const p = found.find((x) => x.name === n) ?? (found.filter((x) => x.name.endsWith(`-${n}`)).length === 1 ? found.find((x) => x.name.endsWith(`-${n}`)) : undefined);
+        if (!p) throw new Error(`in ${source} non c'è "${n}" (yano team list)`);
+        return p;
+      });
+    } else if (!all && found.length > 1) throw new Error(`la sorgente ha ${found.length} team: indica quali, oppure --all (yano team list)`);
+    if (as && wanted.length > 1) throw new Error("--as vale per un team solo");
+    const have = new Set(listTeams().map((t) => t.name));
+    const hadBoxes = box.boxTeams().length > 0;
+    for (const p of wanted) {
+      if (all && have.has(p.name)) {
+        console.log(`${p.name}: già installato`);
+        continue;
+      }
+      try {
+        // Un file arriva da fuori: prima si mostra cosa installa.
+        if (p.kind === "yano-file" && !yes) {
+          console.log(teams.describe(p));
+          if (!process.stdin.isTTY) throw new Error("conferma necessaria: aggiungi --yes");
+          if (!/^s/i.test(await ask("Installo? [s/N] "))) throw new Error("annullato");
+        }
+        const r = teams.importTeam(p, { as });
+        console.log(`${r.name}: importato (${r.agents.length} agenti, ${r.playbooks.length} playbook)`);
+        for (const n of r.notes) console.log(`    ${n}`);
+        if (p.kind !== "paperclip") await askVariables(r.name);
+        if (build) {
+          try {
+            box.buildImage(r.name);
+          } catch (err) {
+            console.log(`    ${err.message} (riprova con: yano build ${r.name})`);
+            process.exitCode = 1;
+          }
+        }
+      } catch (err) {
+        if (wanted.length === 1) throw err;
+        console.log(`${p.name}: non importato: ${err.message}`);
+        process.exitCode = 1;
+      }
+    }
+    if (!hadBoxes && enginePid()) console.log("Riavvia yano (yano down e up).");
+    else console.log("Il container di un team importato si accende al suo primo task.");
+  } else if (sub === "diff") {
+    const r = teams.diffTeam(rest[0]);
+    console.log(`${rest[0]}: importato il ${r.importedAt.slice(0, 10)} da ${r.source}${r.available ? "" : " (non più disponibile)"}`);
+    for (const c of r.changes) console.log(`  ${c.change.padEnd(9)} ${c.file}`);
+    if (!r.changes.length) console.log("  nessuna differenza");
+    else console.log("  tuo = modificato da te; origine = cambiato nella sorgente (yano team update); entrambi = da guardare");
+  } else if (sub === "update") {
+    if (rest.length < 2) throw new Error("uso: yano team update <team> <file…> (i nomi li mostra yano team diff)");
+    teams.updateTeam(rest[0], rest.slice(1));
+    console.log(`${rest[0]}: aggiornati ${rest.slice(1).join(", ")}. Vale per i nuovi task.`);
+  } else if (sub === "enable") {
+    if (!rest[1]) throw new Error("uso: yano team enable <team> <mcp>");
+    console.log(`${rest[1]} acceso per: ${teams.enableMcp(rest[0], rest[1], env.envFor).join(", ")}`);
+  } else if (sub === "rm") {
+    teams.removeTeam(rest[0]);
+    spawnSync("docker", ["rm", "-f", box.boxName(rest[0])], { stdio: "ignore" });
+    console.log(`team ${rest[0]} eliminato (i volumi Docker con il suo lavoro restano)`);
+  } else throw new Error("uso: yano team [list|import|diff|update|enable|rm]");
+}
+
+function flags(list) {
+  const out = {};
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] === "--on") out.enabled = true;
+    else if (list[i] === "--off") out.enabled = false;
+    else if (["--when", "--text", "--team"].includes(list[i]) && list[i + 1] !== undefined) out[list[i].slice(2)] = list[++i];
+    else throw new Error(`opzione non valida: ${list[i]}`);
+  }
+  return out;
+}
+
+function cron(sub = "list", id, ...rest) {
+  if (sub === "list") {
+    const items = recurring.list();
+    console.log(items.length ? items.map(recurring.describe).join("\n") : 'nessuna richiesta ricorrente (yano cron add "09:00" "…")');
+  } else if (sub === "add") {
+    if (!id || !rest[0]) throw new Error('uso: yano cron add "<quando>" "<testo>"');
+    console.log(recurring.describe(recurring.add(id, rest.join(" "))));
+  } else if (sub === "edit") {
+    const change = flags(rest);
+    if (!id || !Object.keys(change).length) throw new Error('uso: yano cron edit <id> [--when "…"] [--text "…"] [--on|--off]');
+    console.log(recurring.describe(recurring.edit(id, change)));
+  } else if (sub === "rm") {
+    recurring.remove(id);
+    console.log(`${id} eliminata`);
+  } else if (sub === "run") {
+    recurring.runNow(id);
+    console.log(enginePid() ? `${id}: parte entro pochi secondi` : `${id}: partirà quando yano è attivo`);
+  } else throw new Error("uso: yano cron [list|add|edit|rm|run]");
+  if (sub !== "list" && sub !== "run" && !enginePid()) console.log("(yano è fermo: yano up)");
+}
+
+// Il token non deve comparire sullo schermo né nella cronologia della shell.
+function ask(question, { secret = false } = {}) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  return new Promise((resolve) => {
+    rl.question(question, (answer) => {
+      rl.close();
+      if (secret) process.stdout.write("\n");
+      resolve(answer.trim());
+    });
+    if (secret) rl._writeToOutput = () => {};
+  });
+}
+
+async function setupTelegram(token) {
+  const config = notify.readConfig();
+  const bot = await notify.telegram(token, "getMe");
+  // Stesso bot di prima: la chat è già quella.
+  let chatId = config?.token.split(":")[0] === token.split(":")[0] ? config.chatId : undefined;
+  if (!chatId) {
+    if (!process.stdin.isTTY) throw new Error("il primo collegamento va fatto da un terminale");
+    console.log(`Ora apri @${bot.username} in Telegram e mandagli un messaggio. Aspetto…`);
+    let chat;
+    for (let i = 0, offset = 0; i < 60 && !chat; i++) {
+      const updates = await notify.telegram(token, "getUpdates", { offset, timeout: 5 });
+      for (const u of updates) {
+        offset = u.update_id + 1;
+        if (u.message?.chat?.type === "private") chat = u.message.chat;
+      }
+    }
+    if (!chat) throw new Error("nessun messaggio ricevuto: riprova");
+    const who = [chat.first_name, chat.last_name, chat.username && `@${chat.username}`].filter(Boolean).join(" ");
+    if (!/^s/i.test(await ask(`Messaggio ricevuto da ${who}. Sei tu? [s/N] `))) throw new Error("annullato");
+    chatId = chat.id;
+  }
+  notify.writeConfig({ token, chatId, awayMin: config?.awayMin ?? 5 });
+  env.set("TELEGRAM_BOT_TOKEN", token);
+  await notify.send("yano: Telegram collegato. Ti avviso quando non sei al Mac, e puoi rispondermi qui.");
+  console.log("Fatto: ti è arrivato un messaggio di prova. Non serve riavviare.");
+}
+
+// Il valore non si passa mai come argomento: finirebbe nella cronologia della shell.
+async function readSecret(name) {
+  if (process.stdin.isTTY) return ask(`Valore di ${name} (non viene mostrato): `, { secret: true });
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(c);
+  return Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
+}
+
+// Team non ancora installati dell'ultima sorgente: le loro variabili si possono preparare prima.
+function sourceTeams() {
+  if (!fs.existsSync(sourcesFile)) return [];
+  try {
+    return teams.variablesOfSource(readJson(sourcesFile).last);
+  } catch {
+    return [];
+  }
+}
+
+// Porta i valori del .env dove servono (pi, supermemory, Telegram).
+async function applyEnv({ quiet = false } = {}) {
+  const values = env.read();
+  const say = (text) => quiet || console.log(text);
+  if (values.LLMPROXY_BASE_URL || values.LLMPROXY_API_KEY) {
+    try {
+      const changed = await env.applyLlmProxy({ url: values.LLMPROXY_BASE_URL, key: values.LLMPROXY_API_KEY });
+      if (changed.length) console.log(`llmProxy provato e configurato in: ${changed.join(", ")}`);
+      else say("llmProxy: già configurato");
+    } catch (err) {
+      console.log(`ATTENZIONE llmProxy: ${err.message}`);
+    }
+  }
+  const token = values.TELEGRAM_BOT_TOKEN;
+  if (token && notify.readConfig()?.token !== token) {
+    if (process.stdin.isTTY) await setupTelegram(token).catch((err) => console.log(`ATTENZIONE Telegram: ${err.message}`));
+    else console.log("Telegram: token nuovo, collegalo da un terminale con: yano env apply");
+  }
+}
+
+async function setVariable(name, value, team) {
+  env.checkName(name);
+  if (name === "LLMPROXY_API_KEY") {
+    const changed = await env.applyLlmProxy({ url: env.read().LLMPROXY_BASE_URL, key: value });
+    if (changed.length) console.log(`chiave provata e salvata in: ${changed.join(", ")}`);
+  }
+  env.set(name, value);
+  if (team) env.grant(team, name);
+}
+
+async function envCommand(sub = "list", name, ...rest) {
+  let team;
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === "--team" && rest[i + 1]) team = rest[++i];
+    else throw new Error("il valore non va scritto nel comando: te lo chiede yano (opzione: --team <team>)");
+  }
+  if (team && team !== "orchestrator" && !listTeams().some((t) => t.name === team)) throw new Error(`team sconosciuto: ${team}`);
+  if (sub === "list") {
+    const values = env.read();
+    for (const v of env.catalog(sourceTeams())) console.log(`${values[v.name] ? "✓" : " "} ${v.name.padEnd(28)} ${(v.teams.slice(0, 4).join(", ") + (v.teams.length > 4 ? ", …" : "")).padEnd(28)} ${v.description ?? ""}`);
+    const known = new Set(env.catalog(sourceTeams()).map((v) => v.name));
+    for (const k of Object.keys(values).filter((k) => !known.has(k))) console.log(`✓ ${k.padEnd(28)} aggiunta da te`);
+    console.log(`\nFile: ${env.file}   (✓ = impostata; i valori non vengono mai mostrati)`);
+  } else if (sub === "init") {
+    const known = env.writeTemplate(sourceTeams());
+    console.log(`${env.file} pronto con ${known.length} variabili. Compilalo e poi: yano env apply`);
+  } else if (sub === "path") console.log(env.file);
+  else if (sub === "apply") await applyEnv();
+  else if (sub === "set") {
+    env.checkName(name);
+    await setVariable(name, await readSecret(name), team);
+    console.log(`${name} salvata. Vale per gli agenti avviati da ora (orchestratore: yano down e up).`);
+    if (name === "TELEGRAM_BOT_TOKEN") await applyEnv({ quiet: true });
+  } else if (sub === "rm") {
+    if (name === "TELEGRAM_BOT_TOKEN") fs.rmSync(notify.configFile, { force: true });
+    env.remove(name);
+    console.log(`${name} eliminata`);
+  } else throw new Error("uso: yano env [list|init|set|rm|apply|path]");
+}
+
+// Prima configurazione: si incollano le variabili di base, Invio salta o tiene il valore.
+async function setup(option) {
+  env.migrateVault();
+  const values = env.read();
+  if (option !== "--yes") {
+    if (!process.stdin.isTTY) throw new Error("va eseguito in un terminale (oppure: compila il file e usa yano setup --yes)");
+    console.log(`Variabili di base (salvate in ${env.file}, leggibile solo da te). Invio = salta o lascia com'è.\n`);
+    for (const v of env.CORE) {
+      const current = values[v.name] || process.env[v.name];
+      const answer = await ask(`${v.name} — ${v.description}${current ? " [già impostata]" : ""}${v.secret ? " (non viene mostrato)" : ""}\n> `, { secret: v.secret });
+      if (answer) env.set(v.name, answer);
+      else if (!values[v.name] && process.env[v.name]) env.set(v.name, process.env[v.name]);
+    }
+  } else for (const v of env.CORE) if (!values[v.name] && process.env[v.name]) env.set(v.name, process.env[v.name]);
+  env.writeTemplate(sourceTeams());
+  herdr.prepareAgentDirs();
+  await applyEnv();
+  const pi = path.join(os.homedir(), ".pi", "agent", "models.json");
+  if (!fs.existsSync(pi) || !readJson(pi).providers?.llmproxy?.apiKey) console.log(`\nATTENZIONE: llmProxy non è configurato, senza gli agenti non partono. Scrivi LLMPROXY_BASE_URL e LLMPROXY_API_KEY in ${env.file}, poi: yano env apply`);
+  console.log(`\nAltre variabili (MCP, servizi) si possono aggiungere quando vuoi in ${env.file}`);
+  if (option === "--yes") return console.log("Poi: yano up");
+  if (/^s/i.test(await ask("Avviare yano da solo a ogni accesso al Mac? [s/N] "))) autostart.enable();
+  if (!enginePid() && /^s/i.test(await ask("Avviare yano adesso? [s/N] "))) await up();
+}
+
+function logCommand(first, second) {
+  const taskId = /^t\d+$/.test(first ?? "") ? first : second;
+  if (taskId) {
+    const file = path.join(HOME, "tasks", `${taskId}.json`);
+    if (!fs.existsSync(file)) throw new Error(`task sconosciuto: ${taskId}`);
+    return process.stdout.write(diary.render(readJson(file)));
+  }
+  const index = path.join(diary.dirFor(path.resolve(first ?? ".")), "INDEX.md");
+  console.log(fs.existsSync(index) ? `${fs.readFileSync(index, "utf8")}\nCartella: ${path.dirname(index)}` : "nessun diario in questo progetto (yano log <cartella> oppure yano log <task>)");
+}
+
+async function telegramCommand(sub = "status", value) {
+  const config = notify.readConfig();
+  if (sub === "setup") {
+    if (!process.stdin.isTTY) throw new Error("va eseguito in un terminale");
+    console.log("In Telegram scrivi a @BotFather, /newbot, e copia il token.");
+    await setupTelegram(await ask("Token del bot (non viene mostrato): ", { secret: true }));
+  } else if (sub === "test") {
+    await notify.send("yano: messaggio di prova");
+    console.log("inviato");
+  } else if (sub === "off") {
+    fs.rmSync(notify.configFile, { force: true });
+    if (env.read().TELEGRAM_BOT_TOKEN) env.remove("TELEGRAM_BOT_TOKEN");
+    console.log("avvisi Telegram spenti");
+  } else if (sub === "after") {
+    const minutes = Number(value);
+    if (!config || !(minutes >= 1)) throw new Error(config ? "uso: yano telegram after <minuti>" : "prima: yano telegram setup");
+    notify.writeConfig({ ...config, awayMin: minutes });
+    console.log(`assente dopo ${minutes} minuti senza tastiera e mouse (o schermo bloccato)`);
+  } else {
+    const p = notify.presence();
+    console.log(config ? `Telegram: attivo (assente dopo ${config.awayMin} min o schermo bloccato)` : "Telegram: non configurato (yano telegram setup)");
+    console.log(`adesso: ${p.away ? "assente" : "al Mac"} (fermo da ${p.idleSeconds}s${p.locked ? ", schermo bloccato" : ""})`);
+  }
+}
+
+function mcpCommand(sub, action, name, ...rest) {
+  if (sub === "key" && action === "add") {
+    const { team } = flags(rest);
+    const key = mcp.addKey(name, team);
+    console.log(`Chiave "${name}" (${team ? `team ${team}` : "orchestratore"}). La vedi solo ora:\n\n  ${key}\n`);
+    console.log(`Indirizzo: http://${mcp.tailscaleAddress() ?? "<ip-tailscale>"}:${mcp.PORT}/mcp${team ? `/team/${team}` : ""}\nIntestazione: Authorization: Bearer <chiave>`);
+  } else if (sub === "key" && action === "rm") {
+    mcp.removeKey(name);
+    console.log(`chiave "${name}" revocata`);
+  } else if (!sub) {
+    const { keys } = mcp.readConfig();
+    const host = mcp.tailscaleAddress();
+    console.log(!keys.length ? "MCP spento: nessuna chiave (yano mcp key add <nome>)" : host ? `MCP: http://${host}:${mcp.PORT}/mcp` : "MCP in attesa: Tailscale non è attivo");
+    for (const k of keys) console.log(`  ${k.name.padEnd(20)} ${k.scope}  (${k.createdAt.slice(0, 10)})`);
+  } else throw new Error("uso: yano mcp  |  yano mcp key add <nome> [--team <team>]  |  yano mcp key rm <nome>");
+}
+
+function demo(target) {
+  if (!target) throw new Error("uso: yano demo <cartella>");
+  const dir = path.resolve(target);
+  if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error("la cartella non è vuota");
+  fs.cpSync(path.join(ROOT, "examples", "notes-app"), dir, { recursive: true, filter: (s) => !/node_modules|\.next/.test(path.relative(ROOT, s)) });
+  fs.writeFileSync(path.join(dir, ".gitignore"), "node_modules/\n.next/\nnext-env.d.ts\n");
+  console.log("installo le dipendenze…");
+  execFileSync("npm", ["install", "--include=dev"], { cwd: dir, stdio: "inherit" });
+  // La build genera tsconfig.json: così non resta come file non committato nel worktree.
+  execFileSync("npm", ["run", "build"], { cwd: dir, stdio: "inherit" });
+  git(dir, "init", "-b", "main");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-m", "app note di prova");
+  console.log(`App di prova pronta in ${dir}`);
+}
+
+const [a, b, c] = args;
+try {
+  if (cmd === "up") await up();
+  else if (cmd === "boot") await boot();
+  else if (cmd === "autostart") await autostartCommand(a);
+  else if (cmd === "build") {
+    for (const team of a ? [a] : resident()) {
+      box.ensureBox(team);
+      console.log(`${box.boxName(team)} pronto (${box.imageTag(team)})`);
+    }
+  } else if (cmd === "cron") cron(...args);
+  else if (cmd === "telegram") await telegramCommand(a, b);
+  else if (cmd === "team" || cmd === "teams") await teamCommand(...args);
+  else if (cmd === "env" || cmd === "secret" || cmd === "secrets") await envCommand(...args);
+  else if (cmd === "setup") await setup(a);
+  else if (cmd === "log") logCommand(a, b);
+  else if (cmd === "approve") await engine({ op: "approve", taskId: a, ok: b !== "--no", by: `${env.owner()} da terminale` });
+  else if (cmd === "mcp") mcpCommand(...args);
+  else if (cmd === "down") down();
+  else if (cmd === "health" || cmd === "doctor") process.exitCode = (await check()).every((c) => c.ok) ? 0 : 1;
+  else if (cmd === "logs") process.stdout.write(fs.readFileSync(logFile, "utf8").split("\n").slice(-60).join("\n"));
+  else if (cmd === "demo") demo(a);
+  else if (cmd === "cli") cli(...args);
+  else if (cmd === "model") await modelCommand(...args);
+  else if (cmd === "shots") console.log(shots(...args).join("\n"));
+  else if (cmd === "status") await engine({ op: "status", taskId: a });
+  else if (cmd === "task") {
+    if (!a || !b) throw new Error("uso: yano task <progetto|-> \"titolo\" [\"descrizione\"] [team] [playbook]");
+    const [team = "dev", playbook] = args.slice(3);
+    await engine({ op: "create", project: a === "-" ? undefined : path.resolve(a), title: b, description: c ?? "", team, playbook, requestedBy: `${env.owner()} da terminale` });
+  } else if (cmd === "retry") await engine({ op: "retry", taskId: a, note: b });
+  else if (cmd === "close") await engine({ op: "close", taskId: a });
+  else console.log(USAGE);
+} catch (e) {
+  console.error(`yano: ${e.message}`);
+  process.exitCode = 1;
+}

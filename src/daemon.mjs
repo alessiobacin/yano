@@ -1,0 +1,678 @@
+// Motore yano: unico proprietario dello stato dei task. Nessun LLM.
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import * as engine from "./engine.mjs";
+import { connect, T, teamTopics } from "./bus.mjs";
+import * as boxApi from "./box.mjs";
+import { ensureSecrets } from "./secrets.mjs";
+import * as recurring from "./recurring.mjs";
+import { createNotifier, isQuestion, send as sendTelegram } from "./notify.mjs";
+import { startTelegram } from "./telegram.mjs";
+import * as env from "./env.mjs";
+import * as diary from "./diary.mjs";
+import { startMcp } from "./mcp.mjs";
+import { spawn } from "node:child_process";
+import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, orchestratorFile, teamPlaybooks } from "./config.mjs";
+import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree } from "./git.mjs";
+import * as herdrApi from "./herdr.mjs";
+import * as healthApi from "./health.mjs";
+import { agentStatus, createWatchdog, hurryText, nudgeText } from "./watchdog.mjs";
+import os from "node:os";
+import { execFileSync } from "node:child_process";
+
+const ORCH = "orchestrator";
+const RELAUNCH_WINDOW = 10 * 60_000;
+
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram } = {}) {
+  const dir = path.join(HOME, "tasks");
+  fs.mkdirSync(dir, { recursive: true });
+  const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
+    const t = readJson(path.join(dir, f));
+    return [t.id, t];
+  }));
+  const online = new Set();
+  const beats = new Map();
+  const watchdog = createWatchdog({ cfg: watch });
+  const timing = new Map();
+  const client = connect({ clientId: "yano-engine" });
+  const orchFile = path.join(HOME, "run", "orchestrator.json");
+  const save = (t) => {
+    writeJson(path.join(dir, `${t.id}.json`), t);
+    try { diary.write(t); } catch (err) { log(`[${t.id}] diario non scritto: ${err.message}`); }
+  };
+  const diaryFile = (task) => (task.root ? diary.fileFor(task) : undefined);
+  const owned = (text) => text.replaceAll("{{owner}}", env.owner());
+  const agentId = (task, role) => `${task.id}.${role}`;
+  // task.box si decide alla creazione: cambiare team.json non tocca i task in corso.
+  const root = (task) => (task?.box ? teamTopics(task.team) : "yano");
+  const rootOf = (id) => root(tasks.get(id.split(".")[0]));
+  const inbox = (id) => T.inbox(id, rootOf(id));
+  const wtGit = (task) => (task.box ? boxes.worktreeGit(task.team, task.worktree) : undefined);
+  const notify = (task, e) => {
+    if ((e.event === "blocked" || e.event === "question") && task.steps[e.step]) task.steps[e.step].blockReason = e.reason;
+    const msg = { type: "notify", taskId: task.id, title: task.title, diary: diaryFile(task), pending: task.pending?.command, ...e };
+    log(`[${task.id}] ${e.event} ${e.step ?? ""} ${e.reason ?? ""}`);
+    return client.send(inbox(ORCH), msg);
+  };
+  const dispatch = (task, role) => {
+    const a = task.assignments[role];
+    if (a && online.has(agentId(task, role))) {
+      const advise = a.kind === "work" ? task.steps[a.step].advise : undefined;
+      return client.send(inbox(agentId(task, role)), { type: "assign", taskId: task.id, assignmentId: a.id, text: engine.brief(task, a), advise });
+    }
+  };
+
+  async function run(task, effects) {
+    for (const e of effects) {
+      if (e.type === "commit") {
+        try { commitFiles(task.worktree, e.files, `yano(${e.step}): ${task.title}`, wtGit(task)); }
+        catch (err) { await notify(task, { event: "commit_failed", step: e.step, reason: err.message }); }
+      } else if (e.type === "dispatch") {
+        log(`[${task.id}] ${e.role} <- ${e.assignment.step}`);
+        // Nei team numerosi un agente parte solo quando gli tocca.
+        if (task.onDemand && !task.tabs?.[e.role]) spawnAgent(task, e.role);
+        await dispatch(task, e.role);
+      } else if (e.type === "cancel") {
+        await client.send(T.inbox(agentId(task, e.role)), { type: "cancel", assignmentId: e.assignmentId });
+      } else if (e.type === "merge") {
+        save(task);
+        await merge(task, e.step);
+      } else if (e.type === "notify") {
+        await notify(task, e);
+        if (e.event === "task_done") release(task);
+      }
+    }
+    save(task);
+  }
+
+  async function merge(task, step) {
+    let result;
+    try { result = mergeTask(task, task.steps[step].round, task.box ? { wt: wtGit(task), sync: () => boxes.syncBase(task), publish: () => boxes.publishBranch(task) } : {}); }
+    catch (err) { result = { ok: false, kind: "user", detail: err.message }; }
+    await run(task, engine.merged(task, step, result).effects);
+  }
+
+  // Chiude gli agenti; il worktree si rimuove solo a task unito (il branch resta).
+  function release(task) {
+    try {
+      for (const ref of Object.values(task.tabs ?? {})) herdr.closeTab(ref);
+      task.tabs = {};
+      if (task.box) boxes.killAgents(task.team, `${task.id}\\.`);
+      if (task.status === "done") task.box ? boxes.removeBoxWorktree(task) : removeWorktree(task);
+    } catch (err) {
+      log(`[${task.id}] pulizia incompleta: ${err.message}`);
+    }
+  }
+
+  function spawnAgent(task, role) {
+    const team = loadTeam(task.team);
+    const spec = team.agents[role];
+    const id = agentId(task, role);
+    const promptFile = path.join(HOME, "run", `${id}.md`);
+    const clis = Object.entries(spec.cli ?? {}).map(([c, note]) => `- ${c}: ${note}`).join("\n") || "- nessuna in particolare";
+    fs.mkdirSync(path.dirname(promptFile), { recursive: true });
+    const prompt = `${owned(fs.readFileSync(path.join(teamDir(task.team), "prompts", spec.prompt), "utf8"))}\n## CLI assegnate al tuo ruolo\n${clis}\n\n## Regole\nLavori solo sugli incarichi che arrivano da yano. Ogni incarico si chiude con yano_submit.\n`;
+    let where = { cwd: task.worktree, promptFile };
+    if (task.box) {
+      boxes.ensureBox(task.team, { log, build: false });
+      where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: boxes.AGENT_DIR } };
+      boxes.writeFile(task.team, where.promptFile, prompt);
+    } else fs.writeFileSync(promptFile, prompt);
+    const secrets = env.envFor(task.team, team);
+    const command = herdr.agentCommand({ id, role, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets) }, extensions: team.extensions, ...where });
+    Object.assign(command.env, { YANO_OWNER: env.owner(), ...(team.remote ? { YANO_REMOTE: "1", YANO_SSH_USERS: [...`${task.title} ${task.description ?? ""}`.matchAll(/(?<![\w.-])([a-z_][\w-]*)@[A-Za-z0-9]/g)].map((m) => m[1]).join(",") } : {}) });
+    const script = herdr.launchScript({ ...command, secrets });
+    task.tabs ??= {};
+    // La tab di Herdr sta sul Mac: per un task nel container parte dal progetto.
+    task.tabs[role] = herdr.openTab({ workspace: team.label ?? team.name, tab: `${role} ${task.id}`, cwd: task.box ? task.root : task.worktree, script });
+  }
+
+  function spawnOrchestrator() {
+    const promptFile = path.join(HOME, "run", "orchestrator.md");
+    fs.mkdirSync(path.dirname(promptFile), { recursive: true });
+    fs.writeFileSync(promptFile, owned(fs.readFileSync(path.join(ROOT, "teams", "orchestrator.md"), "utf8")));
+    const command = herdr.agentCommand({ id: ORCH, role: ORCH, cwd: os.homedir(), team: "dev", spec: readJson(orchestratorFile), promptFile, extensions: herdrApi.ORCHESTRATOR.extensions, agentDir: herdrApi.ORCHESTRATOR_DIR });
+    command.env.YANO_OWNER = env.owner();
+    const script = herdr.launchScript({ ...command, secrets: env.envFor(ORCH) });
+    writeJson(orchFile, herdr.openTab({ workspace: herdrApi.ORCHESTRATOR.workspace, tab: ORCH, cwd: os.homedir(), script }));
+  }
+
+  // Supervisore: l'orchestratore e gli agenti con un incarico devono essere vivi.
+  const offlineSince = new Map();
+  const relaunches = new Map();
+  let orchestratorStarted = false;
+  function relaunch(id) {
+    if (id === ORCH) {
+      if (fs.existsSync(orchFile)) herdr.closeTab(readJson(orchFile));
+      return spawnOrchestrator();
+    }
+    const [taskId, role] = id.split(".");
+    const task = tasks.get(taskId);
+    if (task.tabs?.[role]) herdr.closeTab(task.tabs[role]);
+    // Due copie dello stesso agente si ruberebbero il collegamento MQTT.
+    if (task.box) boxes.killAgents(task.team, `${task.id}\\.${role}$`);
+    shown.delete(id);
+    spawnAgent(task, role);
+    save(task);
+  }
+  async function supervise() {
+    if (!client.connected) {
+      offlineSince.clear();
+      return health.startBroker().catch((err) => log(err.message));
+    }
+    const wanted = [ORCH];
+    for (const t of tasks.values()) if (t.status === "running") wanted.push(...Object.keys(t.assignments).map((role) => agentId(t, role)));
+    const now = Date.now();
+    for (const id of wanted) {
+      if (online.has(id)) {
+        offlineSince.delete(id);
+        continue;
+      }
+      // Primo avvio senza orchestratore noto: parte subito.
+      const first = id === ORCH && !orchestratorStarted && !fs.existsSync(orchFile);
+      if (!offlineSince.has(id)) offlineSince.set(id, now);
+      if (!first && now - offlineSince.get(id) < graceMs) continue;
+      const recent = (relaunches.get(id) ?? []).filter((at) => now - at < RELAUNCH_WINDOW);
+      if (recent.length >= 3) {
+        if (id !== ORCH) {
+          const [taskId, role] = id.split(".");
+          const task = tasks.get(taskId);
+          await block(task, role, task.assignments[role], "l'agente non si collega dopo 3 riavvii in 10 minuti", task.tabs?.[role]);
+        }
+        continue;
+      }
+      relaunches.set(id, [...recent, now]);
+      offlineSince.set(id, now);
+      orchestratorStarted ||= id === ORCH;
+      log(`avvio ${id}`);
+      try { relaunch(id); } catch (err) { log(`${id} non avviato: ${err.message}`); }
+      if (recent.length === 2) {
+        herdr.alert("yano: agente instabile", `${id} riavviato 3 volte in 10 minuti`);
+        notifier.raise(`agent:${id}`, `yano: ${id} è instabile (riavviato 3 volte in 10 minuti)`);
+        if (id !== ORCH) await client.send(inbox(ORCH), { type: "notify", event: "service_down", reason: `agente ${id} instabile` });
+      }
+    }
+  }
+
+  // Watchdog: agenti collegati ma fermi con un incarico aperto, e passi bloccati che nessuno riprende.
+  const paneOf = (list, ref) => list.find((p) => p.tab_id === ref?.tab);
+  async function block(task, role, a, why, ref, beat) {
+    if (!a) return;
+    const pane = ref && herdr.panes ? paneOf(herdr.panes(), ref) : null;
+    const screen = pane ? herdr.paneTail(pane.pane_id).split("\n").filter((l) => /[a-zA-Z]/.test(l)).slice(-5).join(" | ").slice(0, 600) : "";
+    const diagnosis = [why, beat?.tool && `ultimo strumento: ${beat.tool}`, beat?.error && `ultimo errore: ${beat.error}`, screen && `schermo: ${screen}`].filter(Boolean).join(". ");
+    herdr.alert(`yano: ${agentId(task, role)} bloccato`, why);
+    const r = engine.submit(task, role, { assignmentId: a.id, verdict: "stalled", summary: diagnosis });
+    if (r.ok) await run(task, r.effects);
+  }
+  const note = (task, text) => {
+    log(`[${task.id}] watchdog ${text}`);
+    task.log.push({ at: new Date().toISOString(), text: `watchdog ${text}` });
+    engine.record(task, { type: "watchdog", text });
+    save(task);
+  };
+
+  // Perché no, se i limiti sono finiti: evita di annunciare consulenze che verrebbero rifiutate.
+  const exhausted = (task, step) => {
+    const { maxPerStep, maxPerTask } = task.advisor;
+    const done = task.consults ?? [];
+    if (done.length >= maxPerTask) return `finite le ${maxPerTask} consulenze del task`;
+    if (done.filter((c) => c.step === step).length >= maxPerStep) return `finite le ${maxPerStep} consulenze di questo passo`;
+  };
+
+  const advise = (task, role, a, reason, fallback) => {
+    note(task, `${role}: consulenza dell'advisor (${reason})`);
+    return client.send(inbox(agentId(task, role)), { type: "advise", assignmentId: a.id, taskId: task.id, reason, fallback, brief: engine.brief(task, a) });
+  };
+
+  // Tempo scaduto sul passo o sull'intero task: si chiede aiuto invece di insistere.
+  async function deadlines(task, role, a, now) {
+    if (!task.advisor || !engine.advisorEligible(task, a) || exhausted(task, a.step)) return;
+    if (!a.since) { a.since = now; save(task); }
+    const limit = task.playbook.steps.find((s) => s.id === a.step).limitMin;
+    const asked = a.timeConsults ?? 0;
+    const open = (now - a.since) / 60_000;
+    if (limit && asked < 2 && open >= limit * (asked + 1)) {
+      a.timeConsults = asked + 1;
+      save(task);
+      return advise(task, role, a, `tempo: passo aperto da ${Math.round(open)} min, limite ${limit}`);
+    }
+    const total = (now - Date.parse(task.log[0]?.at ?? new Date(now).toISOString())) / 60_000;
+    if (task.playbook.taskLimitMin && total >= task.playbook.taskLimitMin && !a.overtime) {
+      a.overtime = true;
+      save(task);
+      return advise(task, role, a, `tempo: il task dura da ${Math.round(total)} min, limite ${task.playbook.taskLimitMin}`);
+    }
+  }
+
+  async function guard() {
+    if (!client.connected) return;
+    const list = herdr.panes?.() ?? [];
+    const open = new Set();
+    const stuck = new Set();
+    const now = Date.now();
+    for (const task of tasks.values()) {
+      if (task.status !== "running") continue;
+      for (const [role, a] of Object.entries(task.assignments)) {
+        const id = agentId(task, role);
+        open.add(id);
+        // Gli agenti non collegati li riavvia il supervisore.
+        if (!online.has(id)) continue;
+        const ref = task.tabs?.[role];
+        const beat = beats.get(id);
+        const r = watchdog.observe(id, { assignmentId: a.id, status: agentStatus(paneOf(list, ref), beat, list.length > 0), activityAt: beat?.at ?? null });
+        await deadlines(task, role, a, now);
+        // L'ultimo richiamo diventa una consulenza: ripetere "continua" non è bastato.
+        if (r.action === "nudge" && r.nudges === watchdog.cfg.maxNudges && task.advisor && !a.stallConsult && engine.advisorEligible(task, a) && !exhausted(task, a.step)) {
+          a.stallConsult = true;
+          await advise(task, role, a, `${r.reason}${beat?.error ? `. Ultimo errore: ${beat.error}` : ""}`, nudgeText(a.id));
+        } else if (r.action === "nudge") {
+          note(task, `${role}: ${r.reason}`);
+          await client.send(inbox(id), { type: "nudge", assignmentId: a.id, taskId: task.id, text: nudgeText(a.id), brief: engine.brief(task, a) });
+        } else if (r.action === "restart") {
+          note(task, `${role}: ${r.reason}${beat?.error ? ` (ultimo errore: ${beat.error})` : ""}`);
+          online.delete(id);
+          beats.delete(id);
+          offlineSince.set(id, now);
+          try { relaunch(id); } catch (err) { log(`${id} non riavviato: ${err.message}`); }
+        } else if (r.action === "block") {
+          note(task, `${role}: ${r.reason}`);
+          await block(task, role, a, r.reason, ref, beat);
+        }
+        const t = timing.get(a.id) ?? { since: now };
+        timing.set(a.id, t);
+        const minutes = Math.round((now - t.since) / 60_000);
+        if (!t.hurried && now - t.since >= watchdog.cfg.hurryMs) {
+          t.hurried = true;
+          note(task, `${role}: incarico aperto da ${minutes} min, sollecito a chiudere`);
+          await client.send(inbox(id), { type: "hurry", assignmentId: a.id, text: hurryText(a.id, minutes) });
+        } else if (!t.reported && now - t.since >= watchdog.cfg.overdueMs) {
+          t.reported = true;
+          note(task, `${role}: incarico aperto da ${minutes} min`);
+          herdr.alert(`yano: ${id} è molto lento`, `incarico aperto da ${minutes} minuti`);
+          await notify(task, { event: "slow", step: a.step, reason: `${role} lavora da ${minutes} minuti. Ultimo strumento: ${beat?.tool || "sconosciuto"}` });
+        }
+      }
+      for (const [stepId, step] of Object.entries(task.steps)) {
+        if (step.status !== "blocked") continue;
+        const key = `${task.id}.${stepId}`;
+        stuck.add(key);
+        const action = watchdog.observeBlocked(key);
+        if (action === "renotify") await notify(task, { event: "still_blocked", step: stepId, reason: step.blockReason });
+        else if (action === "alert") {
+          herdr.alert(`yano: ${task.id} fermo su ${stepId}`, step.blockReason ?? "serve il tuo intervento");
+          notifier.raise(`stuck:${key}`, `yano: il task ${task.id} "${task.title}" è fermo su ${stepId}. ${step.blockReason ?? ""}`);
+        }
+      }
+    }
+    watchdog.sweep(open, stuck);
+    notifier.keepOnly("stuck:", stuck);
+    // Anche l'orchestratore può congelarsi mentre risulta al lavoro.
+    const o = beats.get(ORCH);
+    if (online.has(ORCH) && o?.busy && now - o.at >= watchdog.cfg.frozenMs) {
+      log(`watchdog: orchestratore senza attività, riavvio`);
+      online.delete(ORCH);
+      beats.delete(ORCH);
+      offlineSince.set(ORCH, now);
+      relaunch(ORCH);
+    }
+  }
+
+  // Controlli periodici: si avvisa solo quando qualcosa passa da funzionante a guasto.
+  let checks = [];
+  const broken = new Set();
+  const failing = new Map();
+  let lastDeep = 0;
+  async function monitor() {
+    const deep = Date.now() - lastDeep > 30 * 60_000;
+    const fresh = deep ? await health.checkAll() : [await health.checkBroker(), await health.checkLlm()];
+    if (deep) lastDeep = Date.now();
+    checks = [...new Map([...checks, ...fresh].map((c) => [c.name, c])).values()];
+    for (const c of fresh) {
+      if (c.ok) {
+        broken.delete(c.name);
+        failing.delete(c.name);
+        notifier.clear(`service:${c.name}`);
+        continue;
+      }
+      // Su Telegram solo se è ancora guasto al controllo successivo: un singhiozzo non conta.
+      failing.set(c.name, (failing.get(c.name) ?? 0) + 1);
+      if (failing.get(c.name) === 2) notifier.raise(`service:${c.name}`, `yano: ${c.name} non funziona. ${c.detail ?? ""}`);
+      if (broken.has(c.name)) continue;
+      broken.add(c.name);
+      log(`GUASTO ${c.name}: ${c.detail}`);
+      herdr.alert(`yano: ${c.name} non funziona`, c.detail);
+      if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "service_down", reason: `${c.name}: ${c.detail}` });
+    }
+  }
+
+  // Cosa ha detto l'orchestratore: serve per gli avvisi e per chi lo segue via MCP.
+  const outboxFile = path.join(HOME, "outbox.json");
+  const outbox = fs.existsSync(outboxFile) ? readJson(outboxFile) : [];
+
+  // Dopo un tuo messaggio da Telegram le risposte tornano lì, finché non scrivi al Mac.
+  let onTelegram = false;
+
+  async function schedule(now = new Date()) {
+    // Senza orchestratore collegato si aspetta: la richiesta non si perde.
+    if (!online.has(ORCH)) return;
+    for (const item of recurring.due(now)) {
+      await client.send(inbox(ORCH), { type: "recurring", id: item.id, text: item.text });
+      recurring.ran(item.id, now);
+      log(`richiesta ricorrente ${item.id} inviata`);
+    }
+  }
+
+  // Per i lavori che producono documenti, senza un repository indicato.
+  function documentsProject(teamName) {
+    const dir = path.join(process.env.YANO_WORK || path.join(os.homedir(), "yano-work"), teamName);
+    if (!fs.existsSync(path.join(dir, ".git"))) {
+      fs.mkdirSync(dir, { recursive: true });
+      const run = (...a) => execFileSync("git", a, { cwd: dir, stdio: "ignore" });
+      run("init", "-b", "main");
+      run("-c", "user.name=yano", "-c", "user.email=yano@localhost", "commit", "--allow-empty", "-m", "cartella di lavoro di yano");
+    }
+    return dir;
+  }
+
+  const ops = {
+    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], requestedBy = "orchestratore" }) {
+      if (!project && loadTeam(teamName).workspace === "documents") project = documentsProject(teamName);
+      if (!project || !path.isAbsolute(project)) throw new Error("serve il percorso assoluto del progetto");
+      if (!title?.trim()) throw new Error("serve un titolo");
+      for (const f of images) if (!/\.(png|jpe?g|gif|webp)$/i.test(f) || !fs.existsSync(f)) throw new Error(`immagine non trovata o di tipo non supportato: ${f}`);
+      const team = loadTeam(teamName);
+      const available = team.playbooks ?? [team.playbook];
+      if (wanted && !available.includes(wanted)) throw new Error(`il team ${teamName} non ha il playbook ${wanted} (${available.join(", ")})`);
+      const playbook = loadPlaybook(wanted ?? team.playbook, teamName);
+      for (const s of playbook.steps) for (const r of [s.role, s.review].filter(Boolean)) if (!team.agents[r]) throw new Error(`il team ${teamName} non ha il ruolo ${r}`);
+      // Prima il container: i controlli del team si fanno dentro.
+      const inBox = boxed(team);
+      if (inBox) {
+        // Un team appena importato deve avere il suo accesso al broker.
+        await health.startBroker?.();
+        boxes.ensureBox(teamName, { log });
+      }
+      const failed = [await health.checkBroker(), await health.checkLlm(), ...(await health.checkTeam(teamName, 5 * 60_000, { probe: true }))].filter((c) => !c.ok);
+      if (failed.length) throw new Error(`servizi non pronti, task non creato:\n${health.report(failed)}`);
+      const rule = modelRuleErrors(team, playbook);
+      if (rule.length) throw new Error(`controllo incrociato non rispettato:\n${rule.join("\n")}`);
+      let n = 1;
+      // Anche i branch rimasti nel progetto occupano il numero.
+      while (tasks.has(`t${n}`) || branchExists(project, `yano/t${n}`)) n++;
+      const id = `t${n}`;
+      const wt = inBox ? boxes.createBoxWorktree(teamName, project, id) : createWorktree(project, id);
+      // Copia: gli originali (spesso file temporanei incollati in chat) possono sparire.
+      const copies = images.map((f, i) => {
+        const to = path.join(HOME, "attachments", id, `${i + 1}-${path.basename(f)}`);
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.copyFileSync(f, to);
+        return to;
+      });
+      const attached = inBox && copies.length ? boxes.copyIn(teamName, copies, `/work/attachments/${id}`) : copies;
+      const advisor = team.advisor?.model ? { maxPerStep: 2, maxPerTask: 5, ...team.advisor } : null;
+      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port: 3100 + n * 10, box: inBox, onDemand: !!team.onDemand, ...wt });
+      tasks.set(id, task);
+      save(task);
+      if (!team.onDemand) for (const role of Object.keys(team.agents)) spawnAgent(task, role);
+      save(task);
+      await run(task, effects);
+      return { ...engine.summarize(task), diary: diaryFile(task) };
+    },
+    async submit({ taskId, role, result }) {
+      const task = need(taskId);
+      const r = engine.submit(task, role, result);
+      if (!r.ok) throw new Error(r.error);
+      await run(task, r.effects);
+      return { accepted: true };
+    },
+    async consult({ taskId, role, assignmentId, reason }) {
+      const task = need(taskId);
+      const a = task.assignments[role];
+      const no = (why) => ({ allowed: false, why });
+      if (!a || a.id !== assignmentId) return no("incarico non attivo");
+      if (!task.advisor) return no("nessun advisor configurato per questo team");
+      if (!engine.advisorEligible(task, a)) return no("chi controlla non si consulta con l'advisor");
+      task.consults ??= [];
+      const { model } = task.advisor;
+      const limit = exhausted(task, a.step);
+      if (limit) return no(limit);
+      const consult = { id: task.consults.length + 1, step: a.step, role, reason: String(reason).slice(0, 300), model, at: new Date().toISOString() };
+      task.consults.push(consult);
+      delete task.steps[a.step].advise;
+      task.log.push({ at: consult.at, text: `advisor chiamato da ${role} su ${a.step}: ${consult.reason}` });
+      log(`[${task.id}] advisor <- ${role} (${consult.reason})`);
+      save(task);
+      return { allowed: true, consultId: consult.id, model, brief: engine.brief(task, a) };
+    },
+    async consulted({ taskId, consultId, ok, used = true, model, usage, error }) {
+      const task = need(taskId);
+      const consult = task.consults?.find((c) => c.id === consultId);
+      if (!consult) throw new Error("consulenza sconosciuta");
+      Object.assign(consult, { ok, used: ok && used, served: model, usage, error });
+      if (ok && used) {
+        const step = task.steps[consult.step];
+        step.advisorModels = [...new Set([...(step.advisorModels ?? []), model])];
+      } else if (!ok) {
+        herdr.alert("yano: advisor non risponde", error ?? "");
+      }
+      task.log.push({ at: new Date().toISOString(), text: ok ? `advisor ${model}: ${usage?.input ?? "?"} token in, ${usage?.output ?? "?"} out${used ? "" : " (arrivato tardi, non usato)"}` : `advisor non disponibile: ${error}` });
+      log(`[${task.id}] advisor ${ok ? "ha risposto" : `fallito: ${error}`}`);
+      save(task);
+      return { recorded: true };
+    },
+    // Un comando rischioso passa solo se chi ha chiesto il lavoro lo ha autorizzato, identico.
+    async guard({ taskId, role, command, why }) {
+      const task = need(taskId);
+      const decided = task.approvals?.findLast((a) => a.command === command);
+      if (decided) return { allowed: decided.ok, denied: !decided.ok };
+      task.pending = { command, why, role, at: new Date().toISOString() };
+      engine.record(task, { type: "watchdog", role, text: `Comando fermato in attesa di autorizzazione (${why}): ${command}` });
+      save(task);
+      return { allowed: false };
+    },
+    async approve({ taskId, ok = true, by = "utente" }) {
+      const task = need(taskId);
+      if (!task.pending) throw new Error(`il task ${taskId} non ha nulla da autorizzare`);
+      const { command } = task.pending;
+      (task.approvals ??= []).push({ command, ok: !!ok, by, at: new Date().toISOString() });
+      delete task.pending;
+      const note = ok ? `Autorizzato da ${by}: puoi eseguire esattamente \`${command}\`.` : `${by} NON autorizza \`${command}\`: trova una strada senza perdita di dati, oppure chiudi spiegando cosa resta da fare.`;
+      const r = engine.retry(task, note);
+      if (r.ok) await run(task, r.effects);
+      else save(task);
+      return { command, approved: !!ok };
+    },
+    async retry({ taskId, note }) {
+      const task = need(taskId);
+      return apply(task, engine.retry(task, note));
+    },
+    async status({ taskId }) {
+      if (!taskId) return [...tasks.values()].map(engine.summarize);
+      const task = need(taskId);
+      return { ...engine.summarize(task), requestedBy: task.requestedBy, diary: diaryFile(task), pending: task.pending, consults: (task.consults ?? []).map((c) => ({ ...c, stepStatus: task.steps[c.step].status })), agents: Object.fromEntries(Object.entries(watchdog.snapshot()).filter(([k]) => k.startsWith(`${task.id}.`))), blockReasons: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.status === "blocked").map(([k, s]) => [k, s.blockReason])), results: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.summary).map(([k, s]) => [k, s.summary])), log: task.log.slice(-15), online: [...online].filter((a) => a.startsWith(`${task.id}.`)) };
+    },
+    async close({ taskId }) {
+      const task = need(taskId);
+      if (task.status === "running") task.status = "cancelled";
+      release(task);
+      save(task);
+      return engine.summarize(task);
+    },
+    async health() {
+      return health.report(await health.checkAll({ probe: true }));
+    },
+    async said({ text }) {
+      const message = { seq: (outbox.at(-1)?.seq ?? 0) + 1, at: new Date().toISOString(), text: String(text).slice(0, 8000) };
+      outbox.push(message);
+      outbox.splice(0, outbox.length - 100);
+      writeJson(outboxFile, outbox);
+      // Non si aspetta Telegram: gli altri messaggi non devono restare in coda.
+      if (onTelegram) {
+        notifier.clear("question");
+        deliver(message.text).catch((err) => log(`telegram: ${err.message}`));
+      } else if (isQuestion(message.text)) notifier.raise("question", `yano ha una domanda per te:\n\n${message.text.slice(-3000)}`);
+      return { seq: message.seq };
+    },
+    async answered() {
+      onTelegram = false;
+      notifier.clear("question");
+      return { ok: true };
+    },
+    async recurring({ action = "list", id, when, text, enabled }) {
+      if (action === "add") return recurring.add(when, text);
+      if (action === "edit") return recurring.edit(id, { when, text, enabled });
+      if (action === "remove") return recurring.remove(id), { removed: id };
+      if (action !== "list") throw new Error(`azione sconosciuta: ${action}`);
+      return recurring.list().map((r) => ({ ...r, next: recurring.nextRun(r)?.toString() }));
+    },
+    async teams() {
+      return listTeams().map((t) => ({ name: t.name, remote: !!t.remote, description: t.description, roles: Object.keys(t.agents), projectRequired: t.workspace !== "documents", playbooks: teamPlaybooks(t).map((p) => ({ name: p.name, title: p.title, useWhen: p.description })) }));
+    },
+  };
+  const need = (id) => {
+    const t = tasks.get(id);
+    if (!t) throw new Error(`task sconosciuto: ${id}`);
+    return t;
+  };
+  async function apply(task, r) {
+    if (!r.ok) throw new Error(r.error);
+    await run(task, r.effects);
+    return engine.summarize(task);
+  }
+
+  const shown = new Map();
+  function show(id, busy) {
+    const [taskId, role] = id.split(".");
+    const task = tasks.get(taskId);
+    const status = busy ? "working" : "idle";
+    if (!task?.box || !task.tabs?.[role] || shown.get(id) === status) return;
+    shown.set(id, status);
+    herdr.reportAgent?.(task.tabs[role], role, status);
+  }
+
+  // Chi parla da sotto yano/teams/<team> può toccare solo i task del proprio team.
+  const TEAM_OPS = new Set(["submit", "consult", "consulted"]);
+  const parse = (topic) => /^yano\/(?:teams\/([a-z0-9-]+)\/)?(?:agents\/([^/]+)\/(presence|activity)|engine\/inbox)$/.exec(topic) ?? [];
+  const owns = (team, id) => {
+    const task = tasks.get(id?.split(".")[0]);
+    return !team || (!!task?.box && task.team === team);
+  };
+
+  // Un messaggio alla volta: niente corse sullo stato.
+  let chain = Promise.resolve();
+  // Per chi entra via MCP: stesse operazioni, stessa coda.
+  const queued = (fn) => {
+    const result = chain.then(fn);
+    chain = result.catch(() => {});
+    return result;
+  };
+  const external = {
+    async telegram(text) {
+      if (!online.has(ORCH)) throw new Error("l'orchestratore non è collegato, riprova tra poco");
+      onTelegram = true;
+      notifier.clear("question");
+      await client.send(inbox(ORCH), { type: "telegram", text: text.slice(0, 20_000) });
+      log("telegram: messaggio consegnato all'orchestratore");
+    },
+    status: (taskId) => queued(() => ops.status({ taskId })),
+    cancel: (taskId) => queued(() => ops.close({ taskId })),
+    create: (args) => queued(() => ops.create(args)),
+    approve: (args) => queued(() => ops.approve(args)),
+    async request(from, text) {
+      if (!text.trim()) throw new Error("messaggio vuoto");
+      if (!online.has(ORCH)) throw new Error("l'orchestratore non è collegato, riprova tra poco");
+      const after = outbox.at(-1)?.seq ?? 0;
+      notifier.clear("question");
+      await client.send(inbox(ORCH), { type: "external", from, text: text.slice(0, 20_000) });
+      return { sent: true, after, hint: "leggi la risposta con read_replies passando questo valore di after" };
+    },
+    async replies(after, waitSeconds) {
+      const end = Date.now() + waitSeconds * 1000;
+      let found = outbox.filter((m) => m.seq > after);
+      while (!found.length && Date.now() < end) {
+        await new Promise((r) => setTimeout(r, 500));
+        found = outbox.filter((m) => m.seq > after);
+      }
+      return found;
+    },
+  };
+  client.on("connect", () => {
+    const roots = ["yano", "yano/teams/+"];
+    client.subscribe(roots.flatMap((r) => [`${r}/engine/inbox`, T.presence("+", r), T.activity("+", r)]), { qos: 1 });
+    log("motore yano connesso");
+  });
+  client.on("message", (topic, payload) => {
+    const [matched, team, id, kind] = parse(topic);
+    if (!matched || (id && !owns(team, id))) return;
+    // Il battito non passa dalla coda: deve restare fresco anche durante operazioni lunghe.
+    if (kind === "activity") {
+      if (!payload.length) return;
+      const state = JSON.parse(payload);
+      beats.set(id, state);
+      show(id, state.busy);
+      return;
+    }
+    chain = chain.then(async () => {
+      if (kind === "presence") {
+        if (!payload.length || !JSON.parse(payload).online) return void online.delete(id);
+        online.add(id);
+        const [taskId, role] = id.split(".");
+        const task = tasks.get(taskId);
+        if (task) await dispatch(task, role);
+        return;
+      }
+      const msg = JSON.parse(payload);
+      let reply;
+      try {
+        if (!Object.hasOwn(ops, msg.op)) throw new Error(`operazione sconosciuta: ${msg.op}`);
+        if (team && !(TEAM_OPS.has(msg.op) && owns(team, msg.taskId))) throw new Error(`il team ${team} non può eseguire ${msg.op}`);
+        reply = { ok: true, data: await ops[msg.op](msg) };
+      } catch (err) {
+        reply = { ok: false, error: err.message };
+      }
+      if (msg.reqId) await client.send(T.reply(msg.reqId, team ? teamTopics(team) : "yano"), reply);
+    }).catch((err) => log(`errore: ${err.stack}`));
+  });
+  // Merge interrotti da un riavvio: si ripetono.
+  chain = chain.then(async () => {
+    for (const task of tasks.values()) {
+      if (task.status !== "running") continue;
+      for (const [id, step] of Object.entries(task.steps)) if (step.status === "merging") await merge(task, id);
+    }
+  }).catch((err) => log(`errore: ${err.stack}`));
+  client.on("close", () => online.clear());
+  // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(() => schedule()).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs)] : [];
+  client.on("error", (err) => log(`mqtt: ${err.message}`));
+  return { client, tasks, supervise, guard, schedule, external, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  herdrApi.prepareAgentDirs();
+  env.migrateVault();
+  writeJson(path.join(HOME, "run", "engine.json"), { pid: process.pid });
+  const boxTeams = boxApi.boxTeams();
+  let gateway;
+  let stopping = false;
+  if (boxTeams.length) {
+    ensureSecrets(boxTeams);
+    const startGateway = () => {
+      gateway = spawn(process.execPath, [path.join(ROOT, "src", "gateway.mjs")], { stdio: "inherit" });
+      gateway.on("exit", () => !stopping && setTimeout(startGateway, 5000));
+    };
+    startGateway();
+  }
+  const log = (m) => console.log(`${new Date().toISOString()} ${m}`);
+  const daemon = startDaemon({ log });
+  const mcp = startMcp(daemon.external, { log });
+  const chat = startTelegram(daemon.external, { log });
+  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
+    stopping = true;
+    gateway?.kill();
+    mcp.stop();
+    chat.stop();
+    daemon.stop().finally(() => process.exit(0));
+  });
+}

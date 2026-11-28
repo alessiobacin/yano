@@ -1,0 +1,156 @@
+// Variabili dalla CLI e risposte da Telegram.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createServer } from "node:net";
+import { fileURLToPath } from "node:url";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-sec-"));
+process.env.YANO_HOME = path.join(tmp, "home");
+const server = createServer();
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
+const env = await import("../src/env.mjs");
+const herdr = await import("../src/herdr.mjs");
+const { handleUpdate } = await import("../src/telegram.mjs");
+const bin = fileURLToPath(new URL("../bin/yano.mjs", import.meta.url));
+
+test("variabili: un file solo, a ogni team le sue, nomi pericolosi rifiutati", () => {
+  for (const bad of ["token", "PATH", "YANO_AGENT", "NODE_OPTIONS", "DYLD_X"]) assert.throws(() => env.set(bad, "a"));
+  assert.throws(() => env.set("TOKEN_X", "a\nb"), /riga/);
+  env.set("TOKEN_X", "uno");
+  env.set("ALTRA", " con spazi ");
+  env.set("LLMPROXY_API_KEY", "chiave-vera");
+  const team = { name: "t", agents: { a: { mcp: { x: { headers: { k: "${TOKEN_X}" } } } } }, mcpAvailable: { y: { needs: ["LLMPROXY_API_KEY"] } } };
+  assert.deepEqual(env.envFor("t", team), { TOKEN_X: "uno" });
+  assert.deepEqual(env.envFor("orchestrator"), { TOKEN_X: "uno", ALTRA: " con spazi " });
+  env.grant("t", "ALTRA");
+  assert.equal(env.envFor("t", team).ALTRA, " con spazi ");
+  assert.equal(fs.statSync(env.file).mode & 0o777, 0o600);
+  env.writeTemplate([{ name: "futuro", variables: [{ name: "CHIAVE_FUTURA", description: "per dopo" }] }]);
+  assert.equal(env.read().TOKEN_X, "uno");
+  assert.equal(env.read().ALTRA, " con spazi ");
+  assert.match(fs.readFileSync(env.file, "utf8"), /per dopo \[futuro\]\nCHIAVE_FUTURA=\n/);
+  for (const k of ["TOKEN_X", "ALTRA", "LLMPROXY_API_KEY"]) env.remove(k);
+  assert.deepEqual(env.envFor("orchestrator"), {});
+});
+
+test("variabili: il vecchio vault passa nel .env", () => {
+  fs.writeFileSync(path.join(process.env.YANO_HOME, "vault.json"), JSON.stringify([{ name: "VECCHIA", value: "v", scope: "dev" }]));
+  assert.equal(env.migrateVault(), 1);
+  assert.equal(env.envFor("dev").VECCHIA, "v");
+  env.remove("VECCHIA");
+});
+
+test("MCP senza le variabili richieste restano spenti, negli indirizzi si sostituiscono", () => {
+  const mcp = { a: { url: "https://x/${KEY_A}", requires: ["KEY_A"] }, b: { command: "npx", requires: ["MANCA"] } };
+  assert.deepEqual(herdr.usableMcp(mcp, { KEY_A: "z" }), { a: { url: "https://x/z" } });
+});
+
+test("segreti: arrivano all'agente senza comparire nello script di lancio", () => {
+  const value = "v'a l$(echo no)\"x";
+  const script = herdr.launchScript({ id: "t1.qa", env: { YANO_AGENT: "t1.qa" }, cwd: tmp, args: [], secrets: { MIO: value } });
+  const text = fs.readFileSync(script, "utf8");
+  assert.ok(!text.includes("echo no"));
+  const file = script.replace(/\.sh$/, ".secrets");
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(execFileSync("bash", ["-c", `. "$1"; printf %s "$MIO"`, "_", file], { encoding: "utf8" }), value);
+  const boxed = herdr.launchScript({ id: "t1.cto", env: {}, cwd: "/work", args: [], container: "yano-dev", secrets: { MIO: value } });
+  assert.match(fs.readFileSync(boxed, "utf8"), /exec docker exec -it --env-file /);
+  assert.equal(fs.readFileSync(boxed.replace(/\.sh$/, ".secrets"), "utf8"), `MIO=${value}\n`);
+  herdr.launchScript({ id: "t1.qa", env: {}, cwd: tmp, args: [] });
+  assert.ok(!fs.existsSync(file), "tolto il segreto, il file sparisce");
+});
+
+test("yano env: il valore arriva da stdin, mai come argomento, mai stampato", () => {
+  const yano = (args, input = "") => spawnSync(process.execPath, [bin, "env", ...args], { input, encoding: "utf8", env: process.env });
+  const ok = yano(["set", "GITHUB_TOKEN", "--team", "dev"], "ghp_segretissimo\n");
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(env.envFor("dev").GITHUB_TOKEN, "ghp_segretissimo");
+  const listed = yano([]).stdout;
+  assert.match(listed, /✓ GITHUB_TOKEN/);
+  assert.ok(!(ok.stdout + listed).includes("segretissimo"));
+  assert.notEqual(yano(["set", "ALTRO", "valore-in-chiaro"]).status, 0);
+  assert.notEqual(yano(["set", "ALTRO", "--team", "inesistente"], "x").status, 0);
+  assert.equal(yano(["rm", "GITHUB_TOKEN"]).status, 0);
+});
+
+test("chiave llmProxy: salvata solo se funziona, anche per supermemory", async () => {
+  const home = path.join(tmp, "user");
+  fs.mkdirSync(path.join(home, ".pi", "agent"), { recursive: true });
+  fs.mkdirSync(path.join(home, ".supermemory"));
+  const models = path.join(home, ".pi", "agent", "models.json");
+  const memory = path.join(home, ".supermemory", "env");
+  fs.writeFileSync(models, JSON.stringify({ providers: { llmproxy: { baseUrl: "http://10.0.0.1:7045", apiKey: "vecchia" }, altro: { apiKey: "z" } } }), { mode: 0o600 });
+  fs.writeFileSync(memory, "OPENAI_BASE_URL=http://10.0.0.1:7045/v1\nOPENAI_API_KEY=vecchia\nX=1\n", { mode: 0o600 });
+  await assert.rejects(env.applyLlmProxy({ key: "sbagliata", home, fetcher: async () => ({ ok: false, status: 401 }) }), /non salvata/);
+  assert.match(fs.readFileSync(memory, "utf8"), /OPENAI_API_KEY=vecchia/);
+  const changed = await env.applyLlmProxy({ key: "nuova$&", home, fetcher: async () => ({ ok: true }) });
+  assert.equal(changed.length, 2);
+  const after = JSON.parse(fs.readFileSync(models, "utf8"));
+  assert.equal(after.providers.llmproxy.apiKey, "nuova$&");
+  assert.equal(after.providers.altro.apiKey, "z");
+  assert.equal(fs.readFileSync(memory, "utf8"), "OPENAI_BASE_URL=http://10.0.0.1:7045/v1\nOPENAI_API_KEY=nuova$&\nX=1\n");
+  assert.equal(fs.statSync(models).mode & 0o777, 0o600);
+  // Macchina nuova: il provider si crea da zero.
+  const fresh = path.join(tmp, "nuovo");
+  await env.applyLlmProxy({ url: "http://10.0.0.2:7045/v1/", key: "k", home: fresh, fetcher: async () => ({ ok: true }) });
+  const made = JSON.parse(fs.readFileSync(path.join(fresh, ".pi", "agent", "models.json"), "utf8")).providers.llmproxy;
+  assert.equal(made.baseUrl, "http://10.0.0.2:7045");
+  assert.equal(made.models[0].id, "llmproxy");
+});
+
+test("Telegram: solo la tua chat, niente messaggi vecchi", async () => {
+  const got = [];
+  const replies = [];
+  const now = () => 1_000_000_000;
+  const ctx = { chatId: 7, api: { telegram: async (t) => got.push(t) }, reply: async (t) => replies.push(t), now, log: () => {} };
+  const message = (over = {}) => ({ message: { chat: { type: "private", id: 7 }, from: { id: 7 }, date: 1_000_000, text: "sì procedi", ...over } });
+  await handleUpdate(message({ chat: { type: "private", id: 9 }, from: { id: 9 } }), ctx);
+  await handleUpdate(message({ chat: { type: "group", id: 7 } }), ctx);
+  await handleUpdate(message({ from: { id: 9 } }), ctx);
+  assert.deepEqual([got, replies], [[], []]);
+  await handleUpdate(message({ date: 1_000_000 - 3600 }), ctx);
+  await handleUpdate(message({ text: undefined, photo: [] }), ctx);
+  assert.equal(got.length, 0);
+  assert.equal(replies.length, 2);
+  await handleUpdate(message(), ctx);
+  assert.deepEqual(got, ["sì procedi"]);
+});
+
+test("motore: dopo un messaggio da Telegram le risposte tornano lì finché scrivi al Mac", { timeout: 30_000 }, async () => {
+  const { default: Aedes } = await import("aedes");
+  const aedes = new Aedes();
+  server.on("connection", aedes.handle);
+  const { startDaemon } = await import("../src/daemon.mjs");
+  const { connect, request, T } = await import("../src/bus.mjs");
+  const raised = [];
+  const sent = [];
+  const got = [];
+  const notifier = { raise: (k) => raised.push(k), clear: () => {}, keepOnly: () => {}, flush: async () => {} };
+  const daemon = startDaemon({ herdr: {}, health: { startBroker: async () => {} }, log: () => {}, tickMs: 0, notifier, deliver: async (t) => sent.push(t) });
+  const orch = connect();
+  const wait = () => new Promise((r) => setTimeout(r, 200));
+  await new Promise((r) => orch.once("connect", r));
+  orch.on("message", (t, p) => t === T.inbox("orchestrator") && got.push(JSON.parse(p)));
+  await orch.subscribeAsync(T.inbox("orchestrator"), { qos: 1 });
+  await assert.rejects(daemon.external.telegram("ciao"), /non è collegato/);
+  await orch.send(T.presence("orchestrator"), { online: true });
+  await wait();
+  const say = (text) => request(orch, { op: "said", text }, 5000);
+  await daemon.external.telegram("come va?");
+  await say("Tutto bene.");
+  await say("Procedo?");
+  await request(orch, { op: "answered" }, 5000);
+  await say("Altra domanda?");
+  assert.deepEqual(sent, ["Tutto bene.", "Procedo?"]);
+  assert.deepEqual(raised, ["question"]);
+  assert.deepEqual(got.map((m) => m.type), ["telegram"]);
+  await daemon.stop();
+  await orch.endAsync();
+  aedes.close();
+  server.close();
+});

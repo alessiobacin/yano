@@ -1,0 +1,109 @@
+// Motore vero + MQTT vero + git vero; gli agenti e Herdr sono simulati.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createServer } from "node:net";
+import { execFileSync } from "node:child_process";
+
+test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async () => {
+  const { default: Aedes } = await import("aedes");
+  const aedes = new Aedes();
+  const server = createServer(aedes.handle);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-"));
+  process.env.YANO_HOME = path.join(tmp, "home");
+  process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
+  const project = path.join(tmp, "app");
+  fs.mkdirSync(project);
+  const git = (...a) => execFileSync("git", a, { cwd: project, encoding: "utf8" });
+  git("init", "-b", "main");
+  git("config", "user.email", "t@t");
+  git("config", "user.name", "t");
+  fs.writeFileSync(path.join(project, "a.txt"), "a\n");
+  git("add", "-A");
+  git("commit", "-m", "init");
+
+  const { startDaemon } = await import("../src/daemon.mjs");
+  const { connect, request, T } = await import("../src/bus.mjs");
+  const real = await import("../src/herdr.mjs");
+  const tabs = [];
+  const commands = [];
+  const workspaces = [];
+  const closed = [];
+  const fake = {
+    agentCommand: real.agentCommand,
+    launchScript: real.launchScript,
+    openTab: ({ workspace, tab, script }) => (workspaces.push(workspace), tabs.push(tab.split(" ")[0]), commands.push(script), { tab: `w:${tabs.length}` }),
+    closeTab: (ref) => closed.push(ref.tab),
+    alert: () => {},
+  };
+  const ok = async () => ({ name: "x", ok: true });
+  const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {} };
+  const daemon = startDaemon({ boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
+  const client = connect();
+  const call = async (msg) => {
+    const r = await request(client, msg, 5000);
+    if (!r.ok) throw new Error(r.error);
+    return r.data;
+  };
+  await new Promise((r) => client.once("connect", r));
+  await new Promise((r) => setTimeout(r, 200));
+
+  const task = await call({ op: "create", project, title: "prova", team: "dev" });
+  daemon.tasks.get(task.id).advisor = null; // i test non dipendono dal modello scelto in team.json
+  assert.deepEqual(tabs, ["cto", "backend", "frontend", "reviewer", "qa"]);
+  assert.deepEqual(commands.map((c) => path.basename(c, ".sh")), tabs.map((r) => `${task.id}.${r}`));
+
+  assert.deepEqual([...new Set(workspaces)], ["sviluppo"]);
+  // Supervisore: senza orchestratore e CTO collegati, li (ri)avvia.
+  await daemon.supervise();
+  assert.deepEqual(tabs.slice(5), ["orchestrator", "backend"]);
+  assert.deepEqual(closed, ["w:2"]);
+  tabs.length = 5;
+
+  // Agenti finti: rispondono a ogni incarico scrivendo un file.
+  const agents = [];
+  for (const role of tabs) {
+    const id = `${task.id}.${role}`;
+    const agent = connect();
+    agents.push(agent);
+    agent.on("message", async (_t, payload) => {
+      const m = JSON.parse(payload);
+      if (m.type !== "assign") return;
+      const kind = /passo "(\w+)" \((\w+)\)/.exec(m.text);
+      const [, step, type] = kind;
+      // Il QA lascia in giro un file, come fa next dev: deve occuparsene il CTO.
+      if (type === "gate") fs.writeFileSync(path.join(task.worktree, "AGENTS.md"), "x");
+      const files = type === "work" ? [`${step}.txt`] : [];
+      for (const f of files) fs.writeFileSync(path.join(task.worktree, f), step);
+      if (type === "cleanup") files.push("AGENTS.md");
+      const verdict = { work: "done", review: "approved", gate: "passed", cleanup: "done" }[type];
+      await request(agent, { op: "submit", taskId: task.id, role, result: { assignmentId: m.assignmentId, verdict, summary: `ok ${step}`, files, models: [type === "review" || type === "gate" ? "b" : "a"] } });
+    });
+    await agent.subscribeAsync(T.inbox(id), { qos: 1 });
+    await agent.send(T.presence(id), { online: true }, { retain: true });
+  }
+
+  // Nessun intervento: dalla creazione al merge da solo.
+  let final;
+  for (let i = 0; i < 100 && final?.status !== "done"; i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    final = await call({ op: "status", taskId: task.id });
+  }
+  assert.equal(final.status, "done", JSON.stringify(final));
+  assert.ok(fs.existsSync(path.join(project, "AGENTS.md")));
+  assert.equal(fs.existsSync(task.worktree), false);
+  for (const f of ["plan.txt", "backend.txt", "frontend.txt"]) assert.ok(fs.existsSync(path.join(project, f)), f);
+  const diary = fs.readFileSync(final.diary, "utf8");
+  assert.ok(final.diary.startsWith(path.join(fs.realpathSync(project), ".yano", "logs")) || final.diary.startsWith(path.join(project, ".yano", "logs")), final.diary);
+  assert.match(diary, /completato e unito/);
+  assert.equal(git("status", "--porcelain").trim(), "", "il diario non sporca il progetto");
+  await assert.rejects(call({ op: "retry", taskId: "t99" }), /sconosciuto/);
+
+  for (const c of [client, ...agents]) c.end(true);
+  await daemon.stop();
+  aedes.close();
+  server.close();
+});

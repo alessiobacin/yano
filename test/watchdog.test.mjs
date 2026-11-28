@@ -1,0 +1,140 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createWatchdog, DEFAULTS } from "../src/watchdog.mjs";
+
+const cfg = { idleMs: 100, nudgeEveryMs: 100, maxNudges: 2, frozenMs: 1000, maxRestarts: 1, restartGraceMs: 300, workedResetMs: 500, unknownStaleMs: 400, blockedRenotifyMs: 1000, maxRenotify: 2 };
+const make = () => {
+  let t = 10_000;
+  const wd = createWatchdog({ now: () => t, cfg });
+  return { wd, at: (ms) => (t = 10_000 + ms), advance: (ms) => (t += ms) };
+};
+const obs = (o = {}) => ({ assignmentId: "a1", status: "idle", activityAt: null, outputHash: "h", ...o });
+
+test("un agente che lavora non viene toccato", () => {
+  const { wd, advance } = make();
+  assert.equal(wd.observe("t1.cto", obs({ status: "working", activityAt: 10_000 })).action, "none");
+  advance(500);
+  assert.equal(wd.observe("t1.cto", obs({ status: "working", activityAt: 10_450 })).action, "none");
+});
+
+test("fermo con incarico aperto: richiamo dopo idleMs, poi a cadenza, poi riavvio, poi blocco", () => {
+  const { wd, at } = make();
+  const step = (ms, o) => (at(ms), wd.observe("t1.cto", obs(o)));
+  assert.equal(step(0).action, "none");
+  assert.equal(step(50).action, "none");
+  const first = step(100);
+  assert.equal(first.action, "nudge");
+  assert.match(first.reason, /fermo/);
+  assert.equal(step(150).action, "none", "troppo presto per il secondo richiamo");
+  assert.equal(step(200).action, "nudge");
+  assert.equal(step(300).action, "restart");
+  assert.equal(step(400).action, "none", "durante la grazia dopo il riavvio non si fa nulla");
+  assert.equal(step(700).action, "none", "ancora in grazia");
+  const last = step(2000);
+  assert.equal(last.action, "block");
+  assert.match(last.reason, /2 richiami/);
+  assert.match(last.reason, /1 riavvio/);
+});
+
+test("se dopo il richiamo l'agente lavora a lungo, il conto dei richiami riparte", () => {
+  const { wd, at } = make();
+  const o = (ms, extra) => (at(ms), wd.observe("k", obs(extra)));
+  o(0);
+  assert.equal(o(100).action, "nudge");
+  assert.equal(o(110, { status: "working", activityAt: 10_110, outputHash: "x" }).action, "none");
+  assert.equal(o(700, { status: "working", activityAt: 10_700, outputHash: "y" }).action, "none");
+  assert.equal(wd.snapshot().k.nudges, 0);
+});
+
+test("working ma senza alcuna attività oltre frozenMs: si riavvia", () => {
+  const { wd, at } = make();
+  at(0);
+  wd.observe("k", obs({ status: "working", activityAt: 10_000 }));
+  at(900);
+  assert.equal(wd.observe("k", obs({ status: "working", activityAt: 10_000 })).action, "none");
+  at(1100);
+  const r = wd.observe("k", obs({ status: "working", activityAt: 10_000 }));
+  assert.equal(r.action, "restart");
+  assert.match(r.reason, /congelato|nessuna attività/);
+});
+
+test("senza data di attività si usa l'hash dello schermo", () => {
+  const { wd, at } = make();
+  at(0);
+  wd.observe("k", obs({ status: "working", activityAt: null, outputHash: "a" }));
+  at(900);
+  assert.equal(wd.observe("k", obs({ status: "working", activityAt: null, outputHash: "b" })).action, "none");
+  at(1800);
+  assert.equal(wd.observe("k", obs({ status: "working", activityAt: null, outputHash: "b" })).action, "none");
+  at(2000);
+  assert.equal(wd.observe("k", obs({ status: "working", activityAt: null, outputHash: "b" })).action, "restart");
+});
+
+test("pane sparito: riavvio subito", () => {
+  const { wd } = make();
+  const r = wd.observe("k", obs({ status: "missing" }));
+  assert.equal(r.action, "restart");
+  assert.match(r.reason, /sparit|non esiste/);
+});
+
+test("stato sconosciuto conta come fermo solo se l'attività è vecchia", () => {
+  const { wd, at } = make();
+  at(0);
+  assert.equal(wd.observe("k", obs({ status: "unknown", activityAt: 10_000 })).action, "none");
+  at(300);
+  assert.equal(wd.observe("k", obs({ status: "unknown", activityAt: 10_000 })).action, "none");
+  at(500);
+  assert.equal(wd.observe("k", obs({ status: "unknown", activityAt: 10_000 })).action, "nudge");
+});
+
+test("agente in attesa di input: nessun richiamo, si blocca subito con la diagnosi", () => {
+  const { wd, at } = make();
+  at(0);
+  wd.observe("k", obs({ status: "blocked" }));
+  at(100);
+  const r = wd.observe("k", obs({ status: "blocked" }));
+  assert.equal(r.action, "block");
+  assert.match(r.reason, /attesa di input/);
+});
+
+test("un nuovo incarico riparte da zero", () => {
+  const { wd, at } = make();
+  at(0);
+  wd.observe("k", obs());
+  at(100);
+  assert.equal(wd.observe("k", obs()).action, "nudge");
+  at(110);
+  assert.equal(wd.observe("k", obs({ assignmentId: "a2" })).action, "none");
+  assert.equal(wd.snapshot().k.nudges, 0);
+});
+
+test("passi bloccati senza che nessuno li riprenda: nuovo avviso a cadenza, poi allarme una volta sola", () => {
+  const { wd, at } = make();
+  at(0);
+  assert.equal(wd.observeBlocked("t1.s3", { reason: "x" }), "none");
+  at(1000);
+  assert.equal(wd.observeBlocked("t1.s3", { reason: "x" }), "renotify");
+  at(1500);
+  assert.equal(wd.observeBlocked("t1.s3", { reason: "x" }), "none");
+  at(2000);
+  assert.equal(wd.observeBlocked("t1.s3", { reason: "x" }), "renotify");
+  at(3000);
+  assert.equal(wd.observeBlocked("t1.s3", { reason: "x" }), "alert");
+  at(4000);
+  assert.equal(wd.observeBlocked("t1.s3", { reason: "x" }), "none");
+});
+
+test("sweep dimentica ciò che non è più attivo", () => {
+  const { wd } = make();
+  wd.observe("k1", obs());
+  wd.observe("k2", obs());
+  wd.observeBlocked("b1", {});
+  wd.sweep(new Set(["k1"]));
+  assert.deepEqual(Object.keys(wd.snapshot()), ["k1"]);
+});
+
+test("le soglie di default sono ragionevoli", () => {
+  assert.ok(DEFAULTS.idleMs >= 60_000 && DEFAULTS.idleMs <= 300_000);
+  assert.ok(DEFAULTS.maxNudges >= 2);
+  assert.ok(DEFAULTS.frozenMs > DEFAULTS.idleMs);
+});

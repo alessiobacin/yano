@@ -1,0 +1,18 @@
+# Team builder sopra yano-base: documentazione aggiornata con context7.
+ARG YANO_BASE=yano-base:latest
+FROM ${YANO_BASE}
+ARG TEAM=team-builder
+
+RUN npm install -g @upstash/context7-mcp && npm cache clean --force
+
+COPY bin ./bin
+COPY src ./src
+COPY extension ./extension
+COPY playbooks ./playbooks
+COPY teams/advisor.md ./teams/advisor.md
+COPY teams/${TEAM} ./teams/${TEAM}
+
+# L'agente gira come utente normale: il codice deve restare leggibile anche se sul Mac i file sono privati.
+RUN chmod -R a+rX /opt/yano && mkdir -p /work && chown node:node /work
+USER node
+WORKDIR /work

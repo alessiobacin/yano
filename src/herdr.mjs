@@ -1,0 +1,126 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { HOME, ROOT, BROKER, teamDir, readJson, writeJson } from "./config.mjs";
+
+const herdr = (...args) => {
+  const out = execFileSync("herdr", args, { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  try { return JSON.parse(out).result; } catch { return out; }
+};
+const q = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
+
+// Configurazione pi isolata: stessi modelli e login, nessuna estensione o MCP globale.
+export const AGENT_DIR = path.join(HOME, "agent");
+export const ORCHESTRATOR_DIR = path.join(HOME, "agent-orchestrator");
+export const ORCHESTRATOR = { workspace: "yano", extensions: ["caveman"] };
+export const EXTENSIONS = {
+  ponytail: path.join(ROOT, "node_modules", "@dietrichgebert", "ponytail", "pi-extension", "index.js"),
+  caveman: path.join(ROOT, "node_modules", "pi-caveman", "extensions", "caveman.ts"),
+};
+
+export function prepareAgentDirs() {
+  const source = path.join(os.homedir(), ".pi", "agent");
+  const mine = fs.existsSync(path.join(source, "settings.json")) ? readJson(path.join(source, "settings.json")) : {};
+  // All'orchestratore parla l'utente: caveman leggero. Al team: pieno.
+  for (const [dir, level] of [[AGENT_DIR, "full"], [ORCHESTRATOR_DIR, "lite"]]) {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of ["auth.json", "models.json"]) {
+      const link = path.join(dir, f);
+      if (fs.existsSync(path.join(source, f)) && !fs.existsSync(link)) fs.symlinkSync(path.join(source, f), link);
+    }
+    const settings = path.join(dir, "settings.json");
+    if (!fs.existsSync(settings)) writeJson(settings, { defaultProvider: mine.defaultProvider ?? "llmproxy", defaultModel: mine.defaultModel ?? "llmproxy", quietStartup: true });
+    const caveman = path.join(dir, "caveman.json");
+    if (!fs.existsSync(caveman)) writeJson(caveman, { defaultLevel: level, showStatus: true });
+  }
+}
+
+// Gli MCP che richiedono variabili non impostate si lasciano spenti; negli indirizzi le ${VAR} si
+// sostituiscono qui, perché pi le espande solo in env e headers.
+export function usableMcp(mcp = {}, values = {}) {
+  const out = {};
+  for (const [name, { requires, ...config }] of Object.entries(mcp)) {
+    if ((requires ?? []).some((k) => !values[k])) continue;
+    if (config.url) config.url = config.url.replace(/\$\{(\w+)\}/g, (m, k) => values[k] ?? m);
+    out[name] = config;
+  }
+  return out;
+}
+
+// box: l'agente gira nel container del team; percorsi e collegamenti sono quelli di dentro.
+export function agentCommand({ id, role, cwd, team, spec, promptFile, extensions = [], agentDir = AGENT_DIR, box }) {
+  const root = box?.root ?? ROOT;
+  const inside = (p) => (box ? path.posix.join(root, path.relative(ROOT, p)) : p);
+  // --session-id: un agente riavviato riprende la sua conversazione.
+  const args = ["--extension", inside(path.join(ROOT, "extension", "yano.ts")), "--no-approve", "--no-skills", "--name", id, "--session-id", `yano-${id.replaceAll(".", "-")}`];
+  for (const e of extensions) args.push("--extension", inside(EXTENSIONS[e]));
+  args.push("--append-system-prompt", promptFile);
+  for (const s of spec.skills ?? []) args.push("--skill", inside(path.join(teamDir(team), "skills", s)));
+  if (spec.excludeTools?.length) args.push("--exclude-tools", spec.excludeTools.join(","));
+  if (spec.model && spec.model !== "llmproxy") args.push("--provider", "llmproxy", "--model", spec.model);
+  const env = { PI_CODING_AGENT_DIR: box?.agentDir ?? agentDir, PONYTAIL_DEFAULT_MODE: "full", YANO_AGENT: id, YANO_ROLE: role, YANO_ROOT: root, YANO_MCP: JSON.stringify(spec.mcp ?? {}) };
+  // Nel container broker e password sono già impostati all'avvio.
+  if (!box) Object.assign(env, { YANO_BROKER: BROKER, YANO_HOME: HOME });
+  return { id, env, cwd, args, container: box?.name };
+}
+
+// Scrive uno script di lancio: evita limiti di lunghezza del terminale.
+export function launchScript({ id, env, cwd, args, container, secrets = {} }) {
+  const file = path.join(HOME, "run", `${id}.sh`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const exports = Object.entries(env).map(([k, v]) => `export ${k}=${q(v)}`);
+  // I segreti stanno in un file a parte (solo tuo): non compaiono nei comandi né nell'elenco dei processi.
+  const secretFile = path.join(path.dirname(file), `${id}.secrets`);
+  fs.rmSync(secretFile, { force: true });
+  const entries = Object.entries(secrets);
+  if (entries.length) fs.writeFileSync(secretFile, entries.map(([k, v]) => (container ? `${k}=${v}` : `export ${k}=${q(v)}`)).join("\n") + "\n", { mode: 0o600 });
+  const fromFile = entries.length ? (container ? `--env-file ${q(secretFile)} ` : "") : "";
+  const lines = container
+    ? [`exec docker exec -it ${fromFile}${Object.entries({ TERM: "xterm-256color", COLORTERM: "truecolor", ...env }).map(([k, v]) => `-e ${q(`${k}=${v}`)}`).join(" ")} -w ${q(cwd)} ${q(container)} pi-bolt ${args.map(q).join(" ")}`]
+    : ["unset NODE_ENV", ...(entries.length ? [`. ${q(secretFile)}`] : []), ...exports, `cd ${q(cwd)} || exit 1`, `exec pi-bolt ${args.map(q).join(" ")}`];
+  fs.writeFileSync(file, ["#!/bin/bash", ...lines].join("\n") + "\n", { mode: 0o700 });
+  return file;
+}
+
+// Un workspace per nome (yano, sviluppo, ...), una tab per agente.
+export function openTab({ workspace: label, tab: tabLabel, cwd, script }) {
+  const registry = path.join(HOME, "workspaces.json");
+  const known = fs.existsSync(registry) ? readJson(registry) : {};
+  const alive = herdr("workspace", "list").workspaces.some((w) => w.workspace_id === known[label] && w.label === label);
+  let created;
+  if (alive) created = herdr("tab", "create", "--workspace", known[label], "--label", tabLabel, "--cwd", cwd, "--no-focus");
+  else {
+    created = herdr("workspace", "create", "--label", label, "--cwd", cwd, "--no-focus");
+    known[label] = created.workspace.workspace_id;
+    writeJson(registry, known);
+    herdr("tab", "rename", created.tab.tab_id, tabLabel);
+  }
+  herdr("pane", "run", created.root_pane.pane_id, `bash ${q(script)}`);
+  return { tab: created.tab.tab_id, label: tabLabel };
+}
+
+// Chiudendo l'ultima tab Herdr chiude anche il workspace.
+export function closeTab(ref) {
+  try {
+    // Dopo un riavvio di Herdr un id potrebbe indicare altro: si chiude solo la nostra tab.
+    if (ref.label && herdr("tab", "get", ref.tab).tab.label !== ref.label) return;
+    herdr("tab", "close", ref.tab);
+  } catch { /* già chiusa */ }
+}
+
+export function alert(title, body) {
+  try { herdr("notification", "show", title, "--body", body); } catch { /* solo un avviso */ }
+}
+
+export const panes = () => herdr("pane", "list").panes;
+// Dentro docker exec Herdr non vede lo stato dell'agente: glielo dice il motore dai battiti.
+export function reportAgent(ref, role, status) {
+  try {
+    const pane = panes().find((p) => p.tab_id === ref.tab);
+    if (pane) herdr("pane", "report-agent", "--source", "yano", "--agent", role, "--state", status, pane.pane_id);
+  } catch { /* solo estetica */ }
+}
+export function paneTail(paneId) {
+  try { return String(herdr("pane", "read", paneId, "--source", "recent", "--lines", "20")); } catch { return ""; }
+}

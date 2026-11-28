@@ -1,0 +1,24 @@
+{
+  "name": "yano",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Team di agenti pi-bolt che collaborano via MQTT in Herdr, guidati da un playbook deterministico.",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "yano": "./bin/yano.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@dietrichgebert/ponytail": "5.3.3",
+    "mqtt": "^5.16.1",
+    "pi-caveman": "1.0.12"
+  },
+  "devDependencies": {
+    "aedes": "^0.51.3"
+  }
+}

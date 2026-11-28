@@ -1,0 +1,14 @@
+{
+  "name": "feature",
+  "description": "Funzione o correzione con frontend e backend",
+  "maxRounds": 3,
+  "escalateTo": "cto",
+  "taskLimitMin": 60,
+  "steps": [
+    {"id": "plan", "limitMin": 10, "role": "backend", "allowSkip": true, "goal": "Prima di scrivere codice progetta la struttura: moduli e file da toccare, dati, cosa fa il backend e cosa il frontend, criteri di accettazione verificabili ed elenco dei test che scriverai. Se ci sono API scrivi in docs/api-contract.md metodo, percorso, input, output ed errori: il frontend partirà da lì mentre tu implementi. Nessuna implementazione. Metti il piano completo in summary.", "review": "cto", "reviewGoal": "Verifica che il piano copra tutto il brief senza allargarlo, che sia la soluzione più semplice, che contratto e criteri bastino a frontend e backend per lavorare in parallelo. Boccia solo problemi concreti."},
+    {"id": "backend", "limitMin": 20, "optional": true, "role": "backend", "needs": ["plan"], "review": "reviewer", "goal": "Implementa il backend in TDD secondo piano e contratto: prima un test che fallisce, poi il codice che lo fa passare, un comportamento per volta. Tocca solo API e logica server. Riporta in summary i test scritti e l'esito."},
+    {"id": "frontend", "limitMin": 20, "optional": true, "role": "frontend", "needs": ["plan"], "review": "reviewer", "goal": "Implementa l'interfaccia usando gli endpoint del contratto, senza aspettare il backend (che è in lavorazione adesso: dove non risponde ancora usa dati finti solo nelle tue prove, mai nel codice consegnato). Tocca solo l'interfaccia."},
+    {"id": "qa", "limitMin": 15, "role": "qa", "kind": "gate", "needs": ["backend", "frontend"], "fixes": ["backend", "frontend"], "goal": "Avvia l'app sulla porta riservata e prova dal browser ogni criterio di accettazione del piano (test end-to-end). Prova solo quei criteri, se possibile con un unico script, senza esplorazioni in più. Se cambia l'aspetto fai gli screenshot e guardali. Non correggere il codice. Alla fine ferma il server."},
+    {"id": "merge", "type": "merge", "needs": ["qa"], "review": "backend"}
+  ]
+}

@@ -1,0 +1,234 @@
+// Controlli deterministici dei servizi: nessun LLM per decidere se qualcosa funziona.
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { AUTO_MODEL, BROKER, bareModel, ROOT, loadTeam, listTeams, teamRuleErrors, orchestratorFile, readJson, teamDir } from "./config.mjs";
+import { AGENT_DIR, EXTENSIONS, ORCHESTRATOR, usableMcp } from "./herdr.mjs";
+import * as box from "./box.mjs";
+import * as env from "./env.mjs";
+import { BROKER_DIR, writeBrokerConfig } from "./broker.mjs";
+import { PORT } from "./gateway.mjs";
+
+const result = (name, ok, detail = "") => ({ name, ok, detail });
+
+const exec = (cmd, args, options = {}) =>
+  new Promise((resolve) => {
+    const child = execFile(cmd, args, { timeout: 20_000, ...options }, (err, stdout, stderr) =>
+      resolve({ ok: !err, out: String(stdout).trim(), err: String(stderr || err?.message || "").trim() }));
+    child.stdin?.end();
+  });
+
+export async function checkCli(cmd, team) {
+  // ssh non conosce --version e scrive la versione su stderr.
+  const flag = cmd === "ssh" ? "-V" : "--version";
+  const r = team ? await exec("docker", ["exec", box.boxName(team), cmd, flag]) : await exec(cmd, [flag]);
+  return result(`cli ${cmd}`, r.ok, (r.ok ? r.out || r.err || "" : r.err).split("\n")[0]);
+}
+
+const INIT = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "yano", version: "0.1" } } };
+const expand = (v, secrets = {}) => String(v).replace(/\$\{(\w+)\}/g, (_m, k) => secrets[k] ?? process.env[k] ?? "");
+
+// Avvia davvero il server e chiede l'elenco degli strumenti.
+export async function checkMcp(name, config, timeoutMs = 60_000, secrets = {}) {
+  const label = `mcp ${name}`;
+  if (config.url) {
+    try {
+      const headers = Object.fromEntries(Object.entries(config.headers ?? {}).map(([k, v]) => [k, expand(v, secrets)]));
+      const res = await fetch(config.url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers }, body: JSON.stringify(INIT), signal: AbortSignal.timeout(timeoutMs) });
+      return result(label, res.ok, `HTTP ${res.status}`);
+    } catch (e) {
+      return result(label, false, e.message);
+    }
+  }
+  return new Promise((resolve) => {
+    const env = { ...process.env, ...secrets, ...Object.fromEntries(Object.entries(config.env ?? {}).map(([k, v]) => [k, expand(v, secrets)])) };
+    const child = spawn(config.command, config.args ?? [], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let buffer = "";
+    let errors = "";
+    const done = (ok, detail) => {
+      clearTimeout(timer);
+      child.kill();
+      resolve(result(label, ok, detail));
+    };
+    const timer = setTimeout(() => done(false, `nessuna risposta in ${timeoutMs / 1000}s ${errors.slice(-200)}`), timeoutMs);
+    const send = (m) => child.stdin.write(JSON.stringify(m) + "\n");
+    child.on("error", (e) => done(false, e.message));
+    child.on("exit", (code) => done(false, `terminato con codice ${code} ${errors.slice(-200)}`));
+    child.stdin.on("error", () => {});
+    child.stderr.on("data", (d) => (errors += d));
+    child.stdout.on("data", (d) => {
+      buffer += d;
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        let m;
+        try { m = JSON.parse(line); } catch { continue; }
+        if (m.error) return done(false, m.error.message);
+        if (m.id === 1) {
+          send({ jsonrpc: "2.0", method: "notifications/initialized" });
+          send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+        }
+        if (m.id === 2) done(true, `${m.result?.tools?.length ?? 0} strumenti`);
+      }
+    });
+    send(INIT);
+  });
+}
+
+export async function checkBroker() {
+  const url = new URL(BROKER);
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: url.hostname, port: Number(url.port || 1883) });
+    const done = (ok, detail) => (socket.destroy(), resolve(result("mqtt", ok, detail)));
+    socket.setTimeout(3000, () => done(false, "timeout"));
+    socket.once("connect", () => done(true, BROKER));
+    socket.once("error", (e) => done(false, e.message));
+  });
+}
+
+export async function startBroker() {
+  if (new URL(BROKER).port !== "1883") return;
+  const teams = box.boxTeams();
+  // Con team in container il broker chiede la password; senza, resta com'era.
+  const config = teams.length ? writeBrokerConfig(teams) : "aperto";
+  const state = await exec("docker", ["ps", "-a", "--filter", "name=^yano-mqtt$", "--format", '{{.State}} {{.Label "yano.config"}}']);
+  if (!state.ok) {
+    if ((await checkBroker()).ok && !teams.length) return;
+    throw new Error(`docker non risponde: ${state.err}`);
+  }
+  const [running, label = ""] = state.out.split(" ");
+  const stale = running && (label || "aperto") !== config;
+  if (!stale && running === "running") return;
+  // Un broker non nostro già in ascolto va bene solo se non servono permessi.
+  if (!running && !teams.length && (await checkBroker()).ok) return;
+  if (stale) await exec("docker", ["rm", "-f", "yano-mqtt"]);
+  const volume = teams.length ? `${BROKER_DIR}:/mosquitto/config` : `${path.join(ROOT, "mqtt", "mosquitto.conf")}:/mosquitto/config/mosquitto.conf:ro`;
+  const r = running && !stale
+    ? await exec("docker", ["start", "yano-mqtt"])
+    : await exec("docker", ["run", "-d", "--name", "yano-mqtt", "--restart", "unless-stopped", "--label", `yano.config=${config}`, "-p", "127.0.0.1:1883:1883", "-v", volume, "eclipse-mosquitto:2"]);
+  if (!r.ok) throw new Error(`broker non avviato: ${r.err}`);
+  for (let i = 0; i < 20 && !(await checkBroker()).ok; i++) await new Promise((res) => setTimeout(res, 250));
+}
+
+export async function checkGateway() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${PORT}/ping`, { signal: AbortSignal.timeout(5000) });
+    return result("gateway", (await res.text()) === "yano-gateway", `127.0.0.1:${PORT}`);
+  } catch (e) {
+    return result("gateway", false, e.cause?.message ?? e.message);
+  }
+}
+
+export async function checkLlm() {
+  try {
+    const models = readJson(path.join(os.homedir(), ".pi", "agent", "models.json"));
+    const base = models.providers.llmproxy.baseUrl.replace(/\/$/, "");
+    // Il proxy sotto carico può rispondere tardi: un limite stretto dava falsi guasti.
+    const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(20_000) });
+    return result("llmproxy", res.ok, `HTTP ${res.status}`);
+  } catch (e) {
+    return result("llmproxy", false, e.message);
+  }
+}
+
+// Il nome con cui il modello si presenta nella risposta: senza il prefisso del provider.
+const bare = bareModel;
+
+export function servedModels(jsonl) {
+  const found = new Set();
+  for (const line of jsonl.split("\n")) {
+    try {
+      const e = JSON.parse(line);
+      if (e.type === "message_end" && e.message?.role === "assistant" && e.message.responseModel) found.add(e.message.responseModel);
+    } catch { /* righe non JSON */ }
+  }
+  return [...found];
+}
+
+// Una richiesta vera (costa pochi token): il modello deve rispondere ed essere proprio quello chiesto.
+export async function probeModel(model = AUTO_MODEL, team) {
+  const args = ["-p", "--mode", "json", "--no-session", "--no-extensions", "--no-skills", "--no-context-files", "--no-mcp", "--no-approve"];
+  if (model !== AUTO_MODEL) args.push("--provider", "llmproxy", "--model", model);
+  // Per un team in container la prova passa da dentro: così copre anche il gateway.
+  const r = team
+    ? await exec("docker", ["exec", "-e", `PI_CODING_AGENT_DIR=${box.AGENT_DIR}`, box.boxName(team), "pi-bolt", ...args, "Rispondi solo: ok"], { timeout: 90_000 })
+    : await exec("pi-bolt", [...args, "Rispondi solo: ok"], { timeout: 90_000, env: { ...process.env, PI_CODING_AGENT_DIR: AGENT_DIR } });
+  const served = servedModels(r.out);
+  const ok = r.ok && served.length > 0 && (model === AUTO_MODEL || served.every((m) => m === bare(model)));
+  return result(`modello ${model}`, ok, served.length ? `risponde ${served.join(", ")}` : r.err.slice(-200) || "nessuna risposta");
+}
+
+export async function listModels() {
+  const base = readJson(path.join(os.homedir(), ".pi", "agent", "models.json")).providers.llmproxy.baseUrl.replace(/\/$/, "");
+  const res = await fetch(`${base}/v1/models`, { signal: AbortSignal.timeout(60_000) });
+  return (await res.json()).data.map((m) => m.id);
+}
+
+export function checkModelRule(name) {
+  const team = loadTeam(name);
+  const errors = teamRuleErrors(team);
+  return result(`controllo incrociato ${name}`, errors.length === 0, errors.join("; "));
+}
+
+const teamModels = (name) => [...new Set(Object.values(loadTeam(name).agents).map((a) => a.model ?? AUTO_MODEL))];
+
+export async function checkHerdr() {
+  const r = await exec("herdr", ["status", "server"]);
+  return result("herdr", r.ok && /status: running/.test(r.out), r.out.split("\n")[0] || r.err);
+}
+
+const cache = new Map();
+const cached = async (key, maxAgeMs, run) => {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < maxAgeMs && hit.value.ok) return hit.value;
+  const value = await run();
+  cache.set(key, { at: Date.now(), value });
+  return value;
+};
+
+// CLI, MCP, skill ed estensioni assegnate agli agenti di un team.
+export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
+  const team = loadTeam(name);
+  const clis = new Set(["git"]);
+  const mcps = new Map();
+  const missing = [];
+  const extensions = new Set([...(team.extensions ?? []), ...(ORCHESTRATOR.extensions ?? [])]);
+  for (const e of extensions) if (!fs.existsSync(EXTENSIONS[e] ?? "")) missing.push(result(`estensione ${e}`, false, "non installata: npm install"));
+  for (const [role, agent] of Object.entries(team.agents)) {
+    Object.keys(agent.cli ?? {}).forEach((c) => clis.add(c));
+    for (const [n, c] of Object.entries(usableMcp(agent.mcp, env.envFor(name, team)))) mcps.set(JSON.stringify([n, c]), [n, c]);
+    for (const s of agent.skills ?? []) if (!fs.existsSync(path.join(teamDir(name), "skills", s, "SKILL.md"))) missing.push(result(`skill ${s}`, false, `mancante (${role})`));
+  }
+  const inBox = team.container ? name : undefined;
+  if (inBox && !box.running(name)) return [result(`container ${name}`, false, "non è acceso (yano up)"), checkModelRule(name), ...missing];
+  // In un container i controlli si fanno dentro e il nome dice di chi sono.
+  const at = (r) => (inBox ? { ...r, name: `${name}: ${r.name}` } : r);
+  const key = (k) => (inBox ? `${name}: ${k}` : k);
+  const secrets = env.envFor(name, team);
+  // "-e NOME" senza valore: docker lo prende dall'ambiente, così non si legge nei processi.
+  const pass = (config) => Object.keys({ ...secrets, ...config.env }).flatMap((k) => ["-e", k]);
+  const run = (config) => (inBox ? { command: "docker", args: ["exec", "-i", ...pass(config), box.boxName(name), config.command, ...(config.args ?? [])], env: config.env } : config);
+  const checks = await Promise.all([
+    ...[...clis].map((c) => cached(key(`cli ${c}`), maxAgeMs, async () => at(await checkCli(c, inBox)))),
+    ...[...mcps].map(([k, [n, c]]) => cached(key(k), maxAgeMs, async () => at(await checkMcp(n, c.url ? c : run(c), 60_000, secrets)))),
+  ]);
+  const models = probe ? await Promise.all(teamModels(name).map((m) => cached(key(`modello ${m}`), 30 * 60_000, async () => at(await probeModel(m, inBox))))) : [];
+  const gateway = inBox ? [await checkGateway()] : [];
+  return [...(inBox ? [result(`container ${name}`, true, box.boxName(name))] : []), ...gateway, ...checks, ...models, checkModelRule(name), ...missing];
+}
+
+export async function checkAll({ probe = false, boxes = true } = {}) {
+  const orchestrator = readJson(orchestratorFile).model;
+  const base = await Promise.all([checkHerdr(), checkBroker(), checkLlm(), checkCli("pi-bolt"), ...(probe ? [probeModel(orchestrator)] : [])]);
+  // boxes: false prima che il motore (e quindi il gateway) sia partito.
+  // I team "su richiesta" si controllano quando si crea un loro task.
+  const always = listTeams().filter((t) => !t.onDemand);
+  const teams = (await Promise.all(always.filter((t) => boxes || !t.container).map((t) => checkTeam(t.name, 0, { probe })))).flat();
+  // L'advisor non blocca i task: se è guasto si lavora senza, ma va saputo.
+  const advisors = probe ? await Promise.all([...new Set(always.map((t) => t.advisor?.model).filter(Boolean))].map(async (m) => ({ ...(await probeModel(m)), name: `advisor ${m}` }))) : [];
+  return [...new Map([...base, ...teams, ...advisors].map((c) => [c.name, c])).values()];
+}
+
+export const report = (checks) => checks.map((c) => `${c.ok ? "ok    " : "GUASTO"} ${c.name}${c.detail ? `  (${c.detail})` : ""}`).join("\n");

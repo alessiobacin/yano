@@ -1,0 +1,336 @@
+import { bareModel } from "./config.mjs";
+// Motore del playbook: funzioni pure, nessun LLM e nessun I/O.
+// Ogni operazione muta il task e restituisce gli effetti da eseguire.
+// Stati di un passo: pending, queued, working, review_queued, reviewing,
+// escalate_queued, escalating, merging, fix_queued, fixing, done, blocked.
+// Nessuna conferma a metà strada: l'accordo con l'utente avviene prima di creare il task.
+
+const BUSY = new Set(["working", "reviewing", "escalating", "fixing"]);
+
+export function createTask(playbook, meta) {
+  const steps = {};
+  for (const def of playbook.steps) {
+    steps[def.id] = { status: "pending", round: 0, escalations: 0, feedback: [], summary: "", files: [], authorModels: [], advisorModels: [] };
+  }
+  const task = { createdAt: new Date().toISOString(), ...meta, status: "running", seq: 0, playbook, steps, assignments: {}, log: [], history: [] };
+  return { task, effects: schedule(task) };
+}
+
+const def = (task, id) => task.playbook.steps.find((s) => s.id === id);
+const maxRounds = (task) => task.playbook.maxRounds ?? 3;
+const log = (task, text) => task.log.push({ at: new Date().toISOString(), text });
+// La storia strutturata alimenta il diario del progetto.
+export const record = (task, entry) => (task.history ??= []).push({ at: new Date().toISOString(), ...entry });
+
+function roleFor(task, id) {
+  const step = task.steps[id];
+  if (step.status.startsWith("escalat") || step.status.startsWith("fix")) return task.playbook.escalateTo;
+  if (step.status === "review_queued" || step.status === "reviewing") return def(task, id).review;
+  return def(task, id).role;
+}
+
+// Assegna tutto ciò che può partire: dipendenze soddisfatte e ruolo libero.
+function schedule(task) {
+  const effects = [];
+  if (task.status !== "running") return effects;
+  for (const d of task.playbook.steps) {
+    const step = task.steps[d.id];
+    if (step.status !== "pending") continue;
+    if (!(d.needs ?? []).every((n) => task.steps[n].status === "done")) continue;
+    if (d.type === "merge") {
+      step.status = "merging";
+      effects.push({ type: "merge", step: d.id });
+    } else step.status = "queued";
+  }
+  const busy = new Set(Object.entries(task.steps).filter(([, s]) => BUSY.has(s.status)).map(([id]) => roleFor(task, id)));
+  const next = { queued: "working", review_queued: "reviewing", escalate_queued: "escalating", fix_queued: "fixing" };
+  // Prima le review in coda: sbloccano lavoro già fatto.
+  for (const wanted of ["fix_queued", "escalate_queued", "review_queued", "queued"]) {
+    for (const d of task.playbook.steps) {
+      const step = task.steps[d.id];
+      if (step.status !== wanted) continue;
+      const role = roleFor(task, d.id);
+      if (busy.has(role)) continue;
+      busy.add(role);
+      step.status = next[wanted];
+      const kind = wanted === "fix_queued" ? step.fix.kind : wanted === "review_queued" ? "review" : wanted === "escalate_queued" ? "escalation" : d.kind ?? "work";
+      const assignment = { id: `${task.id}-${++task.seq}`, role, step: d.id, kind };
+      task.assignments[role] = assignment;
+      log(task, `${role} <- ${d.id} (${kind})`);
+      record(task, { type: "assign", role, step: d.id, kind });
+      effects.push({ type: "dispatch", role, assignment });
+    }
+  }
+  return effects;
+}
+
+const VERDICTS = {
+  work: ["done"],
+  gate: ["passed", "failed"],
+  review: ["approved", "changes_requested"],
+  escalation: ["done"],
+  cleanup: ["done"],
+  conflict: ["done"],
+};
+
+// Riporta a pending tutto ciò che dipende (anche indirettamente) da `ids`.
+function resetDownstream(task, ids) {
+  const dirty = new Set(ids);
+  const effects = [];
+  for (const d of task.playbook.steps) {
+    if (dirty.has(d.id) || !(d.needs ?? []).some((n) => dirty.has(n))) continue;
+    dirty.add(d.id);
+    const step = task.steps[d.id];
+    for (const [role, a] of Object.entries(task.assignments)) {
+      if (a.step === d.id) {
+        delete task.assignments[role];
+        effects.push({ type: "cancel", role, assignmentId: a.id });
+      }
+    }
+    step.status = "pending";
+  }
+  return effects;
+}
+
+function sendBack(task, id, feedback) {
+  const step = task.steps[id];
+  step.skipped = false;
+  step.round += 1;
+  step.feedback.push(feedback);
+  if (step.round <= maxRounds(task)) {
+    // Seconda bocciatura: prima di riprovare si consulta l'advisor.
+    if (task.advisor && step.round >= 2) step.advise = `bocciato ${step.round} volte: ${feedback}`;
+    step.status = "queued";
+    return [];
+  }
+  if (!task.advisor && step.escalations === 0 && task.playbook.escalateTo && def(task, id).role !== task.playbook.escalateTo) {
+    step.status = "escalate_queued";
+    return [];
+  }
+  step.status = "blocked";
+  return [{ type: "notify", event: "blocked", step: id, reason: `giri di correzione esauriti: ${feedback}` }];
+}
+
+// Chi controlla deve essere un altro modello: si confrontano quelli che hanno risposto davvero.
+function independent(task, ids, checker) {
+  return ids.every((id) => {
+    const { authorModels, advisorModels = [] } = task.steps[id];
+    // Chi controlla non deve essere nemmeno l'advisor: approverebbe un'idea sua.
+    const involved = [...authorModels, ...advisorModels].map(bareModel);
+    return authorModels.length && checker.length && !checker.some((m) => involved.includes(bareModel(m)));
+  });
+}
+
+// Si consulta chi esegue, mai chi sta controllando una consegna; il QA solo se l'advisor non ha toccato ciò che prova.
+export function advisorEligible(task, a) {
+  if (a.kind === "review") return false;
+  if (a.kind === "gate") return def(task, a.step).fixes.every((id) => !task.steps[id].advisorModels?.length);
+  return true;
+}
+
+export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], tools, actions, errors }) {
+  const a = task.assignments[role];
+  if (task.status !== "running" || !a || a.id !== assignmentId) return { ok: false, error: "incarico non attivo", effects: [] };
+  const id = a.step;
+  const d = def(task, id);
+  const step = task.steps[id];
+  const since = (task.history ?? []).findLast((h) => h.type === "assign" && h.role === role && h.step === id)?.at;
+  const entry = { role, step: id, kind: a.kind, since, models, tools, actions, errors };
+  if (verdict === "stalled") {
+    record(task, { ...entry, type: "blocked", text: summary });
+    delete task.assignments[role];
+    step.status = "blocked";
+    log(task, `${role} bloccato su ${id}: ${summary}`);
+    return { ok: true, effects: [{ type: "notify", event: "blocked", step: id, reason: summary }, ...schedule(task)] };
+  }
+  if (verdict === "needs_user") {
+    if (!summary.trim()) return { ok: false, error: "scrivi la domanda in summary", effects: [] };
+    delete task.assignments[role];
+    step.status = "blocked";
+    record(task, { ...entry, type: "question", text: summary });
+    log(task, `${role} chiede una decisione su ${id}: ${summary}`);
+    return { ok: true, effects: [{ type: "notify", event: "question", step: id, reason: summary }, ...schedule(task)] };
+  }
+  if (!VERDICTS[a.kind].includes(verdict)) {
+    return { ok: false, error: `verdetto non valido: per ${a.kind} usa ${VERDICTS[a.kind].join(" o ")}`, effects: [] };
+  }
+  if (verdict === "changes_requested" && !summary.trim()) return { ok: false, error: "elenca i difetti in summary", effects: [] };
+  if (verdict === "failed") {
+    const bad = defects.filter((x) => !d.fixes?.includes(x.step));
+    if (!defects.length || bad.length) return { ok: false, error: `ogni difetto deve avere step tra: ${d.fixes?.join(", ")}`, effects: [] };
+  }
+  if (skip.length) {
+    const bad = skip.filter((s) => !def(task, s)?.optional);
+    if (a.kind !== "work" || !d.allowSkip) return { ok: false, error: "skip vale solo quando consegni il piano", effects: [] };
+    if (bad.length) return { ok: false, error: `non si possono saltare: ${bad.join(", ")}`, effects: [] };
+    if (skip.includes("backend") && skip.includes("frontend")) return { ok: false, error: "almeno uno tra backend e frontend deve lavorare", effects: [] };
+  }
+  if (a.kind === "review" || a.kind === "gate") {
+    const checked = (a.kind === "gate" ? d.fixes : [id]).filter((c) => !task.steps[c].skipped);
+    if (!independent(task, checked, models)) {
+      delete task.assignments[role];
+      step.status = "blocked";
+      const reason = `controllo non indipendente: chi controlla ha usato [${models.join(", ")}], chi ha lavorato [${checked.flatMap((c) => task.steps[c].authorModels).join(", ")}]. Cambia modello con "yano model set" e poi riprendi il task.`;
+      log(task, reason);
+      record(task, { ...entry, type: "blocked", text: reason });
+      return { ok: true, effects: [{ type: "notify", event: "blocked", step: id, reason }, ...schedule(task)] };
+    }
+  } else if (a.kind !== "escalation") {
+    // Le indicazioni di chi interviene non lo rendono autore del lavoro.
+    step.authorModels = [...new Set([...step.authorModels, ...models])];
+  }
+  delete task.assignments[role];
+  record(task, { ...entry, type: "deliver", verdict, summary, files, defects });
+  log(task, `${role} -> ${id}: ${verdict}${models.length ? ` [${models.join(", ")}]` : ""}`);
+  const effects = [];
+
+  if (a.kind === "work") {
+    if (d.allowSkip) step.skip = skip;
+    step.summary = summary;
+    step.files = [...new Set([...step.files, ...files])];
+    if (d.review) step.status = "review_queued";
+    else {
+      step.status = "done";
+      effects.push({ type: "commit", step: id, files: step.files });
+    }
+  } else if (a.kind === "review" && d.type === "merge") {
+    // Controllo di una pulizia o di un conflitto risolto prima del merge.
+    if (verdict === "approved") {
+      step.status = "pending";
+      // Dopo un conflitto risolto il codice è cambiato: il QA va rifatto.
+      if (step.fix.kind === "conflict") for (const n of d.needs) task.steps[n].status = "pending";
+    } else if (step.round < MAX_MERGE_FIXES) {
+      step.round += 1;
+      step.feedback.push(`Review: ${summary}`);
+      step.status = "fix_queued";
+    } else {
+      step.status = "blocked";
+      effects.push({ type: "notify", event: "blocked", step: id, reason: summary });
+    }
+  } else if (a.kind === "review") {
+    if (verdict === "approved") {
+      step.status = "done";
+      effects.push({ type: "commit", step: id, files: step.files });
+      // Il salto vale solo dopo che il revisore del piano lo ha approvato.
+      for (const s of step.skip ?? []) {
+        Object.assign(task.steps[s], { status: "done", skipped: true, summary: `Passo saltato: non serve per questo task (vedi il piano).` });
+        log(task, `saltato: ${s}`);
+      }
+    } else effects.push(...sendBack(task, id, `Review: ${summary}`));
+  } else if (a.kind === "gate") {
+    step.summary = summary;
+    if (verdict === "passed") {
+      step.status = "done";
+      effects.push({ type: "commit", step: id, files: [...new Set([...step.files, ...files])] });
+    } else {
+      step.round += 1;
+      const byStep = new Map();
+      for (const x of defects) byStep.set(x.step, [...(byStep.get(x.step) ?? []), x.text]);
+      step.status = "pending";
+      effects.push(...resetDownstream(task, [...byStep.keys()]));
+      for (const [target, texts] of byStep) effects.push(...sendBack(task, target, `QA: ${texts.join("; ")}`));
+    }
+  } else if (a.kind === "cleanup" || a.kind === "conflict") {
+    step.summary = summary;
+    step.status = "review_queued";
+    if (files.length) effects.push({ type: "commit", step: id, files });
+  } else {
+    step.escalations += 1;
+    step.round = 0;
+    step.feedback.push(`Indicazioni ${role}: ${summary}`);
+    step.status = "queued";
+  }
+  return { ok: true, effects: [...effects, ...schedule(task)] };
+}
+
+const MAX_MERGE_FIXES = 2;
+
+// Esito del merge eseguito dal motore. kind: dirty, conflict, updated, user.
+export function merged(task, stepId, { ok, kind, detail = "" }) {
+  const step = task.steps[stepId];
+  if (step?.status !== "merging") return { ok: false, error: "nessun merge in corso", effects: [] };
+  if (ok) {
+    step.status = "done";
+    log(task, "merge completato");
+    record(task, { type: "merge", step: stepId, text: `Lavoro unito al branch ${task.base ?? ""} del progetto.` });
+    task.status = "done";
+    return { ok: true, effects: [{ type: "notify", event: "task_done", step: stepId }] };
+  }
+  log(task, `merge rimandato (${kind}): ${detail}`);
+  record(task, { type: "merge_problem", step: stepId, text: `Merge rimandato (${kind}): ${detail}` });
+  if (kind === "updated") {
+    step.status = "pending";
+    for (const n of def(task, stepId).needs) task.steps[n].status = "pending";
+  } else if (kind !== "user" && step.round < MAX_MERGE_FIXES) {
+    step.round += 1;
+    step.fix = { kind: kind === "dirty" ? "cleanup" : "conflict", detail };
+    step.status = "fix_queued";
+  } else {
+    step.status = "blocked";
+    return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: detail }] };
+  }
+  return { ok: true, effects: schedule(task) };
+}
+
+// Riprende i passi bloccati; note porta la decisione o l'indicazione a chi lavora.
+export function retry(task, note) {
+  const blocked = Object.entries(task.steps).filter(([, s]) => s.status === "blocked");
+  if (!blocked.length) return { ok: false, error: "nessun passo bloccato", effects: [] };
+  for (const [id, s] of blocked) {
+    Object.assign(s, { status: def(task, id).type === "merge" ? "pending" : "queued", round: 0, escalations: 0 });
+    if (note) s.feedback.push(`Indicazioni dell'orchestratore: ${note}`);
+    log(task, `ripreso: ${id}`);
+    record(task, { type: "retry", step: id, text: `Ripreso${note ? ` con indicazioni: ${note}` : ""}` });
+  }
+  return { ok: true, effects: schedule(task) };
+}
+
+export function summarize(task) {
+  return {
+    id: task.id,
+    title: task.title,
+    team: task.team,
+    status: task.status,
+    worktree: task.worktree,
+    ...(task.box ? { container: `yano-${task.team}`, project: task.root } : {}),
+    port: task.port,
+    steps: Object.fromEntries(task.playbook.steps.map((d) => [d.id, `${task.steps[d.id].status}${task.steps[d.id].round ? ` (giro ${task.steps[d.id].round})` : ""}`])),
+    blocked: task.playbook.steps.filter((d) => task.steps[d.id].status === "blocked").map((d) => d.id),
+  };
+}
+
+// Testo dell'incarico: tutto ciò che serve sta qui, l'agente non deve cercarlo.
+export function brief(task, a) {
+  const d = def(task, a.step);
+  const step = task.steps[a.step];
+  const lines = [
+    `INCARICO ${a.id} — passo "${a.step}" (${a.kind})`,
+    `Task: ${task.title}`,
+    task.description,
+    ``,
+    `Cartella di lavoro: ${task.worktree}. Porta riservata a questo task: ${task.port}.`,
+    a.kind === "cleanup" ? `Prima del merge nel worktree ci sono file non committati:\n${step.fix.detail}\nOccupatene tu: i file che servono al progetto elencali in files (li committa yano); gli altri cancellali oppure aggiungili a .gitignore (ed elenca .gitignore in files).`
+    : a.kind === "conflict" ? `Il merge di ${task.base} nel branch del task va in conflitto:\n${step.fix.detail}\nNel worktree esegui "git merge ${task.base}", risolvi i conflitti, verifica e chiudi il merge con git commit (solo in questo caso il commit lo fai tu).`
+    : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Consegna: ${step.summary}`].filter(Boolean).join("\n") : d.goal,
+    a.kind === "escalation" ? `Il passo non passa la review. Scrivi indicazioni precise per chi lo realizza.` : "",
+  ];
+  for (const n of d.needs ?? []) {
+    if (task.steps[n].summary) lines.push(``, `Risultato di "${n}":`, task.steps[n].summary);
+  }
+  if (d.role !== a.role && a.kind !== "review") lines.push(`Ruolo originale: ${d.role}.`);
+  if (step.feedback.length) lines.push(``, `Da correggere (più recente in fondo):`, ...step.feedback.slice(-3).map((f) => `- ${f}`));
+  if (task.images?.length) lines.push(``, `Immagini allegate dall'utente: aprile con read per vederle.`, ...task.images.map((f) => `- ${f}`));
+  lines.push(``, task.playbook.autonomy ?? `Lavora in autonomia: nessuno risponde a domande durante il task, nelle scelte ordinarie decidi tu e dichiaralo in summary. Usa verdict "needs_user" (domanda in summary) solo per azioni distruttive o irreversibili, spese, credenziali mancanti o requisiti in contraddizione.`);
+  lines.push(`In summary scrivi cosa hai fatto, i problemi incontrati e come li hai risolti: finisce nel diario del progetto.`);
+  lines.push(``, `Quando hai finito chiama lo strumento yano_submit con assignmentId="${a.id}" e verdict ${VERDICTS[a.kind].map((v) => `"${v}"`).join(" oppure ")}.`);
+  if (a.kind === "gate") lines.push(`Se hai scritto file da conservare (rapporti) elencali in files: li committa yano.`);
+  if (a.kind === "gate") lines.push(`Se fallisce, in defects indica per ogni errore step (${d.fixes?.join(", ")}) e text (come riprodurlo).`);
+  if (d.allowSkip && a.kind === "work") {
+    const optional = task.playbook.steps.filter((s) => s.optional);
+    const names = optional.map((s) => (s.title ? `${s.id} (${s.title}, ${s.role})` : s.id)).join(", ");
+    const hint = optional.some((s) => s.id === "frontend") ? " (backend o frontend se non vanno toccati)" : "";
+    lines.push(`Se qualche passo non serve${hint} indicalo in skip, scegliendo tra ${names}: si risparmia molto tempo.`);
+  }
+  if (a.kind === "work") lines.push(`In files elenca i file che hai creato o modificato; in summary ciò che serve a chi viene dopo. Non fare commit: li fa yano.`);
+  return lines.filter((l) => l !== "").join("\n");
+}

@@ -1,0 +1,15 @@
+{
+  "name": "incident",
+  "title": "Guasto da riparare",
+  "description": "Un problema su un server, un progetto o un repository: diagnosi, riparazione e verifica",
+  "maxRounds": 3,
+  "escalateTo": "triage",
+  "taskLimitMin": 90,
+  "autonomy": "Lavora in autonomia: riavvii, installazione di pacchetti, modifiche di configurazione (con copia del file originale) e firewall li decidi tu. Serve il permesso di chi ha chiesto il lavoro SOLO quando si possono perdere dati: lo strumento yano_ssh ferma da solo quei comandi, e allora consegni con verdict \"needs_user\" indicando comando, cosa si perde e alternativa. Non aggirare mai il blocco. Non tagliarti fuori: niente modifiche che possano interrompere ssh o Tailscale sul server. needs_user vale anche per credenziali mancanti. Se un server rifiuta l'accesso non provare altri utenti, password o chiavi e non cercare credenziali: consegna con needs_user.",
+  "steps": [
+    {"id": "diagnose", "role": "triage", "review": "fixer", "limitMin": 20, "allowSkip": true, "goal": "Trova la causa del guasto SENZA modificare nulla: riproduci il sintomo, leggi stato e log, verifica le ipotesi. Scrivi consegne/diagnosi.md: sintomo, prove (comandi e output essenziali), causa, piano di riparazione a passi con come tornare indietro, e il controllo che dimostrerà che è risolto. Se non c'è nulla da riparare salta repair e spiega perché.", "reviewGoal": "Controlla che la causa sia dimostrata dalle prove (puoi rifare comandi di sola lettura) e che il piano sia il più piccolo possibile, reversibile e senza perdita di dati. Non modificare nulla."},
+    {"id": "repair", "role": "fixer", "needs": ["diagnose"], "optional": true, "review": "verifier", "limitMin": 25, "goal": "Applica il piano di consegne/diagnosi.md, un passo per volta controllando l'effetto. Copia i file di configurazione prima di toccarli. Se il guasto è nel codice di un progetto, correggilo nel worktree con un test. Annota in consegne/intervento.md ogni modifica fatta e come annullarla.", "reviewGoal": "Controlla sul server (sola lettura) e nei file che le modifiche dichiarate siano reali, minime e annullabili, e che non abbiano rotto altro. Non modificare nulla."},
+    {"id": "verify", "role": "verifier", "kind": "gate", "needs": ["repair"], "fixes": ["repair"], "limitMin": 15, "goal": "Dimostra che il sintomo è sparito con lo stesso controllo indicato nella diagnosi e che i servizi collegati rispondono; controlla che la correzione sopravviva a un riavvio del servizio quando è pertinente. Scrivi consegne/verifica.md con esito, prove e cosa tenere d'occhio. Non correggere."},
+    {"id": "merge", "type": "merge", "needs": ["verify"], "review": "fixer"}
+  ]
+}

@@ -1,0 +1,142 @@
+// Importazione di team come pacchetti autonomi.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-teams-"));
+process.env.YANO_HOME = path.join(tmp, "home");
+const { ROOT, modelRuleErrors, readJson } = await import("../src/config.mjs");
+const teams = await import("../src/teams.mjs");
+const engine = await import("../src/engine.mjs");
+
+const write = (file, text) => (fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, text));
+const root = path.join(tmp, "yano");
+write(path.join(root, "teams", "base.Dockerfile"), fs.readFileSync(path.join(ROOT, "teams", "base.Dockerfile"), "utf8"));
+write(path.join(root, ".git", "info", "exclude"), "");
+
+const source = path.join(tmp, "packs", "acme-sec");
+const agent = (key, extra = {}) => ({ key, name: key, title: `Titolo ${key}`, dir: `agents/${key}`, skills: ["report", "caveman", "run-playbook"], reportsTo: "lead", ...extra });
+for (const key of ["lead", "web", "infra"]) {
+  write(path.join(source, "agents", key, "AGENTS.md"), `# x — Paperclip entry instructions\n\n## At every task start\n1. Follow run-playbook in Paperclip.\n\n## Role contract\n- Mission: missione di ${key}\nReports to: someone.\n\n## Boundaries\nNo destructive tests.\n`);
+  write(path.join(source, "agents", key, "ROLE.md"), "## Principles\n- Say what you know.\n\n## Heartbeat\n1. Guarda i task Paperclip.\n");
+  write(path.join(source, "agents", key, "COMPANY.md"), "# Company\n\nDescribe here the company.\n");
+  write(path.join(source, "agents", key, "PLAYBOOKS", "02-CHECK.md"), "# Playbook: Check\n\nRun this checklist with the `run-playbook` skill.\n\n## Steps\n1. Controlla.\n");
+}
+write(path.join(source, "skills", "report", "SKILL.md"), "---\nname: report\ndescription: r\n---\nScrivi.\n");
+fs.symlinkSync("/etc/hosts", path.join(source, "skills", "report", "hosts"));
+write(path.join(source, "pack.json"), JSON.stringify({
+  format: "agents-workflows-pack/v1", name: "Acme — Security testing", description: "test di sicurezza", coordinator: "lead",
+  agents: [agent("lead", { reportsTo: null }), agent("web", { mcp: [{ name: "github", command: "npx", args: ["-y", "gh"], envKeys: ["GH_TOKEN"] }, { name: "drive", remoteUrl: "https://x/mcp" }] }), agent("infra")],
+  workflows: [{ id: "acme-sec-check", title: "Check", useWhen: "ogni mese", ownerRole: "lead", teamRounds: 3, stages: [
+    { steps: [{ id: "s1", title: "Scope", role: "lead", doneWhen: "Scope scritto.", mode: "checklist" }] },
+    { steps: [
+      { id: "s2", title: "Web", role: "web", doneWhen: "Provato.", optional: true, reviewBy: "lead" },
+      { id: "s3", title: "Infra", role: "infra", doneWhen: "Provato.", optional: true },
+    ] },
+    { steps: [{ id: "s4", title: "Report", role: "ghost", doneWhen: "Consegnato.", mode: "checklist" }] },
+  ] }],
+}));
+
+test("sorgenti: pacchetto singolo, cartella di pacchetti e zip", () => {
+  assert.deepEqual(teams.readSource(source).map((p) => [p.name, p.agents]), [["acme-sec", 3]]);
+  const dir = path.join(tmp, "zips");
+  fs.mkdirSync(dir);
+  execFileSync("zip", ["-qry", path.join(dir, "acme-sec.zip"), "."], { cwd: source });
+  assert.equal(teams.readSource(dir)[0].name, "acme-sec");
+  assert.throws(() => teams.readSource(path.join(tmp, "home-vuota")), /non trovata/);
+});
+
+test("conversione: prompt senza Paperclip, playbook valido, modelli diversi, MCP spenti", () => {
+  const r = teams.importTeam(teams.readSource(source)[0], { as: "sec", root });
+  const dir = path.join(root, "teams", "sec");
+  const team = readJson(path.join(dir, "team.json"));
+  assert.deepEqual(r.playbooks, ["acme-sec-check"].map(() => team.playbook));
+  assert.ok(team.onDemand && team.container && team.workspace === "documents");
+  const prompt = fs.readFileSync(path.join(dir, "prompts", "web.md"), "utf8");
+  assert.match(prompt, /missione di web/);
+  assert.match(prompt, /No destructive tests/);
+  assert.match(prompt, /Paperclip: qui non esiste/);
+  assert.doesNotMatch(prompt, /run-playbook|Heartbeat|Describe here|Reports to|Follow/);
+  assert.deepEqual(team.agents.web.skills, ["report", "procedure-web"]);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, "skills", "procedure-web", "SKILL.md"), "utf8"), /run-playbook/);
+  assert.ok(!fs.existsSync(path.join(dir, "skills", "report", "hosts")), "i collegamenti simbolici restano fuori");
+  assert.deepEqual(team.agents.web.mcp, {});
+  assert.deepEqual(team.mcpAvailable.github.needs, ["GH_TOKEN"]);
+  const playbook = readJson(path.join(dir, "playbooks", `${team.playbook}.json`));
+  assert.deepEqual(modelRuleErrors(team, playbook), []);
+  assert.deepEqual(playbook.steps.map((s) => s.id), ["s1", "s2", "s3", "s4", "merge"]);
+  assert.deepEqual(playbook.steps[3].needs, ["s2", "s3"]);
+  assert.equal(playbook.steps[3].role, "lead");
+  assert.ok(playbook.steps[0].allowSkip);
+  for (const s of playbook.steps.slice(0, 4)) assert.notEqual(s.review, s.role);
+  assert.match(fs.readFileSync(path.join(root, ".git", "info", "exclude"), "utf8"), /^\/teams\/sec\/$/m);
+  assert.throws(() => teams.importTeam(teams.readSource(source)[0], { as: "sec", root }), /c'è già/);
+
+  // Il motore porta il playbook importato fino al merge, saltando un passo facoltativo.
+  const { task } = engine.createTask(playbook, { id: "t1", title: "x", description: "d", worktree: "/w", port: 1 });
+  const model = (role) => team.agents[role].model;
+  const give = (role, extra) => {
+    const a = task.assignments[role];
+    const res = engine.submit(task, role, { assignmentId: a.id, summary: "ok", models: [model(role)], ...extra });
+    assert.ok(res.ok, res.error);
+    return res;
+  };
+  assert.match(engine.brief(task, task.assignments.lead), /s3 \(Infra, infra\)/);
+  give("lead", { verdict: "done", skip: ["s3"], files: [] });
+  give(playbook.steps[0].review, { verdict: "approved" });
+  assert.equal(task.steps.s3.status, "done");
+  give("web", { verdict: "done" });
+  give("lead", { verdict: "approved" });
+  give("lead", { verdict: "done" });
+  const last = give(playbook.steps[3].review, { verdict: "approved" });
+  assert.ok(last.effects.some((e) => e.type === "merge"));
+});
+
+test("diff e update: si vede chi ha cambiato cosa, e si aggiorna solo ciò che si sceglie", () => {
+  const dir = path.join(root, "teams", "sec");
+  assert.deepEqual(teams.diffTeam("sec", { root }).changes, []);
+  fs.appendFileSync(path.join(dir, "prompts", "lead.md"), "mia nota\n");
+  const original = fs.readFileSync(path.join(source, "agents", "web", "AGENTS.md"), "utf8");
+  write(path.join(source, "agents", "web", "AGENTS.md"), original.replace("missione di web", "missione nuova"));
+  const changes = teams.diffTeam("sec", { root }).changes;
+  assert.deepEqual(changes, [{ file: "prompts/lead.md", change: "tuo" }, { file: "prompts/web.md", change: "origine" }]);
+  assert.throws(() => teams.updateTeam("sec", ["team.json"], { root }), /team.json/);
+  assert.throws(() => teams.updateTeam("sec", ["../../x"], { root }), /non c'è/);
+  teams.updateTeam("sec", ["prompts/web.md"], { root });
+  assert.match(fs.readFileSync(path.join(dir, "prompts", "web.md"), "utf8"), /missione nuova/);
+  assert.deepEqual(teams.diffTeam("sec", { root }).changes, [{ file: "prompts/lead.md", change: "tuo" }]);
+});
+
+test("MCP: si accende solo con i segreti; rimozione solo di team importati e senza task aperti", () => {
+  assert.throws(() => teams.enableMcp("sec", "github", () => ({}), { root }), /yano env set GH_TOKEN/);
+  assert.deepEqual(teams.enableMcp("sec", "github", () => ({ GH_TOKEN: "x" }), { root }), ["web"]);
+  assert.equal(readJson(path.join(root, "teams", "sec", "team.json")).agents.web.mcp.github.env.GH_TOKEN, "${GH_TOKEN}");
+  const home = path.join(tmp, "h2");
+  write(path.join(home, "tasks", "t1.json"), JSON.stringify({ id: "t1", team: "sec", status: "running" }));
+  assert.throws(() => teams.removeTeam("sec", { root, home }), /task aperti/);
+  write(path.join(root, "teams", "mio", "team.json"), JSON.stringify({ name: "mio", agents: {} }));
+  assert.throws(() => teams.removeTeam("mio", { root, home }), /non è stato importato/);
+  assert.throws(() => teams.removeTeam("..", { root, home }), /non valido/);
+  teams.removeTeam("sec", { root, home: path.join(tmp, "h3") });
+  assert.ok(!fs.existsSync(path.join(root, "teams", "sec")));
+});
+
+test("un solo ruolo: arriva un revisore; troppi vincoli: errore chiaro", () => {
+  const single = path.join(tmp, "solo");
+  write(path.join(single, "agents", "uno", "AGENTS.md"), "## Role contract\n- Mission: m\n");
+  write(path.join(single, "pack.json"), JSON.stringify({ format: "agents-workflows-pack/v1", name: "Solo", agents: [{ key: "uno", name: "Uno", dir: "agents/uno" }] }));
+  const r = teams.importTeam(teams.readSource(single)[0], { root });
+  assert.deepEqual(r.agents, ["uno", "yano-reviewer"]);
+  assert.deepEqual(r.playbooks, ["incarico"]);
+  const clique = { escalateTo: "a", steps: [["a", "b"], ["a", "c"], ["a", "d"], ["b", "c"], ["b", "d"], ["c", "d"]].map(([role, review]) => ({ role, review })) };
+  assert.throws(() => teams.assignModels(["a", "b", "c", "d"], [clique]), /servono più di 3 modelli/);
+  write(path.join(single, "pack.json"), JSON.stringify({ format: "agents-workflows-pack/v1", name: "x", agents: [{ key: "uno", dir: "../.." }] }));
+  assert.throws(() => teams.importTeam(teams.readSource(single)[0], { as: "cattivo", root }), /fuori dal pacchetto/);
+});
+
+test("le immagini rendono leggibile il codice all'utente del container", () => {
+  for (const file of ["base.Dockerfile", "dev/Dockerfile"]) assert.match(fs.readFileSync(path.join(ROOT, "teams", file), "utf8"), /chmod -R a\+rX \/opt\/yano[^\n]*\n(.*\n)*USER node/);
+});

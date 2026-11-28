@@ -1,0 +1,212 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as engine from "../src/engine.mjs";
+import * as diary from "../src/diary.mjs";
+import { loadPlaybook, loadTeam, modelRuleErrors } from "../src/config.mjs";
+
+const make = () => engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
+const send = (t, role, verdict, extra = {}) => {
+  const a = t.assignments[role];
+  const models = [a?.kind === "review" || a?.kind === "gate" ? "controllore" : "autore"];
+  const r = engine.submit(t, role, { assignmentId: a?.id, verdict, summary: "s", models, ...extra });
+  assert.ok(r.ok, r.error);
+  return r;
+};
+const planned = (t) => {
+  send(t, "backend", "done");
+  send(t, "cto", "approved");
+};
+const toBuild = () => {
+  const t = make();
+  planned(t);
+  return t;
+};
+
+test("il backend pianifica per primo, il CTO controlla; poi backend e frontend lavorano insieme", () => {
+  const t = make();
+  assert.deepEqual(Object.keys(t.assignments), ["backend"]);
+  assert.match(engine.brief(t, t.assignments.backend), /api-contract/);
+  send(t, "backend", "done");
+  assert.deepEqual([t.assignments.cto.step, t.assignments.cto.kind], ["plan", "review"]);
+  send(t, "cto", "approved");
+  assert.deepEqual(Object.keys(t.assignments).sort(), ["backend", "frontend"]);
+});
+
+test("review per primo chi finisce; bocciatura torna a chi ha sbagliato; coda del reviewer", () => {
+  const t = toBuild();
+  send(t, "frontend", "done", { files: ["app/page.tsx"] });
+  assert.equal(t.assignments.reviewer.step, "frontend");
+  send(t, "backend", "done");
+  assert.equal(t.steps.backend.status, "review_queued");
+  send(t, "reviewer", "changes_requested");
+  assert.equal(t.assignments.frontend.step, "frontend");
+  assert.equal(t.assignments.reviewer.step, "backend");
+  assert.equal(t.assignments.qa, undefined);
+});
+
+test("il QA parte solo a review superate e riapre solo il responsabile", () => {
+  const t = toBuild();
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "frontend", "done");
+  send(t, "reviewer", "approved");
+  assert.equal(t.assignments.qa.step, "qa");
+  send(t, "qa", "failed", { defects: [{ step: "backend", text: "delete rotto" }] });
+  assert.equal(t.steps.backend.status, "working");
+  assert.equal(t.steps.frontend.status, "done");
+  assert.equal(t.steps.qa.status, "pending");
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "qa", "passed");
+  assert.equal(t.steps.merge.status, "merging");
+  assert.ok(engine.merged(t, "merge", { ok: true }).ok);
+  assert.equal(t.status, "done");
+});
+
+test("dopo 3 giri escalation al CTO, poi blocco", () => {
+  const t = toBuild();
+  const fail = () => { send(t, "backend", "done"); send(t, "reviewer", "changes_requested"); };
+  for (let i = 0; i < 4; i++) fail();
+  assert.equal(t.assignments.cto.kind, "escalation");
+  send(t, "cto", "done", { models: ["controllore"] });
+  for (let i = 0; i < 4; i++) fail();
+  assert.equal(t.steps.backend.status, "blocked");
+  assert.ok(engine.retry(t).ok);
+  assert.equal(t.steps.backend.status, "working");
+});
+
+test("consegne vecchie, verdetti sbagliati e difetti senza responsabile sono rifiutati", () => {
+  const t = make();
+  const id = t.assignments.backend.id;
+  assert.equal(engine.submit(t, "backend", { assignmentId: id, verdict: "approved" }).ok, false);
+  assert.equal(engine.submit(t, "cto", { assignmentId: id, verdict: "done" }).ok, false);
+  send(t, "backend", "done");
+  assert.equal(engine.submit(t, "backend", { assignmentId: id, verdict: "done" }).ok, false);
+  assert.equal(engine.merged(t, "merge", { ok: false }).ok, false);
+});
+
+const toMerge = () => {
+  const t = toBuild();
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "frontend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "qa", "passed");
+  return t;
+};
+
+test("al merge: pulizia e conflitti al CTO e poi controllati; progetto avanzato = nuovo QA; infine blocco", () => {
+  const t = toMerge();
+  engine.merged(t, "merge", { ok: false, kind: "dirty", detail: "?? x" });
+  assert.equal(t.assignments.cto.kind, "cleanup");
+  send(t, "cto", "done");
+  assert.equal(t.assignments.backend.kind, "review");
+  assert.equal(send(t, "backend", "approved").effects.at(-1).type, "merge");
+  engine.merged(t, "merge", { ok: false, kind: "conflict", detail: "c" });
+  send(t, "cto", "done");
+  send(t, "backend", "approved");
+  assert.equal(t.assignments.qa.step, "qa");
+  send(t, "qa", "passed");
+  engine.merged(t, "merge", { ok: false, kind: "updated" });
+  send(t, "qa", "passed");
+  engine.merged(t, "merge", { ok: false, kind: "dirty", detail: "?? y" });
+  assert.equal(t.steps.merge.status, "blocked");
+});
+
+test("una domanda importante blocca il passo; retry porta la risposta a chi lavora", () => {
+  const t = make();
+  const r = send(t, "backend", "needs_user", { summary: "posso cancellare il database?" });
+  assert.equal(r.effects[0].event, "question");
+  assert.ok(engine.retry(t, "no, conservalo").ok);
+  assert.match(engine.brief(t, t.assignments.backend), /no, conservalo/);
+});
+
+test("nessuno si controlla da solo: stesso modello, o modello ignoto, blocca il passo", () => {
+  for (const models of [["autore"], ["fornitore:autore"], []]) {
+    const t = make();
+    send(t, "backend", "done");
+    const r = send(t, "cto", "approved", { models });
+    assert.equal(t.steps.plan.status, "blocked");
+    assert.match(r.effects[0].reason, /non indipendente/);
+  }
+  const t = toBuild();
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "frontend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "qa", "passed", { models: ["autore"] });
+  assert.equal(t.steps.qa.status, "blocked");
+});
+
+test("la configurazione del team rispetta il controllo incrociato", () => {
+  const team = loadTeam("dev");
+  const playbook = loadPlaybook("feature");
+  assert.deepEqual(modelRuleErrors(team, playbook), []);
+  team.agents.reviewer.model = "deepseek-v4.1-flash@un-account";
+  assert.ok(modelRuleErrors(team, playbook).some((e) => /stesso modello/.test(e)));
+  team.agents.frontend.model = "llmproxy";
+  assert.ok(modelRuleErrors(team, playbook).some((e) => /modello esplicito/.test(e)));
+});
+
+test("chi pianifica può saltare i passi inutili, ma solo dopo l'approvazione del revisore", () => {
+  const t = make();
+  const refused = (skip) => engine.submit(t, "backend", { assignmentId: t.assignments.backend.id, verdict: "done", skip, models: ["autore"] }).ok === false;
+  assert.ok(refused(["plan"]));
+  assert.ok(refused(["backend", "frontend"]));
+  send(t, "backend", "done", { skip: ["backend"] });
+  assert.equal(t.steps.backend.status, "pending");
+  assert.match(engine.brief(t, t.assignments.cto), /saltare: backend/);
+  send(t, "cto", "approved");
+  assert.deepEqual([t.steps.backend.status, t.steps.frontend.status], ["done", "working"]);
+  send(t, "frontend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "qa", "passed");
+  assert.equal(t.steps.qa.status, "done");
+});
+
+test("le immagini allegate compaiono nell'incarico", () => {
+  const t = make();
+  t.images = ["/tmp/mockup.png"];
+  assert.match(engine.brief(t, t.assignments.backend), /mockup\.png/);
+});
+
+test("il diario racconta chi ha fatto cosa, con quali strumenti, i problemi e le correzioni", () => {
+  const t = make();
+  Object.assign(t, { team: "dev", requestedBy: "orchestratore" });
+  planned(t);
+  send(t, "frontend", "done", { files: ["app/page.tsx"], tools: { bash: 3 }, actions: ["npm test"], errors: ["bash: exit 1"] });
+  send(t, "reviewer", "changes_requested", { summary: "manca lo stato vuoto" });
+  send(t, "frontend", "done", { summary: "aggiunto lo stato vuoto" });
+  const md = diary.render(t);
+  for (const re of [/# t1 — x/, /Agenti coinvolti: backend, cto, frontend, reviewer/, /bash ×3/, /`npm test`/, /manca lo stato vuoto\n  - Correzione di frontend: aggiunto lo stato vuoto/, /modello: autore/]) assert.match(md, re);
+});
+
+test("con l'advisor: consulenza alla seconda bocciatura, niente escalation al CTO", () => {
+  const t = toBuild();
+  t.advisor = { model: "forte" };
+  const reject = () => { send(t, "backend", "done"); send(t, "reviewer", "changes_requested"); };
+  reject();
+  assert.equal(t.steps.backend.advise, undefined);
+  reject();
+  assert.match(t.steps.backend.advise, /bocciato 2 volte/);
+  reject();
+  reject();
+  assert.equal(t.steps.backend.status, "blocked");
+  assert.equal(t.assignments.cto, undefined);
+});
+
+test("chi controlla non consulta l'advisor e non può coincidere con lui", () => {
+  const t = toBuild();
+  assert.equal(engine.advisorEligible(t, t.assignments.backend), true);
+  send(t, "backend", "done");
+  assert.equal(engine.advisorEligible(t, t.assignments.reviewer), false);
+  t.steps.backend.advisorModels = ["controllore"];
+  send(t, "reviewer", "approved");
+  assert.equal(t.steps.backend.status, "blocked");
+  assert.equal(engine.advisorEligible(t, { kind: "gate", step: "qa" }), false);
+  const team = loadTeam("dev");
+  team.advisor = { model: team.agents.reviewer.model };
+  assert.ok(modelRuleErrors(team, loadPlaybook("feature")).some((e) => /^advisor/.test(e)));
+  team.advisor = { model: "un-terzo-modello" };
+  assert.deepEqual(modelRuleErrors(team, loadPlaybook("feature")), []);
+});

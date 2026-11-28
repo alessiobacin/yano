@@ -1,0 +1,5 @@
+node_modules
+.git
+examples
+test
+.DS_Store

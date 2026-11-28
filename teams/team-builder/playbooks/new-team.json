@@ -1,0 +1,72 @@
+{
+  "name": "new-team",
+  "title": "Nuovo agente o team",
+  "description": "Ricerca, progetto, costruzione e verifica di un team installabile",
+  "maxRounds": 3,
+  "escalateTo": "designer",
+  "taskLimitMin": 90,
+  "steps": [
+    {
+      "id": "research",
+      "role": "researcher",
+      "review": "designer",
+      "limitMin": 20,
+      "goal": "Studia l'esigenza del brief: come lavorano gli esperti di quel campo, errori tipici, strumenti, API e server MCP esistenti (verifica che i pacchetti esistano davvero con npm view o la documentazione), variabili e credenziali necessarie. Scrivi consegne/ricerca.md con le fonti. Cio che non puoi verificare dichiaralo.",
+      "reviewGoal": "Controlla che la ricerca risponda al brief, che pacchetti e servizi citati esistano e che nulla sia dato per certo senza fonte."
+    },
+    {
+      "id": "design",
+      "role": "designer",
+      "needs": [
+        "research"
+      ],
+      "review": "researcher",
+      "limitMin": 15,
+      "goal": "Progetta il team piu piccolo che basta (anche un solo agente piu un revisore): ruoli, modelli, skill, MCP, dipendenze, variabili e playbook. Il flusso deve far partire per primo chi pianifica e poi mandare in parallelo tutto cio che non dipende. Scrivi consegne/progetto.md con la struttura esatta dei file.",
+      "reviewGoal": "Controlla che il progetto copra il brief senza allargarlo, rispetti il formato dei team e sfrutti il parallelismo."
+    },
+    {
+      "id": "skills",
+      "role": "researcher",
+      "needs": [
+        "design"
+      ],
+      "review": "designer",
+      "limitMin": 20,
+      "goal": "Scrivi le skill del team in consegne/<nome-team>/skills/<skill>/SKILL.md secondo il progetto: procedure concrete e verificabili, con testo tuo. Non toccare gli altri file."
+    },
+    {
+      "id": "team",
+      "role": "builder",
+      "needs": [
+        "design"
+      ],
+      "review": "designer",
+      "limitMin": 20,
+      "goal": "Scrivi in consegne/<nome-team>/ team.json, prompts/ e playbooks/ secondo il progetto (le skill le scrive un collega in parallelo). Aggiungi README.md con cosa fa il team, cosa serve e un esempio di richiesta."
+    },
+    {
+      "id": "verify",
+      "role": "tester",
+      "kind": "gate",
+      "needs": [
+        "skills",
+        "team"
+      ],
+      "fixes": [
+        "skills",
+        "team"
+      ],
+      "limitMin": 15,
+      "goal": "Esegui: node \"$YANO_ROOT/bin/yano.mjs\" team pack consegne/<nome-team> consegne/<nome-team>.yano-team.json . Deve riuscire. Poi rileggi il team come farebbe chi lo usa: il brief e coperto? prompt e skill bastano? nessun segreto o valore scritto nei file? Gli errori sono difetti del passo team o skills. Non correggere a mano."
+    },
+    {
+      "id": "merge",
+      "type": "merge",
+      "needs": [
+        "verify"
+      ],
+      "review": "builder"
+    }
+  ]
+}
