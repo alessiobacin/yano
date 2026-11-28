@@ -656,6 +656,10 @@ chiusa (`relaunch`, `release`, chiusura del task) il motore cerca i processi del
 - mai per nome comando, mai per pattern largo;
 - se `ps`/`/proc` non sono leggibili, la pulizia si salta e resta scritto nel log (nessun fallback
   distruttivo);
+- su macOS l'ambiente si legge con **una sola** `ps eww -A` per tutta la pulizia (non una per pid).
+  `ps` stampa comando e ambiente sulla stessa riga: vale solo la coda di `NAME=valore` (almeno due
+  voci, perché ogni processo ha `PATH`), così un argomento che somiglia a una variabile non conta;
+  una riga ambigua (valore con spazi) viene scartata e il processo non si tocca;
 - nei container (`task.box`) la ricerca vale dentro il container e **non** è coperta in questa versione:
   resta la pulizia dell'estensione (dichiarato nei limiti del README).
 
@@ -667,8 +671,12 @@ decisione, valutata **prima** di `restart` per congelamento, di `block` e di qua
 ```
 appeso = toolName === "bash" && toolSince > 0
          && now - toolSince >= toolStuckMs
-         && activityAt <= toolSince            // nessun evento nella sessione da quando è partito
+         && activityAt <= toolSince + 1000        // nessun evento nella sessione da quando è partito
 ```
+
+Il secondo di tolleranza è deliberato: il battito che annuncia il comando è lo **stesso evento** che
+lo fa partire, quindi il suo `at` cade qualche millisecondo dopo `toolSince`. Senza tolleranza il
+comando non risulterebbe mai appeso.
 
 | Situazione | Azione |
 |---|---|

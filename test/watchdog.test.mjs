@@ -133,8 +133,60 @@ test("sweep dimentica ciò che non è più attivo", () => {
   assert.deepEqual(Object.keys(wd.snapshot()), ["k1"]);
 });
 
+test("comando appeso: si chiude prima di riavviare, e solo se la sessione è ferma", () => {
+  const c = { ...cfg, toolStuckMs: 1000, unstickGraceMs: 300, maxUnsticks: 1 };
+  let t = 10_000;
+  const wd = createWatchdog({ now: () => t, cfg: c });
+  const at = (ms) => (t = 10_000 + ms);
+  // Comando partito a 5_000: nessun evento della sessione da allora.
+  const beat = (extra = {}) => obs({ status: "working", toolName: "bash", toolSince: 5_000, activityAt: 5_000, ...extra });
+  at(0);
+  const r = wd.observe("k", beat());
+  assert.equal(r.action, "unstick", "non un richiamo e non un riavvio");
+  assert.equal(r.kind, "stuck_tool");
+  assert.match(r.reason, /appeso da 5 s/);
+
+  // Stesso comando, l'agente non ha reagito: dopo la grazia si riavvia.
+  at(200);
+  assert.equal(wd.observe("k", beat()).action, "none", "in grazia dopo unstick");
+  at(400);
+  const restart = wd.observe("k", beat());
+  assert.equal(restart.action, "restart");
+  assert.equal(wd.snapshot().k.restarts, 1);
+});
+
+test("comando appeso: se l'agente ha prodotto qualcosa dopo l'avvio, non si tocca", () => {
+  const c = { ...cfg, toolStuckMs: 1000, unstickGraceMs: 300, maxUnsticks: 1 };
+  let t = 10_000;
+  const wd = createWatchdog({ now: () => t, cfg: c });
+  t = 10_000;
+  const r = wd.observe("k", obs({ status: "working", toolName: "bash", toolSince: 5_000, activityAt: 9_500 }));
+  assert.equal(r.action, "none");
+  assert.equal(r.kind, "ok");
+});
+
+test("comando appeso: senza unstick concedibile e riavvii finiti si blocca con la diagnosi", () => {
+  const c = { ...cfg, toolStuckMs: 1000, unstickGraceMs: 300, maxUnsticks: 0, maxRestarts: 0 };
+  let t = 10_000;
+  const wd = createWatchdog({ now: () => t, cfg: c });
+  const r = wd.observe("k", obs({ status: "working", toolName: "bash", toolSince: 5_000, activityAt: 5_000 }));
+  assert.equal(r.action, "block");
+  assert.equal(r.kind, "stuck_tool");
+});
+
+test("senza comando in corso il watchdog si comporta come prima", () => {
+  const { wd, at } = make();
+  at(0);
+  assert.equal(wd.observe("k", obs({ status: "working", activityAt: 10_000 })).kind, "ok");
+  at(2000);
+  assert.equal(wd.observe("k", obs({ status: "working", activityAt: 10_000 })).action, "restart", "congelato: come in v3");
+});
+
 test("le soglie di default sono ragionevoli", () => {
   assert.ok(DEFAULTS.idleMs >= 60_000 && DEFAULTS.idleMs <= 300_000);
   assert.ok(DEFAULTS.maxNudges >= 2);
   assert.ok(DEFAULTS.frozenMs > DEFAULTS.idleMs);
+  assert.ok(DEFAULTS.toolStuckMs >= 600_000, "un comando appeso si vede dopo il limite di bash");
+  assert.equal(DEFAULTS.maxUnsticks, 1);
+  assert.ok(DEFAULTS.unstickGraceMs >= 60_000);
 });

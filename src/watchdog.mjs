@@ -1,6 +1,7 @@
 // Sorveglianza deterministica degli agenti: nessun LLM, nessun I/O.
 // Riceve osservazioni (stato del pane, ultima attività) e decide: niente, richiamo, riavvio, blocco.
 // Chi esegue le azioni è il motore (daemon.mjs); qui c'è solo la decisione e la diagnosi.
+import { toolTimeoutMs } from "./procs.mjs";
 
 const env = (name, fallback) => {
   const v = Number(process.env[name]);
@@ -28,6 +29,11 @@ export const DEFAULTS = {
   // Incarico troppo lungo anche se l'agente lavora: prima lo si sollecita a chiudere, poi si avvisa.
   hurryMs: env("YANO_WATCH_HURRY_MS", 30 * 60_000),
   overdueMs: env("YANO_WATCH_OVERDUE_MS", 60 * 60_000),
+  // Comando appeso: dopo il limite dei comandi bash più un margine non c'è più niente da aspettare.
+  toolStuckMs: env("YANO_WATCH_TOOL_STUCK_MS", toolTimeoutMs() + 120_000),
+  // Dopo un unstick si aspetta che l'agente riparta, poi si riavvia.
+  unstickGraceMs: env("YANO_WATCH_UNSTICK_GRACE_MS", 120_000),
+  maxUnsticks: env("YANO_WATCH_MAX_UNSTICKS", 1),
 };
 
 // Lo stato dell'agente: il battito dell'estensione conta più di quello che vede Herdr.
@@ -46,6 +52,7 @@ export const nudgeText = (assignmentId) =>
   `Continua. L'incarico ${assignmentId} è ancora aperto: se hai finito chiama yano_submit con assignmentId="${assignmentId}", altrimenti prosegui il lavoro. Non fermarti a parole: usa gli strumenti.`;
 
 const mins = (ms) => (ms >= 60_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 1000)} s`);
+const SAME_EVENT_MS = 1000;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 export function createWatchdog({ now = Date.now, cfg = {} } = {}) {
@@ -65,6 +72,7 @@ export function createWatchdog({ now = Date.now, cfg = {} } = {}) {
     lastNudgeAt: null,
     restarts: 0,
     graceUntil: 0,
+    unstuck: null,
     last: { status: "unknown", kind: "ok", idleForMs: 0, action: "none", reason: "" },
   });
 
@@ -94,6 +102,26 @@ export function createWatchdog({ now = Date.now, cfg = {} } = {}) {
     if (o.status === "missing") {
       return s.restarts < c.maxRestarts ? restart(s, t, done, "il pane dell'agente è sparito")
         : done("block", "pane_missing", `il pane dell'agente è sparito (${summary(s)})`);
+    }
+
+    // Un comando appeso si toglie di mezzo prima di riavviare o di chiedere aiuto: non è l'agente a
+    // essere fermo, è il comando. Vale solo se la sessione non ha prodotto nulla da quando è partito.
+    const since = Number(o.toolSince) > 0 ? Number(o.toolSince) : 0;
+    const stuckFor = since > 0 ? t - since : 0;
+    // Il battito che annuncia il comando è lo stesso evento che lo fa partire: qualche ms di scarto è normale.
+    const quiet = hasActivity && o.activityAt <= since + SAME_EVENT_MS;
+    if (o.toolName === "bash" && stuckFor >= c.toolStuckMs && quiet) {
+      const why = `comando bash appeso da ${mins(stuckFor)} senza attività nella sessione`;
+      const u = s.unstuck?.since === since ? s.unstuck : { since, count: 0, at: 0 };
+      if (u.count < c.maxUnsticks && (!u.at || t - u.at >= c.unstickGraceMs)) {
+        u.count += 1;
+        u.at = t;
+        s.unstuck = u;
+        return done("unstick", "stuck_tool", why, stuckFor);
+      }
+      if (u.at && t - u.at < c.unstickGraceMs) return done("none", "stuck_tool", `${why}: attendo che riparta`, stuckFor);
+      return s.restarts < c.maxRestarts ? restart(s, t, done, `${why}: non ha reagito`, stuckFor)
+        : done("block", "stuck_tool", `${why} (${summary(s)})`, stuckFor);
     }
 
     const working = o.status === "working";

@@ -35,6 +35,14 @@ test("il comando dell'agente porta la sessione del passo corrente", async () => 
   assert.equal(cmd.args[cmd.args.indexOf("--session-id") + 1], "yano-t12-backend-plan");
   const next = herdr.agentCommand({ id: "t12.backend", role: "backend", step: "backend", cwd: "/w", team: "dev", spec: {}, promptFile: "/w/p.md" });
   assert.notEqual(cmd.args.join(" "), next.args.join(" "));
+  // Il limite dei comandi viaggia con lo script di lancio: vale anche dentro i container.
+  assert.equal(cmd.env.YANO_BASH_TIMEOUT_MS, "600000");
+  process.env.YANO_BASH_TIMEOUT_MS = "30000";
+  try {
+    assert.equal(herdr.agentCommand({ id: "t12.backend", role: "backend", step: "plan", cwd: "/w", team: "dev", spec: {}, promptFile: "/w/p.md" }).env.YANO_BASH_TIMEOUT_MS, "30000");
+  } finally {
+    delete process.env.YANO_BASH_TIMEOUT_MS;
+  }
 });
 
 test("cambiando passo il motore riavvia la tab su una sessione nuova, poi non più", { timeout: 30_000 }, async () => {

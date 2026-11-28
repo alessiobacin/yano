@@ -18,6 +18,7 @@ import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, tea
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree } from "./git.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as healthApi from "./health.mjs";
+import * as procsApi from "./procs.mjs";
 import { agentStatus, createWatchdog, hurryText, nudgeText } from "./watchdog.mjs";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
@@ -28,7 +29,7 @@ const RELAUNCH_WINDOW = 10 * 60_000;
 // sì (serve al broker), approvare mai: la decisione è dell utente sul Mac.
 export const TEAM_OPS = new Set(["submit", "consult", "consulted", "guard"]);
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -72,6 +73,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   };
 
+  // I discendenti di un pi morto l'estensione non li vede più: li chiude il motore, solo per
+  // l'id dell'agente (mai per nome comando). Se l'host non è leggibile si salta e resta nel log.
+  const reapAgent = async (id) => {
+    try {
+      await procs.killMarked(id);
+    } catch (err) {
+      log(`pulizia di ${id} saltata: ${err.message}`);
+    }
+  };
+
   async function run(task, effects) {
     for (const e of effects) {
       if (e.type === "commit") {
@@ -83,13 +94,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (task.onDemand && !task.tabs?.[e.role]) spawnAgent(task, e.role);
         await dispatch(task, e.role);
       } else if (e.type === "cancel") {
-        await client.send(T.inbox(agentId(task, e.role)), { type: "cancel", assignmentId: e.assignmentId });
+        const id = agentId(task, e.role);
+        await client.send(inbox(id), { type: "cancel", assignmentId: e.assignmentId });
+        // A passo finito non deve restare niente in esecuzione.
+        await client.send(inbox(id), { type: "reap", taskId: task.id, reason: `fine incarico ${e.assignmentId}` }).catch(() => {});
       } else if (e.type === "merge") {
         save(task);
         await merge(task, e.step);
       } else if (e.type === "notify") {
         await notify(task, e);
-        if (e.event === "task_done") release(task);
+        if (e.event === "task_done") await release(task);
       }
     }
     save(task);
@@ -103,10 +117,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Chiude gli agenti; il worktree si rimuove solo a task unito (il branch resta).
-  function release(task) {
+  async function release(task) {
     try {
       for (const ref of Object.values(task.tabs ?? {})) herdr.closeTab(ref);
       task.tabs = {};
+      // Anche i processi rimasti appesi, per ogni agente del task.
+      for (const role of Object.keys(task.assignments ?? {})) await reapAgent(agentId(task, role));
       if (task.box) boxes.killAgents(task.team, `${task.id}\\.`);
       if (task.status === "done") task.box ? boxes.removeBoxWorktree(task) : removeWorktree(task);
     } catch (err) {
@@ -155,16 +171,21 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const offlineSince = new Map();
   const relaunches = new Map();
   let orchestratorStarted = false;
-  function relaunch(id) {
+  async function relaunch(id) {
     if (id === ORCH) {
       if (fs.existsSync(orchFile)) herdr.closeTab(readJson(orchFile));
       return spawnOrchestrator();
     }
     const [taskId, role] = id.split(".");
     const task = tasks.get(taskId);
+    // Prima si dice all'agente di chiudere (finché è vivo e collegato), poi si chiude la tab e si pulisce.
+    // Senza attesa: se il broker non c'è, il messaggio si perde ma la tab deve partire lo stesso.
+    client.send(inbox(id), { type: "reap", taskId, reason: "riavvio dell'agente" }).catch(() => {});
     if (task.tabs?.[role]) herdr.closeTab(task.tabs[role]);
     // Due copie dello stesso agente si ruberebbero il collegamento MQTT.
     if (task.box) boxes.killAgents(task.team, `${task.id}\\.${role}$`);
+    // La pulizia viene prima della nuova tab: i processi del passo precedente non devono restare.
+    await reapAgent(id);
     shown.delete(id);
     spawnAgent(task, role);
     save(task);
@@ -199,7 +220,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       offlineSince.set(id, now);
       orchestratorStarted ||= id === ORCH;
       log(`avvio ${id}`);
-      try { relaunch(id); } catch (err) { log(`${id} non avviato: ${err.message}`); }
+      try { await relaunch(id); } catch (err) { log(`${id} non avviato: ${err.message}`); }
       if (recent.length === 2) {
         herdr.alert("yano: agente instabile", `${id} riavviato 3 volte in 10 minuti`);
         notifier.raise(`agent:${id}`, `yano: ${id} è instabile (riavviato 3 volte in 10 minuti)`);
@@ -274,10 +295,21 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (!online.has(id)) continue;
         const ref = task.tabs?.[role];
         const beat = beats.get(id);
-        const r = watchdog.observe(id, { assignmentId: a.id, status: agentStatus(paneOf(list, ref), beat, list.length > 0), activityAt: beat?.at ?? null });
-        await deadlines(task, role, a, now);
-        // L'ultimo richiamo diventa una consulenza: ripetere "continua" non è bastato.
-        if (r.action === "nudge" && r.nudges === watchdog.cfg.maxNudges && task.advisor && !a.stallConsult && engine.advisorEligible(task, a) && !exhausted(task, a.step)) {
+        const r = watchdog.observe(id, { assignmentId: a.id, status: agentStatus(paneOf(list, ref), beat, list.length > 0), activityAt: beat?.at ?? null, toolName: beat?.toolName, toolSince: beat?.toolSince });
+        // Comando appeso: prima si toglie di mezzo quello, poi semmai si chiede aiuto all'advisor.
+        if (r.kind !== "stuck_tool") await deadlines(task, role, a, now);
+        if (r.action === "unstick") {
+          const minutes = Math.max(1, Math.round((now - (Number(beat?.toolSince) || now)) / 60_000));
+          note(task, `${role}: ${r.reason}`);
+          await client.send(inbox(id), {
+            type: "unstick",
+            taskId: task.id,
+            assignmentId: a.id,
+            toolCallId: beat?.toolCallId ?? "",
+            reason: r.reason,
+            text: `Il comando è appeso da ${minutes} min: è stato interrotto. Rilancialo a pezzi, con un timeout esplicito, o in background.`,
+          });
+        } else if (r.action === "nudge" && r.nudges === watchdog.cfg.maxNudges && task.advisor && !a.stallConsult && engine.advisorEligible(task, a) && !exhausted(task, a.step)) {
           a.stallConsult = true;
           await advise(task, role, a, `${r.reason}${beat?.error ? `. Ultimo errore: ${beat.error}` : ""}`, nudgeText(a.id));
         } else if (r.action === "nudge") {
@@ -288,7 +320,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           online.delete(id);
           beats.delete(id);
           offlineSince.set(id, now);
-          try { relaunch(id); } catch (err) { log(`${id} non riavviato: ${err.message}`); }
+          try { await relaunch(id); } catch (err) { log(`${id} non riavviato: ${err.message}`); }
         } else if (r.action === "block") {
           note(task, `${role}: ${r.reason}`);
           await block(task, role, a, r.reason, ref, beat);
@@ -328,7 +360,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       online.delete(ORCH);
       beats.delete(ORCH);
       offlineSince.set(ORCH, now);
-      relaunch(ORCH);
+      await relaunch(ORCH);
     }
   }
 
@@ -513,7 +545,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     async close({ taskId }) {
       const task = need(taskId);
       if (task.status === "running") task.status = "cancelled";
-      release(task);
+      await release(task);
       save(task);
       return engine.summarize(task);
     },
