@@ -730,3 +730,141 @@ Se nessun comando è in corso, il comportamento è quello della v3, identico.
 - Nessun prompt di team riscritto: il limite è imposto dal codice.
 - Nessun nuovo comando `yano`: si configura con le variabili del punto F.
 - `pi` non si modifica: `input.timeout` è il campo pubblico del suo tool `bash`.
+
+---
+
+# Contratto v5 — cache dei prompt e output compatti (task t15)
+
+Versione: **5** (task t15, fase piano). Tocca solo le parti qui elencate. La v2 (broker, segreti,
+rotte HTTP), la v3 (`submit`/`assign`, sessioni, compattazione) e la v4 (timeout, battito, watchdog)
+restano **vincolanti e invariate**. Nessuna implementazione in questo passo.
+
+Perimetro: **llmProxy non si modifica**, nessuna nuova rotta, nessun campo nuovo in `task.json`,
+**niente frontend**. Cambiano: un header di richiesta verso llmProxy, la sua ammissione nel gateway,
+la prova di `yano context --probe` e il testo dei risultati degli strumenti.
+
+## A. Header di sessione verso llmProxy (`x-opencode-session`)
+
+**Causa.** llmProxy inoltra a OpenCode l'header `x-opencode-session` del client; se manca ne crea uno
+nuovo per richiesta (`llmproxy-<requestId>`). Con una sessione diversa a ogni giro la cache dei prompt
+non ritrova il prefisso.
+
+**Regola.** Ogni richiesta di inferenza degli agenti yano porta
+
+```
+x-opencode-session: <id di sessione pi>
+```
+
+- Valore: l'id di sessione pi del punto C della v3 (`yano-<task>-<role>-<step>`), letto dall'estensione
+  con `ctx.sessionManager.getSessionId()` nell'hook `before_provider_headers` (pi: «runs once per
+  provider request; retries reuse the same headers»). Vale identico su host e in container, per
+  orchestratore e membri dei team: è la stessa estensione per tutti.
+- L'**advisor** gira con `--no-session --no-extensions`: carica una sola estensione esplicita
+  (`extension/cache-session.ts`, `-e` funziona anche con `-ne`) e prende il valore da
+  `YANO_CACHE_SESSION`, impostata da `src/advisor.mjs` a `yano-advisor` (una consulenza è un colpo
+  singolo: valore stabile, non per passo). Nessun altro effetto: l'advisor resta senza strumenti,
+  sessione su disco e memoria.
+- Validazione unica, condivisa da gateway, estensione e prova: `src/context.mjs`
+
+  ```
+  cacheSessionId(id) -> string | null      /^[A-Za-z0-9._-]{1,128}$/
+  ```
+
+  Valore assente o non conforme → header non inviato (mai un header con caratteri di controllo).
+
+## B. Gateway: `POST|GET /llm/*` (invariato salvo un header)
+
+Il gateway (`src/gateway.mjs`, `127.0.0.1:7046`, `YANO_GATEWAY_PORT`) resta com'è per rotte, password
+del team, allowlist di rotte, streaming, errori (`401` password, `403` rotta, `404` indirizzo, `502` a
+monte). Unica aggiunta nella lista degli header inoltrati verso llmProxy:
+
+| Header | Inoltro | Regola |
+|---|---|---|
+| `x-opencode-session` | sì, se valido | `cacheSessionId(req.headers["x-opencode-session"])`; non valido → **omesso**, la richiesta prosegue |
+
+Nient'altro del client passa: `x-api-key`/`authorization` restano sostituiti da quelli veri,
+`x-project-path` (e qualunque altro header) **non** viene inoltrato.
+
+## C. `yano context --probe` (CLI, non API)
+
+Le due richieste minime di `src/health.mjs` (`checkCache`) portano lo stesso header:
+
+```
+x-opencode-session: yano-probe
+```
+
+- valore costante: le due richieste condividono la sessione e la cache può essere riletta;
+- la lettura dell'uso accetta anche la forma OpenAI annidata: `cacheRead = cache_read_input_tokens ??
+  prompt_tokens_details.cached_tokens ?? input_tokens_details.cached_tokens ?? 0` (numeri, mai
+  chiavi; l'output resta quello del punto G della v3);
+- con `input_tokens_details.cached_tokens` la seconda richiesta riporta `cacheRead > 0` → riga
+  «la seconda richiesta ha riletto N token dalla cache».
+
+## D. Risultati degli strumenti più corti (`src/toolout.mjs`)
+
+Vale per il risultato del tool `bash` (test, build, comandi lunghi); gli altri tool restano com'è.
+Nuovo modulo puro + un adattatore nell'estensione (`pi.on("tool_result")`, che può restituire
+`content`).
+
+```
+soglia       = 6000 caratteri oppure 150 righe      sotto: nessuna modifica
+riuscito     = isError falso e exitCode 0/assente     → testa (5 righe) + coda (40 righe) + riepilogo
+fallito      = isError vero oppure exitCode != 0      → tutte le righe d'errore (max 200) + coda (40)
+output pieno = <cwd>/.yano/tool-output/<stamp>-<call>.log
+```
+
+- **Sanitize del nome file.** `toolCallId` arriva dal client/agente (dato non fidato) e non è mai usato
+  così com'è: `call = toolCallId.replace(/[^A-Za-z0-9._-]/g, "").slice(0, 60)` e, se il risultato è
+  vuoto, `"call"`. `stamp` è un istante ISO con `:."`→`-`. Il percorso si ottiene solo unendo con
+  `path.join(dir, nome)`, senza fidarsi del nome: niente `..`, niente separatori, nessuna scrittura
+  fuori da `<cwd>/.yano/tool-output/` (verificato con un `toolCallId` tipo `../../etc/passwd`).
+- Il file sta nel worktree ma **fuori dai commit**: prima di scrivere, `.yano/` viene aggiunto a
+  `<git rev-parse --git-path info/exclude>` se manca (idempotente). Se `git` non risponde (cartella
+  non versionata) il file **non** viene scritto e il testo ridotto lo dice; nessuna eccezione all'agente.
+  Il file si crea con `mode 0o600` (l'output di un comando può contenere dati del progetto).
+- Il testo che arriva al modello è: prima riga di riepilogo (righe e byte totali, esito, quante righe
+  d'errore/coda tenute, percorso relativo del file), poi il contenuto ridotto.
+- `details` del risultato non viene toccato (la TUI continua a mostrare l'output integrale).
+- `failed` si deduce da `event.isError` e da `details.exitCode`; nessun'altra euristica.
+
+## E. Criteri di accettazione (verificabili)
+
+1. `cacheSessionId("yano-t15-backend-plan")` → valore; `""`, `"a b"`, `"../x"`, 129 caratteri → `null`.
+2. Gateway: richiesta con `x-opencode-session` valido → il server a monte lo riceve identico; valore
+   non valido → il server a monte **non** lo riceve e la richiesta riesce lo stesso; `x-project-path`
+   non arriva mai.
+3. `yano context --probe` (con `HOME` temporanea e un finto llmProxy su `127.0.0.1:3250`): entrambe le
+   richieste portano `x-opencode-session: yano-probe`; con `input_tokens_details.cached_tokens = 8` la
+   riga dice «riletto 8 token dalla cache»; nessuna chiave stampata.
+4. Tool output: testo sotto soglia → invariato; 1000 righe di successo → testo ridotto (< 4000
+   caratteri) con coda presente e file che contiene l'integrale; uscita con errori → le righe d'errore
+   restano nel testo; `git status --short` **non** mostra il file (escluso via `info/exclude`);
+   `toolCallId = "../../etc/passwd"` → il file finisce dentro `<cwd>/.yano/tool-output/` (nessun
+   percorso fuori), nome senza `/` né `..`; il file è `0o600`.
+5. Estensione (prova vera, non unit): `pi-bolt -ne -e extension/cache-session.ts` con un provider
+   `llmproxy` finto su `127.0.0.1:3250` → il finto server riceve `x-opencode-session` uguale a
+   `YANO_CACHE_SESSION`; con un'estensione usa-e-getta in `/tmp` che stampa `getSessionId()` si verifica
+   che il valore di `--session-id` arriva intatto nell'header (stessa espressione di `yano.ts`).
+6. Nessun test scrive in `~/.yano` né `~/.ssh` e nessuno parla con host esterni: solo `127.0.0.1` e la
+   porta riservata **3250** (o `0`).
+
+## F. Cosa NON cambia
+
+Confini di fiducia toccati (per la revisione di sicurezza): il valore dell'header in ingresso al gateway
+(dato del client/container, validato prima dell'inoltro, mai loggato), il `toolCallId` usato come nome di
+file (sanitize, punto D), e la scrittura nel worktree (dentro `.yano/`, escluso dai commit, `0o600`).
+Nessuna chiave o password nuova, nessun dato letto da `~/.yano` o `~/.ssh`.
+
+- **llmProxy non si tocca**: nessuna configurazione, nessuna rotta nuova, nessuna chiave stampata.
+- Nessuna nuova rotta HTTP, nessun nuovo messaggio MQTT, nessun campo nuovo in `task.json`.
+- `yano context` senza `--probe` continua a leggere l'esito salvato in `~/.yano/context.json`.
+- Gli strumenti `read`, `grep`, `find`, `edit`, `write` e i tool MCP non vengono ridotti.
+
+## G. Test che saranno scritti
+
+| File | Copre |
+|---|---|
+| `test/context.test.mjs` | `cacheSessionId`: valori ammessi, lunghezza, caratteri, assente |
+| `test/gateway.test.mjs` | header valido inoltrato, non valido scartato, altri header non inoltrati |
+| `test/health.test.mjs` | `checkCache` manda `yano-probe`, legge `input_tokens_details.cached_tokens`, nessuna chiave |
+| `test/toolout.test.mjs` | soglia, successo, errore, file integrale, `info/exclude`, cartella non git, sanitize del nome (`../../etc/passwd`), permessi `0o600` |
