@@ -221,7 +221,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     step.summary = summary;
     if (verdict === "passed") {
       step.status = "done";
-      effects.push({ type: "commit", step: id, files: [...new Set([...step.files, ...files])] });
+      effects.push({ type: "commit", step: id, files: [...new Set([...step.files, ...files, ...(d.keep ?? [])])] });
     } else {
       step.round += 1;
       const byStep = new Map();
@@ -309,7 +309,7 @@ export function brief(task, a) {
     task.description,
     ``,
     `Cartella di lavoro: ${task.worktree}. Porta riservata a questo task: ${task.port}.`,
-    a.kind === "cleanup" ? `Prima del merge nel worktree ci sono file non committati:\n${step.fix.detail}\nOccupatene tu: i file che servono al progetto elencali in files (li committa yano); gli altri cancellali oppure aggiungili a .gitignore (ed elenca .gitignore in files).`
+    a.kind === "cleanup" ? `Prima del merge nel worktree ci sono file non committati:\n${step.fix.detail}\nOccupatene tu: i file che servono al progetto elencali in files (li committa yano); gli altri cancellali oppure aggiungili a .gitignore (ed elenca .gitignore in files). Ciò che sta in consegne/ sono risultati del task: non si cancella mai, anche se si può rigenerare.`
     : a.kind === "conflict" ? `Il merge di ${task.base} nel branch del task va in conflitto:\n${step.fix.detail}\nNel worktree esegui "git merge ${task.base}", risolvi i conflitti, verifica e chiudi il merge con git commit (solo in questo caso il commit lo fai tu).`
     : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Consegna: ${step.summary}`].filter(Boolean).join("\n") : d.goal,
     a.kind === "escalation" ? `Il passo non passa la review. Scrivi indicazioni precise per chi lo realizza.` : "",

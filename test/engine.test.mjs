@@ -210,3 +210,8 @@ test("chi controlla non consulta l'advisor e non può coincidere con lui", () =>
   team.advisor = { model: "un-terzo-modello" };
   assert.deepEqual(modelRuleErrors(team, loadPlaybook("feature")), []);
 });
+
+test("keep: ciò che il gate produce in consegne/ viene salvato anche se non lo elenca", () => {
+  const t = engine.createTask(loadPlaybook("new-team", "team-builder"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
+  assert.deepEqual(t.playbook.steps.find((s) => s.id === "verify").keep, ["consegne"]);
+});
