@@ -101,7 +101,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (task.box) boxes.killAgents(task.team, `${task.id}\\.`);
       if (task.status === "done") task.box ? boxes.removeBoxWorktree(task) : removeWorktree(task);
     } catch (err) {
-      log(`[${task.id}] pulizia incompleta: ${err.message}`);
+      // Dopo il merge il worktree di solito non c'è già più: non è un errore.
+      if (!/is not a working tree/.test(err.message)) log(`[${task.id}] pulizia incompleta: ${err.message}`);
     }
   }
 
