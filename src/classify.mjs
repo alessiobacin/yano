@@ -33,6 +33,8 @@ const UNANALYZABLE = [
   [/\|\s*(sudo\s+)?(env\s+)?(\S*\/)?(?:ba|z|k|da|fi|c)?sh\b/, 'esegue uno script che non si può ispezionare'],
   [/\|\s*(sudo\s+)?(\S*\/)?(?:python[0-9.]*|perl|ruby|node|php|lua)\b/, 'esegue uno script che non si può ispezionare'],
   [/\$\(|`/, 'usa sostituzioni: il comando non si può analizzare'],
+  // La shell espande $X e ${X} prima di eseguire: il testo non dice cosa verrà eseguito davvero.
+  [/\$\{?\w/, 'usa variabili: il comando non si può analizzare'],
   [/<</, 'heredoc: il comando non si può analizzare'],
   [/\beval\b/, 'eval: il comando non si può analizzare'],
   [/\bbase64\s+(-d|--decode|-D)\b/, 'decodifica dati e li esegue'],

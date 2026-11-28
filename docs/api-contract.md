@@ -148,7 +148,7 @@ stesso modulo che usa yano per il bash locale (`src/classify.mjs`):
 |---|---|---|
 | `safe` | comando che non rientra in nessuna regola | eseguito subito |
 | `dangerous` | può perdere dati **o** chiudere fuori dal server: configurazione ssh (`/etc/ssh`, `sshd_config`, `authorized_keys`, `AuthorizedKeysFile`, `known_hosts`), utenti e chiavi (`useradd`, `usermod`, `passwd`, `chage`, `adduser`, `visudo`, `sudoers`), firewall e rete (`ufw`, `firewall-cmd`, `iptables`, `nft`, `pfctl`, `ip route`, `ip addr`, `ifconfig`, `nmcli`, `netplan`, `resolv.conf`, `tailscale up/down/set`), riavvio o spegnimento (`reboot`, `shutdown`, `poweroff`, `halt`, `init 0|6`, `systemctl reboot`), arresto del servizio ssh o tailscale (`systemctl stop/disable/mask ssh|sshd|tailscale`, `kill … sshd`), più l'elenco dati della v1 (`rm`, volumi Docker, database, `git reset --hard`, dischi, …) | **`428 APPROVAL_REQUIRED`** |
-| `unanalyzable` | non si può sapere cosa farà: script remoto (`curl`/`wget` … `\| sh`), pipe verso una shell, `bash -c`/`sh -c`/`zsh -c`, sostituzioni `$(…)`, backtick, heredoc `<<`, `eval`, `base64 -d \|`, interpreti con codice in linea (`python -c`, `node -e`, `perl -e`), `xargs sh`, `find -exec sh`, comando su stdin da file | **`428 APPROVAL_REQUIRED`** |
+| `unanalyzable` | non si può sapere cosa farà: script remoto (`curl`/`wget` … `\| sh`), pipe verso una shell, `bash -c`/`sh -c`/`zsh -c`, sostituzioni `$(…)` e variabili (`$X`, `${X}`), backtick, heredoc `<<`, `eval`, `base64 -d \|`, interpreti con codice in linea (`python -c`, `node -e`, `perl -e`), `xargs sh`, `find -exec sh`, comando su stdin da file | **`428 APPROVAL_REQUIRED`** |
 
 `428` body:
 

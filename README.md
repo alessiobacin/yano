@@ -120,7 +120,7 @@ yano vault audit 20                    # chi ha usato cosa, dove, quando
 I comandi che possono **perdere dati** e quelli che possono **chiuderti fuori dal server**
 (configurazione ssh, firewall, rete, utenti e chiavi autorizzate, riavvio o spegnimento, arresto di
 ssh o Tailscale) **non partono** se prima non li autorizzi. Anche un comando non analizzabile —
-script remoto (`curl … | sh`), pipe verso una shell, sostituzioni, interpreti con codice in linea —
+script remoto (`curl … | sh`), pipe verso una shell, sostituzioni, variabili (`$X`), interpreti con codice in linea —
 chiede conferma. Decide il broker, non l'agente, e l'autorizzazione vale **solo per quel comando
 identico su quel server, una volta sola**:
 
