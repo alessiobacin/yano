@@ -52,6 +52,7 @@ const findKey = (header) => {
 };
 
 const str = (description) => ({ type: "string", description });
+const arr = (description) => ({ type: "array", items: { type: "string" }, description });
 const tool = (name, description, properties = {}, required = []) => ({ name, description, inputSchema: { type: "object", properties, required } });
 const COMMON = [
   tool("status", "Stato dei task, o dettaglio di uno", { taskId: str("es. t3") }),
@@ -65,7 +66,7 @@ export const TOOLS = {
     ...COMMON,
   ],
   team: [
-    tool("create_task", "Affida un lavoro direttamente al team, senza intervista: il brief deve essere completo", { project: str("percorso assoluto del repository git sul Mac (facoltativo per i team che producono documenti)"), title: str("titolo"), description: str("brief completo: obiettivo, incluso/escluso, criteri di fine"), playbook: str("flusso di lavoro del team, se ne ha più di uno") }, ["title", "description"]),
+    tool("create_task", "Affida un lavoro direttamente al team, senza intervista: il brief deve essere completo", { project: str("percorso assoluto del repository git sul Mac (facoltativo per i team che producono documenti)"), title: str("titolo"), description: str("brief completo: obiettivo, incluso/escluso, criteri di fine"), playbook: str("flusso di lavoro del team, se ne ha più di uno"), credentials: arr("nomi delle credenziali richieste (mai valori): se manca qualcosa il task non nasce") }, ["title", "description"]),
     APPROVE,
     ...COMMON,
   ],
@@ -80,7 +81,7 @@ export function checkProject(project, root = readConfig().root ?? path.join(os.h
   return real;
 }
 
-async function callTool(api, key, team, name, args) {
+export async function callTool(api, key, team, name, args) {
   const own = async (taskId) => {
     const task = await api.status(taskId);
     if (team && task.team !== team) throw new Error(`task sconosciuto: ${taskId}`);
@@ -103,7 +104,7 @@ async function callTool(api, key, team, name, args) {
   }
   if (!team && name === "send_request") return api.request(key.name, String(args.text ?? ""));
   if (!team && name === "read_replies") return api.replies(Number(args.after) || 0, Math.min(Number(args.waitSeconds) || 0, 60));
-  if (team && name === "create_task") return api.create({ project: args.project ? checkProject(args.project) : undefined, title: args.title, description: args.description, playbook: args.playbook, team, requestedBy: `MCP ${key.name}` });
+  if (team && name === "create_task") return api.create({ project: args.project ? checkProject(args.project) : undefined, title: args.title, description: args.description, playbook: args.playbook, credentials: args.credentials, team, requestedBy: `MCP ${key.name}` });
   throw new Error(`strumento sconosciuto: ${name}`);
 }
 

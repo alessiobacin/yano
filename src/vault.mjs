@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, ROOT, readJson, writeJson } from "./config.mjs";
+import { get as envGet } from "./env.mjs";
 import { emptyVault, loadVault, vaultFile, writeVault } from "../broker/lib/vault.mjs";
 import { normalizeSecret } from "../broker/lib/model.mjs";
 import { readAudit } from "../broker/lib/audit.mjs";
@@ -67,6 +68,63 @@ export function list() {
 const sameSecret = (name, data) => {
   if (data.secrets[name]) throw new Error(`segreto "${name}" già esistente: modificalo con yano vault edit ${name}`);
 };
+
+/** Il segreto come è custodito: solo la CLI locale lo legge, il broker è l'unico altro a poterlo fare. */
+export function secret(name) {
+  return load(passphrase()).secrets[name];
+}
+
+/** Capacità di un server: chiede al broker, che è l'unico a poter usare le credenziali. */
+export async function checkServer(name) {
+  const tokens = fs.existsSync(path.join(dir, "agent-tokens.json")) ? readJson(path.join(dir, "agent-tokens.json")) : {};
+  if (!tokens.__host) throw new Error("cassaforte non inizializzata: yano vault init");
+  let res;
+  try {
+    res = await fetch(`${url()}/v1/check`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${tokens.__host}`, "content-type": "application/json" },
+      body: JSON.stringify({ secret: name }),
+      signal: AbortSignal.timeout(130000),
+    });
+  } catch (e) {
+    return { ok: false, code: "BROKER_DOWN", reason: "gestore segreti non attivo — yano up", detail: e.message };
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok) return { ok: false, code: body?.error?.code ?? `HTTP ${res.status}`, reason: body?.error?.message ?? `HTTP ${res.status}` };
+  // ciò che serve al motore: pronto o no, con il motivo e lo stato di deploy
+  return { ok: body.ok === true, code: body.ok ? "OK" : "NOT_READY", kind: body.kind, state: body.deploy?.state, reason: body.reason, body };
+}
+
+const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+/**
+ * Cosa manca davvero, per ogni nome dichiarato dal task: segreti del broker (che li controlla),
+ * variabili d'ambiente. Restituisce le righe da mostrare, con il comando esatto. Mai valori.
+ */
+export async function missingCredentials(names) {
+  const out = [];
+  let registered = new Map();
+  try {
+    registered = new Map(list().map((s) => [s.name, s.kind]));
+  } catch {
+    registered = new Map(); // cassaforte non inizializzata: nessun segreto registrato
+  }
+  for (const name of names) {
+    if (registered.has(name)) {
+      const r = await checkServer(name);
+      if (r.ok) continue;
+      if (registered.get(name) === "web") out.push(`${name}: credenziale non pronta — yano vault edit ${name}`);
+      else if (r.code === "BROKER_DOWN") out.push(`${name}: ${r.reason}`);
+      else out.push(`${name}: controllo fallito (deploy ${r.state ?? r.code}) — yano server check ${name}`);
+      continue;
+    }
+    if (envGet(name)) continue;
+    out.push(ENV_NAME.test(name)
+      ? `${name}: variabile assente — yano env set ${name}`
+      : `${name}: server non registrato — yano server add ${name} (oppure yano vault add ${name} …)`);
+  }
+  return out;
+}
 
 export function addSecret(name, def) {
   const pass = passphrase();

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { YError } from '../errors.mjs';
 
 const TEAM_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const SECRET_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const SECRET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/; // v13: maiuscole ammesse
 
 export const policyFile = (home) => join(home, 'policy.json');
 export const tokensFile = (home) => join(home, 'tokens.json');

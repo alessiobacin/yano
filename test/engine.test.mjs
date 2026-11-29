@@ -331,3 +331,47 @@ test("se il QA torna indietro il passo saltato non riceve incarico e il merge as
   assert.equal(t.steps.merge.status, "merging");
   assert.equal(t.assignments.security, undefined);
 });
+
+// --- v13: credenziali prima del task, pausa e ripresa ---
+
+test("createTask porta i nomi delle credenziali e il brief li mostra, mai i valori", () => {
+  const t = engine.createTask(loadPlaybook("feature"), {
+    id: "t1", title: "x", description: "y", worktree: "/w", port: 3110, credentials: ["COMMON", "APP_DB_URL"],
+  }).task;
+  assert.deepEqual(t.credentials, ["COMMON", "APP_DB_URL"]);
+  const brief = engine.brief(t, t.assignments.backend);
+  assert.match(brief, /Credenziali richieste e verificate: COMMON, APP_DB_URL/);
+});
+
+test("credenziali mancanti: passo bloccato, pending kind credentials, avviso con i comandi", () => {
+  const t = toBuild();
+  const step = t.assignments.backend.step;
+  const r = engine.credentialsMissing(t, {
+    step, names: ["COMMON"], why: "suddo non configurato", commands: ["yano server check COMMON"],
+  });
+  assert.ok(r.ok, r.error);
+  assert.equal(t.pending.kind, "credentials");
+  assert.deepEqual(t.pending.names, ["COMMON"]);
+  assert.deepEqual(t.pending.commands, ["yano server check COMMON"]);
+  assert.equal(t.steps[step].status, "blocked");
+  const effect = r.effects.find((e) => e.type === "notify");
+  assert.equal(effect.event, "credentials");
+  assert.equal(effect.step, step);
+  // niente valori: solo nomi e comandi
+  assert.ok(!JSON.stringify(r.effects).includes("password"));
+  // il brief di chi riprende dice cosa manca e cosa lanciare
+  const brief = engine.brief(t, { ...t.assignments.backend, step, kind: "work" });
+  assert.match(brief, /Manca una credenziale/);
+  assert.match(brief, /yano server check COMMON/);
+});
+
+test("dopo la credenziale il passo riparte con engine.retry, senza pending", () => {
+  const t = toBuild();
+  const step = t.assignments.backend.step;
+  engine.credentialsMissing(t, { step, names: ["COMMON"], why: "x", commands: ["yano server check COMMON"] });
+  delete t.pending;
+  const r = engine.retry(t, "credenziali pronte: COMMON");
+  assert.ok(r.ok, r.error);
+  assert.notEqual(t.steps[step].status, "blocked");
+  assert.ok(t.steps[step].feedback.some((f) => f.includes("credenziali pronte")));
+});

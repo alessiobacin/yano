@@ -10,7 +10,7 @@ import { commandFromArgv } from '../lib/broker/ssh.mjs';
 import { digest as digestOf } from '../../src/classify.mjs';
 import { addTeamToken, addHostToken, grant, savePolicy, setWeb } from '../lib/broker/policy.mjs';
 import { recordApproval } from '../lib/broker/approvals.mjs';
-import { startFakeSsh } from './helpers/fakessh.mjs';
+import { startFakeSsh, clientKeyPair } from './helpers/fakessh.mjs';
 
 const PASS = 'passphrase-di-prova';
 const SSH_PW = 'Ssh-Test-Pw-987';
@@ -281,6 +281,100 @@ test('argv: si classifica e si approva la stessa riga quotata che viene eseguita
     recordApproval({ home, secret: 'a-server', command, ok: true, by: 'Maria' });
     assert.equal((await call(url, '/v1/ssh', { token: teamA.token, body: { secret: 'a-server', argv } })).status, 200);
     assert.deepEqual(sshd.execs, [command], 'eseguito esattamente cio che e stato approvato');
+  } finally {
+    await broker.close();
+    await sshd.close();
+  }
+});
+
+// --- v13: sudo lo esegue il broker, password su stdin, mai in argv/frame/registro ---
+
+async function sudoScenario({ sudo, deploy } = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'ysecret-sudo-'));
+  // amministratore e deploy sono due identità: il segreto non può usare lo stesso utente per entrambe
+  const sshd = await startFakeSsh({ user: ['ubuntu', 'deploy'], password: SSH_PW, acceptKey: !!deploy });
+  const data = emptyVault();
+  data.secrets.srv = normalizeSecret('srv', {
+    kind: 'ssh', host: '127.0.0.1', port: sshd.port, user: 'ubuntu', auth: { type: 'password', password: SSH_PW },
+    ...(sudo ? { sudo } : {}),
+    ...(deploy ? { deploy: { privateKey: deploy.privateKey } } : {}),
+  });
+  writeVault(home, PASS, data);
+  writeFileSync(join(home, 'known_hosts'), sshd.knownHostsLine() + '\n', { mode: 0o600 });
+  const host = addHostToken(home);
+  savePolicy(home, { teams: { devops: { secrets: ['srv'], web: false } } });
+  const team = addTeamToken(home, 'devops');
+  const broker = await startBroker({ home, passphrase: PASS, port: 0 });
+  return { home, sshd, broker, url: `http://127.0.0.1:${broker.port}`, team, host };
+}
+
+const TEST_SUDO_PW = 'Sudo-Test-Pw-456';
+
+test('sudo con password: il server riceve sudo -S -p "" e la password solo sullo stdin', async () => {
+  const { broker, url, sshd, home, team } = await sudoScenario({ sudo: { mode: 'password', password: TEST_SUDO_PW } });
+  try {
+    const r = await call(url, '/v1/exec', { token: team.token, body: { secret: 'srv', command: 'sudo systemctl restart yano-app.service' } });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(sshd.execs, [`sudo -S -p '' systemctl restart yano-app.service`]);
+    assert.equal(sshd.stdinByCommand.at(-1).stdin, `${TEST_SUDO_PW}\n`, 'la password passa dallo stdin');
+    assert.ok(!r.text.includes(TEST_SUDO_PW), 'nessun frame contiene la password');
+    const audit = readFileSync(join(home, 'audit.log'), 'utf8');
+    assert.ok(!audit.includes(TEST_SUDO_PW));
+  } finally {
+    await broker.close();
+    await sshd.close();
+  }
+});
+
+test('sudo senza password: sudo -n e nessuno stdin', async () => {
+  const { broker, url, sshd, team } = await sudoScenario({ sudo: { mode: 'nopasswd' } });
+  try {
+    const r = await call(url, '/v1/exec', { token: team.token, body: { secret: 'srv', command: 'sudo systemctl restart yano-app.service' } });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(sshd.execs, ['sudo -n systemctl restart yano-app.service']);
+    assert.equal(sshd.stdinByCommand.at(-1).stdin, '');
+  } finally {
+    await broker.close();
+    await sshd.close();
+  }
+});
+
+test('sudo non configurato: 424 SUDO_UNAVAILABLE, nessuna connessione, nessun valore', async () => {
+  const { broker, url, sshd, team } = await sudoScenario();
+  try {
+    const r = await call(url, '/v1/exec', { token: team.token, body: { secret: 'srv', command: 'sudo systemctl restart yano-app.service' } });
+    assert.equal(r.status, 424, r.text);
+    assert.equal(r.json.error.code, 'SUDO_UNAVAILABLE');
+    assert.deepEqual(sshd.execs, [], 'il server non deve ricevere nulla');
+  } finally {
+    await broker.close();
+    await sshd.close();
+  }
+});
+
+test('sudo non è una scorciatoia: un comando pericoloso resta 428 senza approvazione', async () => {
+  const { broker, url, sshd, team } = await sudoScenario({ sudo: { mode: 'password', password: TEST_SUDO_PW } });
+  try {
+    const r = await call(url, '/v1/exec', { token: team.token, body: { secret: 'srv', command: 'sudo rm -rf /var/www/app' } });
+    assert.equal(r.status, 428, r.text);
+    assert.equal(r.json.error.code, 'APPROVAL_REQUIRED');
+    assert.deepEqual(sshd.execs, []);
+  } finally {
+    await broker.close();
+    await sshd.close();
+  }
+});
+
+test('con deploy gli agenti usano la sua chiave e il suo sudoers: sudo passa com è', async () => {
+  const keys = clientKeyPair();
+  const { broker, url, sshd, team } = await sudoScenario({ sudo: { mode: 'password', password: TEST_SUDO_PW }, deploy: { privateKey: keys.private } });
+  try {
+    const r = await call(url, '/v1/exec', { token: team.token, body: { secret: 'srv', command: 'sudo systemctl restart yano-app.service' } });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual([...new Set(sshd.seen.filter((s) => s.method === 'publickey').map((s) => s.username))], ['deploy']);
+    assert.deepEqual(sshd.execs, ['sudo systemctl restart yano-app.service']);
+    // l'amministratore non è più raggiungibile da qui: un comando sudo non prende la sua password
+    assert.equal(sshd.stdinByCommand.at(-1).stdin, '');
   } finally {
     await broker.close();
     await sshd.close();

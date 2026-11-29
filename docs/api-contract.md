@@ -2506,7 +2506,8 @@ broker detiene e usa le credenziali di amministratore.
   "auth": { "type": "key", "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----…" },
   "sudo": { "mode": "password", "password": "…" },
   "deploy": { "user": "deploy", "appDir": "/var/www", "docker": false,
-              "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----…", "createdBy": "yano" }
+              "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----…",
+              "publicKey": "ssh-ed25519 AAAA… yano-deploy", "createdBy": "yano" }
 }
 ```
 
@@ -2522,11 +2523,19 @@ Regole:
   testa l'accesso con quelli. L'amministratore resta raggiungibile solo dal broker, per i comandi
   con `sudo` e per le operazioni amministrative.
 - `deploy` assente → l'identità degli agenti resta `user`+`auth` (comportamento v2, nessuna rotta
-  cambiata per i segreti già registrati).
+  cambiata per i segreti già registrati). `deploy.user` non può coincidere con `user`
+  (amministratore e agenti sono due identità) né essere un utente di sistema.
 - Validazione: `deploy.user` `^[a-z_][a-z0-9_-]{0,31}$`; `appDir` assoluto, senza spazi, senza `..`;
   `docker` booleano; `privateKey` non vuota e leggibile da `ssh2.utils.parseKey`; `sudo.mode` in
   `password|nopasswd`; `password` obbligatoria con `mode: "password"`. Ogni violazione →
   `400 BAD_REQUEST` come oggi.
+- **Nomi dei segreti (correzione al piano)**: il nome del segreto accetta anche le maiuscole
+  (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`), altrimenti `yano server add COMMON` non potrebbe esistere.
+  Restano validi tutti i nomi v2; cambia solo l'insieme ammesso.
+- **`deploy.publicKey` (aggiunta dichiarata)**: la parte pubblica della chiave di deploy, facoltativa,
+  nel formato `ssh-<tipo> <base64> [commento]`. È un dato pubblico, custodito insieme alla privata
+  perché ricavarlo con `getPublicSSH` non è affidabile (nota di t25). `planDeploy` la usa per capire se
+  la riga in `authorized_keys` c'è già.
 - Redazione: `secretValues()` include anche `sudo.password` e `deploy.privateKey`. Nessun valore
   nuovo esce dal broker (né nel registro, né nei frame, né nei messaggi d'errore).
 - `GET /v1/secrets` non cambia forma: `target.user` è l'identità che gli agenti useranno (`deploy.user`
@@ -2575,9 +2584,13 @@ Risposta `200` (ssh):
 `{ "name", "kind": "web", "target": { "origin" }, "ok": true, "reason": null, "checkedAt" }`:
 l'esistenza è l'unica capacità verificabile senza digitare la password.
 
-La rotta **non scrive nulla sul server**: solo comandi di lettura (`id`, `getent`, `stat`, `cat` di
-`/etc/sudoers.d/…`, `sudo -S true`). Nessuna installazione, nessun utente creato, nessun file
-scritto. Ciò che modifica il server sta solo nella CLI locale (sezione E).
+La rotta **non scrive nulla sul server**: solo comandi di lettura (`id`, `getent`, `stat`,
+`passwd -S`, `cat` di `authorized_keys` e `/etc/sudoers.d/…`, `visudo -cf`, `sudo true`). Le letture
+privilegiate passano da `sudo`, con le credenziali di amministratore: sono `passwd -S`, la chiave
+autorizzata, il sudoers e la sua validazione. Se `sudo` non è configurato queste letture non
+riescono: `deploy.state` è `unknown` e `ok` falso (non si finge di aver letto qualcosa). Nessuna
+installazione, nessun utente creato, nessun file scritto. Ciò che modifica il server sta solo nella
+CLI locale (sezione E).
 
 Autorizzazione: chiunque abbia un token valido (team, host) e il segreto in `allow`; un team non vede
 server che non gli sono concessi. Registro: una riga con `action: "check"` e l'esito.
@@ -2711,13 +2724,26 @@ agente: `src/guard.mjs` blocca `yano server` nel bash degli agenti, come `yano v
 ```
 yano server add <nome> [--host …] [--port 22] [--user …] [--auth password|key] [--key-file …]
                        [--sudo password|nopasswd] [--app-dir /var/www] [--docker] [--yes]
-yano server check <nome> [--yes]
+yano server check <nome> [--sudo password|nopasswd] [--sudo-password-stdin]
+                         [--app-dir /var/www] [--docker] [--yes]
 ```
+
+`check --sudo nessuno` **toglie** la credenziale di amministrazione: è una modifica, quindi chiede
+conferma (o `--yes` esplicito), e dopo lo dice (`sudo rimosso per <nome>`). Senza conferma non tocca
+niente.
+`check` su un segreto registrato **prima** della v13 (senza `sudo` e senza `deploy`) non modifica
+nulla: lo dice e suggerisce `yano server check <nome> --sudo`. Con `--sudo` registra la credenziale
+di amministrazione (password chiesta di nascosto) e, se manca, crea il profilo `deploy` con la chiave
+custodita dal broker; da lì in poi è un server gestito come quelli di `add`.
+`yano task … --credentials A,B` rifiuta un elenco vuoto (`--credentials ""`): un errore di battitura
+non deve diventare "nessuna credenziale richiesta".
 
 - `add` è **guidato**: host, porta, utente amministratore, chiave (`--key-file`, oppure incollata di
   nascosto) o password (chiesta di nascosto / `--password-stdin`), password sudo se serve, impronta
-  host da confermare. Alla fine **prova davvero**: connessione, `sudo`, preparazione di `deploy`,
-  verifica dell'accesso di `deploy`. Rifiuta un nome già registrato (`yano server check <nome>`).
+  host da confermare. Prova **prima** connessione e `sudo` e **poi salva** il segreto: se sudo non
+  funziona il nome resta libero (niente segreto a metà, niente "già registrato" su credenziali
+  sbagliate). Dopo il salvataggio prepara `deploy` e verifica il suo accesso. Rifiuta un nome già
+  registrato (`yano server check <nome>`).
 - `check` è riutilizzabile e **ripetibile senza effetti collaterali**: connessione, prova di sudo,
   lettura dello stato di `deploy`, calcolo del piano, elenco esatto di ciò che farà e conferma nel
   terminale, applicazione, verifica del nuovo accesso. Seconda esecuzione: `niente da fare`.
@@ -2736,10 +2762,10 @@ yano server check <nome> [--yes]
 
 | Voce | Valore |
 |---|---|
-| utente | `deploy` (o `deploy.user` del segreto), shell `/bin/bash`, password bloccata (`!`), nessun gruppo privilegiato |
-| chiave | ed25519 generata dal broker con `ssh-keygen -t ed25519 -N '' -C yano-deploy`; privata nella cassaforte (`deploy.privateKey`), pubblica in `~deploy/.ssh/authorized_keys` (dir `0700`, file `0600`, proprietario `deploy`), **aggiunta** se manca, mai riscritta |
-| directory app | `appDir` (default `/var/www`), proprietario `deploy:deploy`, modo `0755`; nessun altro percorso viene toccato |
-| sudo | `/etc/sudoers.d/yano-deploy` (`0440`, `root:root`), prima riga `# gestito da yano: non modificare a mano`, poi **una riga per comando** dell'elenco in codice. Validato con `visudo -cf <file temporaneo>` **prima** di installarlo e con `visudo -c` dopo; se la validazione fallisce non si installa nulla (uscita 1) |
+| utente | `deploy` (o `deploy.user` del segreto), shell `/bin/bash`, password bloccata (`!`), nessun gruppo privilegiato. `deploy.user` non può essere un utente di sistema (`root`, `daemon`, `bin`, `sys`, `nobody`, `docker`) |
+| chiave | ed25519 generata dal broker con `ssh-keygen -q -t ed25519 -N '' -C yano-deploy` quando c'è; se `ssh-keygen` manca si usa la generazione di `ssh2`, con la chiave **riletta e verificata** (`parseKey(...).type`). Mai `getPublicSSH`. Privata nella cassaforte (`deploy.privateKey`), pubblica in `~deploy/.ssh/authorized_keys` (dir `0700`, file `0600`, proprietario `deploy`), **aggiunta** se manca, mai riscritta |
+| directory app | `appDir` (default `/var/www`), **almeno due livelli** (né `/` né `/var`, `/etc`, `/home`), proprietario `deploy:deploy`, modo `0755`; nessun altro percorso viene toccato |
+| sudo | `/etc/sudoers.d/yano-deploy` (`0440`, `root:root`), prima riga `# gestito da yano: non modificare a mano`, poi **una riga per comando** dell'elenco in codice. Validato con `visudo -cf <file temporaneo>` **prima** di installarlo e con `visudo -c` dopo; se `visudo -cf` fallisce non si installa nulla, la copia di quello che c'è è il **primo** passo dell'azione (prima ancora del temporaneo e del `visudo -cf`), così qualunque fallimento dopo ripristina lo stesso contenuto e non cancella mai un sudoers vivo; se il file non c'era, quello installato viene tolto. La copia di sicurezza viene tolta dopo un esito positivo (una copia vecchia rimasta lì verrebbe ripristinata a un guasto successivo) e consumata dal ripristino solo se questo riesce: se anche il ripristino fallisce la copia resta, per un altro tentativo. Uscita 1 |
 | elenco sudo | esplicito e chiuso: `systemctl start|stop|restart|reload|status` e `journalctl -u` **solo** per unità `yano-*.service`; niente `ALL`, niente shell (`sh`, `bash`), editor (`vi`, `nano`, `ed`, `sed`, `tee`), `cp`/`mv`/`rm`/`chmod`/`chown`/`dd`, `env`, `su`, `sudo`, e nessun argomento libero che dia root. Aggiungere un comando è una **modifica al codice** |
 | docker | gruppo `docker` **spento per default**; `--docker` lo attiva dopo aver mostrato l'avviso «il gruppo docker equivale a root». Attivarlo/disattivarlo è una differenza da confermare |
 | marker | `~deploy/.yano-deploy` (JSON `{managedBy:"yano", user, createdAt}`). Utente esistente **senza** marker → stato `unmanaged`: si mostrano le differenze e si chiede conferma, non si sovrascrive mai in silenzio |

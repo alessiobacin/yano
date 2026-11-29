@@ -1,6 +1,63 @@
+import ssh2 from 'ssh2';
 import { YError } from './errors.mjs';
 
-const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+// v13: maiuscole ammesse (i server si chiamano COMMON), resto invariato
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const DEPLOY_USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
+const APP_DIR_RE = /^\/[^\s]*$/;
+// utenti di sistema che non possono essere l'identità degli agenti
+const RESERVED_USERS = new Set(['root', 'daemon', 'bin', 'sys', 'nobody', 'docker']);
+
+/** Come l'amministratore ottiene root: password (passata su stdin) o senza password. */
+function normalizeSudo(sudo) {
+  if (sudo === undefined || sudo === null) return undefined;
+  if (typeof sudo !== 'object' || Array.isArray(sudo)) throw new YError('BAD_REQUEST', 'sudo non valido: serve {mode, password?}');
+  if (sudo.mode !== 'password' && sudo.mode !== 'nopasswd') throw new YError('BAD_REQUEST', 'sudo.mode deve essere password o nopasswd');
+  const out = { mode: sudo.mode };
+  if (sudo.mode === 'password') out.password = reqString(sudo.password, 'password sudo');
+  return out;
+}
+
+/** Identità degli agenti: utente senza password con una chiave custodita dal broker. */
+function normalizeDeploy(deploy) {
+  const d = deploy ?? {};
+  if (typeof d !== 'object' || Array.isArray(d)) throw new YError('BAD_REQUEST', 'deploy non valido');
+  const user = d.user === undefined ? 'deploy' : d.user;
+  if (typeof user !== 'string' || !DEPLOY_USER_RE.test(user)) throw new YError('BAD_REQUEST', 'deploy.user non valido: usa [a-z_], max 32');
+  // deploy non è root: un utente privilegiato non è il profilo che yano prepara
+  if (RESERVED_USERS.has(user)) throw new YError('BAD_REQUEST', `deploy.user non può essere ${user}: serve un utente senza privilegi`);
+  const appDir = d.appDir === undefined ? '/var/www' : d.appDir;
+  if (typeof appDir !== 'string' || !APP_DIR_RE.test(appDir) || appDir.split('/').includes('..')) {
+    throw new YError('BAD_REQUEST', 'appDir deve essere un percorso assoluto senza spazi né ..');
+  }
+  // una radice di sistema come appDir la renderebbe di deploy: serve una directory dedicata
+  if (appDir.split('/').filter(Boolean).length < 2) throw new YError('BAD_REQUEST', 'appDir deve stare sotto una directory dedicata (es. /var/www)');
+  const docker = d.docker === undefined ? false : d.docker;
+  if (typeof docker !== 'boolean') throw new YError('BAD_REQUEST', 'deploy.docker deve essere true o false');
+  const privateKey = reqString(d.privateKey, 'chiave privata di deploy');
+  if (!parseKeyOk(privateKey)) throw new YError('BAD_REQUEST', 'deploy.privateKey: chiave illeggibile');
+  const out = { user, appDir, docker, privateKey, createdBy: 'yano' };
+  // la parte pubblica è un dato pubblico, custodito qui per non doverla ricavare (getPublicSSH è inaffidabile)
+  if (d.publicKey !== undefined) {
+    if (typeof d.publicKey !== 'string' || !/^ssh-(ed25519|rsa|dss) [A-Za-z0-9+/=]+( \S+)?$/.test(d.publicKey)) {
+      throw new YError('BAD_REQUEST', 'deploy.publicKey non valida');
+    }
+    out.publicKey = d.publicKey;
+  }
+  return out;
+}
+
+function parseKeyOk(pem) {
+  try {
+    // parseKey su spazzatura restituisce un oggetto vuoto: conta solo una chiave con un tipo
+    return !!ssh2.utils.parseKey(pem)?.type;
+  } catch {
+    return false;
+  }
+}
+
+/** La chiave privata di un segreto ssh si può leggere? (usata anche per la chiave di deploy) */
+export const readableKey = parseKeyOk;
 
 /** Origine canonica: schema://host[:porta], senza percorso, query o credenziali. */
 export function parseOrigin(value) {
@@ -36,7 +93,7 @@ function reqString(value, field) {
 
 export function normalizeSecret(name, def = {}) {
   if (!NAME_RE.test(String(name ?? ''))) {
-    throw new YError('BAD_REQUEST', 'nome non valido: usa [a-z0-9._-], max 64');
+    throw new YError('BAD_REQUEST', 'nome non valido: usa lettere, cifre e . _ -, max 64');
   }
   const kind = def.kind;
   if (kind === 'ssh') {
@@ -56,6 +113,15 @@ export function normalizeSecret(name, def = {}) {
       if (auth.passphrase) out.auth.passphrase = String(auth.passphrase);
     } else {
       throw new YError('BAD_REQUEST', 'auth.type deve essere password o key');
+    }
+    const sudo = normalizeSudo(def.sudo);
+    if (sudo) out.sudo = sudo;
+    if (def.deploy !== undefined) {
+      out.deploy = normalizeDeploy(def.deploy);
+      // amministratore e agenti sono due identità diverse: se coincidono, il profilo non ha senso
+      if (out.deploy.user === out.user) {
+        throw new YError('BAD_REQUEST', 'deploy.user non può coincidere con l amministratore: servono due identità');
+      }
     }
     return out;
   }
@@ -94,6 +160,8 @@ export function secretValues(name, s) {
       out.push([name, s.auth.privateKey]);
       if (s.auth.passphrase) out.push([name, s.auth.passphrase]);
     }
+    if (s.sudo?.password) out.push([name, s.sudo.password]);
+    if (s.deploy?.privateKey) out.push([name, s.deploy.privateKey]);
   } else {
     out.push([name, s.password]);
   }

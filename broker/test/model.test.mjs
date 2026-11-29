@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseOrigin, originOf, normalizeSecret } from '../lib/model.mjs';
+import { parseOrigin, originOf, normalizeSecret, secretValues } from '../lib/model.mjs';
 import { makeRedactor } from '../lib/redact.mjs';
+import ssh2 from 'ssh2';
+
+const { utils } = ssh2;
 
 test('parseOrigin accetta schema+host+porta e normalizza', () => {
   assert.equal(parseOrigin('https://App.Example.com:8443'), 'https://app.example.com:8443');
@@ -46,6 +49,7 @@ test('normalizeSecret web: origine esatta e loginUrl sulla stessa origine', () =
 
 test('normalizeSecret rifiuta nome e kind non validi', () => {
   assert.throws(() => normalizeSecret('Bad Name', { kind: 'ssh' }), /nome/);
+  assert.equal(normalizeSecret('COMMON', { kind: 'ssh', host: 'h', user: 'u', auth: { type: 'password', password: 'p' } }).kind, 'ssh');
   assert.throws(() => normalizeSecret('ok', { kind: 'ftp' }), /kind/);
 });
 
@@ -75,4 +79,68 @@ test('redattore: un valore corto viene comunque oscurato (solo forma esatta)', (
   assert.equal(redact('abcdef'), '[REDACTED:x]def');
   // nessuna variante per i valori corti: evita falsi positivi su base64/hex
   assert.equal(redact('YWJj'), 'YWJj');
+});
+
+// --- v13: sudo, deploy ---
+
+// una chiave vera: la validazione del modello deve leggerla davvero
+const KEY = utils.generateKeyPairSync('ed25519').private;
+
+test('ssh: sudo e deploy validi sono accettati, con i default del profilo', () => {
+  const s = normalizeSecret('srv', {
+    kind: 'ssh', host: 'h', user: 'ubuntu', auth: { type: 'password', password: 'pw' },
+    sudo: { mode: 'password', password: 'sudo-pw' },
+    deploy: { privateKey: KEY },
+  });
+  assert.equal(s.sudo.mode, 'password');
+  assert.equal(s.sudo.password, 'sudo-pw');
+  assert.deepEqual(s.deploy, { user: 'deploy', appDir: '/var/www', docker: false, privateKey: KEY, createdBy: 'yano' });
+  const n = normalizeSecret('srv', {
+    kind: 'ssh', host: 'h', user: 'ubuntu', auth: { type: 'password', password: 'pw' }, sudo: { mode: 'nopasswd' },
+  });
+  assert.deepEqual(n.sudo, { mode: 'nopasswd' });
+  assert.equal(n.deploy, undefined);
+});
+
+test('ssh: sudo e deploy non validi sono BAD_REQUEST', () => {
+  const base = { kind: 'ssh', host: 'h', user: 'u', auth: { type: 'password', password: 'p' } };
+  assert.throws(() => normalizeSecret('s', { ...base, sudo: { mode: 'root' } }), /sudo/);
+  assert.throws(() => normalizeSecret('s', { ...base, sudo: { mode: 'password' } }), /password/);
+  assert.throws(() => normalizeSecret('s', { ...base, sudo: 'nopasswd' }), /sudo/);
+  assert.throws(() => normalizeSecret('s', { ...base, deploy: { user: 'Deploy' } }), /deploy.user/);
+  assert.throws(() => normalizeSecret('s', { ...base, deploy: { appDir: 'var/www' } }), /appDir/);
+  assert.throws(() => normalizeSecret('s', { ...base, deploy: { appDir: '/var/../etc' } }), /appDir/);
+  assert.throws(() => normalizeSecret('s', { ...base, deploy: { appDir: '/var/ my www' } }), /appDir/);
+  assert.throws(() => normalizeSecret('s', { ...base, deploy: { docker: 'yes' } }), /docker/);
+  assert.throws(() => normalizeSecret('s', { ...base, deploy: { privateKey: 'non-una-chiave' } }), /chiave/);
+  assert.throws(() => normalizeSecret('s', { ...base, deploy: {} }), /chiave/);
+});
+
+test('deploy: né root né una radice di sistema (appDir deve stare sotto una directory dedicata)', () => {
+  const base = { kind: 'ssh', host: 'h', user: 'u', auth: { type: 'password', password: 'p' } };
+  for (const user of ['root', 'nobody', 'docker', 'daemon']) {
+    assert.throws(() => normalizeSecret('s', { ...base, deploy: { user, privateKey: KEY } }), /deploy.user/, user);
+  }
+  for (const appDir of ['/', '/var', '/etc', '/home']) {
+    assert.throws(() => normalizeSecret('s', { ...base, deploy: { appDir, privateKey: KEY } }), /appDir/, appDir);
+  }
+  assert.equal(normalizeSecret('s', { ...base, deploy: { appDir: '/var/www', privateKey: KEY } }).deploy.appDir, '/var/www');
+  assert.equal(normalizeSecret('s', { ...base, deploy: { appDir: '/srv/app', privateKey: KEY } }).deploy.appDir, '/srv/app');
+});
+
+test('deploy.user non può essere l amministratore: le due identità restano separate', () => {
+  const base = { kind: 'ssh', host: 'h', user: 'ubuntu', auth: { type: 'password', password: 'p' } };
+  assert.throws(() => normalizeSecret('s', { ...base, deploy: { user: 'ubuntu', privateKey: KEY } }), /deploy.user/);
+  assert.equal(normalizeSecret('s', { ...base, deploy: { user: 'deploy', privateKey: KEY } }).deploy.user, 'deploy');
+});
+
+test('secretValues include sudo.password e deploy.privateKey, mai in chiaro dal broker', () => {
+  const s = normalizeSecret('srv', {
+    kind: 'ssh', host: 'h', user: 'u', auth: { type: 'password', password: 'admin-pw' },
+    sudo: { mode: 'password', password: 'sudo-pw' }, deploy: { privateKey: KEY },
+  });
+  const values = secretValues('srv', s);
+  const flat = values.map(([, v]) => v);
+  for (const v of ['admin-pw', 'sudo-pw', KEY]) assert.ok(flat.includes(v), v);
+  assert.ok(values.every(([n]) => n === 'srv'));
 });

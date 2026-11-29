@@ -466,6 +466,24 @@ export function decisionScan(task, { ok, by = "utente" }) {
   return { ok: true, effects: [{ type: "notify", event: "blocked", step: pending.step, reason: step.blockReason }] };
 }
 
+/**
+ * Manca una credenziale a metà task: il passo si ferma e il task va in pausa, senza chiedere
+ * un'autorizzazione (non c'è nulla da autorizzare). Riprende da solo quando il controllo passa.
+ */
+export function credentialsMissing(task, { step, names = [], why = "", commands = [] } = {}) {
+  const s = task.steps[step];
+  if (!s) return { ok: false, error: `passo sconosciuto: ${step}`, effects: [] };
+  const elenco = names.join(", ");
+  const label = `servono credenziali: ${elenco}`;
+  task.pending = { kind: "credentials", step, names, why, label, commands, at: new Date().toISOString() };
+  s.status = "blocked";
+  s.blockReason = `manca una credenziale: ${elenco}${why ? ` (${why})` : ""}`;
+  // solo nomi e comandi: nessun valore, mai
+  log(task, `${s.blockReason} — da lanciare nel terminale: ${commands.join("; ")}`);
+  record(task, { type: "blocked", step, kind: "credentials", text: `${elenco}: ${commands.join("; ")}` });
+  return { ok: true, effects: [{ type: "notify", event: "credentials", step, reason: s.blockReason, commands }] };
+}
+
 // Esito della QA visuale fatta dal motore. Solo "ok" senza rilievi si può dire superata; senza
 // modello risponde "NON ESEGUITA" e la QA prosegue col brief, mai "superata".
 export function visualResult(task, stepId, { status = "ok", summary = "", findings = [], probes = [], models = [], calls = 0, report } = {}) {
@@ -678,6 +696,10 @@ export function brief(task, a, pkg) {
     : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Consegna: ${step.summary}`].filter(Boolean).join("\n") : d.goal,
     a.kind === "escalation" ? `Il passo non passa la review. Scrivi indicazioni precise per chi lo realizza.` : "",
   ];
+  if (task.credentials?.length) lines.push(`Credenziali richieste e verificate: ${task.credentials.join(", ")}.`);
+  if (task.pending?.kind === "credentials") {
+    lines.push(`Manca una credenziale: ${task.pending.label}. Nel terminale va lanciato: ${task.pending.commands.join("; ")}. Password e chiavi non si chiedono in chat.`);
+  }
   lines.push(...designLines(task, a));
   for (const n of d.needs ?? []) {
     if (task.steps[n].summary) lines.push(``, `Risultato di "${n}":`, task.steps[n].summary);

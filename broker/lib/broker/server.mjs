@@ -11,14 +11,16 @@ import { requireClient, scopedSecret } from './auth.mjs';
 import { authenticate } from './policy.mjs';
 import { classify, digest } from '../../../src/classify.mjs';
 import { consumeApproval } from './approvals.mjs';
-import { commandFromArgv, runSsh } from './ssh.mjs';
+import { commandFromArgv, identityOf, openSession, runSsh, sudoCommand } from './ssh.mjs';
+import { observeDeploy, planDeploy, sudoCommandsFrom } from './deploy.mjs';
 import { runLogin } from './web.mjs';
 import { engineKind } from './engine.mjs';
 
 export const VERSION = '0.1.0';
 
 function targetOf(s) {
-  return s.kind === 'ssh' ? { host: s.host, port: s.port, user: s.user } : { origin: s.origin };
+  if (s.kind !== 'ssh') return { origin: s.kind === 'web' ? s.origin : undefined };
+  return { host: s.host, port: s.port, user: s.deploy?.user ?? s.user };
 }
 
 function lastUsed(h, name) {
@@ -171,9 +173,11 @@ export async function startBroker({
         if (secret.kind !== 'ssh') throw new YError('BAD_REQUEST', 'il segreto non è di tipo ssh');
         const argv = validateArgv(body.argv);
         const timeoutMs = timeout(body, 30000, 300000);
-        const target = `${secret.user}@${secret.host}:${secret.port}`;
+        const target = `${identityOf(secret, 'deploy').user}@${secret.host}:${secret.port}`;
         const command = commandFromArgv(argv);
         gate(secret, command);
+        // sudo si valida prima di aprire il canale: senza configurazione nessuna connessione
+        sudoCommand(command, identityOf(secret, 'deploy'));
         return await runStream({ secret, target, timeoutMs, invoke: (cb) => runSsh({ secret, command, home, timeoutMs, ...cb }) });
       }
 
@@ -186,9 +190,87 @@ export async function startBroker({
         if (secret.kind !== 'ssh') throw new YError('BAD_REQUEST', 'il segreto non è di tipo ssh: per un login web usa /v1/login');
         const command = validateCommand(body.command);
         const timeoutMs = timeout(body, 120000, 900000);
-        const target = `${secret.user}@${secret.host}:${secret.port}`;
+        const target = `${identityOf(secret, 'deploy').user}@${secret.host}:${secret.port}`;
         gate(secret, command);
+        sudoCommand(command, identityOf(secret, 'deploy'));
         return await runStream({ secret, target, timeoutMs, invoke: (cb) => runSsh({ secret, command, home, timeoutMs, ...cb }) });
+      }
+
+      // Capacità di un server, in sola lettura: nessuna rotta amministrativa, nessuna scrittura.
+      if (req.method === 'POST' && path === '/v1/check') {
+        action = 'check';
+        const body = await readJson(req);
+        secretName = typeof body.secret === 'string' ? body.secret : undefined;
+        task = typeof body.taskId === 'string' ? body.taskId.slice(0, 40) : undefined;
+        const timeoutMs = timeout(body, 30000, 120000);
+        const secret = scopedSecret(vaultNow, id, body.secret);
+        if (secret.kind !== 'ssh' && secret.kind !== 'web') throw new YError('BAD_REQUEST', 'il segreto non è di tipo ssh o web');
+        const checkedAt = new Date().toISOString();
+        const target = targetOf(secret);
+        if (secret.kind === 'web') {
+          audit({ secret: secretName, action, target: secret.origin, result: 'ok' });
+          return json(res, 200, { name: secretName, kind: 'web', target: { origin: secret.origin }, ok: true, reason: null, checkedAt });
+        }
+        const failure = (why) => `${secretName}: ${why} — yano server check ${secretName}`;
+        const profile = { user: secret.deploy?.user ?? 'deploy', appDir: secret.deploy?.appDir ?? '/var/www', docker: secret.deploy?.docker ?? false };
+        // una connessione per fase: l'osservazione è di sola lettura, tanti comandi brevi
+        let ssh = 'unknown';
+        let sudo = 'unknown';
+        let observed = null;
+        let agent = null;
+        try {
+          agent = await openSession({ secret, home, as: 'deploy', timeoutMs });
+          ssh = (await agent.run('id -u')).code === 0 ? 'ok' : 'unknown';
+        } catch (e) {
+          // host key assente o diversa, e timeout, restano gli errori del contratto
+          if (['UNKNOWN_HOST_KEY', 'HOST_KEY_MISMATCH', 'TIMEOUT'].includes(e?.code)) throw e;
+          ssh = e?.code === 'SSH_AUTH_FAILED' ? 'denied' : 'unknown';
+        } finally {
+          agent?.close();
+        }
+        let admin = null;
+        try {
+          admin = await openSession({ secret, home, as: 'admin', timeoutMs });
+          if (!secret.sudo) sudo = 'no';
+          else sudo = (await admin.run('sudo true')).code === 0 ? secret.sudo.mode : 'unknown';
+          observed = await observeDeploy((c, o) => admin.run(c, o), profile);
+        } catch {
+          observed = null;
+        } finally {
+          admin?.close();
+        }
+        // lo stato viene dallo stesso piano che applica la CLI: anche differs è un esito vero
+        const plan = observed
+          ? planDeploy(observed, { user: secret.deploy?.user ?? 'deploy', appDir: secret.deploy?.appDir ?? '/var/www', docker: !!secret.deploy?.docker, publicKey: secret.deploy?.publicKey })
+          : null;
+        const state = !secret.deploy ? 'absent' : !plan ? 'unknown' : plan.state;
+        const ready = state === 'ready';
+        let reason = null;
+        if (ssh !== 'ok') reason = failure(ssh === 'denied' ? 'accesso ssh rifiutato' : 'connessione ssh non riuscita');
+        else if (!secret.deploy) reason = failure('utente deploy non configurato');
+        else if (sudo === 'no' || sudo === 'unknown') reason = failure('sudo non utilizzabile');
+        else if (state === 'missing') reason = failure('utente deploy assente');
+        else if (state === 'unmanaged') reason = failure('utente deploy esistente senza marker di yano');
+        else if (!ready) reason = failure(`controllo fallito (deploy ${state})`);
+        const out = {
+          name: secretName,
+          kind: 'ssh',
+          target,
+          ok: ssh === 'ok' && (sudo === 'password' || sudo === 'nopasswd') && ready,
+          ssh,
+          sudo,
+          deploy: {
+            state,
+            user: secret.deploy?.user ?? 'deploy',
+            appDir: secret.deploy?.appDir ?? null,
+            docker: secret.deploy?.docker ?? false,
+            sudo: observed ? sudoCommandsFrom(observed.sudoers.content, secret.deploy?.user ?? 'deploy') : [],
+          },
+          reason: ssh === 'ok' && (sudo === 'password' || sudo === 'nopasswd') && ready ? null : reason,
+          checkedAt,
+        };
+        audit({ secret: secretName, action, target: `${target.user}@${target.host}:${target.port}`, result: out.ok ? 'ok' : 'error', errorCode: out.ok ? undefined : out.deploy.state });
+        return json(res, 200, out);
       }
 
       if (req.method === 'POST' && path === '/v1/login') {

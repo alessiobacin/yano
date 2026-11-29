@@ -117,6 +117,66 @@ yano vault audit 20                    # chi ha usato cosa, dove, quando
 - `yano up` avvia il broker, `yano down` lo ferma, `yano health` chiede davvero `/v1/health` (riga
   `segreti`). Registro e cassaforte stanno in `~/.yano/secrets`, i file di controllo in `~/.yano/broker`.
 
+### `yano server`: credenziali prima del task, utente deploy
+
+Per un server SSH il percorso comodo è `yano server`, che prepara il server e poi lo controlla.
+Solo terminale del Mac: un agente non può lanciarlo (`src/guard.mjs` blocca `yano server` come
+`yano vault`), e password e chiavi si chiedono di nascosto — mai in chat, su Telegram, in `argv` o nei log.
+
+```bash
+yano server add COMMON      # guidato: host, utente, chiave o password, sudo, impronta host
+yano server check COMMON    # ripetibile: controlla e ripara, mostrando le differenze
+yano server check OLD --sudo password   # segreto registrato prima: aggiunge sudo e il profilo deploy
+```
+
+Un segreto registrato con `yano vault add` (senza sudo, senza profilo deploy) non viene mai toccato
+da `yano server check`: senza `--sudo` il comando si ferma e lo dice. Con `--sudo` registra la
+credenziale di amministrazione e crea il profilo deploy con la chiave custodita dal broker.
+
+- `add` chiede host, porta, utente amministratore, chiave (`--key-file`) o password, come ottiene
+  `sudo` (password o `nopasswd`), la password di sudo se serve, la directory delle applicazioni e se
+  attivare il gruppo docker; mostra l'impronta `SHA256:…` della host key e la fa confermare (**mai**
+  automatica, nemmeno con `--yes`). Alla fine prova davvero: connessione, `sudo`, preparazione e
+  accesso di deploy.
+- `check` è riutilizzabile senza effetti collaterali: legge lo stato, mostra l'elenco **esatto** di ciò
+  che farebbe e chiede conferma nel terminale (`--yes` per l'automazione; senza TTY e senza `--yes` si
+  ferma). La seconda esecuzione dice `niente da fare`.
+- Il broker risponde a `POST /v1/check` (sola lettura) con `ok`, `ssh`, `sudo` e `deploy.state`:
+  nomi e capacità, mai valori. Le letture privilegiate (`passwd -S`, la chiave autorizzata, il
+  sudoers, `visudo -cf`) le fa l'amministratore **con sudo**, come le modifiche: senza `sudo`
+  configurato lo stato è `unknown` e il controllo fallisce invece di mentire.
+- Il controllo è ripetibile e non ha effetti collaterali; `unknown` e `differs` escono 1.
+
+**Utente deploy.** Gli agenti lavorano come `deploy`, non come amministratore. Il profilo è definito in
+codice (`broker/lib/broker/deploy.mjs`): utente `deploy` con shell `/bin/bash` e password bloccata,
+una chiave ed25519 generata e custodita dal broker (in `authorized_keys` solo **aggiunta**), la
+directory delle applicazioni di sua proprietà, e `/etc/sudoers.d/yano-deploy` (0440 `root:root`)
+validato con `visudo -cf` prima di installarlo e con `visudo -c` dopo. Il sudo concesso è un elenco
+**chiuso**: `systemctl start|stop|restart|reload|status` e `journalctl -u` solo per unità
+`yano-*.service`. Niente `ALL`, niente shell, editor, `cp`/`mv`/`rm`, `chmod`/`chown`, nessun argomento
+libero: aggiungere un comando è una modifica al codice. `sshd_config`, `root` e gli altri utenti non
+vengono mai toccati.
+- Il gruppo **docker equivale a root**: spento per default, si attiva solo con la scelta esplicita
+  dell'utente dopo l'avviso, e vale come differenza da confermare.
+- Un utente `deploy` che esiste **senza il marker** `~deploy/.yano-deploy` è `unmanaged`: yano mostra
+  le differenze e chiede conferma, non sovrascrive in silenzio. Con il marker, differenze di shell,
+  chiavi, sudoers, proprietario della directory o gruppo docker vengono mostrate e applicate solo dopo
+  la conferma.
+- `yano server list` non esiste: `yano vault list` elenca già nomi, destinazioni e team.
+
+**Prima del task.** L'orchestratore chiarisce dove va fatto il deploy; se è un server, il controllo lo
+fa il broker e all'utente arriva il comando esatto da lanciare (`yano server add COMMON`,
+`yano server check COMMON`). Il motore non si fida del prompt: `yano task`/MCP/`yano_create_task`
+accettano `credentials: ["COMMON", "APP_DB_URL"]` e il task **non nasce** se uno dei nomi non passa il
+controllo (`yano server check …`, `yano env set …`). A metà task, se manca una credenziale, il passo
+va in pausa, l'avviso contiene il comando e il motore riprende da solo appena il controllo passa
+(`YANO_CREDENTIALS_RECHECK_MS`, default 60000, minimo 5000; `yano server check` riuscito fa il giro
+subito).
+
+**Limiti dichiarati.** `sudo` viene riconosciuto solo all'inizio del comando: dentro una pipe o dopo
+`&&` non viene riscritto e fallisce sul server. Le credenziali non-server (API, database, DNS) usano
+`yano vault`/`yano env` come prima. Un tipo di segreto nuovo non esiste.
+
 ### Conferme
 
 I comandi che possono **perdere dati** e quelli che possono **chiuderti fuori dal server**

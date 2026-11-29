@@ -302,7 +302,8 @@ export default async function (pi: ExtensionAPI) {
     const tool = (name: string, description: string, parameters: any, run: (p: any) => Promise<unknown>) =>
       pi.registerTool({ name, label: name, description, parameters, execute: async (_id, p) => text(await run(p)) });
     tool("yano_teams", "Elenca i team disponibili e la loro competenza", Type.Object({}), () => call({ op: "teams" }));
-    tool("yano_create_task", "Crea un task per un team (worktree e agenti in Herdr). Solo dopo l'intervista e l'ok esplicito di chi chiede: poi il lavoro va avanti da solo fino al merge", Type.Object({ project: Type.Optional(Type.String({ description: "percorso assoluto del repository git; si può omettere se il team ha projectRequired false" })), playbook: Type.Optional(Type.String({ description: "flusso di lavoro del team (vedi yano_teams), se ne ha più di uno" })), title: Type.String(), description: Type.String({ description: "il brief completo concordato" }), team: Type.String(), images: Type.Optional(Type.Array(Type.String({ description: "percorsi assoluti di immagini dell'utente (mockup, screenshot del difetto) che il team deve guardare" }))), design: Type.Optional(Type.Object({ library: Type.Optional(Type.Union([Type.String({ description: "la libreria scelta, es. shadcn" }), Type.Null()], { description: "null o omesso: nessuna libreria imposta" })), style: Type.Optional(Type.String({ description: "yano (decide yano) | own (design mio o già nel progetto) | brand (marchio) | reference (sito dato)" })), brand: Type.Optional(Type.String({ description: "obbligatorio con style brand: un marchio di yano design list" })), url: Type.Optional(Type.String({ description: "obbligatorio con style reference: indirizzo https pubblico" })) })) }), (p) => call({ op: "create", ...p }));
+    tool("yano_create_task", "Crea un task per un team (worktree e agenti in Herdr). Solo dopo l'intervista e l'ok esplicito di chi chiede: poi il lavoro va avanti da solo fino al merge", Type.Object({ project: Type.Optional(Type.String({ description: "percorso assoluto del repository git; si può omettere se il team ha projectRequired false" })), playbook: Type.Optional(Type.String({ description: "flusso di lavoro del team (vedi yano_teams), se ne ha più di uno" })), title: Type.String(), description: Type.String({ description: "il brief completo concordato" }), team: Type.String(), images: Type.Optional(Type.Array(Type.String({ description: "percorsi assoluti di immagini dell'utente (mockup, screenshot del difetto) che il team deve guardare" }))), credentials: Type.Optional(Type.Array(Type.String({ description: "nomi delle credenziali che il task richiede (server della cassaforte o variabili d'ambiente). Mai valori: se manca qualcosa il task non nasce e il messaggio dice il comando da lanciare" }))),
+        design: Type.Optional(Type.Object({ library: Type.Optional(Type.Union([Type.String({ description: "la libreria scelta, es. shadcn" }), Type.Null()], { description: "null o omesso: nessuna libreria imposta" })), style: Type.Optional(Type.String({ description: "yano (decide yano) | own (design mio o già nel progetto) | brand (marchio) | reference (sito dato)" })), brand: Type.Optional(Type.String({ description: "obbligatorio con style brand: un marchio di yano design list" })), url: Type.Optional(Type.String({ description: "obbligatorio con style reference: indirizzo https pubblico" })) })) }), (p) => call({ op: "create", ...p }));
     tool("yano_choice", "Chiede una scelta all'utente con il selettore del terminale; se non c'è, restituisce chosen null e la domanda si fa con i numeri", Type.Object({ question: Type.String(), options: Type.Array(Type.String({ description: "opzioni in ordine: la prima è la proposta" })) }), async (p) => {
       if (!ctx?.hasUI || typeof ctx.ui?.select !== "function") return { chosen: null, why: "nessun selettore" };
       const chosen = await ctx.ui.select(p.question, p.options);
@@ -325,6 +326,14 @@ export default async function (pi: ExtensionAPI) {
   const vaultToken = process.env.YANO_VAULT_TOKEN;
   if (vaultUrl && vaultToken) {
     const guard = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "guard.mjs")).href);
+    // Credenziale mancante: il task va in pausa, non si chiede nessun valore in chat.
+    const missingReason = async (err: any, server: string) => {
+      if (![404, 424].includes(Number(err?.status))) return null;
+      const code = String(err?.code ?? err?.error?.code ?? "");
+      if (!["NOT_FOUND", "SUDO_UNAVAILABLE"].includes(code)) return null;
+      await call({ op: "guard", taskId, role, server, missing: server, why: String(err?.message ?? "") });
+      return `Manca la credenziale di ${server}: il task è in pausa. Chi ha chiesto il lavoro deve lanciare nel terminale: yano server check ${server}. Password e chiavi non si chiedono in chat. Consegna con verdict "needs_user" indicando quel comando.`;
+    };
     const refuse = async (server: string, command: string, why: string) => {
       const r: any = await call({ op: "guard", taskId, role, server, command, why });
       if (r.allowed) return null;
@@ -410,6 +419,8 @@ export default async function (pi: ExtensionAPI) {
         try {
           r = await exec(p.server, p.command, timeout);
         } catch (err: any) {
+          const missing = await missingReason(err, p.server);
+          if (missing) throw new Error(missing);
           if (err.status !== 428) throw err;
           const why = err.error?.message ?? "comando da confermare";
           const reason = await refuse(p.server, p.command, why);
