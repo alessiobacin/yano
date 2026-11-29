@@ -6,7 +6,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { toolTimeoutMs, descendants, readTree, killTree, findByEnv, killMarked, psEnviron } from "../src/procs.mjs";
+import { toolTimeoutMs, testTimeoutMs, descendants, readTree, killTree, findByEnv, killMarked, psEnviron } from "../src/procs.mjs";
 
 // La porta è riservata a questo task: nessun test tocca host esterni.
 const PORT = 3230;
@@ -35,6 +35,32 @@ test("limite dei comandi: 10 minuti di default, configurabile, valori assurdi ig
   } finally {
     if (old === undefined) delete process.env.YANO_BASH_TIMEOUT_MS;
     else process.env.YANO_BASH_TIMEOUT_MS = old;
+  }
+});
+
+test("limite dei test: 3 minuti di default, configurabile, mai oltre il limite bash", () => {
+  const oldTest = process.env.YANO_TEST_TIMEOUT_MS;
+  const oldBash = process.env.YANO_BASH_TIMEOUT_MS;
+  try {
+    delete process.env.YANO_TEST_TIMEOUT_MS;
+    delete process.env.YANO_BASH_TIMEOUT_MS;
+    assert.equal(testTimeoutMs(), 180_000);
+    process.env.YANO_TEST_TIMEOUT_MS = "20000";
+    assert.equal(testTimeoutMs(), 20_000);
+    for (const bad of ["0", "-5", "abc", ""]) {
+      process.env.YANO_TEST_TIMEOUT_MS = bad;
+      assert.equal(testTimeoutMs(), 180_000, `"${bad}" non è un limite: si torna al default`);
+    }
+    process.env.YANO_TEST_TIMEOUT_MS = "900000";
+    process.env.YANO_BASH_TIMEOUT_MS = "600000";
+    assert.equal(testTimeoutMs(), 600_000, "il limite breve non allunga la vita di un comando");
+    process.env.YANO_BASH_TIMEOUT_MS = "30000";
+    assert.equal(testTimeoutMs(), 30_000);
+  } finally {
+    for (const [key, old] of [["YANO_TEST_TIMEOUT_MS", oldTest], ["YANO_BASH_TIMEOUT_MS", oldBash]]) {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    }
   }
 });
 

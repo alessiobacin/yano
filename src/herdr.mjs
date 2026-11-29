@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { HOME, ROOT, BROKER, teamDir, readJson, writeJson } from "./config.mjs";
 import { agentSettings, readModels } from "./context.mjs";
-import { toolTimeoutMs } from "./procs.mjs";
+import { toolTimeoutMs, testTimeoutMs } from "./procs.mjs";
 
 const herdr = (...args) => {
   const out = execFileSync("herdr", args, { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -71,7 +71,7 @@ export function agentCommand({ id, role, cwd, team, spec, promptFile, step, exte
   for (const s of spec.skills ?? []) args.push("--skill", inside(path.join(teamDir(team), "skills", s)));
   if (spec.excludeTools?.length) args.push("--exclude-tools", spec.excludeTools.join(","));
   if (spec.model && spec.model !== "llmproxy") args.push("--provider", "llmproxy", "--model", spec.model);
-  const env = { PI_CODING_AGENT_DIR: box?.agentDir ?? agentDir, PONYTAIL_DEFAULT_MODE: "full", YANO_AGENT: id, YANO_ROLE: role, YANO_ROOT: root, YANO_MCP: JSON.stringify(spec.mcp ?? {}), YANO_BASH_TIMEOUT_MS: String(toolTimeoutMs()) };
+  const env = { PI_CODING_AGENT_DIR: box?.agentDir ?? agentDir, PONYTAIL_DEFAULT_MODE: "full", YANO_AGENT: id, YANO_ROLE: role, YANO_ROOT: root, YANO_MCP: JSON.stringify(spec.mcp ?? {}), YANO_BASH_TIMEOUT_MS: String(toolTimeoutMs()), YANO_TEST_TIMEOUT_MS: String(testTimeoutMs()) };
   // Nel container broker e password sono già impostati all'avvio.
   if (!box) Object.assign(env, { YANO_BROKER: BROKER, YANO_HOME: HOME });
   return { id, env, cwd, args, container: box?.name };

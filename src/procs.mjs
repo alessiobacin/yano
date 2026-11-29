@@ -12,6 +12,11 @@ export const DEFAULT_TOOL_TIMEOUT_MS = 600_000;
 // Tetto di un comando bash degli agenti: un comando appeso non deve fermare un task.
 export const toolTimeoutMs = () => envMs("YANO_BASH_TIMEOUT_MS", DEFAULT_TOOL_TIMEOUT_MS);
 
+export const DEFAULT_TEST_TIMEOUT_MS = 180_000;
+// Comandi che lanciano test: se sono sani finiscono in secondi, se non chiudono non devono pesare 10 minuti.
+// Il min evita che il limite breve allunghi la vita di un comando.
+export const testTimeoutMs = () => Math.min(envMs("YANO_TEST_TIMEOUT_MS", DEFAULT_TEST_TIMEOUT_MS), toolTimeoutMs());
+
 // pid -> { ppid, pgid }. Vuota se la piattaforma non collabora: nessun fallback distruttivo.
 export function readTree() {
   try {

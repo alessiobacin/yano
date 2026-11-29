@@ -10,8 +10,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test --test-concurrency=1 test/*.test.mjs",
-    "test:unit": "node --test test/vault.test.mjs test/model.test.mjs test/audit.test.mjs test/broker.test.mjs test/ssh.test.mjs"
+    "test": "node --test --test-force-exit --test-timeout=60000 --test-concurrency=1 test/*.test.mjs",
+    "test:unit": "node --test --test-force-exit --test-timeout=60000 test/vault.test.mjs test/model.test.mjs test/audit.test.mjs test/broker.test.mjs test/ssh.test.mjs"
   },
   "dependencies": {
     "playwright-core": "^1.56.1",
