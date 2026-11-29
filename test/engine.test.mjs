@@ -256,6 +256,9 @@ test("un passo saltato non sblocca il merge: il caso t17", () => {
   send(t, "reviewer", "approved");
   assert.equal(t.steps.merge.status, "pending");
   send(t, "qa", "passed");
+  // Il merge aspetta anche la scansione, che è a monte di security.
+  assert.equal(t.steps.merge.status, "pending");
+  scanned(t);
   assert.equal(t.steps.merge.status, "merging");
 });
 
@@ -307,6 +310,8 @@ test("se il QA torna indietro il passo saltato non riceve incarico e il merge as
   send(t, "backend", "done");
   send(t, "reviewer", "approved");
   send(t, "qa", "passed");
+  assert.equal(t.steps.merge.status, "pending");
+  scanned(t);
   assert.equal(t.steps.merge.status, "merging");
   assert.equal(t.assignments.security, undefined);
 });
