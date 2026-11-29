@@ -1,0 +1,1 @@
+{"vulnerabilities":{"minimist":{"name":"minimist","severity":"critical","fixAvailable":false,"via":[{"source":2,"title":"Prototype Pollution"}]}}}

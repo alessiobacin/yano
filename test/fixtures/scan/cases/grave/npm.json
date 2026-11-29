@@ -1,0 +1,1 @@
+{"vulnerabilities":{"lodash":{"name":"lodash","severity":"critical","fixAvailable":true,"via":[{"source":1,"title":"Prototype Pollution"}]}}}

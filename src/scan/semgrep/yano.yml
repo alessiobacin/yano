@@ -1,0 +1,26 @@
+# Regole locali e fisse: nessuna rete durante la scansione.
+rules:
+  - id: yano-sql-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Query SQL costruita unendo input esterno: rischio di iniezione.
+    patterns:
+      - pattern-either:
+          - pattern: $DB.query(`...${$X}...`)
+          - pattern: $DB.query("..." + $X + "...")
+          - pattern: $DB.query("..." + $X)
+
+  - id: yano-command-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Comando di shell costruito unendo input esterno: rischio di iniezione.
+    pattern-either:
+      - pattern: $CP.exec(`...${$X}...`)
+      - pattern: $CP.execSync("..." + $X + "...")
+
+  - id: yano-eval-external
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: eval su un valore costruito a runtime.
+    pattern-either:
+      - pattern: eval($X)

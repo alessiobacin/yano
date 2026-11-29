@@ -41,6 +41,10 @@ function schedule(task) {
     if (d.type === "merge") {
       step.status = "merging";
       effects.push({ type: "merge", step: d.id });
+    } else if (d.type === "scan") {
+      // La scansione la esegue il motore: nessun agente, nessun token.
+      step.status = "scanning";
+      effects.push({ type: "scan", step: d.id });
     } else step.status = "queued";
   }
   const busy = new Set(Object.entries(task.steps).filter(([, s]) => BUSY.has(s.status)).map(([id]) => roleFor(task, id)));
@@ -250,16 +254,49 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   return { ok: true, effects: [...effects, ...schedule(task)] };
 }
 
+// Esito della scansione fatta dal motore. Gli strumenti assenti non passano mai per pulito.
+export function scanResult(task, stepId, { status = "ok", findings = [], summary = "", clean = false, grave = false } = {}) {
+  const step = task.steps[stepId];
+  if (step?.status !== "scanning") return { ok: false, error: "nessuna scansione in corso", effects: [] };
+  const d = def(task, stepId);
+  if (status !== "ok") {
+    step.status = "blocked";
+    log(task, `scansione non eseguita su ${stepId}: ${summary}`);
+    record(task, { type: "blocked", step: stepId, kind: "scan", text: `Scansione non eseguita: ${summary}` });
+    return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: summary }, ...schedule(task)] };
+  }
+  if (grave) {
+    // Solo posizione e regola: i valori dei segreti non entrano nel motore né nel diario.
+    const texts = findings.filter((f) => f.grave).slice(0, 5).map((f) => `${f.file || "?"}:${f.line ?? "?"} ${f.rule}`);
+    const text = `Scan: ${texts.join("; ")}`;
+    step.round += 1;
+    step.feedback.push(text);
+    step.status = "pending";
+    log(task, `scansione grave su ${stepId}: ${text} (${clean ? "" : "non pulita"})`);
+    record(task, { type: "deliver", step: stepId, kind: "scan", verdict: "failed", summary: text });
+    const effects = resetDownstream(task, d.fixes ?? []);
+    for (const id of d.fixes ?? []) effects.push(...sendBack(task, id, text));
+    return { ok: true, effects: [...effects, ...schedule(task)] };
+  }
+  step.summary = summary;
+  step.status = "done";
+  record(task, { type: "deliver", step: stepId, kind: "scan", verdict: "passed", summary });
+  log(task, `scansione superata su ${stepId}`);
+  return { ok: true, effects: [{ type: "commit", step: stepId, files: [] }, ...schedule(task)] };
+}
+
 const MAX_MERGE_FIXES = 2;
 
 // Esito del merge eseguito dal motore. kind: dirty, conflict, updated, user.
-// Il codice è cambiato dopo i controlli: si rifanno tutti quelli che precedono il merge (QA, sicurezza).
+// Il codice è cambiato dopo i controlli: si rifanno tutti quelli che precedono il merge (QA,
+// scansione, sicurezza). La scansione si ripete, non si salta.
 function recheck(task, from, direct = true) {
   for (const n of from.needs ?? []) {
     const d = def(task, n);
-    if (!direct && d.kind !== "gate") continue;
+    const repeat = d.kind === "gate" || d.type === "scan";
+    if (!direct && !repeat) continue;
     if (!task.steps[n].skipped) task.steps[n].status = "pending";
-    if (d.kind === "gate") recheck(task, d, false);
+    if (repeat) recheck(task, d, false);
   }
 }
 
@@ -294,7 +331,8 @@ export function retry(task, note) {
   const blocked = Object.entries(task.steps).filter(([, s]) => s.status === "blocked");
   if (!blocked.length) return { ok: false, error: "nessun passo bloccato", effects: [] };
   for (const [id, s] of blocked) {
-    Object.assign(s, { status: def(task, id).type === "merge" ? "pending" : "queued", round: 0, escalations: 0 });
+    const d = def(task, id);
+    Object.assign(s, { status: d.type === "merge" || d.type === "scan" ? "pending" : "queued", round: 0, escalations: 0 });
     if (note) s.feedback.push(`Indicazioni dell'orchestratore: ${note}`);
     log(task, `ripreso: ${id}`);
     record(task, { type: "retry", step: id, text: `Ripreso${note ? ` con indicazioni: ${note}` : ""}` });
@@ -343,6 +381,11 @@ export function brief(task, a) {
   ];
   for (const n of d.needs ?? []) {
     if (task.steps[n].summary) lines.push(``, `Risultato di "${n}":`, task.steps[n].summary);
+  }
+  // Ciò che gli scanner non possono decidere: falsi positivi, autorizzazioni, logica, dati altrui.
+  for (const n of (d.needs ?? []).filter((id) => def(task, id)?.type === "scan")) {
+    lines.push(``, `La scansione "${n}" è deterministica e non conosce falsi positivi: decidi tu, con un motivo, cosa è vero e cosa no. Aggiungi le eccezioni in .yano-scan-ignore.json solo per i falsi positivi dimostrati (è compito tuo, non di chi ha scritto il codice). Cerca ciò che gli scanner non vedono: autorizzazioni, logica, dati di altri utenti. Per ogni difetto indica la correzione e il test che la dimostra: la correzione la fa il team dev in TDD.`);
+    lines.push(`Rapporto completo della scansione: .yano/scan/${n}.json`);
   }
   if (d.role !== a.role && a.kind !== "review") lines.push(`Ruolo originale: ${d.role}.`);
   if (step.feedback.length) lines.push(``, `Da correggere (più recente in fondo):`, ...step.feedback.slice(-3).map((f) => `- ${f}`));

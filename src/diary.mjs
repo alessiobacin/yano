@@ -59,7 +59,7 @@ export function render(task) {
   const history = task.history ?? [];
   const delivered = history.filter((h) => h.type === "deliver");
   const status = { done: "completato e unito al progetto", cancelled: "annullato", running: Object.values(task.steps).some((s) => s.status === "blocked") ? "fermo, in attesa" : "in corso" }[task.status] ?? task.status;
-  const roles = [...new Set(delivered.map((h) => h.role))];
+  const roles = [...new Set(delivered.map((h) => h.role).filter(Boolean))];
   const tools = {};
   for (const h of delivered) for (const [name, n] of Object.entries(h.tools ?? {})) tools[name] = (tools[name] ?? 0) + n;
   const count = (map) => Object.entries(map).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ×${n}`).join(", ");
@@ -98,7 +98,7 @@ export function render(task) {
   for (const p of problems) {
     const rejected = ["changes_requested", "failed"].includes(p.verdict);
     const what = p.type !== "deliver" ? p.text ?? p.summary
-      : p.verdict === "failed" ? (p.defects ?? []).map((d) => `${d.step}: ${d.text}`).join("; ")
+      : p.verdict === "failed" ? (p.defects?.length ? p.defects.map((d) => `${d.step}: ${d.text}`).join("; ") : p.summary)
       : p.verdict === "changes_requested" ? p.summary : `${p.errors.length} errori di strumenti, poi consegnato`;
     lines.push(`- ${time(p.at)} (${p.step ?? "-"}, ${p.role ?? "yano"}): ${line(what)}`);
     if (!rejected && !["blocked", "question"].includes(p.type)) continue;
