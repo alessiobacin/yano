@@ -4099,8 +4099,10 @@ di coda.
    `teams/analyst.md`, modello `analyst.model` (default: l'advisor del team `dev`,
    `group:kimi-k3.1-pro`) e la sola ricerca web via MCP (`analyst.web`). Nessun file di lavoro: il
    materiale arriva come file `@` già preparati dal codice.
-3. **Validazione (codice)** — `analyst.validate(output, caps)` accetta al massimo
-   `caps.proposalsPerRun` proposte e `caps.newsPerRun` novità. Una proposta senza numeri presi da un
+3. **Validazione (codice)** — l'analista risponde con
+   `{ "proposals": […], "hypotheses": […], "news": […] }` e nient'altro. `analyst.validate(output, caps)`
+   accetta al massimo `caps.proposalsPerRun` proposte e `caps.newsPerRun` novità; le `hypotheses`
+   entrano nel registro come `status: "hypothesis"` e non mandano messaggi. Una proposta senza numeri presi da un
    `result.json` misurato viene **scartata** e annotata nel registro: all'utente non arriva.
 4. **Invio** — un solo messaggio Telegram con le proposte (numeri misurati, risparmio, rischio,
    limiti, cosa rispondere) e, se ci sono, le novità; nel messaggio c'è il costo dell'analisi. Zero
@@ -4180,14 +4182,18 @@ l'utente li mette lì, e `analyst.json` non è nel contesto dell'analista).
     "title": "…", "hypothesis": "…", "metric": "…", "baseline": "…", "threshold": "…",
     "numbers": { "baseline": {}, "variant": {}, "delta": {}, "measured": ["result.json"] },
     "saving": "…", "risk": "…", "limits": "…", "novelty": null, "needsApproval": [],
+    "blocker": null,
     "status": "hypothesis|running|proposed|accepted|rejected|postponed|done|discarded",
-    "shownAt": null, "answeredAt": null, "answer": null, "experimentTaskId": null,
+    "shownAt": null, "answeredAt": null, "answer": null, "experiment": null, "experimentTaskId": null,
     "queueId": null, "result": null, "cost": { "input": 0, "output": 0 } } ] }
 ```
 
 `id` = `p<n>`, progressivo, mai riusato. `fingerprint` è la chiave di deduplica (titolo+ipotesi
-normalizzati). Stati ammessi e transizioni: `hypothesis → running → proposed|discarded`,
-`proposed → accepted|rejected|postponed`, `accepted → done` (task finito), `postponed → proposed`
+normalizzati). `blocker` è il motivo della richiesta di permesso (`Serve il tuo ok: <cosa> (<blocker>)`),
+`experiment` è il nome della prova (`e<n>`, da cui `experiments/<eNN>/`) quando l'ipotesi accettata
+diventa un esperimento su un clone. Stati ammessi e transizioni: `hypothesis → running → proposed|discarded`,
+`proposed → accepted|rejected|postponed`, `accepted → running|done` (l'esperimento parte e finisce: il
+clone non è la repo vera), `postponed → proposed`
 (solo con numeri nuovi o dopo `novelty`). Ogni altra transizione è un errore. `needsApproval` vuoto =
 nessun permesso da chiedere; con una voce dentro, `accept` è l'unico modo per proseguire (A2).
 
@@ -4220,11 +4226,11 @@ Un'operazione, un campo `action`. Errori: `azione sconosciuta: <x>`, `proposta s
 | `stats` | `date?: "AAAA-MM-GG"` | `{ day, totals, runs }` (forma di `analyst.stats`) |
 | `proposals` | — | `{ items }` (registro intero, in ordine di id) |
 | `run` | `now?: ISO` | `{ ran: bool, reason?, day, cost, sent: bool, proposals: [id], news: n }`; rispetta tetti e «una volta al giorno» |
-| `answer` | `id, action: "accept"\|"reject"\|"postpone", note?` | `{ item, queueItem? }` — `accept` crea la voce di coda e restituisce `queueId` |
+| `answer` | `id, verdict: "accept"\|"reject"\|"postpone", note?` (`action` resta il nome dell'operazione: la decisione viaggia in `verdict`) | `{ item, queueItem? }` — `accept` crea la voce di coda e restituisce `queueId`; una `news` non si accetta |
 | `at` | `value: "HH:MM"` | `{ at, next }` |
 | `enabled` | `value: bool` | `{ enabled }` |
 | `budget` | `value?` (token al giorno, 1000..10000000) | `{ caps }` |
-| `web` | `name?: string, def?` (assente = elenco, `null` = togli) | `{ web }` |
+| `web` | `name?: string, def?` (assente = elenco, `name: "off"` = toglie la ricerca, `def: null` = toglie quel server) | `{ web }` |
 
 `run` scrive sempre il rapporto; il messaggio Telegram parte solo se c'è qualcosa da dire.
 
@@ -4312,15 +4318,19 @@ Risposte, riconosciute **prima** di passarle all'orchestratore, solo dalla tua c
     difetti, giri con e senza), sopra soglia diventa `proposed`.
 11. Una proposta con `needsApproval: ["download"|"service"|"spend"]` non crea voce di coda e non
     avvia esperimenti; il messaggio contiene `Serve il tuo ok: …`; solo `accetta` sblocca.
+12. Una `news` non è una proposta: `accetta p<n>` su una novità è un errore chiaro
+    (`una novità non è una proposta accettabile`), il registro non cambia e nessuna voce di coda né
+    esperimento nasce, da Telegram come da `ops.analyst`. Le novità si possono solo rifiutare o
+    rimandare.
 
 ## H. Test che saranno scritti (prima rossi)
 
 | File | Copre |
 |---|---|
-| `test/analyst.test.mjs` (nuovo) | 1, 2, 3, 4, 5: `stats` su fixture di `task.json` (durate, attese, token, giri, bocciature, advisor, watchdog, errori, oltre limite; finestra e giorno vuoto); `nextAt`/`due` (06:30, recupero dopo il sonno, una volta al giorno, `enabled:false`); `spend`/`budget`; `validate` (proposta senza numeri, troppe proposte, novità, silenzio, JSON rotto); `measured` (result.json valido, mancante, `passed:false`); `fingerprint`/dedupe e `novelty`; `parseAnswer` (accetta/rifiuta/rimanda, maiuscole, id ignoto, testo normale); `refresh` (accettata → `done` con numeri); `renderMessage`/`renderReport` (costo, riga «Rispondi») |
+| `test/analyst.test.mjs` (nuovo) | 1, 2, 3, 4, 5: `stats` su fixture di `task.json` (durate, attese, token, giri, bocciature, advisor, watchdog, errori, oltre limite; finestra e giorno vuoto); `nextAt`/`due` (06:30, recupero dopo il sonno, una volta al giorno, `enabled:false`); `spend`/`budget`; `validate` (proposta senza numeri, troppe proposte, novità, silenzio, JSON rotto); `measured` (result.json valido, mancante, `passed:false`); `fingerprint`/dedupe e `novelty`; `parseAnswer` (accetta/rifiuta/rimanda, maiuscole, id ignoto, testo normale); `refresh` (accettata → `done` con numeri); `renderMessage`/`renderReport` (costo, riga «Rispondi»); `applyAnswer` su una `news` (12) |
 | `test/analyst-daemon.test.mjs` (nuovo, porta **3100**) | 2, 3, 6, 7, 8: motore e MQTT veri con `askAnalyst` e `deliver` finti — analisi eseguita una volta e messaggio inviato con il costo; secondo giro stesso giorno → silenzio; tetto di token → nessun messaggio; `answer` da Telegram crea la voce di coda una volta e non passa all'orchestratore; `reject`/`postpone` senza voce; una voce `experiment` non parte con una voce normale in coda; nessun file fuori da `$YANO_HOME`; `ops.analyst` rifiuta azioni sconosciute |
 | `test/queue.test.mjs` (aggiornato) | 6: `pick` mette gli esperimenti in fondo e non li avvia con voci normali `pending`; `add({experiment:true})` persiste il campo; `max` invariato |
-| `test/analyst-daemon.test.mjs` (stesso file) | 2: la pianificazione dell'analista non tocca `recurring.json` né le richieste ricorrenti, che continuano a partire |
+| `test/analyst-daemon.test.mjs` (stesso file) | 2: la pianificazione dell'analista non tocca `recurring.json` né le richieste ricorrenti, che continuano a partire; 12: `accetta p<n>` su una novità non crea coda né task e risponde in chiaro |
 | `test/analyst.test.mjs` (stesso file) | 10, 11: `hypothesisSeed` (una volta sola, brief con il vincolo pubblico/finto, sotto soglia → `discarded` con numeri, sopra → `proposed`); `needsApproval` blocca voce di coda ed esperimento e solo `accept` sblocca; `renderMessage` con la riga `Serve il tuo ok: …` |
 
 ## I. Cosa NON cambia

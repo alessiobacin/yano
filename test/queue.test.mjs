@@ -193,6 +193,33 @@ test("pick: massimo, un task per progetto, parallel, ordine di id", () => {
   assert.equal(queue.pick(many, []).length, 8);
 });
 
+test("pick: gli esperimenti vanno in fondo e non partono con voci normali in coda (contratto v19, F)", () => {
+  const state = queue.empty();
+  const exp = queue.add(state, { ...base, title: "esperimento", project: dir("exp"), experiment: true });
+  assert.equal(exp.experiment, true, "il campo si persiste nella voce");
+  assert.equal(exp.status, "pending");
+  queue.add(state, { ...base, title: "normale", project: dir("normale") });
+  assert.deepEqual(queue.pick(state, []).map((i) => i.id), ["q2"], "l'esperimento aspetta i task dell'utente");
+  // Con una voce normale pending, l'esperimento non parte nemmeno se c'è posto.
+  const room = queue.empty();
+  room.max = 4;
+  queue.add(room, { ...base, title: "normale", project: dir("n1") });
+  queue.add(room, { ...base, title: "esperimento", project: dir("e1"), experiment: true });
+  assert.deepEqual(queue.pick(room, []).map((i) => i.id), ["q1"]);
+  // Senza voci normali parte, e solo dopo le altre.
+  const only = queue.empty();
+  only.max = 3;
+  queue.add(only, { ...base, title: "esperimento", project: dir("e2"), experiment: true });
+  queue.add(only, { ...base, title: "normale", project: dir("n2") });
+  assert.deepEqual(queue.pick(only, []).map((i) => i.id), ["q2"]);
+  const lone = { ...only, items: only.items.filter((i) => i.experiment) };
+  assert.deepEqual(queue.pick(lone, []).map((i) => i.id), ["q1"]);
+  assert.equal(queue.setMax(only), 3, "max invariato");
+  // Su file il campo resta.
+  queue.save(only);
+  assert.equal(queue.load().items.find((i) => i.experiment).experiment, true);
+});
+
 test("pick: non parte quello che aspetta l'utente o le dipendenze", () => {
   const state = queue.empty();
   queue.add(state, { ...base, title: "aspetta te", needsUser: true });

@@ -30,7 +30,7 @@ export function save(state) {
 const realOf = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
 export const samePath = (a, b) => a === b || realOf(a) === realOf(b);
 
-export function add(state, { project, title, description, brief, team: teamName = "dev", playbook: wanted, design = null, images = [], after = [], needsUser = false, parallel = false }) {
+export function add(state, { project, title, description, brief, team: teamName = "dev", playbook: wanted, design = null, images = [], after = [], needsUser = false, parallel = false, experiment = false }) {
   // Un errore qui non deve lasciare niente su file: si valida tutto prima di toccare lo stato.
   if (!project) throw new Error("serve il percorso assoluto del progetto");
   if (project === "-") throw new Error(`la coda vuole il percorso del progetto (non "-")`);
@@ -60,6 +60,8 @@ export function add(state, { project, title, description, brief, team: teamName 
     after,
     needsUser: !!needsUser,
     parallel: !!parallel,
+    // Esperimento dell'analista: priorità più bassa di ogni task dell'utente (contratto v19, F).
+    experiment: !!experiment,
     createdAt: new Date().toISOString(),
     status: "pending",
     taskId: null,
@@ -137,12 +139,16 @@ export function refresh(state) {
 
 // Quali voci partono adesso: ordine di id, posti liberi, un task per progetto salvo `parallel`.
 // Un task fermo per sovrapposizione conta nel progetto ma non nel tetto: tiene i file, non il posto.
+// Gli esperimenti stanno in fondo e non partono finché una voce normale non è ancora `pending`.
 export function pick(state, occupants = []) {
   const busy = [...occupants];
   const taking = () => busy.filter((o) => !o.paused).length;
+  const waiting = state.items.some((i) => i.status === "pending" && !i.experiment);
   const picked = [];
-  for (const item of [...state.items].sort(byId)) {
+  const order = (a, b) => (a.experiment ? 1 : 0) - (b.experiment ? 1 : 0) || byId(a, b);
+  for (const item of [...state.items].sort(order)) {
     if (item.status !== "pending") continue;
+    if (item.experiment && waiting) continue;
     if (taking() >= (state.max ?? DEFAULT_MAX)) break;
     if (!item.parallel && busy.some((o) => samePath(o.root, item.project))) continue;
     busy.push({ root: item.project });

@@ -24,6 +24,8 @@ import { runSuite, ensureReport, reportPath, readReport, writeReport } from "./t
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
+import * as analystApi from "./analyst.mjs";
+import * as analystRun from "./analystrun.mjs";
 import * as healthApi from "./health.mjs";
 import * as procsApi from "./procs.mjs";
 import { agentStatus, createWatchdog, hurryText, nudgeText } from "./watchdog.mjs";
@@ -74,7 +76,7 @@ function visualResultOf(report) {
   return { status, summary, findings: report.findings ?? [], probes: report.probes ?? [], models: report.models ?? [], calls: report.calls ?? 0 };
 }
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, credentials = { missing: vault.missingCredentials } } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, credentials = { missing: vault.missingCredentials }, analyst = {} } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -791,7 +793,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     } else {
       // "starting" rimaste da un riavvio: si ritenta con lo stesso taskId, mai un secondo task.
       for (const item of state.items.filter((i) => i.status === "starting" && !tasks.has(i.taskId))) changed = (await launch(state, item)) || changed;
-      for (const item of queueApi.pick(state, occupants())) changed = (await launch(state, item)) || changed;
+      const capsEx = analystApi.loadConfig().caps?.experimentsPerDay ?? 1;
+      const today = analystApi.localDay();
+      const todayTask = (i) => { const t = tasks.get(i.taskId); return !!t?.createdAt && analystApi.localDay(new Date(t.createdAt)) === today; };
+      let experimentsToday = state.items.filter((i) => i.experiment && ["starting", "started", "done"].includes(i.status) && todayTask(i)).length;
+      const experimentRunning = state.items.some((i) => i.experiment && ["starting", "started"].includes(i.status));
+      for (const item of queueApi.pick(state, occupants())) {
+        // Un esperimento al giorno e uno solo in corso: il resto aspetta, senza occupare il posto.
+        if (item.experiment && (experimentRunning || experimentsToday >= capsEx)) continue;
+        changed = (await launch(state, item)) || changed;
+        if (item.experiment) experimentsToday++;
+      }
     }
     // `notified` acceso = fermo già annunciato: se la voce non è più ferma, la ripresa va annunciata una
     // volta sola. Regge anche se un `queue list` ha già fatto ripartire la voce tra due giri.
@@ -820,6 +832,150 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
     return dir;
   }
+
+  // --- L'analista giornaliero (contratto v19): propone soltanto, il tuo accetta crea la voce di coda.
+  const tellUser = analyst.deliver ?? deliver;
+  const askAnalyst = analyst.askAnalyst ?? analystRun.askAnalyst;
+  let analystBusy = false;
+  const experimentId = (item) => `e${String(item.id).replace(/^p/, "")}`;
+
+  // Esperimenti e proposte accettate: il risultato misurato si legge dal file, non dalle parole.
+  async function analystRefresh(now = new Date()) {
+    const registry = analystApi.loadProposals();
+    const queueState = queueApi.load();
+    const changed = analystApi.refresh(registry, {
+      taskOf: (queueId) => {
+        const item = queueState.items.find((i) => i.id === queueId);
+        return item?.taskId ? tasks.get(item.taskId) : undefined;
+      },
+      resultOf: (item) => (item.experiment ? analystRun.resultFile(item.experiment) : null),
+      now,
+    });
+    if (changed) analystApi.saveProposals(registry);
+  }
+
+  // Solo un «accetta» arriva qui: senza il tuo ok nessuna voce di coda e nessun esperimento (A2).
+  function analystAccept(cfg, item) {
+    if (!analystApi.queueAllowed(item)) throw new Error(`la proposta ${item.id} non è accettata`);
+    if (!["proposal", "hypothesis"].includes(item.kind)) throw new Error(`una ${item.kind} non diventa una voce di coda`);
+    const state = queueApi.load();
+    let project = cfg.project;
+    let experiment = false;
+    if (item.kind === "hypothesis") {
+      item.experiment ??= experimentId(item);
+      project = analystRun.cloneExperiment(cfg.project, item.experiment);
+      experiment = true;
+    }
+    const queueItem = queueApi.add(state, {
+      project,
+      title: item.title,
+      description: analystApi.briefOf(item, { result: experiment ? analystRun.resultFile(item.experiment) : null }),
+      team: "dev",
+      experiment,
+    });
+    queueApi.save(state);
+    item.queueId = queueItem.id;
+    item.experimentTaskId = null;
+    return queueItem;
+  }
+
+  async function analystAnswer({ id, action, note = "", now = new Date() } = {}) {
+    const registry = analystApi.loadProposals();
+    const { item } = analystApi.applyAnswer(registry, { id, action, note }, now);
+    const queueItem = item.status === "accepted" ? analystAccept(analystApi.loadConfig(), item) : undefined;
+    analystApi.saveProposals(registry);
+    return { item, queueItem };
+  }
+
+  async function runAnalyst({ now = new Date() } = {}) {
+    if (analystBusy) throw new Error("analisi già in corso");
+    const cfg = analystApi.loadConfig();
+    const day = analystApi.dayBefore(now);
+    const zero = { input: 0, output: 0 };
+    const quiet = { ran: false, day, cost: zero, sent: false, proposals: [], news: 0 };
+    if (!cfg.enabled) return { ...quiet, reason: "analisi spenta" };
+    // Una sola analisi al giorno; `yano analyst run` prima delle 06:30 è legittimo.
+    if (cfg.lastRun && analystApi.localDay(new Date(cfg.lastRun)) === analystApi.localDay(now)) return { ...quiet, reason: "già analizzata oggi" };
+    if (analystApi.left(cfg, now) <= 0) {
+      analystApi.writeReport(day, analystApi.renderReport({ day, stats: { totals: {} }, output: {}, cost: zero, web: cfg.web, notes: ["tetto di token raggiunto: nessuna analisi e nessun messaggio"] }));
+      return { ...quiet, reason: "tetto di token" };
+    }
+    analystBusy = true;
+    try {
+      const registry = analystApi.loadProposals();
+      analystApi.hypothesisSeed(registry);
+      const all = [...tasks.values()];
+      const dayStats = analystApi.stats(all, { ...analystApi.windowOf(day), day, queue: queueApi.load().items });
+      const sampled = analystRun.sample(all);
+      const web = Object.keys(cfg.web ?? {}).length;
+      const notes = [];
+      let cost = { ...zero };
+      let output = { proposals: [], hypotheses: [], news: [] };
+      if (dayStats.runs.length || web) {
+        try {
+          analystRun.prepareAgentDir(cfg.web);
+          const reply = await askAnalyst({ model: cfg.model, text: analystRun.promptText({ day, stats: dayStats, sample: sampled, registry, web: cfg.web }), agentDir: analystRun.AGENT_DIR, timeoutMs: cfg.caps.runTimeoutMs });
+          cost = reply.usage ?? cost;
+          output = analystApi.parseOutput(reply.text);
+        } catch (err) {
+          notes.push(`analisi non riuscita: ${err.message}`);
+        }
+      } else {
+        notes.push("nessun run e nessuna ricerca web: silenzio");
+      }
+      const checked = analystApi.validate(output, cfg.caps, { readMeasure: analystApi.measured });
+      // Le ipotesi restano in registro e non mandano messaggi finché non hanno numeri.
+      for (const h of checked.hypotheses) if (!analystApi.dedupe(registry, h)) analystApi.addItem(registry, { ...h, kind: "hypothesis", status: "hypothesis" });
+      for (const p of checked.dropped) {
+        if (!analystApi.dedupe(registry, p)) analystApi.addItem(registry, { ...p, kind: "proposal", status: "discarded", limits: p.reason });
+        notes.push(`scartata: ${p.title ?? "?"} (${p.reason})`);
+      }
+      // La prova c'è ma non passa la soglia: si annota con i numeri, non si manda (G4).
+      for (const p of checked.failed) {
+        if (!analystApi.dedupe(registry, p)) analystApi.addItem(registry, { ...p, kind: "proposal", status: "discarded", limits: p.reason });
+        notes.push(`sotto soglia: ${p.title ?? "?"} (${p.reason})`);
+      }
+      // Le novità si registrano: la stessa non torna a disturbare senza un fatto nuovo.
+      for (const n of checked.news) if (!analystApi.dedupe(registry, n)) analystApi.addItem(registry, { ...n, kind: "news", status: "proposed", cost: { ...cost } });
+      const news = registry.items.filter((i) => i.kind === "news" && i.status === "proposed" && !i.shownAt);
+      // Una proposta uscita da un esperimento aspetta qui il primo messaggio (A: arrivano solo con numeri).
+      const shown = registry.items.filter((i) => i.kind !== "news" && i.status === "proposed" && !i.shownAt);
+      for (const p of checked.proposals) {
+        if (analystApi.dedupe(registry, p)) { notes.push(`già presentata: ${p.title}`); continue; }
+        shown.push(analystApi.addItem(registry, { ...p, kind: "proposal", status: "proposed", cost: { ...cost } }));
+      }
+      const message = analystApi.renderMessage({ day, cost, proposals: shown, news });
+      let sent = false;
+      if (message) {
+        try {
+          await tellUser(message);
+          sent = true;
+          // Presentata solo se è partita davvero: un Telegram non configurato non brucia la proposta.
+          for (const p of [...shown, ...news]) p.shownAt = now.toISOString();
+        } catch (err) { notes.push(`telegram: ${err.message}`); }
+      }
+      analystApi.writeReport(day, analystApi.renderReport({ day, stats: dayStats, sample: sampled, output, cost, web: cfg.web, proposals: registry.items, notes }));
+      analystApi.addSpend(cfg, cost, now);
+      cfg.lastRun = now.toISOString();
+      cfg.lastDay = day;
+      analystApi.saveConfig(cfg);
+      analystApi.saveProposals(registry);
+      return { ran: true, day, cost, sent, proposals: shown.map((p) => p.id), news: news.length };
+    } finally {
+      analystBusy = false;
+    }
+  }
+
+  async function analystTick(now = new Date()) {
+    await analystRefresh(now);
+    const cfg = analystApi.loadConfig();
+    if (analystApi.due(cfg, now)) await runAnalyst({ now });
+  }
+  // Nel giro del motore l'analisi non blocca i task: il rapporto arriva quando è pronto.
+  const analystStep = () => analystRefresh().then(() => {
+    const cfg = analystApi.loadConfig();
+    if (analystApi.due(cfg)) runAnalyst({}).catch((err) => log(`analista: ${err.message}`));
+  });
 
   const ops = {
     async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false }) {
@@ -1063,6 +1219,63 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (action === "retry") return selfUpdateApi.status(selfUpdateApi.save(selfUpdateApi.retry(state)), { root: updateRoot });
       throw new Error(`azione sconosciuta: ${action}`);
     },
+    // L'analista (contratto v19): non è in TEAM_OPS, un container non lo comanda né lo legge.
+    async analyst({ action = "status", ...args }) {
+      const cfg = analystApi.loadConfig();
+      if (action === "status") {
+        const registry = analystApi.loadProposals();
+        return {
+          enabled: cfg.enabled, at: cfg.at, next: analystApi.nextAt(cfg), spend: analystApi.spendOf(cfg), caps: cfg.caps,
+          open: registry.items.filter((i) => ["hypothesis", "running", "proposed", "accepted"].includes(i.status)).map((i) => ({ id: i.id, title: i.title, status: i.status })),
+          running: analystBusy, lastRun: cfg.lastRun, lastDay: cfg.lastDay,
+        };
+      }
+      if (action === "stats") {
+        const day = args.date ?? analystApi.dayBefore();
+        return analystApi.stats([...tasks.values()], { ...analystApi.windowOf(day), day, queue: queueApi.load().items });
+      }
+      if (action === "proposals") return { items: analystApi.loadProposals().items };
+      if (action === "run") return runAnalyst({ now: args.now ? new Date(args.now) : new Date() });
+      // `action` è il nome dell'operazione: la decisione viaggia in `verdict` (contratto v19, C).
+      if (action === "answer") return analystAnswer({ ...args, action: args.verdict ?? args.action });
+      if (action === "at") {
+        const at = String(args.value ?? "");
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) throw new Error(`orario non valido: ${at} (HH:MM)`);
+        cfg.at = at;
+        analystApi.saveConfig(cfg);
+        return { at: cfg.at, next: analystApi.nextAt(cfg) };
+      }
+      if (action === "enabled") {
+        if (typeof args.value !== "boolean") throw new Error("serve un valore true o false");
+        cfg.enabled = args.value;
+        analystApi.saveConfig(cfg);
+        return { enabled: cfg.enabled };
+      }
+      if (action === "budget") {
+        if (args.value === undefined) return { caps: cfg.caps };
+        const caps = analystApi.setBudget(cfg, Number(args.value));
+        analystApi.saveConfig(cfg);
+        return { caps };
+      }
+      if (action === "web") {
+        if (args.name === undefined) return { web: cfg.web };
+        if (args.name === "off") {
+          cfg.web = {};
+          analystApi.saveConfig(cfg);
+          analystRun.prepareAgentDir({});
+          return { web: cfg.web };
+        }
+        if (!/^[a-z0-9-]+$/.test(args.name)) throw new Error(`nome MCP non valido: ${args.name}`);
+        const web = { ...cfg.web };
+        if (args.def === null) delete web[args.name];
+        else web[args.name] = args.def ?? {};
+        cfg.web = web;
+        analystApi.saveConfig(cfg);
+        analystRun.prepareAgentDir(web);
+        return { web };
+      }
+      throw new Error(`azione sconosciuta: ${action}`);
+    },
     // La coda: stato su file, regole in src/queue.mjs. Non è in TEAM_OPS: un container non la tocca.
     async queue({ action = "list", ...args }) {
       const state = queueApi.load();
@@ -1142,6 +1355,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   const external = {
     async telegram(text) {
+      // Le risposte alle proposte si riconoscono prima di passarle all'orchestratore (contratto v19, E).
+      const answer = analystApi.parseAnswer(text);
+      if (answer) {
+        try {
+          await tellUser(analystApi.answerText(await queued(() => analystAnswer(answer))));
+        } catch (err) {
+          await tellUser(`yano: ${err.message}`);
+        }
+        return;
+      }
       if (!online.has(ORCH)) throw new Error("l'orchestratore non è collegato, riprova tra poco");
       onTelegram = true;
       notifier.clear("question");
@@ -1217,9 +1440,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   client.on("close", () => online.clear());
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => schedule()).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => schedule()).then(analystStep).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, promote, gate, schedule, settleUpdate, hooks, external, recheck: () => queued(() => ops.recheck()), stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, gate, schedule, settleUpdate, hooks, external, recheck: () => queued(() => ops.recheck()), analystTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

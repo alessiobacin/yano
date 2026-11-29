@@ -13,6 +13,8 @@ import { git } from "../src/git.mjs";
 import { shots } from "../src/shots.mjs";
 import * as box from "../src/box.mjs";
 import * as recurring from "../src/recurring.mjs";
+import * as analyst from "../src/analyst.mjs";
+import * as queueFile from "../src/queue.mjs";
 import * as notify from "../src/notify.mjs";
 import * as mcp from "../src/mcp.mjs";
 import * as env from "../src/env.mjs";
@@ -40,6 +42,14 @@ yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [
 yano queue remove <id>       toglie una voce non ancora avviata
 yano queue start <id>        rilascia una voce che aspetta l'utente
 yano queue max [n]           quanti task alla volta (1-8, default 2)
+yano analyst                analisi giornaliera dei run: prossima, spesa, proposte aperte
+yano analyst run            esegue adesso l'analisi (tetti e una volta al giorno valgono)
+yano analyst stats [--date AAAA-MM-GG]   statistiche del giorno, le stesse che legge l'analista
+yano analyst proposals      registro con esiti, numeri e risultato misurato
+yano analyst accept p3 | reject p3 "nota" | postpone p3
+yano analyst at "06:30" | off | on | budget [n]
+yano analyst web [nome url|off]   ricerca web dell'analista (MCP)
+yano analyst report [AAAA-MM-GG] rapporto del giorno
 yano update [status|retry]   aggiornamento del motore: cosa è in sospeso, come riprovare
 yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design '<json>'] [--credentials A,B]
 yano design list             marchi ammessi, commit fissato, versione dell'estrattore
@@ -314,6 +324,85 @@ async function queueCommand(...rest) {
     return;
   }
   throw new Error("uso: yano queue [list] | add | remove <id> | start <id> | max [n]");
+}
+
+// L'analista giornaliero (contratto v19, D): status, stats, proposals e report leggono i file e
+// funzionano a motore spento; tutto il resto passa da ops.analyst (un solo scrittore: il motore).
+async function analystCommand(...rest) {
+  const [action = "status", ...more] = rest;
+  const when = (iso) => new Date(iso).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" });
+  if (action === "status") {
+    const cfg = analyst.loadConfig();
+    const next = analyst.nextAt(cfg);
+    const spend = analyst.spendOf(cfg);
+    console.log(`analista: ${cfg.enabled ? "acceso" : "spento"}, alle ${cfg.at}${next ? ` — prossima: ${Date.parse(next) <= Date.now() ? "adesso" : when(next)}` : ""}`);
+    console.log(`spesa di oggi: ${spend.input + spend.output} token (${spend.input} in / ${spend.output} out), tetto ${cfg.caps.tokensPerDay}`);
+    console.log(`ultima analisi: ${cfg.lastRun ? when(cfg.lastRun) : "mai"}${cfg.lastDay ? ` (giorno ${cfg.lastDay})` : ""}`);
+    const open = analyst.loadProposals().items.filter((i) => ["hypothesis", "running", "proposed", "accepted", "postponed"].includes(i.status));
+    console.log(open.length ? open.map((i) => `  ${i.id}  ${i.status.padEnd(10)} ${i.title}`).join("\n") : "  nessuna proposta aperta");
+    return;
+  }
+  if (action === "stats") {
+    const at = more.indexOf("--date");
+    const day = at >= 0 ? more[at + 1] : analyst.dayBefore();
+    console.log(JSON.stringify(analyst.stats(analyst.readTasks(), { ...analyst.windowOf(day), day, queue: queueFile.load().items }), null, 2));
+    return;
+  }
+  if (action === "proposals") {
+    const items = analyst.loadProposals().items;
+    console.log(items.length
+      ? items.map((i) => `${i.id}  ${i.status.padEnd(10)} ${i.title}${i.numbers ? `  (token ${i.numbers.delta?.value ?? 0}%)` : ""}${i.needsApproval?.length ? `  — serve il tuo ok: ${i.needsApproval.join(", ")}` : ""}`).join("\n")
+      : "nessuna proposta");
+    return;
+  }
+  if (action === "report") {
+    const day = more[0] ?? analyst.dayBefore();
+    const file = analyst.reportFile(day);
+    if (!fs.existsSync(file)) throw new Error(`nessun rapporto per ${day}`);
+    console.log(fs.readFileSync(file, "utf8"));
+    return;
+  }
+  if (action === "web" && !more.length) {
+    const web = analyst.loadConfig().web ?? {};
+    return console.log(Object.keys(web).length ? Object.entries(web).map(([n, d]) => `${n}  ${d?.url ?? ""}`).join("\n") : "nessuna ricerca web (yano analyst web <nome> <url>)");
+  }
+  // Le azioni che scrivono passano dal motore: senza motore l'errore è chiaro (contratto v19, D).
+  if (!enginePid()) throw new Error("il motore non è attivo (yano up)");
+  if (action === "run") {
+    const r = await engine({ op: "analyst", action: "run" }, { print: false });
+    if (!r.ran) return console.log(`analisi non eseguita: ${r.reason ?? "niente da fare"}`);
+    console.log(`analisi del ${r.day}: ${r.proposals.length} proposte, ${r.news} novità, ${r.sent ? "messaggio inviato" : "silenzio"} (costo ${r.cost.input} in / ${r.cost.output} out)`);
+    return;
+  }
+  if (["accept", "reject", "postpone"].includes(action)) {
+    if (!more[0]) throw new Error(`uso: yano analyst ${action} p<n> [nota]`);
+    const r = await engine({ op: "analyst", action: "answer", id: more[0], verdict: action, note: more.slice(1).join(" ") }, { print: false });
+    console.log(analyst.answerText(r));
+    return;
+  }
+  if (action === "at") {
+    const r = await engine({ op: "analyst", action: "at", value: more[0] }, { print: false });
+    console.log(`analisi alle ${r.at} — prossima: ${when(r.next)}`);
+    return;
+  }
+  if (action === "on" || action === "off") {
+    const { enabled } = await engine({ op: "analyst", action: "enabled", value: action === "on" }, { print: false });
+    console.log(enabled ? "analisi giornaliera accesa" : "analisi giornaliera spenta");
+    return;
+  }
+  if (action === "budget") {
+    const { caps } = await engine({ op: "analyst", action: "budget", ...(more[0] === undefined ? {} : { value: Number(more[0]) }) }, { print: false });
+    console.log(`tetto di token al giorno: ${caps.tokensPerDay}`);
+    return;
+  }
+  if (action === "web") {
+    const def = more[0] && more[1] ? { url: more[1] } : undefined;
+    const r = await engine({ op: "analyst", action: "web", name: more[0], ...(more[0] === "off" ? {} : { def }) }, { print: false });
+    const names = Object.keys(r.web ?? {});
+    console.log(names.length ? names.map((n) => `${n}  ${r.web[n]?.url ?? ""}`).join("\n") : "nessuna ricerca web (yano analyst web <nome> <url>)");
+    return;
+  }
+  throw new Error("uso: yano analyst [status] | run | stats [--date AAAA-MM-GG] | proposals | accept|reject|postpone p<n> | at \"HH:MM\" | on | off | budget [n] | web [nome url|off] | report [AAAA-MM-GG]");
 }
 
 function cli(sub, team = "dev", role, command, note) {
@@ -1129,6 +1218,7 @@ try {
   else if (cmd === "shots") console.log(shots(...args).join("\n"));
   else if (cmd === "status") await engine({ op: "status", taskId: a });
   else if (cmd === "queue") await queueCommand(...args);
+  else if (cmd === "analyst") await analystCommand(...args);
   else if (cmd === "update") await updateCommand(...args);
   else if (cmd === "context") await contextCommand(args);
   else if (cmd === "task") {
