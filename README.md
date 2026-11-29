@@ -72,6 +72,8 @@ Puoi inserire in anticipo anche le variabili dei team che installerai: quando im
 | `LLMPROXY_BASE_URL`, `LLMPROXY_API_KEY` | i modelli (la chiave viene provata e scritta in `~/.pi/agent/models.json`) |
 | `TELEGRAM_BOT_TOKEN` | avvisi e risposte dal telefono (facoltativa) |
 | `TAVILY_API_KEY`, `BRAVE_API_KEY` | ricerca web del team builder (facoltative) |
+| `YANO_TESTS_TIMEOUT_MS` | tetto dell'esecuzione della suite fatta dal motore (default 10 minuti) |
+| `YANO_TESTS_CMD` | comando della suite al posto di `npm test --silent` (facoltativa) |
 
 A ogni team arrivano solo le variabili che dichiara; l'orchestratore le vede tutte tranne quelle del motore (llmProxy, Telegram). La chiave di llmProxy non entra nei container: parlano con un gateway locale.
 
@@ -477,6 +479,17 @@ Serve `playwright-cli` dove gira il motore (c'è nell'immagine base dei containe
 Variabili: `YANO_VISUAL_MODELS`, `YANO_VISUAL_MAX_CALLS` (16), `YANO_VISUAL_TIMEOUT_MS` (30000), `YANO_VISUAL=off` (nessuno screenshot inviato), `YANO_VISUAL_LLM` (base finta, solo test), `YANO_VISUAL_AXE`.
 
 I test usano un finto server del modello su `127.0.0.1:3300`: nessuna chiamata reale.
+
+## Test eseguiti dal motore
+
+La suite del progetto la esegue **il motore**, non gli agenti: prima di ogni incarico di controllo (review, QA, security, giudizio) garantisce il rapporto del commit corrente. Stesso commit = stesso rapporto, anche dopo un riavvio; la suite parte **una volta sola** con un limite di tempo (`YANO_TESTS_TIMEOUT_MS`, default 10 minuti), poi si riusa.
+
+- **Rapporto** in `.yano/tests/<sha>.json`, fuori da git: comando, esito (`passed`, `failed`, `timeout`, `not_run`), durata, conteggi solo se l'uscita li dice, **errori completi**. `passed` solo con uscita 0: un test non eseguito, fallito o scaduto non è mai “superato”. `timeout` è solo il nostro limite di tempo; un processo ucciso da un segnale esterno è `failed`. La suite gira con un **ambiente minimo** (`PATH`, `HOME`, poche variabili di sistema, le `YANO_TESTS_*`): mai le chiavi o i token del motore, e i valori noti dei segreti vengono sostituiti con `[REDACTED]` nell'uscita prima di finire nel rapporto e nel pacchetto di revisione.
+- **Pacchetto di revisione** nel brief di chi controlla: elenco dei file toccati, diff (troncato a 20000 caratteri, con il percorso del file completo), esito della suite con gli errori, riepilogo della scansione e l'ordine di non rilanciare la suite.
+- **In sviluppo** l'agente esegue solo i test dei file che tocca: la suite intera è compito del motore.
+- **QA senza interfaccia**: se il task non ha pagine (frontend saltato e nessun file di interfaccia), il gate prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.
+
+Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo script `test` di `package.json`).
 
 ## Sicurezza e limiti
 

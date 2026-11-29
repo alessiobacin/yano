@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -39,6 +39,29 @@ export function commitFiles(worktree, files, message, wt = (...a) => git(worktre
 }
 
 export const removeWorktree = (task) => git(task.root, "worktree", "remove", task.worktree);
+
+// Pacchetto di revisione: il diff può essere grande, il resto di git resta com'è.
+const rawGit = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+export const head = (repo) => git(repo, "rev-parse", "HEAD");
+
+// Il lavoro in revisione non è ancora committato: oltre al diff rispetto alla base contano i file
+// non tracciati, che `git diff` da solo non mostra. Il reviewer deve vedere ciò che sta controllando.
+export const changedFiles = (repo, from) => {
+  const tracked = rawGit(repo, ["diff", "--name-status", from]).trimEnd();
+  const untracked = rawGit(repo, ["ls-files", "--others", "--exclude-standard"]).trimEnd();
+  const added = untracked.split("\n").filter(Boolean).map((f) => `??\t${f}`);
+  return [tracked, ...added].filter(Boolean).join("\n");
+};
+
+export function diffRange(repo, from) {
+  const untracked = rawGit(repo, ["ls-files", "--others", "--exclude-standard"]).trimEnd().split("\n").filter(Boolean);
+  const parts = [rawGit(repo, ["diff", from]).trimEnd()];
+  for (const f of untracked) {
+    const r = spawnSync("git", ["diff", "--no-index", "--", "/dev/null", f], { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    if (r.stdout) parts.push(r.stdout.trimEnd());
+  }
+  return parts.filter(Boolean).join("\n");
+}
 
 // Esito, mai eccezioni per i casi previsti: decide il motore chi se ne occupa.
 // box: come si arriva a un worktree che sta in un container.

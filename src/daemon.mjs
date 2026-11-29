@@ -19,7 +19,8 @@ import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
 import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
 import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, orchestratorFile, teamPlaybooks } from "./config.mjs";
-import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree } from "./git.mjs";
+import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, diffRange } from "./git.mjs";
+import { ensureReport, reportPath, readReport, writeReport } from "./tests.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as healthApi from "./health.mjs";
 import * as procsApi from "./procs.mjs";
@@ -29,6 +30,24 @@ import { execFileSync } from "node:child_process";
 
 const ORCH = "orchestrator";
 const RELAUNCH_WINDOW = 10 * 60_000;
+// I controllori ricevono il pacchetto di revisione: la suite la esegue il motore, una volta per commit.
+const CONTROL_KINDS = new Set(["review", "gate", "judgment"]);
+
+// Pacchetto di revisione: il lavoro lo legge chi chiama (Mac o container), qui si impagina.
+// `commit` è la HEAD da controllare: serve al motore per riconoscere un rapporto vecchio.
+export function reviewPack(task, a, pack) {
+  if (!CONTROL_KINDS.has(a.kind) || !task.tests) return undefined;
+  const diff = pack?.diff ?? "";
+  const diffFile = path.join(task.root, ".yano", "review", `${a.step}.diff`);
+  if (diff.length > engine.DIFF_LIMIT) {
+    fs.mkdirSync(path.dirname(diffFile), { recursive: true });
+    fs.writeFileSync(diffFile, diff + "\n");
+  }
+  // readReport ripulisce i valori sensibili noti: un rapporto vecchio non può riportarli nel brief.
+  const report = task.tests.commit ? readReport(task.root, task.tests.commit) : null;
+  return { commit: pack?.commit ?? null, files: pack?.files ?? "", diff, diffFile, tests: { ...task.tests, errors: report?.errors ?? "" } };
+}
+
 // Cosa può chiedere un agente in container parlando sotto yano/teams/<team>: chiedere il permesso
 // sì (serve al broker), approvare mai: la decisione è dell utente sul Mac.
 export const TEAM_OPS = new Set(["submit", "consult", "consulted", "guard"]);
@@ -74,16 +93,31 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     log(`[${task.id}] ${e.event} ${e.step ?? ""} ${e.reason ?? ""}`);
     return client.send(inbox(ORCH), msg);
   };
-  const dispatch = (task, role) => {
+  // Nel container il worktree non sta sul Mac: file e diff li stampa la stessa CLI laggiù.
+  const packOf = (task) =>
+    task.box
+      ? JSON.parse(boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "tests.mjs"), task.worktree ?? task.root, task.base, "--pack"]))
+      : { commit: head(task.worktree), files: changedFiles(task.worktree, task.base), diff: diffRange(task.worktree, task.base) };
+  // Se il pacchetto non si legge il brief dice che il rapporto non vale per questo commit.
+  const safePack = (task) => {
+    try {
+      return packOf(task);
+    } catch {
+      return undefined;
+    }
+  };
+  const dispatch = async (task, role) => {
     const a = task.assignments[role];
     if (!a) return;
     const ref = task.tabs?.[role];
     // Passo diverso (o tab aperta senza incarico): sessione pi nuova. Si riavvia la tab;
     // l'incarico parte quando l'agente si ricollega.
     if (ref && (ref.step ?? "idle") !== a.step) return relaunch(agentId(task, role));
+    // Prima di ogni incarico di controllo il rapporto del commit corrente; se c'è già si riusa.
+    if (CONTROL_KINDS.has(a.kind)) await testsStep(task);
     if (online.has(agentId(task, role))) {
       const advise = a.kind === "work" ? task.steps[a.step].advise : undefined;
-      return client.send(inbox(agentId(task, role)), { type: "assign", taskId: task.id, assignmentId: a.id, text: engine.brief(task, a), advise, context: engine.contextOf(task, a) });
+      return client.send(inbox(agentId(task, role)), { type: "assign", taskId: task.id, assignmentId: a.id, text: engine.brief(task, a, reviewPack(task, a, safePack(task))), advise, context: engine.contextOf(task, a) });
     }
   };
 
@@ -139,6 +173,37 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
     }
     save(task);
+  }
+
+  // Rapporto della suite del commit corrente: la esegue il motore, una volta per commit. Stesso commit =
+  // stesso rapporto, anche dopo un riavvio (task.tests sta in task.json). L'uscita non entra mai lì.
+  // La esecuzione è lunga e tiene ferma la coda del motore come la scansione e la QA visuale.
+  // shortcut: suite sincrona nella coda, se serve diventa un effetto asincrono.
+  async function testsStep(task) {
+    const dir = task.worktree ?? task.root;
+    try {
+      const r = task.box ? testsInBox(task) : ensureReport({ root: task.root, dir });
+      const { report } = r;
+      task.tests = { commit: report.commit, status: report.status, file: r.file, durationMs: report.durationMs, command: report.command, counts: report.counts };
+      log(`[${task.id}] test ${report.status} ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}`);
+      engine.record(task, { type: "tests", commit: report.commit, status: report.status, cached: r.cached, text: `Test: ${report.status} sul commit ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}` });
+    } catch (err) {
+      // Un test non eseguito non è mai superato.
+      task.tests = { commit: null, status: "not_run", file: null, durationMs: 0, command: null, counts: null };
+      log(`[${task.id}] test non eseguiti: ${err.message}`);
+      engine.record(task, { type: "tests", status: "not_run", text: `suite non eseguita: ${err.message}` });
+    }
+    save(task);
+  }
+
+  // Nel container la suite gira dentro l'immagine; il rapporto lo scrive il Mac, fuori da git.
+  function testsInBox(task) {
+    const dir = task.worktree ?? task.root;
+    const sha = wtGit(task)("rev-parse", "HEAD");
+    const cached = readReport(task.root, sha);
+    if (cached) return { report: cached, file: reportPath(task.root, sha), cached: true };
+    const report = JSON.parse(boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "tests.mjs"), dir, "--json"]));
+    return { report, file: writeReport(task.root, report), cached: false };
   }
 
   // Scansione deterministica: la esegue il motore, non un agente. Rapporto fuori da git.
