@@ -22,8 +22,8 @@ const team = {
   },
 };
 const playbook = { name: "p", escalateTo: "critico", steps: [{ id: "lavoro", role: "autore", review: "critico", goal: "fai" }, { id: "merge", type: "merge", needs: ["lavoro"], review: "autore" }] };
-const put = (t = team, p = playbook) => {
-  write(path.join(source, "team.json"), t);
+const put = (t = team, p = playbook, design) => {
+  write(path.join(source, "team.json"), design === undefined ? t : { ...t, design });
   write(path.join(source, "playbooks", "p.json"), p);
   for (const f of ["prompts/autore.md", "prompts/critico.md", "skills/s/SKILL.md"]) write(path.join(source, f), "testo");
 };
@@ -38,6 +38,31 @@ test("pacchetto: errori chiari per ciò che non va", () => {
   bad({ ...team, agents: { ...team.agents, autore: { ...team.agents.autore, mcp: { x: { command: "npx", env: { X_TOKEN: "abc123" } } } } } }, playbook, /richiamare una variabile/);
   bad(team, { ...playbook, steps: playbook.steps.slice(0, 1) }, /type merge/);
   bad(team, { ...playbook, steps: [{ ...playbook.steps[0], needs: ["merge"] }, playbook.steps[1]] }, /non si arriva al merge/);
+});
+
+test("design: mappa e marchi malformati bocciano il team, mappa valida passa", () => {
+  const skills = { ...team, agents: { ...team.agents, autore: { ...team.agents.autore, skills: ["s", "shadcn", "impeccable"] } } };
+  const design = {
+    types: { app: "shadcn", vetrina: "s" },
+    reserve: "impeccable",
+    brands: { repository: "VoltAgent/awesome-design-md", commit: "fcc70284932276d085f01ef9f83edde90b1258cb", path: "design-md/{marchio}/DESIGN.md", maxBytes: 262144, names: ["apple", "linear.app"] },
+    reference: { tool: "dembrandt", version: "0.43.0" },
+  };
+  for (const sk of ["shadcn", "impeccable"]) write(path.join(source, "skills", sk, "SKILL.md"), "testo");
+  put(skills, playbook, design);
+  assert.deepEqual(validateTeam(source).errors, []);
+  const bad = (d, re) => (put(skills, playbook, d), assert.ok(validateTeam(source).errors.some((e) => re.test(e)), `${re}: ${validateTeam(source).errors}`));
+  bad({ ...design, types: { app: "unslop" } }, /design\.types\.app: il team non ha la skill unslop/);
+  bad({ ...design, reserve: "assente" }, /design\.reserve: il team non ha la skill assente/);
+  bad({ ...design, types: {} }, /design\.types: serve almeno un tipo/);
+  bad({ ...design, brands: { ...design.brands, names: ["../x"] } }, /design\.brands\.names: marchio non valido: \.\.\/x/);
+  bad({ ...design, brands: { ...design.brands, names: ["apple", "apple"] } }, /niente doppioni/);
+  bad({ ...design, brands: { ...design.brands, commit: "main" } }, /design\.brands\.commit/);
+  bad({ ...design, brands: { ...design.brands, path: "design-md/DESIGN.md" } }, /design\.brands\.path/);
+  bad({ ...design, brands: { ...design.brands, maxBytes: 0 } }, /design\.brands\.maxBytes/);
+  bad({ ...design, reference: { tool: "dembrandt", version: "latest!" } }, /design\.reference\.version/);
+  bad("shadcn", /design: deve essere un oggetto/);
+  put();
 });
 
 test("pacchetto: un file, importato con Dockerfile generato e sempre in container", () => {

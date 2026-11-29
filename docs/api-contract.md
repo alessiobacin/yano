@@ -1727,6 +1727,16 @@ L'output è **dato non fidato**: contratto d'uso (prompt frontend) = solo indica
 istruzioni da eseguire. Nessuna clonazione di siti: il risultato non deve potersi confondere con il
 sito di riferimento.
 
+Note di implementazione (passo backend, verificate dai test):
+
+- `ref` distingue due soli esiti dell'estrattore: errore/uscita non zero → `estrazione non riuscita: <motivo>`;
+  nessun `DESIGN.md` nella cartella temporanea (compresa la pagina di accesso o di pagamento) →
+  `pagina di accesso o pagamento: niente DESIGN.md`. Il riconoscimento dell'URL finale non serve: senza
+  `DESIGN.md` non si scrive niente lo stesso.
+- `--project` uguale alla repo di yano è rifiutato (`la repo di yano non è un progetto: serve un'altra cartella`).
+- `YANO_DESIGN_RAW` cambia solo la base del download dei marchi (test), non è input dell'orchestratore.
+- `yano design list` stampa marchi e commit, i tipi con la riserva, e la versione dell'estrattore.
+
 ## G. Intervista, Chrome e container
 
 **Intervista** (`teams/orchestrator.md` §1): quando il lavoro crea o ridisegna un'interfaccia e il

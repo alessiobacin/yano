@@ -3,6 +3,32 @@
   "label": "sviluppo",
   "description": "Sviluppo software web: piano e contratto, backend in TDD e frontend in parallelo, code review, test end-to-end.",
   "playbook": "feature",
+  "design": {
+    "types": {
+      "app": "shadcn",
+      "vetrina": "design-taste-frontend",
+      "rifacimento": "unslop"
+    },
+    "reserve": "impeccable",
+    "brands": {
+      "repository": "VoltAgent/awesome-design-md",
+      "commit": "fcc70284932276d085f01ef9f83edde90b1258cb",
+      "path": "design-md/{marchio}/DESIGN.md",
+      "maxBytes": 262144,
+      "names": [
+        "airbnb",
+        "apple",
+        "linear.app",
+        "stripe",
+        "vercel",
+        "zapier"
+      ]
+    },
+    "reference": {
+      "tool": "dembrandt",
+      "version": "0.43.0"
+    }
+  },
   "container": {
     "cpus": 6,
     "memory": "8g"

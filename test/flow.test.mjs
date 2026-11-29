@@ -95,7 +95,7 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
       for (const f of files) fs.writeFileSync(path.join(task.worktree, f), step);
       if (type === "cleanup") files.push("AGENTS.md");
       const verdict = { work: "done", review: "approved", gate: "passed", cleanup: "done" }[type];
-      await request(agent, { op: "submit", taskId: task.id, role, result: { assignmentId: m.assignmentId, verdict, summary: `ok ${step}`, files, models: [type === "review" || type === "gate" ? "b" : "a"] } });
+      await request(agent, { op: "submit", taskId: task.id, role, result: { assignmentId: m.assignmentId, verdict, summary: `ok ${step}`, files, ...(step === "plan" && type === "work" ? { frontend: "app" } : {}), models: [type === "review" || type === "gate" ? "b" : "a"] } });
     });
     await agent.subscribeAsync(T.inbox(id), { qos: 1 });
     live.set(id, agent);

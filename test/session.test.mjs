@@ -105,7 +105,7 @@ test("cambiando passo il motore riavvia la tab su una sessione nuova, poi non pi
     await agent.subscribeAsync(T.inbox(`${task.id}.backend`), { qos: 1 });
     await agent.send(T.presence(`${task.id}.backend`), { online: true }, { retain: true });
     await new Promise((r) => setTimeout(r, 150));
-    await call({ op: "submit", taskId: task.id, role: "backend", result: { assignmentId: t.assignments.backend.id, verdict: "done", summary: "piano", models: ["a"] } });
+    await call({ op: "submit", taskId: task.id, role: "backend", result: { assignmentId: t.assignments.backend.id, verdict: "done", summary: "piano", models: ["a"], frontend: "app" } });
     await call({ op: "submit", taskId: task.id, role: "cto", result: { assignmentId: t.assignments.cto.id, verdict: "approved", summary: "ok", models: ["b"] } });
 
     // Il passo è cambiato: una sessione nuova e la vecchia tab chiusa.
