@@ -1,0 +1,214 @@
+// Il motore che si aggiorna da solo: riconoscere il proprio repository, lo stato su file e le fasi
+// ammesse (contratto v14, A/B/C). Le transizioni sono solo quelle della tabella: il resto non esiste.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { HOME, ROOT, readJson, writeJson } from "./config.mjs";
+import { head } from "./git.mjs";
+import { checkAll, vitalFails } from "./health.mjs";
+import { runSuite } from "./tests.mjs";
+
+export const UPDATE_FILE = path.join(HOME, "update.json");
+const PHASES = ["idle", "pending", "restarting", "tests_failed", "broken"];
+export const BLOCKING = new Set(PHASES.filter((p) => p !== "idle"));
+const OWN_PATHS = ["bin/", "src/", "extension/", "playbooks/", "teams/"];
+const OWN_FILES = ["package.json", "package-lock.json"];
+const at = () => new Date().toISOString();
+const short = (sha) => String(sha ?? "").slice(0, 7);
+
+// Chiave di arresto: un motore che si riavvia da solo deve avere un interruttore. Letta a ogni giro.
+export const enabled = (env = process.env) => String(env.YANO_UPDATE ?? "").trim().toLowerCase() !== "off";
+
+export const idle = () => ({ version: 1, phase: "idle", taskId: null, from: null, commit: null, files: [], images: false, attempts: 0, at: null, reason: null, lastGood: null });
+
+export function load() {
+  let state;
+  try {
+    state = readJson(UPDATE_FILE);
+  } catch {
+    return idle();
+  }
+  return PHASES.includes(state?.phase) ? { ...idle(), ...state } : idle();
+}
+
+export function save(state) {
+  writeJson(UPDATE_FILE, state);
+  fs.chmodSync(UPDATE_FILE, 0o600);
+  return state;
+}
+
+export const blocks = (state) => BLOCKING.has(state?.phase ?? "idle");
+
+const toplevel = (dir) => {
+  try {
+    return fs.realpathSync(execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
+  } catch {
+    return null;
+  }
+};
+
+// Il task lavora sul repository da cui gira il motore? Confronto di realpath, mai un'eccezione.
+export function isOwnRepo(project, { root = ROOT } = {}) {
+  if (!project) return false;
+  const mine = toplevel(root);
+  const theirs = toplevel(project);
+  return !!mine && !!theirs && mine === theirs;
+}
+
+export const affectsEngine = (files = []) => files.some((f) => OWN_FILES.includes(f) || OWN_PATHS.some((p) => f.startsWith(p)));
+
+// Dopo un merge riuscito sul proprio repository: la coda si ferma finché non gira il codice nuovo.
+export function mark(state, { taskId, from, commit, files = [], images = false }) {
+  if (!enabled() || !from || !commit || !affectsEngine(files)) return state;
+  return { ...state, phase: "pending", taskId, from, commit, files, images: !!images, attempts: 0, at: at(), reason: null };
+}
+
+export const restarting = (state) => ({ ...state, phase: "restarting", at: at() });
+export const testsFailed = (state, reason) => ({ ...state, phase: "tests_failed", reason, at: at() });
+export const broken = (state, reason) => ({ ...state, phase: "broken", reason, at: at() });
+export const done = (state, commit) => ({ ...state, phase: "idle", reason: null, at: at(), attempts: 0, lastGood: { commit, at: at() } });
+
+export function retry(state) {
+  if (state.phase !== "tests_failed" && state.phase !== "broken") throw new Error("nessun aggiornamento da riprovare");
+  return { ...state, phase: "pending", reason: null, attempts: 0, at: at() };
+}
+
+// `git status --porcelain` vuoto, o null se git non risponde (una cartella che non è un repo).
+export function cleanTree(root) {
+  try {
+    return execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+// `reset --hard` è distruttivo: tutte le guardie, altrimenti nessun comando git.
+export function rollbackAllowed(state, { root = ROOT } = {}) {
+  if (!state.from || state.from !== state.lastGood?.commit) return false;
+  if ((state.attempts ?? 0) >= 1) return false;
+  return cleanTree(root) === "";
+}
+
+const tryHead = (root) => {
+  try {
+    return head(root);
+  } catch {
+    return null;
+  }
+};
+
+export function status(state, { root = ROOT } = {}) {
+  const meta = { head: tryHead(root), pid: process.pid, root };
+  if (state.phase === "idle") return { phase: "idle", reason: null, taskId: null, from: null, commit: null, files: null, images: false, attempts: 0, at: null, lastGood: state.lastGood ?? null, ...meta };
+  return { phase: state.phase, reason: state.reason ?? null, taskId: state.taskId ?? null, from: state.from ?? null, commit: state.commit ?? null, files: state.files ?? [], images: !!state.images, attempts: state.attempts ?? 0, at: state.at ?? null, lastGood: state.lastGood ?? null, ...meta };
+}
+
+const advise = (phase) => (phase === "tests_failed" || phase === "broken" ? ' Correggi e lancia "yano update retry".' : "");
+
+// Suite e immagini PRIMA del riavvio: se qualcosa non passa non si riavvia niente e si resta sul
+// codice che sta girando (l'ultima versione funzionante).
+export async function execute(state, { root = ROOT, suite = (dir) => runSuite(dir), images, restart, notify = () => {}, log = () => {} } = {}) {
+  if (state.phase !== "pending" || !enabled()) return state;
+  // Senza un repository la suite non ha senso: è un esito, non un'eccezione (contratto B).
+  try {
+    head(root);
+  } catch (err) {
+    const reason = `la cartella del motore non è un repository git (${err.message})`;
+    const next = save(testsFailed(state, reason));
+    await notify(next, `yano non si aggiorna: ${reason}. La coda è ferma.${advise(next.phase)}`);
+    return next;
+  }
+  let report;
+  try {
+    report = (await suite(root)) ?? {};
+  } catch (err) {
+    // Una suite che non parte non è un test superato: la coda si ferma e l'utente lo sa.
+    const reason = `la suite su main non è eseguibile: ${err.message}`;
+    const next = save(testsFailed(state, reason));
+    await notify(next, `yano non si aggiorna: ${reason}. Il motore resta sul codice che sta funzionando e la coda è ferma.${advise(next.phase)}`);
+    return next;
+  }
+  log(`aggiornamento: suite ${report.status} su main (${short(state.commit)})`);
+  if (report?.status !== "passed") {
+    const reason = `la suite su main non passa (${report?.status ?? "not_run"}) sul commit ${short(state.commit)}`;
+    const next = save(testsFailed(state, reason));
+    await notify(next, `yano non si aggiorna: ${reason}. Il motore resta sul codice che sta funzionando e la coda è ferma.${advise(next.phase)}`);
+    return next;
+  }
+  if (state.images && images) {
+    try {
+      await images();
+    } catch (err) {
+      // Un'immagine vecchia non deve far girare gli agenti sul codice nuovo del motore.
+      const next = save(testsFailed(state, `immagini dei team non costruite: ${err.message}`));
+      await notify(next, `yano non si aggiorna: immagini dei team non costruite (${err.message}). La coda è ferma.${advise(next.phase)}`);
+      return next;
+    }
+  }
+  save(restarting(state));
+  log("aggiornamento: riavvio del motore con il codice nuovo");
+  // Da qui in poi parla il processo nuovo: questo esce con codice 0.
+  try {
+    await restart();
+  } catch (err) {
+    // Un riavvio che non parte lascerebbe la coda ferma per sempre: si dice e si può riprovare.
+    const next = save(broken(state, `riavvio non riuscito: ${err.message}`));
+    await notify(next, `yano non è riuscito a riavviarsi: ${err.message}. La coda è ferma.${advise(next.phase)}`);
+    return next;
+  }
+  return load();
+}
+
+// Quanto si aspetta che i servizi vitali tornino su dopo il riavvio: default 2 minuti, minimo 5 secondi
+// (contratto v14, G).
+export const healthWaitMs = (env = process.env) => {
+  const raw = Number(env.YANO_UPDATE_HEALTH_WAIT_MS);
+  return Number.isFinite(raw) && raw > 0 ? Math.max(5_000, raw) : 120_000;
+};
+
+// Nel processo nuovo: health vitale. `restart` di nuovo solo per il rollback (si torna al codice
+// che stava funzionando), una volta sola.
+export async function settle(state, { root = ROOT, health = () => checkAll({ probe: true, boxes: false }), restart, notify = () => {}, log = () => {}, waitMs = healthWaitMs(), pollMs = 2_000 } = {}) {
+  if (state.phase !== "restarting" || !enabled()) return state;
+  let fails;
+  try {
+    fails = vitalFails(await health());
+    // Il gateway e il broker possono metterci qualche secondo a rispondere: si riprova fino al limite.
+    for (const end = Date.now() + waitMs; fails.length && Date.now() < end; ) {
+      await new Promise((r) => setTimeout(r, pollMs));
+      fails = vitalFails(await health());
+    }
+  } catch (err) {
+    // Un controllo che lancia non è un servizio sano. Nessun comando git: non si sa cosa sia guasto.
+    const next = save(broken(state, `health dopo il riavvio non eseguibile: ${err.message}`));
+    log(`aggiornamento: health non eseguibile (${err.message})`);
+    await notify(next, `yano si è aggiornato ma il controllo dei servizi non è eseguibile (${err.message}). La coda è ferma.${advise(next.phase)}`);
+    return next;
+  }
+  if (!fails.length) {
+    const next = save(done(state, tryHead(root) ?? state.commit));
+    await notify(next, `yano aggiornato: il motore gira sul commit ${short(next.lastGood.commit)} e i servizi vitali rispondono.`);
+    return next;
+  }
+  const reason = `health dopo il riavvio non superato: ${fails.join("; ")}`;
+  if (!rollbackAllowed(state, { root })) {
+    const next = save(broken(state, reason));
+    log(`aggiornamento: ${reason} (nessun rollback)`);
+    await notify(next, `yano si è aggiornato ma ${reason}. Nessun rollback automatico: la coda è ferma.${advise(next.phase)}`);
+    return next;
+  }
+  try {
+    execFileSync("git", ["reset", "--hard", state.from], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (err) {
+    // Un rollback che non riesce non deve lasciare la coda appesa su "restarting" per sempre.
+    const next = save(broken(state, `${reason}: rollback non eseguito (${err.message})`));
+    log(`aggiornamento: rollback non eseguito (${err.message})`);
+    await notify(next, `yano si è aggiornato ma ${reason}. Il rollback automatico non è riuscito (${err.message}): la coda è ferma.${advise(next.phase)}`);
+    return next;
+  }
+  const next = save({ ...state, attempts: (state.attempts ?? 0) + 1, reason: `${reason}: tornato al commit ${short(state.from)}`, at: at() });
+  log(`aggiornamento: rollback a ${short(state.from)} e nuovo tentativo sul codice vecchio`);
+  await notify(next, `rollback: yano è tornato al commit ${short(state.from)} che funzionava, perché ${reason}. Nuovo tentativo in corso: se anche questo fallisce la coda resta ferma.${advise("broken")}`);
+  await restart?.();
+  return next;
+}

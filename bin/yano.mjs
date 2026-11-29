@@ -40,6 +40,7 @@ yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [
 yano queue remove <id>       toglie una voce non ancora avviata
 yano queue start <id>        rilascia una voce che aspetta l'utente
 yano queue max [n]           quanti task alla volta (1-8, default 2)
+yano update [status|retry]   aggiornamento del motore: cosa è in sospeso, come riprovare
 yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design '<json>'] [--credentials A,B]
 yano design list             marchi ammessi, commit fissato, versione dell'estrattore
 yano design brand <marchio> [--project <cartella>] [--team dev]
@@ -156,7 +157,7 @@ async function up({ foreground = false } = {}) {
   for (const team of box.boxTeams()) if (loadTeam(team).onDemand && spawnSync("docker", ["container", "inspect", box.boxName(team)], { stdio: "ignore" }).status === 0) box.buildImage(team);
   // I team in container si controllano dopo: il loro gateway parte col motore.
   const checks = await check({ boxes: false });
-  const vital = checks.filter((c) => !c.ok && ["herdr", "mqtt", "cli pi-bolt", "llmproxy", `modello ${readJson(orchestratorFile).model}`, "estensione caveman"].includes(c.name));
+  const vital = health.vitalFails(checks);
   if (vital.length) throw new Error("servizi essenziali guasti (vedi sopra): non avvio");
   fs.mkdirSync(path.dirname(engineFile), { recursive: true });
   // L'orchestratore riparte sempre da una tab nuova (la conversazione viene ripresa).
@@ -224,12 +225,42 @@ async function engine(msg, { print = true } = {}) {
   } finally { client.end(true); }
 }
 
+// L'aggiornamento del motore: cosa è in sospeso e come riprovare (contratto v14, D4).
+async function updateCommand(...rest) {
+  const [action = "status"] = rest;
+  if (!enginePid()) throw new Error("il motore non è attivo (yano up)");
+  if (action === "retry") {
+    const r = await engine({ op: "selfUpdate", action: "retry" }, { print: false });
+    console.log(`aggiornamento riprogrammato: fase ${r.phase} — la coda riparte da sola quando la suite passa`);
+    return;
+  }
+  if (action !== "status") throw new Error("uso: yano update [status|retry]");
+  const s = await engine({ op: "selfUpdate", action: "status" }, { print: false });
+  const sha = (v) => String(v ?? "").slice(0, 7);
+  if (s.phase === "idle") {
+    console.log(`nessun aggiornamento in sospeso (HEAD ${sha(s.head)})`);
+    if (s.lastGood) console.log(`ultima versione buona: ${sha(s.lastGood.commit)} (${s.lastGood.at})`);
+    return;
+  }
+  console.log(`aggiornamento di yano: ${s.phase}${s.reason ? ` — ${s.reason}` : ""}`);
+  if (s.taskId) console.log(`task che l'ha innescato: ${s.taskId}`);
+  if (s.commit) console.log(`commit da attivare: ${sha(s.commit)}${s.from ? ` (da ${sha(s.from)})` : ""}`);
+  if (s.files?.length) console.log(`file che cambiano il motore: ${s.files.join(", ")}`);
+  if (s.images) console.log("immagini dei team da ricostruire: sì");
+  console.log(`tentativi di rollback: ${s.attempts}`);
+  if (s.lastGood) console.log(`ultima versione buona: ${sha(s.lastGood.commit)} (${s.lastGood.at})`);
+  console.log(`HEAD attuale di ${s.root}: ${sha(s.head)}`);
+  if (s.phase === "tests_failed" || s.phase === "broken") console.log("per riprovare dopo aver corretto: yano update retry");
+}
+
 // La coda: umile tabella, una riga per voce, nell'ordine degli id.
 async function queueCommand(...rest) {
   const [action = "list", ...more] = rest;
   if (action === "list") {
-    const { max, items } = await engine({ op: "queue", action: "list" }, { print: false });
+    const { max, items, update } = await engine({ op: "queue", action: "list" }, { print: false });
     console.log(`massimo ${max} task alla volta`);
+    // Un aggiornamento in sospeso ferma la coda: la riga dice perché e cosa fare (v14, D2).
+    if (update) console.log(`aggiornamento di yano: ${update.phase}${update.reason ? ` — ${update.reason}` : ""} (yano update)`);
     if (!items.length) return console.log("la coda è vuota");
     for (const i of items) {
       const suffix = i.status === "waiting_after" ? ` — dopo ${i.after.join(", ")}` : i.status === "waiting_user" ? " — aspetta te" : i.reason ? ` — ${i.reason}` : "";
@@ -956,6 +987,7 @@ try {
   else if (cmd === "shots") console.log(shots(...args).join("\n"));
   else if (cmd === "status") await engine({ op: "status", taskId: a });
   else if (cmd === "queue") await queueCommand(...args);
+  else if (cmd === "update") await updateCommand(...args);
   else if (cmd === "context") await contextCommand(args);
   else if (cmd === "task") {
     if (!a || !b) throw new Error("uso: yano task <progetto|-> \"titolo\" [\"descrizione\"] [team] [playbook]");
