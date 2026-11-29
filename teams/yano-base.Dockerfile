@@ -38,7 +38,7 @@ RUN apt-get update \
 
 RUN python3 -m venv /opt/scan-venv \
  && /opt/scan-venv/bin/pip download --no-deps --no-cache-dir -d /tmp/wheels "semgrep==${SEMGREP_VERSION}" \
- && echo "${SEMGREP_WHEEL_SHA256}  /tmp/wheels/semgrep-"*.whl | sha256sum -c - \
+ && (cd /tmp/wheels && echo "${SEMGREP_WHEEL_SHA256}  $(ls semgrep-*.whl)" | sha256sum -c -) \
  && /opt/scan-venv/bin/pip install --no-cache-dir /tmp/wheels/semgrep-"${SEMGREP_VERSION}"-*.whl \
  && ln -s /opt/scan-venv/bin/semgrep /usr/local/bin/semgrep \
  && rm -rf /tmp/wheels \
