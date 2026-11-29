@@ -12,6 +12,11 @@ const PATTERNS = [
   /(\bsshpass\s+-p\s*)\S+/g,
   /(:\/\/[^/\s:@]+:)[^@\s]+(?=@)/g,
   /()\b(?:gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|yano_[A-Za-z0-9_-]{20,}|\d{8,10}:AA[A-Za-z0-9_-]{30,})/g,
+  // Formati comuni che finirebbero in una memoria condivisa da tutti i team.
+  /()\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ABIA|ACCA)[A-Z0-9]{16}\b/g,
+  /()\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g,
+  // Una chiave privata si toglie intera: dal BEGIN alla fine del blocco.
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
 ];
 
 const known = () => {

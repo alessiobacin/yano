@@ -12,6 +12,10 @@ export const MAX_TEXT = 700;
 export const MAX_ITEMS = 5;
 export const MAX_ITEM = 350;
 export const MAX_TOTAL = 1200;
+// Il sigillo del token si ricontrolla al massimo ogni tanto. Ritardo accettato: `yano vault token
+// --rotate` chiede comunque di riavviare il container (il vecchio token resta valido fino a lì), e la
+// memoria serve solo agli agenti di quel team. Costo evitato: uno stat per ogni incarico.
+export const TOKEN_RECHECK_MS = 2000;
 const RECALL_MS = 1500;
 
 export const enabled = (e = process.env) => !/^(off|0|false)$/i.test(String(e.YANO_MEMORY ?? ""));
@@ -26,6 +30,81 @@ export const apiKey = () => {
 
 // Radice delle rotte per namespace: supermemory vuole /ns/<ns>/..., il gateway /memory/<ns>/...
 // YANO_MEMORY_URL è già la radice giusta (Mac: supermemory, container: gateway): non si raddoppia.
+/**
+ * Ambiente di memoria di un agente: col token del team passa dal gateway. Senza token non dichiara
+ * né acceso né spento (`{}`): lo strumento resta disponibile e la ricerca risponde con l'errore
+ * esplicito. Un `YANO_MEMORY=off` qui lo farebbe sparire e l'agente vedrebbe «strumento sconosciuto».
+ */
+export const agentEnv = ({ token, port } = {}) =>
+  token ? { YANO_MEMORY_URL: `http://127.0.0.1:${port}/memory`, YANO_TEAM_TOKEN: token } : {};
+
+/** YANO_MEMORY=off vale anche per i task già creati: la misura non deve dire «con memoria». */
+export function alignMemory(tasks, on = enabled()) {
+  if (on) return [];
+  const changed = [];
+  for (const t of tasks) {
+    if (t?.memory?.enabled !== true) continue;
+    t.memory.enabled = false;
+    changed.push(t.id);
+  }
+  return changed;
+}
+
+/**
+ * Namespace esposti allo strumento `yano_memory`: restano anche senza `YANO_MEMORY_URL` (token
+ * mancante), perché la ricerca deve poter rispondere con l'errore esplicito. `null` solo con
+ * `YANO_MEMORY=off`, l'unico interruttore che spegne la memoria: un elenco vuoto invece è un
+ * incarico senza spazi, e allora il tool c'è e rifiuta ogni namespace.
+ */
+export const toolSpaces = (spaces = [], env = process.env) => (String(env.YANO_MEMORY ?? "") === "off" ? null : spaces);
+
+/**
+ * Memoizzazione del token di un team: il brief non rilegge `secrets.json` a ogni incarico. Un esito
+ * senza token (errore) non si memorizza, così il prossimo incarico riprova.
+ * `stamp()` è il sigillo del file dei segreti: se cambia (rotazione, riscrittura) la cache si azzera.
+ * `clear(team?)` serve a chi ruota dentro lo stesso processo.
+ */
+export const tokenMemo = (read, stamp = () => "", { intervalMs = 0, now = Date.now, random = Math.random } = {}) => {
+  const seen = new Map();
+  let mark = null; // ultimo sigillo letto
+  let checkedAt = 0;
+  let window = 0; // finestra corrente, con jitter: i team non rileggono tutti nello stesso istante
+  const get = (team) => {
+    // Il sigillo (uno stat di secrets.json) si ricontrolla a intervalli, non a ogni incarico.
+    const at = now();
+    if (mark === null || intervalMs <= 0 || at - checkedAt >= window) {
+      mark = stamp();
+      checkedAt = at;
+      window = intervalMs * (0.5 + random() * 0.5); // fra metà e tutto l'intervallo
+    }
+    const hit = seen.get(team);
+    if (hit && hit.mark === mark) return hit.value;
+    const value = read(team);
+    if (value?.token) seen.set(team, { mark, value });
+    else seen.delete(team);
+    return value;
+  };
+  get.clear = (team) => {
+    mark = null; // il prossimo get ricontrolla subito il sigillo
+    return team ? seen.delete(team) : seen.clear();
+  };
+  return get;
+};
+
+/**
+ * Cosa risponde lo strumento `yano_memory` a una richiesta: il namespace validato, oppure il motivo
+ * del rifiuto. Con un elenco vuoto il rifiuto è esplicito («ammessi: nessuno»), mai un silenzio.
+ */
+export const toolQuery = (exposed = [], requested) => {
+  const ns = String(requested ?? exposed[0] ?? "");
+  if (!ns || !exposed.includes(ns)) return { error: `namespace non consentito: ${ns || "(nessuno)"} (ammessi: ${exposed.join(", ") || "nessuno"})` };
+  return { ns };
+};
+
+/** L'unico avviso quando la memoria di un agente resta spenta, con il motivo se c'è. */
+export const agentWarning = (team, reason = "") =>
+  `memoria: nessun token per il team ${team}: l'agente parte senza memoria${reason ? ` (${reason})` : ""}`;
+
 export const nsBase = () => {
   const base = baseUrl();
   return /\/(ns|memory)$/.test(base) ? base : `${base}/ns`;
@@ -46,8 +125,15 @@ export const hashKey = (e) => hashOf([e.ns, e.kind, e.text, e.step ?? ""].join("
 
 const timeout = (ms) => AbortSignal.timeout(ms);
 async function http(method, url, body, timeoutMs = 3000) {
-  // In container vale il token del team (gateway); sul Mac la chiave di supermemory.
-  const key = process.env.YANO_TEAM_TOKEN || apiKey();
+  // In container vale il token del team (gateway); il motore e la CLI, sul Mac, usano la chiave.
+  // Un agente al lavoro (YANO_AGENT + YANO_TASK_ID) non usa mai la master key: senza token lo dice,
+  // invece di chiamare senza credenziale (un 401 silenzioso sembrerebbe «servizio fermo»). YANO_AGENT
+  // ereditato senza incarico è il motore: la chiave resta disponibile.
+  const team = process.env.YANO_TEAM_TOKEN;
+  if (!team && process.env.YANO_AGENT && process.env.YANO_TASK_ID) {
+    return { ok: false, status: 0, data: {}, error: "manca il token del team per la memoria" };
+  }
+  const key = team || apiKey();
   try {
     const res = await fetch(url, {
       method,
@@ -245,7 +331,7 @@ export async function recall(task, a, { timeoutMs = RECALL_MS } = {}) {
 /** Il blocco dell'incarico: intestazione fissa, oppure una riga sola se il servizio è fermo. */
 export function section(mems) {
   if (mems && !Array.isArray(mems) && mems.unavailable) {
-    return ["# Memoria degli agenti: non disponibile (il servizio non risponde). Prosegui con il codice."];
+    return [`# Memoria degli agenti: non disponibile (${mems.reason ?? "il servizio non risponde"}). Prosegui con il codice.`];
   }
   if (!Array.isArray(mems) || !mems.length) return [];
   return [

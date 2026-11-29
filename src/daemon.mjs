@@ -6,7 +6,7 @@ import * as engine from "./engine.mjs";
 import { connect, T, teamTopics } from "./bus.mjs";
 import * as boxApi from "./box.mjs";
 import * as designApi from "./design.mjs";
-import { ensureSecrets } from "./secrets.mjs";
+import { ensureSecrets, secretsFile } from "./secrets.mjs";
 import * as recurring from "./recurring.mjs";
 import { createNotifier, isQuestion, send as sendTelegram } from "./notify.mjs";
 import { startTelegram } from "./telegram.mjs";
@@ -14,6 +14,7 @@ import * as env from "./env.mjs";
 import * as vault from "./vault.mjs";
 import * as diary from "./diary.mjs";
 import * as memory from "./memory.mjs";
+import { PORT as GATEWAY_PORT } from "./gateway.mjs";
 import { startMcp } from "./mcp.mjs";
 import { scan, writeScan } from "./scan.mjs";
 import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
@@ -92,8 +93,41 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     writeJson(path.join(dir, `${t.id}.json`), t);
     try { diary.write(t); } catch (err) { log(`[${t.id}] diario non scritto: ${err.message}`); }
   };
+  // YANO_MEMORY=off vale anche per i task già creati: la misura deve dirlo.
+  for (const id of memory.alignMemory(tasks.values())) {
+    save(tasks.get(id));
+    log(`memoria: spenta (YANO_MEMORY=off): ${id} non misura più la memoria`);
+  }
   const diaryFile = (task) => (task.root ? diary.fileFor(task) : undefined);
   const owned = (text) => text.replaceAll("{{owner}}", env.owner());
+  // Sul Mac l'agente legge la memoria dal gateway col token del team: stessi permessi dei container,
+  // e la chiave master di supermemory non esce mai dal motore. Senza token lo si dice e la memoria
+  // resta spenta per quell'agente (mai un silenzio: sembrerebbe un servizio fermo).
+  // Token del team per la memoria degli agenti: `error` dice perché manca, se è un errore.
+  // Memorizzato (vedi memory.tokenMemo): il brief non rilegge secrets.json a ogni incarico.
+  // Il sigillo è la data di modifica di secrets.json: `yano vault token --rotate` riscrive il file
+  // (in un altro processo), quindi il vecchio token non resta in cache.
+  const secretsMark = () => {
+    try {
+      return String(fs.statSync(secretsFile).mtimeMs);
+    } catch {
+      return "";
+    }
+  };
+  const agentMemoryToken = memory.tokenMemo((team) => {
+    try {
+      return { token: ensureSecrets([team]).gateway?.[team] ?? null };
+    } catch (err) {
+      return { token: null, error: err.message };
+    }
+  }, secretsMark, { intervalMs: memory.TOKEN_RECHECK_MS });
+  const memoryAgentEnv = (team) => {
+    if (!memory.enabled()) return {};
+    const { token, error } = agentMemoryToken(team);
+    // Un avviso solo, e solo quando la memoria resta spenta: niente rumore quando funziona.
+    if (!token) log(memory.agentWarning(team, error));
+    return memory.agentEnv({ token, port: GATEWAY_PORT });
+  };
   const agentId = (task, role) => `${task.id}.${role}`;
   // task.box si decide alla creazione: cambiare team.json non tocca i task in corso.
   const root = (task) => (task?.box ? teamTopics(task.team) : "yano");
@@ -123,8 +157,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const briefFor = async (task, a, pkg) => {
     let mems = [];
     if (task.memory?.enabled === true) {
-      try { mems = await memory.recall(task, a); }
-      catch { mems = { unavailable: true }; }
+      // Anche quando il motore potrebbe leggere la memoria, l'agente non può senza il suo token:
+      // il brief lo dice invece di lasciarglielo scoprire dallo strumento.
+      if (!agentMemoryToken(task.team).token) mems = { unavailable: true, reason: "manca il token del team" };
+      else {
+        try { mems = await memory.recall(task, a); }
+        catch { mems = { unavailable: true }; }
+      }
     }
     const list = Array.isArray(mems) ? mems : [];
     task.steps[a.step].memory = { used: list.length, chars: list.reduce((n, m) => n + m.text.length, 0) };
@@ -511,8 +550,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       YANO_MEMORY: task.memory?.enabled === true ? "on" : "off",
       // Lista chiusa: il ruolo dell'autore non c'è, quindi né il brief né lo strumento lo leggono.
       YANO_MEMORY_SPACES: memory.spaces(task, role).join(","),
-      // Nel container l'indirizzo è il gateway del team (box.mjs): qui solo sul Mac.
-      ...(task.box ? {} : { YANO_MEMORY_URL: memory.baseUrl() }),
+      // Nel container l'indirizzo e il token li mette box.mjs; sul Mac questo helper.
+      ...(task.box || task.memory?.enabled !== true ? {} : memoryAgentEnv(task.team)),
     });
     if (!task.box && vaultInfo) Object.assign(command.env, { YANO_VAULT_URL: vaultInfo.url, YANO_VAULT_TOKEN: vaultInfo.token });
     const script = herdr.launchScript({ ...command, secrets });
@@ -1289,14 +1328,13 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const boxTeams = boxApi.boxTeams();
   let gateway;
   let stopping = false;
-  if (boxTeams.length) {
-    ensureSecrets(boxTeams);
-    const startGateway = () => {
-      gateway = spawn(process.execPath, [path.join(ROOT, "src", "gateway.mjs")], { stdio: "inherit" });
-      gateway.on("exit", () => !stopping && setTimeout(startGateway, 5000));
-    };
-    startGateway();
-  }
+  // Il gateway gira sempre: anche gli agenti sul Mac leggono la memoria da lì, col token del team.
+  ensureSecrets([...new Set([...boxTeams, ...listTeams().map((t) => t.name)])]);
+  const startGateway = () => {
+    gateway = spawn(process.execPath, [path.join(ROOT, "src", "gateway.mjs")], { stdio: "inherit" });
+    gateway.on("exit", () => !stopping && setTimeout(startGateway, 5000));
+  };
+  startGateway();
   const daemon = startDaemon({ log });
   const mcp = startMcp(daemon.external, { log });
   const chat = startTelegram(daemon.external, { log });

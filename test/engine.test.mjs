@@ -644,5 +644,9 @@ test("memoria: il blocco sta dopo l'obiettivo e prima dei risultati precedenti",
   assert.doesNotMatch(engine.brief(t, a, undefined), /Memoria degli agenti/);
   const down = engine.brief(t, a, undefined, { unavailable: true });
   assert.match(down, /# Memoria degli agenti: non disponibile \(il servizio non risponde\)\. Prosegui con il codice\./);
+  // Motivo diverso (token del team mancante): sta nel brief, non solo nel log o nello strumento.
+  const noToken = engine.brief(t, a, undefined, { unavailable: true, reason: "manca il token del team" });
+  assert.match(noToken, /# Memoria degli agenti: non disponibile \(manca il token del team\)\. Prosegui con il codice\./);
+  assert.doesNotMatch(noToken, /indicazioni: possono essere vecchie/);
   assert.doesNotMatch(down, /indicazioni: possono essere vecchie/);
 });

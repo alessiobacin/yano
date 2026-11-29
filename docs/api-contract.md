@@ -4089,7 +4089,10 @@ nell'incarico e **come** si spegne senza fermare i task. Nessuna implementazione
 | `utente` | motore (solo eventi strutturati dell'utente) | preferenze e decisioni | `r` a tutti i team |
 | `progetto_<slug>` | motore | architettura, convenzioni, trappole; tentativi, fallimenti e soluzioni del progetto | `r` a tutti i team |
 | `ruolo_<team>_<ruolo>` | motore | lezioni di mestiere di quel ruolo | `rw` al team, solo `ruolo_<team>_<ruolo>` |
-| `team_<team>` | — | (esiste nel gateway, **non** lo usa questa versione: yano non lo dichiara in `YANO_MEMORY_SPACES`) | `rw` |
+
+Nessun altro namespace è ammesso. `team_<team>` è **legacy**: non è più né scrivibile né leggibile
+(`memoryAccess` risponde `403` a tutto ciò che non è `ruolo_<team>_*`, `utente` o `progetto_*`) e
+nessun componente lo dichiara in `YANO_MEMORY_SPACES`.
 
 `<slug>` è `basename(task.root)` normalizzato come il diario: minuscole, `[a-z0-9-]`, `-` per il
 resto, massimo 40 caratteri; deve passare `^progetto_[a-z0-9-]+$` (altrimenti il gateway lo rifiuta).
@@ -4148,7 +4151,8 @@ Regole:
 
 - Prima di ogni scrittura il testo passa da `diary.redact` (valori noti di `~/.yano/.env` e
   `secrets.json` + i pattern: `Bearer`, `password=`, URL con password, `sk-`, `ghp_`, `yano_`, token
-  Telegram). Se dopo il filtro il testo contiene ancora un pattern di segreto, il ricordo **non si
+  Telegram, id di chiave AWS (`AKIA`/`ASIA`…), token Slack (`xox?-`), blocchi `-----BEGIN … PRIVATE
+  KEY-----`). Se dopo il filtro il testo contiene ancora un pattern di segreto, il ricordo **non si
   scrive**.
 - Mai nei ricordi: `task.description` (il brief dell'utente può contenere segreti), il contenuto di
   file, diff, comandi con valori, output grezzo della suite (quello resta in `.yano/tests`, già
@@ -4209,12 +4213,32 @@ yano_memory({ query: string, namespace?: string, limit?: number }) → testo
   `limit` 1..5 e default 3. Un namespace non in elenco → `namespace non consentito`.
 - Non è un modo per leggere il lavoro degli altri ruoli: il gateway rifiuta comunque i namespace di
   altri team, e la lista dell'incarico non contiene il ruolo dell'autore quando chi legge controlla.
-- Endpoint: `YANO_MEMORY_URL` + `/<namespace>/search`, con `authorization: Bearer $YANO_TEAM_TOKEN`
-  (in container è `host.docker.internal`, sul Mac è `127.0.0.1`). `YANO_MEMORY_URL` è la radice dei
-  namespace, non un prefisso da allungare: sul Mac è supermemory (`127.0.0.1:6767`, che vuole
-  `/ns/<ns>/...`) e in container è il gateway (`:7046/memory`, che vuole `/<ns>/...`). L'adapter
-  riconosce la forma (fine con `/ns` o `/memory`) e non la raddoppia mai: `.../ns/ns/...` sarebbe un
-  404 silenzioso. Timeout 5 s. Se il servizio è fermo: `memoria non disponibile: <motivo>`. Nessun
+- Endpoint: `YANO_MEMORY_URL` + `/<namespace>/search`, con `authorization: Bearer $YANO_TEAM_TOKEN`.
+  **Ogni agente passa dal gateway**, in container (`host.docker.internal:7046/memory`) e sul Mac
+  (`127.0.0.1:7046/memory`): il gateway applica l'ACL del team, quindi un agente non legge il ruolo di
+  un altro team nemmeno conoscendone il nome. La chiave master di supermemory
+  (`~/.supermemory/data/api-key`) resta al motore e alla CLI: non entra nell'ambiente di un agente
+  (`YANO_AGENT` esclude il fallback alla chiave in `src/memory.mjs`: senza token la ricerca risponde
+  `manca il token del team per la memoria`, non un 401 silenzioso) e `guard.localBlock` rifiuta i
+  comandi che leggono `~/.supermemory`. Se all'avvio manca il token del team: nessun `YANO_MEMORY_URL`
+  e nessun `YANO_MEMORY=off` (che farebbe sparire lo strumento), un avviso nel log del motore, la riga
+  nel brief `# Memoria degli agenti: non disponibile (manca il token del team).` e l'errore esplicito
+  quando l'agente usa `yano_memory`. L'unico caso in cui lo strumento non c'è è
+  `YANO_MEMORY=off`, che spegne la memoria per tutti (`toolSpaces` → `null`); con un elenco di spazi
+  vuoto lo strumento esiste lo stesso e rifiuta ogni namespace (`toolQuery`, con «ammessi: nessuno»).
+  Il token del team si legge una volta e resta per il processo (`tokenMemo`); un errore di lettura non
+  si memorizza, così si riprova. La cache si azzera alla rotazione: il sigillo è la data di modifica di
+  `secrets.json` (`yano vault token --rotate` lo riscrive), ricontrollato al massimo ogni
+  `TOKEN_RECHECK_MS` (2 s) invece che a ogni incarico, con **jitter** fra metà e tutto l'intervallo
+  (due team non rileggono nello stesso istante); `clear(team?)` lo forza subito. **Ritardo
+  accettato**: dopo una rotazione il motore può usare il token vecchio per meno di 2 s. Non è un buco:
+  `vault token --rotate` chiede comunque di riavviare il container (il vecchio token resta valido fino
+  a lì) e la memoria di quel team è già leggibile dal team stesso. In cambio si evita uno `stat` di
+  `secrets.json` per ogni incarico.
+  `YANO_MEMORY_URL` è la radice dei namespace, non un prefisso
+  da allungare: gli agenti vedono il gateway (`/memory`, che vuole `/<ns>/...`), il motore e la CLI
+  vedono supermemory diretto (che vuole `/ns/<ns>/...`). L'adapter riconosce la forma (fine con `/ns`
+  o `/memory`) e non la raddoppia mai: `.../ns/ns/...` sarebbe un 404 silenzioso. Timeout 5 s. Se il servizio è fermo: `memoria non disponibile: <motivo>`. Nessun
   segreto nel testo restituito (i ricordi sono già redatti in scrittura).
 - Lo strumento **non scrive**: scrive solo il motore. Un agente non può avvelenare la memoria con una
   `yano_submit`.
@@ -4236,6 +4260,10 @@ yano_memory({ query: string, namespace?: string, limit?: number }) → testo
   `~/.yano/memory.log`, `stdio` su file: la chiave non passa da argv né dai log. Attende `ping` per
   massimo 20 s; se non risponde → `{started:false, reason:"non risponde"}` e **nessuna eccezione**.
 - `stop()` non esiste: supermemory non è nostro e `yano down` non lo ferma.
+
+Il gateway (`src/gateway.mjs`) è avviato dal motore **sempre**, non solo con team in container: è
+l'unica porta degli agenti verso la memoria, sul Mac come in container. Il motore crea i token dei team
+(`ensureSecrets`) all'avvio.
 
 `yano up` chiama `memory.start()` subito dopo `health.startVault()` e stampa una riga sola. `yano boot`
 (LaunchAgent) passa da `yano up`: dopo il riavvio del Mac riparte anche lui. Nessun nuovo
@@ -4271,6 +4299,9 @@ steps[<step>].memory = { used: n, chars: n }
 ```
 
 `task.memory.enabled` si fissa alla creazione da `memory.enabled()` (`YANO_MEMORY=off|0` → false).
+All'avvio il motore allinea i task già creati allo stato corrente (`memory.alignMemory`): con
+`YANO_MEMORY=off` un task che aveva la memoria accesa passa a `enabled: false` e lo scrive nel log,
+così `yano memory stats` non conta come «con memoria» dei passi che non l'hanno avuta.
 Nessun file nuovo: oltre a `task.json` solo `~/.yano/memory.log` (avvio del servizio).
 
 ## H. Misura: token e giri con e senza memoria

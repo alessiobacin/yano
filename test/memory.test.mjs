@@ -154,6 +154,201 @@ test("filtro: il testo con un segreto riconoscibile resta fuori", async () => {
   assert.match(written[0].content, /chiave \*\*\*/);
 });
 
+test("filtro: AWS, Slack e chiavi private non finiscono in memoria in chiaro", async () => {
+  // Formati finti, costruiti a pezzi: nessuna credenziale vera nei sorgenti.
+  const aws = ["AKIA", "IOSFODNN7", "EXAMPLE"].join("");
+  const slack = ["xoxb", "1234567890", "abcdefghijkl"].join("-");
+  const begin = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
+  const end = ["-----END", "RSA PRIVATE KEY-----"].join(" ");
+  const pem = `${begin}\nMIIEpAIBAAKCAQEAfinta\n${end}`;
+  for (const s of [aws, slack, begin]) assert.equal(secretLike(s), true, `forma non riconosciuta: ${s.slice(0, 12)}…`);
+  const task = newTask();
+  const before = docs.length;
+  memory.remember(task, [
+    { ns: memory.projectSpace(task.root), kind: "fallito", text: `[fallito] deploy con ${aws}`, step: "backend" },
+    { ns: memory.projectSpace(task.root), kind: "fallito", text: `[fallito] slack ${slack}`, step: "backend" },
+    { ns: memory.projectSpace(task.root), kind: "risolto", text: `[risolto] la chiave ${pem}`, step: "backend" },
+  ]);
+  await new Promise((r) => setTimeout(r, 300));
+  const written = JSON.stringify(docs.slice(before));
+  assert.equal(docs.length - before, 3);
+  for (const s of [aws, slack, "MIIEpAIBAAKCAQEAfinta", begin]) assert.equal(written.includes(s), false, `segreto in chiaro in memoria: ${s.slice(0, 12)}…`);
+  assert.match(written, /\*\*\*/);
+});
+
+test("ambiente dell'agente: gateway col token del team, oppure spento in modo esplicito", () => {
+  const on = memory.agentEnv({ token: "tok-dev", port: 7046 });
+  assert.deepEqual(on, { YANO_MEMORY_URL: "http://127.0.0.1:7046/memory", YANO_TEAM_TOKEN: "tok-dev" });
+  // Senza token non si dichiara né acceso né spento: niente URL, e l'errore esplicito arriva
+  // dalla ricerca. Un `YANO_MEMORY=off` qui nasconderebbe lo strumento all'agente.
+  assert.deepEqual(memory.agentEnv({ token: null, port: 7046 }), {});
+  // Il motivo si scrive una volta sola, e solo quando il token manca.
+  assert.match(memory.agentWarning("dev"), /nessun token per il team dev: l'agente parte senza memoria/);
+  assert.match(memory.agentWarning("dev", "file illeggibile"), /\(file illeggibile\)/);
+});
+
+test("YANO_AGENT ereditato senza incarico: è il motore, la chiave resta disponibile", async () => {
+  const task = newTask();
+  const before = paths.length;
+  // YANO_AGENT senza YANO_TASK_ID (né token): non è un agente al lavoro, è il motore che ha
+  // ereditato la variabile. Deve poter chiamare come sempre, senza blocchi.
+  process.env.YANO_AGENT = "t30.backend";
+  delete process.env.YANO_TEAM_TOKEN;
+  delete process.env.YANO_TASK_ID;
+  try {
+    const r = await memory.search("utente", "x");
+    assert.equal(r.ok, true, r.error);
+    assert.ok(paths.length > before, "la richiesta è partita");
+  } finally {
+    delete process.env.YANO_AGENT;
+  }
+});
+
+test("spazi dello strumento: ci sono anche senza URL, spariscono solo con la memoria spenta", () => {
+  const spaces = ["ruolo_dev_backend", "progetto_app", "utente"];
+  // Token mancante: nessun YANO_MEMORY_URL, ma lo strumento deve esistere e rispondere con l'errore.
+  assert.deepEqual(memory.toolSpaces(spaces, {}), spaces);
+  assert.deepEqual(memory.toolSpaces(spaces, { YANO_MEMORY: "on" }), spaces);
+  // Solo lo spegnimento esplicito lo toglie: `null`, non una lista vuota (che sembrerebbe «niente tool»).
+  assert.equal(memory.toolSpaces(spaces, { YANO_MEMORY: "off" }), null);
+  // Elenco vuoto (incarico vecchio senza YANO_MEMORY_SPACES): il tool c'è e rifiuta ogni namespace.
+  assert.deepEqual(memory.toolSpaces([], {}), []);
+  assert.deepEqual(memory.toolSpaces(undefined, {}), []);
+});
+
+test("token del team: si legge una volta, un errore non si memorizza", () => {
+  let reads = 0;
+  const get = memory.tokenMemo((team) => {
+    reads += 1;
+    return team === "rotto" ? { token: null, error: "secrets.json illeggibile" } : { token: `tok-${team}` };
+  });
+  assert.deepEqual(get("dev"), { token: "tok-dev" });
+  assert.deepEqual(get("dev"), { token: "tok-dev" });
+  assert.equal(reads, 1, "la seconda volta non si rilegge");
+  assert.deepEqual(get("qa"), { token: "tok-qa" });
+  assert.equal(reads, 2, "un altro team è un'altra lettura");
+  assert.deepEqual(get("rotto"), { token: null, error: "secrets.json illeggibile" });
+  assert.deepEqual(get("rotto"), { token: null, error: "secrets.json illeggibile" });
+  assert.equal(reads, 4, "un errore non si tiene in cache: si riprova");
+});
+
+test("token del team: la cache si azzera alla rotazione (clear e sigillo del file)", () => {
+  let reads = 0;
+  let stamp = "1";
+  const get = memory.tokenMemo(
+    (team) => (reads += 1, { token: `tok-${team}-${reads}` }),
+    () => stamp,
+  );
+  assert.deepEqual(get("dev"), { token: "tok-dev-1" });
+  assert.deepEqual(get("dev"), { token: "tok-dev-1" });
+  assert.equal(reads, 1);
+  // `yano vault token --rotate` riscrive secrets.json: cambia il sigillo e si rilegge.
+  stamp = "2";
+  assert.deepEqual(get("dev"), { token: "tok-dev-2" });
+  assert.equal(reads, 2, "dopo la rotazione il vecchio token non resta in cache");
+  // clear esplicito: chi ruota dentro lo stesso processo non deve aspettare il sigillo.
+  get.clear("dev");
+  assert.deepEqual(get("dev"), { token: "tok-dev-3" });
+  assert.equal(reads, 3);
+  get.clear();
+  get("qa");
+  get("dev");
+  assert.equal(reads, 5, "clear() senza argomento azzera tutti i team");
+});
+
+test("finestra del sigillo: 2 s dichiarati, e senza finestra si controlla sempre", () => {
+  // Il valore è parte del contratto: si può allungare, ma va cambiato qui e nel documento.
+  assert.equal(memory.TOKEN_RECHECK_MS, 2000);
+  let stamps = 0;
+  const every = memory.tokenMemo((team) => ({ token: `tok-${team}` }), () => (stamps += 1, "s"));
+  every("dev");
+  every("dev");
+  assert.equal(stamps, 2, "senza intervalMs il sigillo si controlla a ogni lettura");
+});
+
+test("finestra del sigillo: jitter, così i team non ricontrollano tutti insieme", () => {
+  const run = (r, at) => {
+    let now = 0;
+    let stamps = 0;
+    const get = memory.tokenMemo((team) => ({ token: team }), () => (stamps += 1, "s"), { intervalMs: 2000, now: () => now, random: () => r });
+    get("dev");
+    now = at;
+    get("dev");
+    return stamps;
+  };
+  // random 0 → finestra corta (metà), random 1 → finestra piena: altrimenti tutti rileggerebbero insieme.
+  assert.equal(run(0, 1499), 2, "finestra corta: dopo 1,5 s si ricontrolla");
+  assert.equal(run(1, 1499), 1, "finestra piena: a 1,5 s non ancora");
+  assert.equal(run(1, 2000), 2, "alla fine della finestra piena si ricontrolla");
+});
+
+test("token del team: il sigillo non si controlla a ogni lettura", () => {
+  let reads = 0;
+  let stamps = 0;
+  let now = 0;
+  const get = memory.tokenMemo(
+    (team) => (reads += 1, { token: `tok-${team}` }),
+    () => (stamps += 1, "sigillo-1"),
+    { intervalMs: 2000, now: () => now },
+  );
+  get("dev");
+  get("dev");
+  get("qa");
+  assert.equal(reads, 2, "un token per team");
+  assert.equal(stamps, 1, "dentro la finestra non si rifà stat di secrets.json");
+  now = 2500;
+  get("dev");
+  assert.equal(stamps, 2, "passata la finestra il sigillo si ricontrolla");
+  assert.equal(reads, 2, "sigillo invariato: il token resta quello");
+  // clear() obbliga il controllo subito, senza aspettare la finestra.
+  get.clear("dev");
+  get("dev");
+  assert.equal(stamps, 3);
+});
+
+test("la ricerca dell'agente con elenco vuoto rifiuta con un motivo, non sparisce", () => {
+  // Nessuno spazio in questo incarico: lo strumento c'è (toolSpaces → []) e la richiesta è rifiutata.
+  assert.deepEqual(memory.toolSpaces([], {}), []);
+  const none = memory.toolQuery([], "ruolo_dev_backend");
+  assert.match(none.error, /namespace non consentito: ruolo_dev_backend \(ammessi: nessuno\)/);
+  assert.equal(none.ns, undefined);
+  // Anche senza namespace esplicito non si inventa niente.
+  assert.match(memory.toolQuery([], undefined).error, /\(ammessi: nessuno\)/);
+  // Con gli spazi: il primo è il predefinito, e un namespace fuori elenco è rifiutato.
+  const spaces = ["ruolo_dev_backend", "progetto_app", "utente"];
+  assert.deepEqual(memory.toolQuery(spaces), { ns: "ruolo_dev_backend" });
+  assert.deepEqual(memory.toolQuery(spaces, "utente"), { ns: "utente" });
+  assert.match(memory.toolQuery(spaces, "ruolo_altro_qa").error, /ammessi: ruolo_dev_backend, progetto_app, utente/);
+});
+
+test("YANO_MEMORY=off allinea anche i task già creati: la misura non dice «con memoria»", () => {
+  const task = newTask();
+  const other = newTask({ id: "t31", memory: { enabled: false, written: [], deleted: [] } });
+  const legacy = newTask({ id: "t32", memory: undefined });
+  assert.deepEqual(memory.alignMemory([task, other, legacy], true), [], "acceso: nessuna modifica");
+  assert.equal(task.memory.enabled, true);
+  assert.deepEqual(memory.alignMemory([task, other, legacy], false), ["t30"]);
+  assert.equal(task.memory.enabled, false);
+  assert.equal(other.memory.enabled, false);
+  assert.equal(legacy.memory, undefined, "un task senza il campo resta com'era");
+});
+
+test("agente al lavoro senza token: errore esplicito, nessuna richiesta senza credenziale", async () => {
+  const before = paths.length;
+  process.env.YANO_AGENT = "t30.backend";
+  process.env.YANO_TASK_ID = "t30";
+  delete process.env.YANO_TEAM_TOKEN;
+  try {
+    const r = await memory.search("utente", "x");
+    assert.equal(r.ok, false);
+    assert.match(r.error, /token del team/);
+    assert.equal(paths.length, before, "non si prova nemmeno: 401 silenzioso no");
+    assert.match((await memory.ping()).detail, /token del team/);
+  } finally {
+    delete process.env.YANO_AGENT;
+  }
+});
+
 test("lettura: ordine fisso, falliti per primi, tetti 5/350/1200", () => {
   const task = newTask();
   const long = "parola ".repeat(120);
@@ -193,6 +388,8 @@ test("task ripreso: i falliti dello stesso task sono i primi caratteri del blocc
 test("blocco: intestazione fissa, riga sola se il servizio è fermo, niente se spenta", () => {
   assert.deepEqual(memory.section([]), []);
   assert.deepEqual(memory.section({ unavailable: true }), ["# Memoria degli agenti: non disponibile (il servizio non risponde). Prosegui con il codice."]);
+  // Un motivo diverso (token del team mancante) si legge nel brief: l'agente non deve scoprirlo dal tool.
+  assert.deepEqual(memory.section({ unavailable: true, reason: "manca il token del team" }), ["# Memoria degli agenti: non disponibile (manca il token del team). Prosegui con il codice."]);
   const lines = memory.section([{ kind: "consulenza", task: "t1", role: "qa", text: "prova prima il caso limite" }]);
   assert.equal(lines.length, 2);
   assert.match(lines[1], /\[consulenza · t1 · qa\] prova prima il caso limite/);

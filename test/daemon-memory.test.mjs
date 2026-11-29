@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
 const LOCK = JSON.stringify({ lockfileVersion: 3, packages: {} }) + "\n";
@@ -17,6 +17,11 @@ const VERDICT = { work: "done", review: "approved", gate: "passed", cleanup: "do
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-memory-daemon-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// La chiave master di supermemory esiste (finta) ma non deve arrivare a nessun agente.
+process.env.HOME = path.join(tmp, "user");
+const MASTER = ["chiave", "master", "finta"].join("-");
+fs.mkdirSync(path.join(process.env.HOME, ".supermemory", "data"), { recursive: true });
+fs.writeFileSync(path.join(process.env.HOME, ".supermemory", "data", "api-key"), `${MASTER}\n`);
 process.env.YANO_TESTS_CMD = "node suite.mjs";
 process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
 process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
@@ -56,6 +61,7 @@ await new Promise((r) => broker.listen(PORT, "127.0.0.1", r));
 process.env.YANO_BROKER = `mqtt://127.0.0.1:${broker.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
+const { PORT: GATEWAY_PORT } = await import("../src/gateway.mjs");
 const { connect, request, T } = await import("../src/bus.mjs");
 const memory = await import("../src/memory.mjs");
 const real = await import("../src/herdr.mjs");
@@ -89,7 +95,8 @@ const fake = {
 const ok = async () => ({ name: "x", ok: true });
 const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {} };
 const visual = async () => ({ status: "skipped", findings: [], probes: [], models: [], calls: 0 });
-const daemon = startDaemon({ boxed: () => false, herdr: fake, health, visual, log: process.env.YANO_TEST_LOG ? (m) => console.log(m) : () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
+const logs = [];
+const daemon = startDaemon({ boxed: () => false, herdr: fake, health, visual, log: (m) => { logs.push(String(m)); if (process.env.YANO_TEST_LOG) console.log(m); }, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
 const client = connect();
 clients.push(client);
 const call = async (msg) => {
@@ -234,9 +241,18 @@ test("bocciatura, consulenza e ripresa: i fallimenti finiscono in memoria e torn
   assert.ok(reviewerEnv?.YANO_MEMORY_SPACES, "lo spazio della memoria è dichiarato all'agente");
   assert.equal(reviewerEnv.YANO_MEMORY_SPACES.split(",").includes(authorSpace), false, reviewerEnv.YANO_MEMORY_SPACES);
   assert.equal(agentEnvs.get(`${task.id}.backend`).YANO_MEMORY_SPACES.split(",").includes(authorSpace), true);
-  // L'indirizzo è la radice: l'adapter aggiunge /ns una volta sola (mai /ns/ns).
-  assert.equal(agentEnvs.get(`${task.id}.backend`).YANO_MEMORY_URL, MEMORY_URL);
-  assert.equal(/\/ns$/.test(agentEnvs.get(`${task.id}.backend`).YANO_MEMORY_URL), false);
+  // Sul Mac l'agente parla col gateway col token del team: mai l'indirizzo diretto di supermemory
+  // e mai la chiave master (che pure esiste in questa HOME finta).
+  const backendEnv = agentEnvs.get(`${task.id}.backend`);
+  assert.equal(backendEnv.YANO_MEMORY_URL, `http://127.0.0.1:${GATEWAY_PORT}/memory`);
+  assert.ok(backendEnv.YANO_TEAM_TOKEN, "l'agente ha il token del team");
+  assert.equal(JSON.stringify(backendEnv).includes(MASTER), false, "la chiave master non arriva all'agente");
+  assert.equal(backendEnv.YANO_MEMORY_URL.includes("6767"), false);
+  assert.equal(backendEnv.YANO_MEMORY, "on", "l'incarico vuole la memoria: non si dichiara spenta");
+  // Gli spazi dell'incarico non sono mai vuoti: lo strumento è esposto e valida su questa lista.
+  assert.ok(backendEnv.YANO_MEMORY_SPACES.split(",").filter(Boolean).length >= 2, backendEnv.YANO_MEMORY_SPACES);
+  // Con il token disponibile non si scrive nessun avviso nei log: il rumore era un difetto.
+  assert.equal(logs.some((l) => l.startsWith("memoria: nessun token")), false, logs.filter((l) => /memoria/.test(l)).join(" | "));
 
   // Solo numeri in task.json: il testo dei ricordi non ci entra.
   assert.ok(docs.every((d) => d.content.length <= memory.MAX_TEXT), "nessun ricordo oltre il tetto");
@@ -265,9 +281,109 @@ test("YANO_MEMORY=off: nessuna scrittura e nessun blocco", { timeout: 120_000 },
     const backendBrief = await waitFor(() => briefs.find((b) => b.role === "backend" && /passo "backend" \(work\)/.test(b.text)));
     assert.doesNotMatch(backendBrief.text, /Memoria degli agenti/);
     assert.equal(t.memory.enabled, false, "la scelta è fissata alla creazione");
+    assert.equal(agentEnvs.get(`${task.id}.backend`)?.YANO_MEMORY_URL, undefined);
     assert.equal(docs.length, before, "nessun ricordo scritto");
     assert.equal(daemon.tasks.get(task.id).steps.plan.status, "done");
   } finally {
     delete process.env.YANO_MEMORY;
   }
+});
+
+// --- La vera estensione (TS): `execute` dello strumento, end-to-end ---
+// `typebox` lo fornisce pi a runtime e nel repo non c'è: se manca, un loader inline lo sostituisce con
+// un finto (servono solo le descrizioni dei parametri). Se invece è installato, non si tocca niente.
+let loaderReady = false;
+// Elenco volutamente piccolo: il finto espone SOLO questi costrutti di `typebox`. Se l'estensione ne
+// usa un altro, il caricamento fallisce con un messaggio chiaro invece di far passare tutto in silenzio.
+const TYPEBOX_KNOWN = ["Object", "String", "Number", "Boolean", "Array", "Optional", "Union", "Null", "Literal"];
+// Costrutti di `typebox` usati dal sorgente che il finto non copre: vuoto = allineati.
+const unknownTypebox = (source) =>
+  [...new Set([...String(source).matchAll(/Type\.([A-Za-z]+)/g)].map((m) => m[1]))].filter((name) => !TYPEBOX_KNOWN.includes(name));
+const ensureTypebox = async () => {
+  if (loaderReady) return;
+  loaderReady = true;
+  try {
+    await import("typebox");
+    return; // c'è (dentro pi): nessun finto
+  } catch { /* non nel repo: si sostituisce */ }
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const source = fs.readFileSync(path.join(root, "extension", "yano.ts"), "utf8");
+  const unknown = unknownTypebox(source);
+  if (unknown.length) throw new Error(`finto typebox da aggiornare: l'estensione usa Type.${unknown.join(", Type.")}`);
+  const { register } = await import("node:module");
+  const stub = "data:text/javascript," + encodeURIComponent(
+    `const known = ${JSON.stringify(TYPEBOX_KNOWN)};
+export const Type = new Proxy({}, { get: (_, k) => {
+  if (typeof k === "symbol" || ["then", "toJSON", "inspect"].includes(k)) return undefined;
+  if (!known.includes(k)) throw new Error("typebox finto: Type." + String(k) + " non è nel finto del test");
+  return (o) => o ?? {};
+} });`,
+  );
+  register(`data:text/javascript,${encodeURIComponent(`export async function resolve(s, c, n) { if (s === "typebox") return { url: ${JSON.stringify(stub)}, shortCircuit: true }; return n(s, c); }`)}`);
+};
+
+// Il testo di un risultato di strumento, senza dipendere dalla posizione dei blocchi.
+const toolText = (res) => (res?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
+
+const loadExtension = async (tag) => {
+  await ensureTypebox();
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  let mod;
+  try {
+    mod = await import(`${pathToFileURL(path.join(root, "extension", "yano.ts")).href}?${tag}`);
+  } catch (err) {
+    throw new Error(`estensione non caricabile in questo ambiente (serve il type stripping di node): ${err.message}`);
+  }
+  const tools = new Map();
+  const pi = { on() {}, registerTool: (t) => tools.set(t.name, t), registerMcpServer() {}, sendUserMessage() {} };
+  await mod.default(pi);
+  return tools;
+};
+
+test("yano_memory (estensione vera): spazi vuoti → rifiuto esplicito, memoria spenta → nessuno strumento", { timeout: 60_000 }, async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const saved = {};
+  const setEnv = (env) => {
+    for (const [k, v] of Object.entries(env)) {
+      if (!(k in saved)) saved[k] = process.env[k];
+      process.env[k] = v;
+    }
+  };
+  setEnv({ YANO_ROOT: root, YANO_AGENT: "t99.backend", YANO_OWNER: "test", YANO_MEMORY: "on", YANO_MEMORY_URL: MEMORY_URL, YANO_TEAM_TOKEN: "token-finto" });
+  try {
+    // 1. Nessuno spazio nell'incarico: lo strumento c'è e rifiuta con il motivo (non sparisce).
+    setEnv({ YANO_MEMORY_SPACES: "" });
+    const empty = await loadExtension("vuoto");
+    const tool = empty.get("yano_memory");
+    assert.ok(tool, "lo strumento deve esistere anche senza spazi");
+    const refused = toolText(await tool.execute("c1", { query: "x", namespace: "ruolo_dev_backend" }));
+    assert.match(refused, /namespace non consentito: ruolo_dev_backend \(ammessi: nessuno\)/);
+
+    // 2. Con gli spazi: la ricerca vera passa dal supermemory finto e formatta i ricordi.
+    setEnv({ YANO_MEMORY_SPACES: "utente,progetto-x" });
+    docs.push({ ns: "utente", content: "[decisione] usa i test prima del codice", metadata: { task: "t1", kind: "decisione" } });
+    const withSpaces = await loadExtension("spazi");
+    const asked = toolText(await withSpaces.get("yano_memory").execute("c2", { query: "test", namespace: "utente" }));
+    assert.match(asked, /\[decisione · t1\] \[decisione\] usa i test prima del codice/);
+    // Namespace fuori elenco: rifiuto con l'elenco ammesso, nessuna richiesta.
+    const outside = toolText(await withSpaces.get("yano_memory").execute("c3", { query: "test", namespace: "ruolo_altro_qa" }));
+    assert.match(outside, /namespace non consentito: ruolo_altro_qa \(ammessi: utente, progetto-x\)/);
+
+    // 3. YANO_MEMORY=off: l'unico caso in cui lo strumento non viene registrato.
+    setEnv({ YANO_MEMORY: "off", YANO_MEMORY_SPACES: "utente" });
+    const off = await loadExtension("off");
+    assert.equal(off.has("yano_memory"), false);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("il finto typebox è pinnato: un costrutto nuovo fa fallire il caricamento", () => {
+  assert.deepEqual(unknownTypebox("Type.Object(Type.String())"), []);
+  assert.deepEqual(unknownTypebox("Type.Object(Type.Recursive())"), ["Recursive"]);
+  const real = fs.readFileSync(new URL("../extension/yano.ts", import.meta.url), "utf8");
+  assert.deepEqual(unknownTypebox(real), [], "l'estensione usa solo i costrutti del finto");
 });

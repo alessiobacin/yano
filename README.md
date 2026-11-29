@@ -746,13 +746,16 @@ eventi strutturati, mai trascrizioni, diff o file.
   che ha risposto, suite fallita e poi passata, merge in conflitto o riuscito, decisioni dell'utente
   (autorizzazioni, riprese, annullamenti). Un tentativo fallito è marcato `[fallito]`: chi legge non
   deve interpretarlo. Prima di ogni scrittura il testo passa dal filtro dei segreti; oltre 700
-  caratteri si taglia, e lo stesso evento non si scrive due volte.
+  caratteri si taglia, e lo stesso evento non si scrive due volte. Il filtro copre anche i formati
+  comuni: id di chiave AWS, token Slack, blocchi di chiave privata.
 - **Cosa entra nell'incarico**: al massimo 5 ricordi (350 caratteri ciascuno, 1200 in tutto), in
   ordine fisso (stesso passo, stesso task, progetto, ruolo, utente) e con i falliti per primi. Un task
   ripreso riceve per primi i suoi tentativi falliti. Il blocco è dichiarato per quello che è:
   *indicazioni che possono essere vecchie, il codice prevale*. Chi controlla (review, gate) non riceve
   le memorie di ruolo dell'autore.
 - **Lo strumento** `yano_memory` cerca soltanto, e solo nei namespace dell'incarico: scrive il motore.
+  Gli agenti non vedono mai la chiave di supermemory: passano dal gateway di yano col token del team
+  (sul Mac come in container), quindi un agente non legge le memorie di un altro team.
 - **Se supermemory è fermo** il task prosegue: nel brief c'è una riga «memoria non disponibile»,
   `yano health` lo segnala come guasto non vitale, niente si blocca. `YANO_MEMORY=off` spegne tutto.
 - **Avvio**: `yano up` lo avvia (anche dopo un riavvio del Mac, perché `yano boot` passa da lì), con
