@@ -335,9 +335,10 @@ const loadExtension = async (tag) => {
     throw new Error(`estensione non caricabile in questo ambiente (serve il type stripping di node): ${err.message}`);
   }
   const tools = new Map();
-  const pi = { on() {}, registerTool: (t) => tools.set(t.name, t), registerMcpServer() {}, sendUserMessage() {} };
+  const handlers = [];
+  const pi = { on: (name, fn) => { if (name === "tool_call") handlers.push(fn); }, registerTool: (t) => tools.set(t.name, t), registerMcpServer() {}, sendUserMessage() {} };
   await mod.default(pi);
-  return tools;
+  return { tools, handlers };
 };
 
 test("yano_memory (estensione vera): spazi vuoti → rifiuto esplicito, memoria spenta → nessuno strumento", { timeout: 60_000 }, async () => {
@@ -353,7 +354,7 @@ test("yano_memory (estensione vera): spazi vuoti → rifiuto esplicito, memoria 
   try {
     // 1. Nessuno spazio nell'incarico: lo strumento c'è e rifiuta con il motivo (non sparisce).
     setEnv({ YANO_MEMORY_SPACES: "" });
-    const empty = await loadExtension("vuoto");
+    const empty = (await loadExtension("vuoto")).tools;
     const tool = empty.get("yano_memory");
     assert.ok(tool, "lo strumento deve esistere anche senza spazi");
     const refused = toolText(await tool.execute("c1", { query: "x", namespace: "ruolo_dev_backend" }));
@@ -362,7 +363,7 @@ test("yano_memory (estensione vera): spazi vuoti → rifiuto esplicito, memoria 
     // 2. Con gli spazi: la ricerca vera passa dal supermemory finto e formatta i ricordi.
     setEnv({ YANO_MEMORY_SPACES: "utente,progetto-x" });
     docs.push({ ns: "utente", content: "[decisione] usa i test prima del codice", metadata: { task: "t1", kind: "decisione" } });
-    const withSpaces = await loadExtension("spazi");
+    const withSpaces = (await loadExtension("spazi")).tools;
     const asked = toolText(await withSpaces.get("yano_memory").execute("c2", { query: "test", namespace: "utente" }));
     assert.match(asked, /\[decisione · t1\] \[decisione\] usa i test prima del codice/);
     // Namespace fuori elenco: rifiuto con l'elenco ammesso, nessuna richiesta.
@@ -371,7 +372,7 @@ test("yano_memory (estensione vera): spazi vuoti → rifiuto esplicito, memoria 
 
     // 3. YANO_MEMORY=off: l'unico caso in cui lo strumento non viene registrato.
     setEnv({ YANO_MEMORY: "off", YANO_MEMORY_SPACES: "utente" });
-    const off = await loadExtension("off");
+    const off = (await loadExtension("off")).tools;
     assert.equal(off.has("yano_memory"), false);
   } finally {
     for (const [k, v] of Object.entries(saved)) {
@@ -386,4 +387,53 @@ test("il finto typebox è pinnato: un costrutto nuovo fa fallire il caricamento"
   assert.deepEqual(unknownTypebox("Type.Object(Type.Recursive())"), ["Recursive"]);
   const real = fs.readFileSync(new URL("../extension/yano.ts", import.meta.url), "utf8");
   assert.deepEqual(unknownTypebox(real), [], "l'estensione usa solo i costrutti del finto");
+});
+
+test("guard dell'estensione: il quoting della shell non fa leggere la chiave master", { timeout: 60_000 }, async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const saved = {};
+  const setEnv = (env) => {
+    for (const [k, v] of Object.entries(env)) {
+      if (!(k in saved)) saved[k] = process.env[k];
+      process.env[k] = v;
+    }
+  };
+  // La chiave master esiste davvero (finta) in una HOME temporanea: è il repro della QA.
+  const home = fs.mkdtempSync(path.join(tmp, "home-agente-"));
+  fs.mkdirSync(path.join(home, ".supermemory", "data"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".supermemory", "data", "api-key"), "MASTER-FINTA-123\n");
+  // Il guard locale dell'estensione si registra quando c'è un broker dei segreti configurato.
+  setEnv({ YANO_ROOT: root, YANO_AGENT: "t99.backend", YANO_OWNER: "test", HOME: home, YANO_VAULT_URL: "http://127.0.0.1:1", YANO_VAULT_TOKEN: "token-finto" });
+  try {
+    const { handlers } = await loadExtension("guard");
+    assert.ok(handlers.length, "gli hook dei comandi devono essere registrati");
+    // Gli hook sono più di uno (tetto di tempo dei comandi, guard, divieti): vale il primo che blocca.
+    const run = async (command) => {
+      for (const hook of handlers) {
+        const res = await hook({ toolName: "bash", input: { command } });
+        if (res?.block) return res;
+      }
+      return undefined;
+    };
+    const commands = [
+      'cat ~/.super"memory"/data/api-key',
+      "cat ~/.super'memory'/data/api-key",
+      'cat ~/.super"mem"ory/data/api-key',
+      "cat ~/.supermemory/data/api-key",
+      `cat ${home}/.supermemory/data/api-key`,
+      `cat ${home}/.super"memory"/data/api-key`,
+    ];
+    for (const command of commands) {
+      const res = await run(command);
+      assert.equal(res?.block, true, `comando non bloccato: ${command}`);
+      assert.match(res.reason, /supermemory/);
+    }
+    // Un comando normale non viene fermato (nessuna chiamata al motore).
+    assert.equal(await run("cat package.json"), undefined);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

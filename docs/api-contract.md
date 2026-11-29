@@ -4220,7 +4220,8 @@ yano_memory({ query: string, namespace?: string, limit?: number }) → testo
   (`~/.supermemory/data/api-key`) resta al motore e alla CLI: non entra nell'ambiente di un agente
   (`YANO_AGENT` esclude il fallback alla chiave in `src/memory.mjs`: senza token la ricerca risponde
   `manca il token del team per la memoria`, non un 401 silenzioso) e `guard.localBlock` rifiuta i
-  comandi che leggono `~/.supermemory`. Se all'avvio manca il token del team: nessun `YANO_MEMORY_URL`
+  comandi che leggono `~/.supermemory`: il confronto avviene sul comando **normalizzato** (via virgolette,
+  apici e backslash), quindi `~/.super"memory"/data/api-key` è bloccato come la forma piana. Se all'avvio manca il token del team: nessun `YANO_MEMORY_URL`
   e nessun `YANO_MEMORY=off` (che farebbe sparire lo strumento), un avviso nel log del motore, la riga
   nel brief `# Memoria degli agenti: non disponibile (manca il token del team).` e l'errore esplicito
   quando l'agente usa `yano_memory`. L'unico caso in cui lo strumento non c'è è
