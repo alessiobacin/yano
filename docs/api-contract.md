@@ -2320,7 +2320,8 @@ mai valori di segreti.
       "status": "pending",
       "taskId": null,
       "reason": null,
-      "notified": false
+      "notified": false,
+      "recoverable": false
     }
   ]
 }
@@ -2339,12 +2340,14 @@ mai valori di segreti.
 | `status` | `pending` · `waiting_user` · `waiting_after` · `starting` · `started` · `done` · `stopped` |
 | `taskId` | valorizzato da `starting` in poi; **scritto prima** di creare il task |
 | `reason` | perché è `waiting_after` (dipendenza non ancora finita) o `stopped` |
-| `notified` | l'avviso all'utente per questa voce è già stato mandato (una volta sola) |
+| `notified` | l'avviso all'utente per questo fermo è già stato mandato; torna `false` quando la voce riparte |
+| `recoverable` | solo con `status: "stopped"`: `true` = fermo **temporaneo** (task bloccato o dipendenza ferma), il motore lo ricontrolla a ogni giro; `false` = fermo **definitivo** (annullamento, rimozione, errore) — v15 |
 
 Stati: `pending` = candidabile; `waiting_user` = aspetta l'utente; `waiting_after` = aspetta le
 dipendenze; `starting` = id riservato, creazione in corso; `started` = task esistente, si sorveglia;
 `done` = il task è stato unito (`task.status === "done"`); `stopped` = task bloccato, annullato o
-creazione fallita: **non viene più rilanciata da sola** e non occupa un posto.
+creazione fallita: non occupa un posto e non viene rilanciata **da sola**; con `recoverable: true`
+segue però il proprio task o le proprie dipendenze non appena ripartono (v15).
 
 ## B. Operazione MQTT `queue` (motore ↔ host/orchestratore)
 
@@ -2382,7 +2385,9 @@ anche esposta sull'oggetto restituito da `startDaemon` per i test. A ogni giro:
 1. **Riconciliazione** (D) di tutte le voci `starting` e `started`.
 2. Le voci `pending` con `after` non tutte `done` → `waiting_after` con `reason`, e tornano
    `pending` quando le dipendenze finiscono; se una dipendenza è `stopped` o rimossa → la voce
-   diventa `stopped` (motivo = dipendenza fermata) e si avvisa l'utente.
+   diventa `stopped` (motivo = dipendenza fermata) e si avvisa l'utente. Il fermo è `recoverable`
+   se la dipendenza è a sua volta `recoverable`; è definitivo se la dipendenza è stata rimossa o
+   annullata (v15).
 3. Le voci `pending` con `needsUser` → `waiting_user` (mai avviate d'ufficio).
 4. **Posti**: `occupying(task)` = `task.status === "running"` e almeno un passo che non sia
    `done` né `blocked`. Un task bloccato (o con domanda aperta) **non** occupa un posto: gli altri
@@ -2407,8 +2412,13 @@ anche esposta sull'oggetto restituito da `startDaemon` per i test. A ogni giro:
 | `starting` | assente, branch `yano/<taskId>` **esiste** | `stopped` — "avvio interrotto dal riavvio; il branch `yano/tN` resta nel progetto": il motore non cancella lavoro né crea un secondo task |
 | `started` | assente | `stopped` — "task tN non trovato" |
 | `started` | `task.status === "done"` | `done` |
-| `started` | `task.status === "cancelled"` | `stopped` con motivo |
+| `started` | `task.status === "cancelled"` | `stopped` definitivo con motivo |
+| `started` | passo bloccato o domanda aperta | `stopped` **recoverable** con motivo (v15) |
 | `started` | altri stati | resta `started` (occupa o aspetta, come in C) |
+| `stopped` recoverable + `taskId` | task ripartito (nessun passo bloccato, nessuna domanda) | `started` (v15: la voce segue il task) |
+| `stopped` recoverable + `taskId` | `task.status === "done"` | `done` (v15) |
+| `stopped` recoverable + `taskId` | `task.status === "cancelled"` o task sparito | resta `stopped`, `recoverable: false` (v15) |
+| `stopped` recoverable senza `taskId` | dipendenze non più ferme | `waiting_after` / `pending`, e riparte da sola (v15) |
 
 Nessuna voce viene cancellata dal motore — solo `yano queue remove` la toglie. Una voce non può
 avere due task: l'`id` è riservato su file prima della creazione e riusato al ritentativo.
@@ -2445,7 +2455,8 @@ Una voce che diventa `stopped` manda **un** avviso (`notified: true`, mai ripetu
 `{ type:"notify", event:"queue_stopped", queueId, taskId, title, reason }` nell'inbox
 dell'orchestratore, così la notizia arriva anche in chat. Il messaggio dice il motivo e se il posto
 si è liberato. Gli avvisi dei task bloccati (`blocked`, `question`) restano quelli di oggi: la coda
-non li duplica.
+non li duplica. Quando la voce **riparte** (fermo `recoverable` che torna a muoversi) l'utente viene
+avvisato di nuovo con `queue_resumed` (v15).
 
 ## G. Criteri di accettazione (verificabili)
 
@@ -3117,3 +3128,121 @@ proprio, la logica sta nel motore ed è coperta sopra.
 - Nessun segreto nuovo, nessun accesso a `~/.ssh`; non si tocca mai la configurazione di sistema.
 
 Porta riservata a questo task: **3360** (broker MQTT finto dei test del motore).
+
+---
+
+# Contratto v15 — coda: il fermo per blocco non è definitivo (task t27)
+
+Versione: **15** (task t27, fase piano). Le v2–v14 restano **vincolanti e invariate** dove non
+toccate qui. Questo contratto **corregge la v12**: un fermo per task bloccato o per dipendenza ferma
+non è più definitivo, e le voci ripartono da sole quando il blocco si scioglie. Nessuna
+implementazione in questo passo. Perimetro: **nessun frontend** (passo saltato), nessuna API HTTP.
+
+## A. Difetto corretto (osservato con il task t25, voce q1)
+
+Nella v12 una voce diventata `stopped` restava ferma per sempre: la `reconcile` guardava solo
+`starting`/`started` e la `refresh` solo gli stati «in movimento». Così, quando un task si bloccava
+per giri di correzione esauriti, la voce passava a `stopped`; dopo la ripresa e l'unione del task la
+voce restava `stopped`, e tutte le voci dipendenti venivano fermate senza poter ripartire (rimosse e
+reinserite a mano). Ora il fermo temporaneo è distinto da quello definitivo.
+
+## B. Dato nuovo: `recoverable` (solo su `queue.json`)
+
+Campo booleano della voce, sempre presente (default `false`). Significato **solo** quando
+`status: "stopped"`:
+
+| `recoverable` | Causa del fermo | Cosa fa il motore |
+|---|---|---|
+| `true` | task bloccato / domanda aperta | ogni `promote()` ricontrolla il task: se riparte → `started`, se è unito → `done` |
+| `true` | una dipendenza è `recoverable` | ogni `promote()` ricalcola: appena le dipendenze non sono più ferme → `waiting_after`/`pending` |
+| `false` | task annullato, task sparito, creazione fallita, dipendenza rimossa o annullata | resta ferma: solo `yano queue remove` la toglie |
+
+`reason` resta il motivo leggibile; `recoverable` è il motivo **macchina**. Il fermo definitivo è
+**solo** annullamento o rimozione (più l'errore di creazione e il task sparito, che non possono
+ripartire da soli). Nessun altro campo nuovo; `notified` (v12) viene **azzerato** quando la voce
+riparte, così un nuovo fermo avvisa di nuovo.
+
+## C. `src/queue.mjs` — regole pure modificate
+
+`add` scrive `recoverable: false`.
+
+`refresh(state)` (dipendenze e attesa dell'utente):
+- lavora sulle voci `pending`/`waiting_after`/`waiting_user` **e** sulle voci
+  `stopped` con `recoverable: true` e **senza** `taskId` (fermate da una dipendenza).
+- per una voce calcola:
+  - `removed` = dipendenze non più esistenti; `stopped` = dipendenze esistenti in stato `stopped`.
+  - fermo **definitivo** se c'è una dipendenza rimossa o una dipendenza `stopped && !recoverable`
+    → `stopped`, `recoverable: false`, motivo con gli id.
+  - fermo **recoverable** se c'è una dipendenza `stopped && recoverable` (e nessuna definitiva)
+    → `stopped`, `recoverable: true`, motivo con gli id.
+  - altrimenti `waiting_after` (dipendenze non tutte `done`) / `waiting_user` (`needsUser`) /
+    `pending`, con `recoverable: false`. Più passate come oggi, perché una voce ferma ferma chi
+    aspettava lei.
+
+`reconcile(state, { taskOf, branchOf })` (task su disco):
+- guarda `starting`, `started` **e** le voci `stopped` con `recoverable: true` e `taskId`.
+- una voce `started` con il task bloccato (passo `blocked` o domanda aperta) → `stopped`,
+  `recoverable: true` (prima era definitivo).
+- una voce `stopped` recoverable con `taskId`:
+  - task sparito → resta `stopped`, `recoverable: false` ("task tN non trovato");
+  - `task.status === "done"` → `done`, `recoverable: false`;
+  - `task.status === "cancelled"` → resta `stopped`, `recoverable: false`;
+  - task ancora bloccato → resta `stopped`, `recoverable: true`, motivo aggiornato;
+  - task ripartito (nessun passo `blocked`, nessuna domanda) → `started`, `recoverable: false`.
+- le altre transizioni della v12 (avvio, branch intatto, annullamento) restano identiche e portano
+  `recoverable: false`, tranne il «task bloccato» che ora è `true`.
+
+## D. `src/daemon.mjs` — `promote()` e avvisi
+
+`promote()` fotografa gli stati prima di `reconcile`/`refresh` e, dopo avvii e riprese, per ogni
+voce:
+- era `stopped` e ora non lo è → `notified: false`, poi `queue_resumed` (v. sotto).
+- è `stopped` e `notified: false` → `notified: true`, poi `queue_stopped` come in v12.
+
+Nessun altro comportamento del motore cambia: un task bloccato continua a **non** essere rilanciato
+dalla coda (nessun `retry` automatico) e continua a non occupare un posto; è la **voce** che segue il
+task quando qualcuno lo riprende o lo unisce.
+
+## E. Avvisi: `queue_stopped` e `queue_resumed`
+
+Fermo: invariato (v12 F) — `notifier.raise("queue:<id>", …)`, `herdr.alert`, e
+`{ type:"notify", event:"queue_stopped", queueId, taskId, title, reason }` nell'inbox
+dell'orchestratore.
+
+Ripresa: **nuovo** evento, stesso trasporto dell'inbox orchestratore
+`{ type:"notify", event:"queue_resumed", queueId, taskId, title, status }`, più
+`notifier.raise("queue:<id>", …)` che sostituisce il testo del fermo (così se eri via ti arriva la
+ripresa al posto del fermo). Nessun segreto nel messaggio.
+
+## F. Criteri di accettazione (verificabili)
+
+1. Task bloccato (passi esauriti o domanda aperta): la voce va `stopped` con `recoverable: true`;
+   quando il task viene ripreso (`yano retry`) la voce torna `started` al giro dopo, e quando il task
+   è unito la voce diventa `done`. Senza intervento la voce **non** viene rilanciata.
+2. Una voce con `after` su una voce bloccata → `stopped` con `recoverable: true`; quando la
+   dipendenza riparte torna `waiting_after`, e diventa `pending`/parte quando la dipendenza è
+   `done`. Resta ferma per sempre solo se la dipendenza è annullata o rimossa.
+3. Ogni fermo manda **un** `queue_stopped`; ogni ripresa da `stopped` manda **un** `queue_resumed`;
+   `notified` torna `false` alla ripresa, così un fermo successivo avvisa di nuovo.
+4. `queue.json` resta `0600` e rileggibile; `recoverable` è sempre presente; nessun campo rimosso,
+   `queue list` invariato nella forma (il motivo leggibile è in `reason`).
+5. `npm test` resta verde; nessun passo del playbook `feature` toccato (`security` resta
+   obbligatorio); nessun test scrive in `~/.yano` né `~/.ssh` reali.
+
+## G. Test che saranno scritti (prima rossi)
+
+| File | Copre |
+|---|---|
+| `test/queue.test.mjs` (aggiornato) | 1, 2, 4: `reconcile` — voce `started` con task bloccato → `stopped` recoverable, poi task ripreso → `started`, task unito → `done`, task annullato → `stopped` definitivo; `refresh` — dipendente di una voce bloccata ferma e poi si sblocca da sola, dipendenza annullata/rimossa resta ferma; `add` scrive `recoverable: false` |
+| `test/daemon-queue-resume.test.mjs` (nuovo, porta **3370**) | 1, 2, 3: motore + MQTT veri, due voci con `after`, agenti finti — blocco del task, `queue_stopped` per entrambe, ripresa con `retry` → `started`+`waiting_after` e `queue_resumed`, unione → `done`+partenza della dipendente, `notified` riazzerato |
+
+## H. Cosa NON cambia
+
+- Playbook `feature` e gli altri: nessun passo nuovo, nessuno tolto, `security` resta obbligatorio;
+  `src/engine.mjs` non cambia.
+- `ops.create/submit/retry/close/approve/status`, `TEAM_OPS`, rotte HTTP, `yano up/down/health`:
+  invariati.
+- Nessun messaggio MQTT nuovo verso gli agenti; nessuna variabile d'ambiente nuova; nessun file
+  nuovo oltre `src/queue.mjs`/`src/daemon.mjs` (modificati), i due test e la documentazione.
+
+Porta riservata a questo task: **3370** (broker MQTT finto dei test del motore).
