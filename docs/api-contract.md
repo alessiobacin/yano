@@ -870,3 +870,209 @@ Nessuna chiave o password nuova, nessun dato letto da `~/.yano` o `~/.ssh`.
 | `test/gateway.test.mjs` | header valido inoltrato, non valido scartato, altri header non inoltrati |
 | `test/health.test.mjs` | `checkCache` manda `yano-probe`, legge `input_tokens_details.cached_tokens`, nessuna chiave |
 | `test/toolout.test.mjs` | soglia, successo, errore, file integrale, `info/exclude`, cartella non git, sanitize del nome (`../../etc/passwd`), permessi `0o600` |
+
+---
+
+# Contratto v6 — scansione deterministica prima dell'agente di sicurezza (task t16)
+
+Versione: **6** (task t16, fase piano). Le v2 (broker/segreti), v3 (`submit`/`assign`), v4
+(timeout/watchdog) e v5 (cache/tool output) restano vincolanti e invariate. Nessuna implementazione
+in questo passo.
+
+Perimetro: **nessuna rotta HTTP, nessuna interfaccia** (passo frontend saltato). La scansione è uno
+strumento interno che gira sul Mac, dentro il container del team e da riga di comando. Nuovi
+artefatti: `src/scan.mjs`, un file di regole semgrep locale, il comando `yano scan`, il rapporto
+JSON, il file degli strumenti con impronte, il file delle eccezioni, un tipo di passo `scan` nel
+playbook e il suo effetto nel motore/daemon.
+
+## A. `yano scan <cartella>` — CLI (non API)
+
+```
+yano scan <cartella> [--json] [--tools <file>]
+```
+
+- **Input**: una cartella (progetto o worktree). Nessuna altra sorgente: stesso input → stesso
+  rapporto, byte per byte.
+- **Controlli**: segreti nel codice e nella storia git (gitleaks), dipendenze vulnerabili
+  (`npm audit --json` e `osv-scanner` se c'è un lockfile), analisi statica con regole semgrep
+  **locali** (nessuna rete), più controlli propri in codice (permessi di file sensibili, ascolto su
+  `0.0.0.0`, CORS aperto).
+- **Output**: riassunto breve su stdout; rapporto scritto in `<cartella>/.yano/scan/report.json` e
+  riassunto in `<cartella>/.yano/scan/summary.md`. Con `--json` scrive il rapporto su stdout.
+- **Codici di uscita** (vince il più alto): `0` pulito, `1` esiti gravi (punto D), `2` almeno uno
+  strumento assente, non verificato o fallito (mai "pulito").
+- **Errori**: cartella inesistente → messaggio su stderr, uscita `2`.
+- Il flag `--tools` (o `YANO_SCAN_TOOLS`) sostituisce il file degli strumenti: **solo per i test**.
+
+## B. Strumenti fissati e impronta verificata
+
+File `src/scan/tools.json`, uno per strumento:
+
+```json
+{
+  "gitleaks": { "bin": "gitleaks", "version": "8.28.0",
+                "sha256": { "linux-arm64": "…" }, "args": ["detect", "--no-banner", "--redact", "-f", "json"] },
+  "semgrep":  { "bin": "semgrep", "version": "1.100.0", "sha256": { "linux-arm64": "…" } },
+  "npm":      { "bin": "npm", "version": "10.9.0" }
+}
+```
+
+- `version` obbligatoria: `bin --version` deve contenerla, altrimenti lo strumento è `failed`.
+- `sha256` è per piattaforma (`<platform>-<arch>`, es. `linux-arm64`): impronta del binario installato
+  nell'immagine. Piattaforma non elencata o impronta diversa → `failed` (mai "pulito").
+- Installazione: `teams/yano-base.Dockerfile` scarica le release con `sha256sum -c` (ARG con
+  impronta) e installa semgrep in versione fissata; l'impronta del binario risultante va in
+  `tools.json`. Nessuno strumento viene scaricato a runtime.
+- Nei test `tools.json` può avere `"verify": false` (solo fixture): salta l'impronta, non la
+  versione. È l'unico modo per provare lo scanner senza la rete.
+
+## C. `report.json` — schema (deterministico)
+
+```json
+{
+  "version": 1,
+  "dir": "",                    // relativo alla cartella scansionata, mai assoluto
+  "clean": false,               // true solo se nessuno strumento è fallito e nessun finding grave
+  "grave": true,
+  "tools": [                    // ordine: nome
+    { "name": "gitleaks", "status": "ok", "version": "8.28.0", "applicable": true, "found": 1 },
+    { "name": "osv-scanner", "status": "skipped", "applicable": false, "found": 0 },
+    { "name": "semgrep", "status": "missing", "applicable": true, "found": 0 }
+  ],
+  "findings": [                 // ordine: file, riga, strumento, regola
+    { "tool": "gitleaks", "rule": "generic-api-key", "severity": "high",
+      "file": "src/config.js", "line": 3, "commit": null,
+      "message": "segreto rilevato", "grave": true, "fixAvailable": false }
+  ],
+  "suppressed": [ … ]           // stessi campi + "reason" (punto E)
+}
+```
+
+- `status`: `ok` | `missing` | `failed` | `skipped` (non applicabile, es. manca il lockfile per npm).
+- `severity`: `critical` | `high` | `medium` | `low` | `info` | `unknown`.
+- **Nessun valore di segreto**, nessun timestamp, nessun percorso assoluto, nessuna durata: due
+  esecuzioni sullo stesso input producono lo stesso identico file.
+- `summary.md`: poche righe — strumenti (ok/assente/fallito), conteggio per severità, primi finding
+  con `file:riga` e regola. Mai valori.
+
+## D. Quando l'esito è grave (torna subito a chi sviluppa)
+
+`grave = true` per un finding non soppresso se:
+
+- proviene da **gitleaks** ed è un segreto vero (severità `high`/`critical`), oppure
+- è una **dipendenza vulnerabile** `critical` con correzione disponibile (`fixAvailable`).
+
+Le **iniezioni** trovate da semgrep (e le dipendenze non critiche o senza correzione) **non** sono
+mai gravi da sole: richiedono la decisione dell'agente (falso positivo o difetto reale).
+
+## E. Eccezioni ai falsi positivi — `.yano-scan-ignore.json`
+
+Nella radice del progetto (non nel worktree del task, così vale per tutti i task):
+
+```json
+{
+  "version": 1,
+  "ignore": [
+    { "tool": "gitleaks", "rule": "generic-api-key", "file": "test/fixtures/fake.env",
+      "line": 2, "commit": null, "reason": "chiave finta di un fixture", "by": "security", "at": "2026-11-29T00:00:00.000Z" }
+  ]
+}
+```
+
+- `reason` obbligatoria: senza motivo la riga è rifiutata all'avvio della scansione (errore nel
+  rapporto, non ignorata in silenzio).
+- La corrispondenza è su `tool`+`rule`+`file`, più `line`/`commit` se presenti.
+- **Solo l'agente security** aggiunge eccezioni (skills/prompt di sicurezza); chi scrive il codice no.
+  Lo scanner le legge e le riporta in `suppressed`, mai le crea o le modifica.
+
+## F. Passo di playbook `type: "scan"`
+
+```json
+{ "id": "scan", "type": "scan", "needs": ["qa"], "fixes": ["backend", "frontend"], "limitMin": 5 }
+```
+
+- Nessun `role`, nessun `review`: non lo esegue un agente. `modelRuleErrors` (src/config.mjs) lo
+  esclude dalla regola dei modelli indipendenti, come `type: "merge"`.
+- `in playbooks/feature.json` entra prima di `security`, che diventa `needs: ["scan"]` (il sicurezza
+  resta `optional`; la scansione no, costa poco).
+- Il passo si blocca (`fixes` sbagliati) se `scan` è in `fixes` di un gate: un gate non può
+  controllare un passo che non produce lavoro.
+
+### Motore (`src/engine.mjs`)
+
+- `schedule()` riconosce `d.type === "scan"`, porta il passo in stato `scanning` ed emette
+  `{ type: "scan", step }` invece di assegnare un ruolo. Nessun `assignment`, nessun token.
+- Nuova funzione `scanResult(task, stepId, { status, findings, summary, clean, grave })`:
+  - `status: "failed"` (strumento assente/fallito/non verificato) → passo `blocked`, effetto
+    `notify` con evento `blocked` e motivo (strumenti mancanti). Nessun agente, mai "pulito".
+  - `grave: true` → come un gate fallito: per ogni `fixes` `sendBack(...)` con feedback `Scan:`
+    (file:riga + regola, senza valori), passo `scan` di nuovo `pending` e `resetDownstream` di
+    security. Poi si riparte da chi sviluppa; a QA rifatto la scansione si ripete.
+  - altrimenti → `step.summary = summary`, `step.status = "done"`, effetto `commit` vuoto; lo
+    scheduling assegna `security` (il brief lo riceve dal meccanismo `needs` già esistente).
+- `contextOf`/`summarize` prendono lo stato `scan` senza modifiche di forma.
+- Il registro (`record`) riceve un `deliver` con `verdict: "passed"/"failed"` e la summary redatta:
+  il diario mostra l'esito senza valori dei segreti.
+
+### Daemon (`src/daemon.mjs`)
+
+- `run()` gestisce `{ type: "scan" }`: esegue `src/scan.mjs` sulla cartella di lavoro
+  (`task.worktree`, o `task.root` nei project senza worktree), poi `engine.scanResult(...)` e
+  `run()` sugli effetti. Deterministico: nessun LLM, nessuna approvazione.
+- Il rapporto va in `<task.root>/.yano/scan/<step>.json` (fuori da git, `.yano/logs/.gitignore`
+  esiste già; la cartella si crea con lo stesso `.gitignore`). Il brief indica il percorso relativo
+  `.yano/scan/<step>.json`.
+
+## G. Brief dell'agente security
+
+Quando il passo security ha `needs` con un passo `scan`, `engine.brief` aggiunge:
+
+```
+Risultato di "scan":
+<summary.md, poche righe: strumenti, conteggi, primi finding file:riga>
+
+La scansione è deterministica e non conosce falsi positivi: decidi tu, con un motivo, cosa è vero
+(vale: <grave>; strumenti falliti: <n>). Aggiungi le eccezioni in .yano-scan-ignore.json solo per i
+falsi positivi dimostrati. Cerca ciò che gli scanner non vedono: autorizzazioni, logica, dati di
+altri utenti. Per ogni difetto indica correzione e il test che la dimostra.
+```
+
+Il resto del brief (skill security-review, gate, difetti, `files`) resta come nella v3.
+
+## H. Criteri di accettazione (verificabili)
+
+1. Progetto di prova (fixture con segreto finto, dipendenza vulnerabile `critical` con fix, e
+   un'iniezione in una pagina) → `report.json` contiene tutti e tre i finding, con `tool`, `rule`,
+   `file`, `line`; `grave: true`; `yano scan` esce `1`.
+2. Esito grave: in un task con lo step `scan`, dopo QA il motore emette `{type:"scan"}`; a fronte di
+   `grave: true` i passi `fixes` tornano in lavorazione, `scan` torna `pending`, `security` non ha
+   nessun incarico e nessun agente è stato assegnato (nessun token speso).
+3. Scanner assente: con `gitleaks` non in PATH (o impronta sbagliata) `report.clean === false`,
+   `tools[name].status === "missing"|"failed"`, il passo va `blocked` con `notify`, `yano scan`
+   esce `2`, e nulla risulta pulito.
+4. Segreti: il valore trovato **non** compare in `report.json`, in `summary.md`, né nel diario del
+   task (il feedback del motore porta solo `file:riga` + regola).
+5. Determinismo: due esecuzioni sulla stessa cartella danno `report.json` identico (nessun
+   timestamp/percorso assoluto) e lo stesso riassunto.
+6. Eccezioni: un finding soppresso da `.yano-scan-ignore.json` va in `suppressed` con `reason` e non
+   è grave; un'eccezione senza `motivo` è un errore segnalato nel rapporto.
+7. Controlli propri: file sensibile leggibile da tutti, ascolto su `0.0.0.0`, CORS `*` con credenziali
+   → finding.
+
+## I. Cosa NON cambia
+
+- Nessuna rotta HTTP, nessun messaggio MQTT nuovo, nessun campo nuovo in `task.json` (i dati della
+  scansione stanno in `.yano/scan` e in `steps.scan.summary`).
+- Broker, cassaforte, `/v1/*`, approvazioni e redazione restano quelli della v2.
+- Nessuno strumento scaricato a runtime e nessuna rete durante la scansione (regole semgrep locali).
+- Il merge e la revisione del codice restano quelli della v3.
+
+## J. Test che saranno scritti
+
+| File | Copre |
+|---|---|
+| `test/scan.test.mjs` | finding (segreto, dipendenza critica, iniezione); niente valori nel rapporto/riassunto; determinismo; strumento assente/fallito/non verificato; eccezioni con e senza motivo; controlli propri (permessi, `0.0.0.0`, CORS); regola del grave |
+| `test/scan-cli.test.mjs` | `yano scan` codici `0/1/2`, `--json`, nessun valore su stdout, cartella inesistente |
+| `test/engine-scan.test.mjs` | effetto `scan` senza assegnazione; `scanResult` grave → `sendBack` ai `fixes` e `scan` di nuovo `pending`; pulito → security assegnato e brief con il riassunto; strumento assente → `blocked` + `notify`; playbook con `scan` passa `modelRuleErrors` |
+| `test/daemon-scan.test.mjs` | `run()` esegue la scansione, scrive il rapporto in `.yano/scan`, il diario non contiene valori, percorso grave senza incarico a security |
+| `test/flow.test.mjs`, `test/engine.test.mjs` | aggiornati al nuovo passo `scan` (fixture `YANO_SCAN_TOOLS` pulita) |
