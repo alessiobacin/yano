@@ -94,6 +94,16 @@
       "reason": "falso positivo dimostrato: fixture di test per la regola del controllo proprio, non header di produzione (gateway e mcp non impostano quell'header)",
       "rule": "cors-aperto",
       "tool": "yano"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "generic-api-key",
+      "file": "test/tests.test.mjs",
+      "line": 202,
+      "commit": "3c21684fd12544a87f8e8efb64564f7d034bc3db",
+      "reason": "falso positivo dimostrato: riga di test con valori finti per provare oscuramento suite, commit storico; il worktree attuale li costruisce a runtime via join senza letterali; nessun segreto reale o di produzione",
+      "by": "Alessio da terminale",
+      "at": "2026-11-29T08:48:26.419Z"
     }
   ]
 }
