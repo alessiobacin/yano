@@ -2283,3 +2283,196 @@ criteri di accettazione con script, comandi o chiamate API, senza browser né sc
 - Nessun frontend, nessuna pagina, nessuna API HTTP: in questo task il passo `frontend` si salta.
 - La suite la esegue **solo** il motore: gli agenti non ricevono l'ordine di rilanciarla, e nessun
   test non eseguito o fallito viene contato come superato.
+
+# Contratto v12 — coda automatica dei task (task t24)
+
+Versione: **12** (task t24, fase piano). Contratto **vincolante** per `src/queue.mjs`, motore
+(`src/daemon.mjs`, `src/engine.mjs`), CLI `yano queue` e test. Le parti non toccate restano
+valide come nei contratti v1–v11.
+
+Nessuna implementazione in questo passo. Nessuna API HTTP nuova: la coda è uno **stato su file**
+più una **operazione MQTT** del motore e una **CLI**. Il passo `frontend` si salta.
+
+## A. Dati: `~/.yano/queue.json` (unico file nuovo)
+
+`HOME` è `YANO_HOME` (nei test è una cartella temporanea). Scritto solo dal motore, con
+`writeJson` (file temporaneo + `rename`), modo `0600` come `~/.yano/.env`: contiene percorsi e brief,
+mai valori di segreti.
+
+```json
+{
+  "version": 1,
+  "max": 2,
+  "items": [
+    {
+      "id": "q1",
+      "project": "/Users/tizia/app",
+      "title": "le note non si salvano",
+      "brief": "correggi e aggiungi la spunta",
+      "team": "dev",
+      "playbook": "feature",
+      "design": null,
+      "images": [],
+      "after": [],
+      "needsUser": false,
+      "parallel": false,
+      "createdAt": "2026-11-29T10:00:00.000Z",
+      "status": "pending",
+      "taskId": null,
+      "reason": null,
+      "notified": false
+    }
+  ]
+}
+```
+
+| Campo | Significato |
+|---|---|
+| `id` | `q1`, `q2`, … progressivo, mai riusato (`max` degli id esistenti + 1) |
+| `project` | percorso **assoluto** esistente; `-` (task senza repository) **non** è ammesso in coda |
+| `title`, `brief` | come `title` e `description` di `yano task` |
+| `team`, `playbook` | validati alla creazione della voce (team esistente; playbook fra quelli del team) |
+| `design`, `images` | opzionali, stessa forma di `yano task --design` / immagini del task |
+| `after` | id di altre voci: la voce parte solo quando **tutte** sono `done` |
+| `needsUser` | `true` = non parte da sola, resta in attesa finché l'utente non la rilascia |
+| `parallel` | `true` = può convivere con un altro task **dello stesso progetto** (richiesta esplicita) |
+| `status` | `pending` · `waiting_user` · `waiting_after` · `starting` · `started` · `done` · `stopped` |
+| `taskId` | valorizzato da `starting` in poi; **scritto prima** di creare il task |
+| `reason` | perché è `waiting_after` (dipendenza non ancora finita) o `stopped` |
+| `notified` | l'avviso all'utente per questa voce è già stato mandato (una volta sola) |
+
+Stati: `pending` = candidabile; `waiting_user` = aspetta l'utente; `waiting_after` = aspetta le
+dipendenze; `starting` = id riservato, creazione in corso; `started` = task esistente, si sorveglia;
+`done` = il task è stato unito (`task.status === "done"`); `stopped` = task bloccato, annullato o
+creazione fallita: **non viene più rilanciata da sola** e non occupa un posto.
+
+## B. Operazione MQTT `queue` (motore ↔ host/orchestratore)
+
+Stessa busta delle altre operazioni (`src/bus.mjs`, `op` + `reqId`, risposta `{ok, data|error}`).
+Nuova voce in `ops` di `src/daemon.mjs`; **non** entra in `TEAM_OPS`: un container non può toccare
+la coda. Passa dalla stessa catena seriale (`queued`) delle altre operazioni.
+
+| Richiesta | Risposta `data` | Errori |
+|---|---|---|
+| `{ op:"queue", action:"add", project, title, description, team, playbook, design, images, after, needsUser, parallel }` | `{ item }` (voce come in A) | `serve il percorso assoluto del progetto`, `la coda vuole il percorso del progetto (non "-")`, `serve un titolo`, `team sconosciuto: …`, `il team X non ha il playbook P (…)`, `dopo sconosciuto: q9`, `una voce non può dipendere da sé stessa`, `immagine non trovata o di tipo non supportato: …` |
+| `{ op:"queue", action:"list" }` | `{ max, items }` | — |
+| `{ op:"queue", action:"remove", id }` | `{ removed: id, items }` | `voce sconosciuta: q9`, `la voce q3 ha già un task (t5): chiudilo con "yano close t5"` |
+| `{ op:"queue", action:"start", id }` | `{ item }` (stato ricalcolato: `pending`) | `voce sconosciuta: q9`, `la voce q2 non aspetta l'utente` |
+| `{ op:"queue", action:"max", value }` | `{ max }` (`value` assente = solo lettura) | `massimo non valido: serve un intero tra 1 e 8` |
+
+`add` valida subito (percorso assoluto ed esistente, titolo non vuoto, team e playbook, `after`
+esistenti, immagini esistenti con estensione ammessa): un errore non scrive niente.
+
+`ops.create` accetta due campi nuovi, **solo interni** (usati dal motore quando avvia una voce):
+`id` (id del task imposto; se un task con quell'id esiste già → errore, mai doppioni) e `queueId`
+(salvato nel `task.json`, lega task e voce). Il resto di `create` resta identico, controlli dei
+servizi compresi.
+
+## C. Regole di avvio (deterministiche, a ogni giro del motore)
+
+`promote()` è un passo della catena periodica (`supervise → guard → promote → schedule`), e viene
+anche esposta sull'oggetto restituito da `startDaemon` per i test. A ogni giro:
+
+1. **Riconciliazione** (D) di tutte le voci `starting` e `started`.
+2. Le voci `pending` con `after` non tutte `done` → `waiting_after` con `reason`, e tornano
+   `pending` quando le dipendenze finiscono; se una dipendenza è `stopped` o rimossa → la voce
+   diventa `stopped` (motivo = dipendenza fermata) e si avvisa l'utente.
+3. Le voci `pending` con `needsUser` → `waiting_user` (mai avviate d'ufficio).
+4. **Posti**: `occupying(task)` = `task.status === "running"` e almeno un passo che non sia
+   `done` né `blocked`. Un task bloccato (o con domanda aperta) **non** occupa un posto: gli altri
+   partono lo stesso. Task `done`/`cancelled` non occupano.
+5. Una voce parte se, in ordine di `id` crescente: `status === "pending"`, `occupying < max`
+   (`queue.json.max`, default **2**), e **nessun** task che occupa un posto ha lo stesso
+   `task.root`, a meno che la voce non abbia `parallel: true`. I task creati fuori dalla coda
+   contano come occupanti normali (esclusivi per il loro progetto).
+6. Avvio di una voce: si scrive `status:"starting"` + `taskId` su `queue.json`, poi si chiama
+   `ops.create` con `id` e `queueId`; al ritorno `status:"started"` (persistito). Se `create`
+   fallisce (servizi non pronti, progetto non git, ecc.) la voce diventa `stopped` con il motivo e
+   l'utente viene avvisato: **nessun ritentativo automatico in ciclo**.
+
+## D. Riavvio del motore: nessuna voce persa, nessuna avviata due volte
+
+`queue.json` è la verità; `task.json` la conferma. All'avvio:
+
+| Voce | Task su disco | Esito |
+|---|---|---|
+| `starting` | `~/.yano/tasks/<taskId>.json` esiste | `started` (la creazione era finita prima del riavvio) |
+| `starting` | assente, branch `yano/<taskId>` **assente** | resta `starting`: si ritenta `create` con lo stesso `taskId` al primo giro |
+| `starting` | assente, branch `yano/<taskId>` **esiste** | `stopped` — "avvio interrotto dal riavvio; il branch `yano/tN` resta nel progetto": il motore non cancella lavoro né crea un secondo task |
+| `started` | assente | `stopped` — "task tN non trovato" |
+| `started` | `task.status === "done"` | `done` |
+| `started` | `task.status === "cancelled"` | `stopped` con motivo |
+| `started` | altri stati | resta `started` (occupa o aspetta, come in C) |
+
+Nessuna voce viene cancellata dal motore — solo `yano queue remove` la toglie. Una voce non può
+avere due task: l'`id` è riservato su file prima della creazione e riusato al ritentativo.
+
+## E. CLI `yano queue` (non è API)
+
+```
+yano queue                                    elenco (come list)
+yano queue add <progetto> "titolo" ["brief"] [team] [playbook]
+               [--after qN[,qN…]] [--needs-user] [--parallel] [--design '<json>']
+yano queue list
+yano queue remove <id>
+yano queue start <id>                         rilascia una voce che aspetta l'utente
+yano queue max [n]                            mostra o imposta il massimo (1–8, default 2)
+```
+
+Tutte passano da `engine({ op:"queue", … })` → servono il motore attivo, come `yano status`.
+`list` stampa una riga per voce, nell'ordine degli `id`:
+
+```
+q1  started       t3   dev/feature    /Users/tizia/app   le note non si salvano
+q2  waiting_after      dev            /Users/tizia/app   la spunta — dopo q1
+q3  waiting_user       dev            /Users/tizia/web   restyling — aspetta te
+q4  stopped            dev            /Users/tizia/app   export csv — servizi non pronti, task non creato
+```
+
+`max` è l'unica configurazione: nessuna variabile d'ambiente nuova (i nomi `YANO_*` sono riservati
+in `~/.yano/.env`).
+
+## F. Avvisi all'utente
+
+Una voce che diventa `stopped` manda **un** avviso (`notified: true`, mai ripetuto):
+`notifier.raise("queue:<id>", …)` (Telegram quando sei via), `herdr.alert`, e
+`{ type:"notify", event:"queue_stopped", queueId, taskId, title, reason }` nell'inbox
+dell'orchestratore, così la notizia arriva anche in chat. Il messaggio dice il motivo e se il posto
+si è liberato. Gli avvisi dei task bloccati (`blocked`, `question`) restano quelli di oggi: la coda
+non li duplica.
+
+## G. Criteri di accettazione (verificabili)
+
+1. `yano queue add` con progetto assoluto, titolo, brief, team e playbook scrive una voce in
+   `~/.yano/queue.json`; `yano queue list` la mostra con stato `pending`; `yano queue remove q1`
+   la toglie; gli input non validi della tabella B non scrivono nulla.
+2. Con `max` 2 e tre voci avviabili ne partono **due**; con due voci dello stesso progetto ne parte
+   **una** (la seconda aspetta), salvo `--parallel`; `yano queue max 3` alza il limite e `max 0`,
+   `max 9`, `max abc` sono rifiutati.
+3. Appena un task finisce (o si blocca) il posto si libera e parte la voce successiva entro un giro;
+   un task bloccato o con domanda aperta **non** viene rilanciato dalla coda e **non** ferma le
+   altre voci.
+4. `--after q1` resta `waiting_after` finché q1 non è `done`; `--needs-user` resta `waiting_user`
+   finché non si usa `yano queue start`; in nessuno dei due casi la voce parte da sola.
+5. Riavvio del motore (stesso `YANO_HOME`): le voci restano tutte, nessun `task.json` nuovo per le
+   voci già `started`, la voce `starting` non produce due task (stesso `taskId`, o `stopped` con il
+   branch intatto).
+6. Un team non può chiamare `queue` (non è in `TEAM_OPS`); `queue.json` è `0600`; i test usano
+   `YANO_HOME` temporaneo e non toccano `~/.yano` né `~/.ssh` reali.
+7. `npm test` resta verde e nessun test esistente cambia comportamento; nessun passo del playbook
+   `feature` viene toccato.
+
+## H. Test che saranno scritti (prima rossi)
+
+| File | Copre |
+|---|---|
+| `test/queue.test.mjs` (nuovo) | 1, 2, 4, 5: `src/queue.mjs` da solo — id progressivi, `add`/`remove`/`start`/`max` con i loro errori, persistenza atomica e rilettura identica, regole di scelta (max, progetto, `parallel`, `needsUser`, `after` soddisfatte / fermate / rimosse), riconciliazione di `starting` e `started` (anche con branch presente) |
+| `test/daemon-queue.test.mjs` (nuovo) | 2, 3, 5, 6: motore + MQTT veri su `127.0.0.1:3340` (porta riservata a questo task), progetto git finto, agenti finti; due partenze su tre voci, partenza alla chiusura di un task, task bloccato che non blocca gli altri e manda `queue_stopped`, riavvio del motore con lo stesso `YANO_HOME` senza doppioni né perdite |
+| `test/engine.test.mjs`, `test/pack.test.mjs`, `test/daemon-tests.test.mjs` | invariati: si verifica che restino verdi (nessun passo nuovo, playbook e brief invariati) |
+
+## I. Cosa NON cambia
+
+- Playbook `feature` (e gli altri): nessun passo nuovo, nessuno tolto; `security` resta obbligatorio.
+- `ops.create` fuori dalla coda, `submit`, `retry`, `close`, `approve`, `status`: stessa forma.
+- Nessuna rotta HTTP, nessun messaggio MQTT nuovo **verso gli agenti**, nessun passo `frontend`.
+- Nessuna variabile d'ambiente nuova; nessun file nuovo oltre `~/.yano/queue.json`.
