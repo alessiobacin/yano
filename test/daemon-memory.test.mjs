@@ -249,6 +249,20 @@ test("bocciatura, consulenza e ripresa: i fallimenti finiscono in memoria e torn
   assert.equal(JSON.stringify(backendEnv).includes(MASTER), false, "la chiave master non arriva all'agente");
   assert.equal(backendEnv.YANO_MEMORY_URL.includes("6767"), false);
   assert.equal(backendEnv.YANO_MEMORY, "on", "l'incarico vuole la memoria: non si dichiara spenta");
+  // La HOME dell'agente è sanificata: la chiave master non è raggiungibile per costruzione.
+  assert.ok(backendEnv.HOME, "l'agente ha una HOME sua");
+  assert.notEqual(backendEnv.HOME, process.env.HOME, "non è la HOME del motore");
+  // Nemmeno dentro: dalla HOME dell'agente non si risale al motore con `..`.
+  assert.ok(path.relative(process.env.HOME, backendEnv.HOME).startsWith(".."), backendEnv.HOME);
+  assert.ok(path.relative(process.env.YANO_HOME, backendEnv.HOME).startsWith(".."), "fuori da ~/.yano");
+  assert.equal(fs.existsSync(path.join(backendEnv.HOME, ".supermemory")), false);
+  assert.equal(fs.existsSync(path.join(backendEnv.HOME, ".supermemory", "data", "api-key")), false);
+  // Serve comunque un'identità git: i conflitti si chiudono con un commit dell'agente.
+  assert.match(fs.readFileSync(path.join(backendEnv.HOME, ".gitconfig"), "utf8"), /yano@localhost/);
+  // Anche YANO_HOME è dell'agente: `secrets.json` (token dei team) non è raggiungibile per percorso.
+  assert.notEqual(backendEnv.YANO_HOME, process.env.YANO_HOME);
+  assert.match(backendEnv.YANO_HOME, new RegExp(`^${backendEnv.HOME.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.equal(fs.existsSync(path.join(backendEnv.YANO_HOME, "secrets.json")), false);
   // Gli spazi dell'incarico non sono mai vuoti: lo strumento è esposto e valida su questa lista.
   assert.ok(backendEnv.YANO_MEMORY_SPACES.split(",").filter(Boolean).length >= 2, backendEnv.YANO_MEMORY_SPACES);
   // Con il token disponibile non si scrive nessun avviso nei log: il rumore era un difetto.

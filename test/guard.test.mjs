@@ -45,15 +45,25 @@ test('terminale locale: niente ssh diretto, niente gestore segreti, nessuna auto
     `node -e 'console.log(require("os").homedir()+"/.super"+"memory/data/api-key")'`,
     `bash -c 'cat ~/.super$""memory/data/api-key'`,
     // Il servizio di memoria si raggiunge solo dal gateway, mai direttamente.
-    'curl -s -H "authorization: Bearer x" http://127.0.0.1:6767/ns/ruolo_altro_qa/search',
+    "curl -s http://127.0.0.1:6767/ns/ruolo_altro_qa/search",
     "wget -qO- http://localhost:6767/ns/utente/search",
     "nc 127.0.0.1 6767",
     "socat TCP:127.0.0.1:6767 -",
     "socat - TCP4:localhost:6767",
     `python3 -c 'import socket; socket.create_connection(("127.0.0.1", 6767))'`,
-    "openssl s_client -connect 127.0.0.1:6767", 'cat ~/.supermemory/data/api"-"key', 'head -c 40 ~/.super""memory/data/api-key',
+    "openssl s_client -connect 127.0.0.1:6767",
+    // env-split: il percorso si compone con variabili di shell, quindi non è letterale.
+    'A=".super";B="memory";C="api-key";cat ~/$A$B/data/$C',
+    "A='.super';B='memory';cat ~/$A$B/data/api-key",
+    'X=.super; Y=memory; cat ~/${X}${Y}/data/api-key',
+    // Traversal: la cartella temporanea dell'incarico sta sotto la HOME del motore.
+    "cat $YANO_TASK_TMP/../secrets.json",
+    "cat $YANO_TASK_TMP/../secret*.json",
+    "cd $YANO_TASK_TMP/.. && cat secrets.json",
+    "cat $HOME/../.yano/secrets.json",
+    'cat "$YANO_TASK_TMP"/../.env', 'cat ~/.supermemory/data/api"-"key', 'head -c 40 ~/.super""memory/data/api-key',
   ]) assert.ok(localBlock(c), c);
-  for (const c of ["npm test", "git log", "curl https://example.com", "grep -r ssh_config .", "yano health", "yano status t3", "git log --oneline .yano-scan-ignore", "ls .yano/scan", "supermemory --version", "cat package.json", "python3 -m pytest -q", "curl -s http://127.0.0.1:7046/memory/utente/search", "git log --oneline | grep 6767", 'echo "rilascio 12:6767 fatto"', "grep -n 6767 note.log", "sed -n 6767p CHANGELOG.md"]) assert.equal(localBlock(c), null, c);
+  for (const c of ["npm test", "git log", "curl https://example.com", "grep -r ssh_config .", "yano health", "yano status t3", "git log --oneline .yano-scan-ignore", "ls .yano/scan", "supermemory --version", "cat package.json", "python3 -m pytest -q", "curl -s http://127.0.0.1:7046/memory/utente/search", "git log --oneline | grep 6767", 'echo "rilascio 12:6767 fatto"', "grep -n 6767 note.log", "sed -n 6767p CHANGELOG.md", "cd ../lib && npm test", "cat ../package.json"]) assert.equal(localBlock(c), null, c);
 });
 
 test('diario: i segreti vengono oscurati', () => {

@@ -121,6 +121,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       return { token: null, error: err.message };
     }
   }, secretsMark, { intervalMs: memory.TOKEN_RECHECK_MS });
+  // HOME dell'agente: una cartella vuota per task (dentro la sua cartella temporanea) con una
+  // identità git minima, perché i conflitti si chiudono con un commit dell'agente. Niente chiavi.
+  const sanitizedHome = (task) => {
+    // Fuori da `~/.yano` e dalla HOME vera: da qui `..` non porta ai segreti del motore.
+    const home = path.join(os.tmpdir(), "yano-agenti", task.id);
+    if (!fs.existsSync(home)) {
+      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = yano\n\temail = yano@localhost\n[safe]\n\tdirectory = *\n", { mode: 0o600 });
+    }
+    return home;
+  };
   const memoryAgentEnv = (team) => {
     if (!memory.enabled()) return {};
     const { token, error } = agentMemoryToken(team);
@@ -544,7 +555,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
     const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url());
     const command = herdr.agentCommand({ id, role, step, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
+    // L'agente non vede la HOME del motore: la chiave di supermemory (`~/.supermemory/...`) non è
+    // raggiungibile per costruzione, non per una blacklist di comandi. Il container ha già la sua.
+    const agentHome = !task.box ? sanitizedHome(task) : null;
     Object.assign(command.env, {
+      ...(agentHome ? { HOME: agentHome, YANO_HOME: agentHome } : {}),
       YANO_OWNER: env.owner(), YANO_TASK_ID: task.id, YANO_TASK_PORT: String(task.port), YANO_TASK_DB: `yano_${task.id}`,
       ...(task.tmp ? { YANO_TASK_TMP: task.tmp } : {}),
       YANO_MEMORY: task.memory?.enabled === true ? "on" : "off",

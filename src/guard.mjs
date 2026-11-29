@@ -21,6 +21,7 @@ const plain = (text) =>
 
 // Nel terminale locale: i server si raggiungono solo con yano_ssh (via broker), e l'agente non si autorizza da solo.
 export function localBlock(command) {
+  const raw = String(command); // per `$VAR`/`${VAR}`, che `plain` compatta
   const text = plain(command);
   if (/(^|[;&|(]\s*|\bsudo\s+)(ssh|scp|sftp)\b|\brsync\b[^;&|]*\s[\w.@-]+:/.test(text)) return "per i server remoti usa lo strumento yano_ssh";
   if (/(^|[\s=~/])\.ssh(\/|\b)|\bssh-add\b/.test(text)) return "chiavi e configurazione ssh non si leggono né si toccano";
@@ -29,6 +30,20 @@ export function localBlock(command) {
   if (/(^|[\s=~/])\.supermemory(\/|\b)/.test(text) || (/\bsupermemory\b/.test(text) && /api-key/.test(text))) {
     return "la chiave di supermemory non si legge: la memoria passa dal gateway";
   }
+  // Percorso composto da variabili di shell (`A=.super;B=memory;cat ~/$A$B/...`): assegnazione +
+  // dereference + qualcosa che ricompone supermemory/`api-key`. Non è letterale, ma non passa.
+  // File dei segreti del motore, per nome: nessun agente ha motivo di leggerli.
+  if (/secrets\.json|api-key|\/\.env\b/.test(text)) return "la chiave di supermemory non si legge: la memoria passa dal gateway";
+  // Traversal: `..` insieme a una variabile di percorso (HOME, YANO_*) o a una cartella di yano.
+  const traverse = /\.\.(\/|\s|$)/.test(text);
+  const homeish = /\$(\{)?(HOME|YANO_[A-Z_]+)/.test(raw);
+  if (traverse && (homeish || /\.yano|\.supermemory/.test(text))) {
+    return "la chiave di supermemory non si legge: la memoria passa dal gateway";
+  }
+  const assigns = /\b[A-Z_][A-Z0-9_]*=/.test(raw);
+  const deref = /\$\{?[A-Za-z_(]/.test(raw);
+  const keyish = /api-key/.test(text) || (/super\b|\.super|\bsupermemory\b/.test(text) && /\bmemory\b/.test(text));
+  if (assigns && deref && keyish) return "la chiave di supermemory non si legge: la memoria passa dal gateway";
   // Percorso costruito dentro un interprete: se si parla di `api-key` e c'è un interprete, si ferma.
   if (/api-key/.test(text) && /\b(python[0-9.]?|node|deno|bun|perl|ruby|php|sh|bash|zsh|eval)\b/.test(text)) {
     return "la chiave di supermemory non si legge: la memoria passa dal gateway";

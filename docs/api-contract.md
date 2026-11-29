@@ -4090,6 +4090,25 @@ nell'incarico e **come** si spegne senza fermare i task. Nessuna implementazione
 | `progetto_<slug>` | motore | architettura, convenzioni, trappole; tentativi, fallimenti e soluzioni del progetto | `r` a tutti i team |
 | `ruolo_<team>_<ruolo>` | motore | lezioni di mestiere di quel ruolo | `rw` al team, solo `ruolo_<team>_<ruolo>` |
 
+### Chi può leggere la chiave di supermemory
+
+- Gli agenti **non hanno la HOME del motore**: allo spawn (sul Mac) `HOME` e `YANO_HOME` puntano a
+  `<tmp di sistema>/yano-agenti/<task>` (`0700`, con un `.gitconfig` minimo per i commit di
+  risoluzione dei conflitti). È **fuori** da `~/.yano` e dalla HOME vera, quindi risalire con `..` non
+  porta a `~/.yano/secrets.json` né a `~/.supermemory/data/api-key`: non sono raggiungibili **per
+  percorso**, non per una lista di comandi vietati. I team in container hanno già la loro HOME
+  (`/home/node`).
+- La chiave resta al motore e alla CLI: `YANO_AGENT` esclude il fallback alla chiave, e l'unico client
+  della memoria per un agente è il gateway (token di team, ACL per namespace).
+- supermemory resta in ascolto su `127.0.0.1:6767` (mai su interfacce esterne); il suo file di chiave è
+  dell'utente (`0600`, creato da supermemory), e yano non lo copia né lo riscrive.
+- Il guard dei comandi resta una seconda rete (normalizzazione di quote/`$`/`+`, composizione con
+  variabili, `secrets.json`/`api-key`/`.env` per nome, traversal `..` con `$HOME`/`$YANO_*` o cartelle
+  di yano, strumenti di rete, porta diretta `6767`), non la difesa principale: la difesa è che la
+  chiave non è lì. Limite noto: `YANO_TASK_TMP` dice all'agente dove sta la cartella temporanea del
+  task (che è del motore); da lì `../secrets.json` è bloccato dal guard, e la HOME dell'agente non è
+  lì dentro.
+
 Nessun altro namespace è ammesso. `team_<team>` è **legacy**: non è più né scrivibile né leggibile
 (`memoryAccess` risponde `403` a tutto ciò che non è `ruolo_<team>_*`, `utente` o `progetto_*`) e
 nessun componente lo dichiara in `YANO_MEMORY_SPACES`.
