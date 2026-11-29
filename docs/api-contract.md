@@ -3384,6 +3384,8 @@ Se la sorgente è `yano-agent/v1`:
 
 Le opzioni `--as`, `--all`, `--yes`, `--no-build` restano valide per i pacchetti `yano-team/v1`.
 `--into` e `--outside` si escludono a vicenda: `--into` per un agente, `--outside` per un team.
+`--check` su un pacchetto `yano-team/v1` non installa niente e stampa
+`piano: team <nome> (<n> agenti) (niente scritto)` (è il controllo di G.1).
 
 ## F. Immagine di un team esterno (`src/box.mjs`)
 

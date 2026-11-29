@@ -79,7 +79,7 @@ main() {
   if has tailscale || [ -d /Applications/Tailscale.app ]; then
     ok "Tailscale"
   else
-    warn "Tailscale non c'è: serve solo per il team remediation e per il server MCP (https://tailscale.com/download)"
+    warn "Tailscale non c'è: serve solo per il server MCP e per i team che raggiungono server (https://tailscale.com/download)"
   fi
 
   say "2/4 Yano"

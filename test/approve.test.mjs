@@ -15,6 +15,7 @@ test('autorizzazione: solo il comando identico approvato passa, e il broker la r
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yano-ok-'));
   process.env.YANO_HOME = path.join(tmp, 'home');
+  process.env.YANO_WORK = path.join(tmp, 'work');
   process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
   const project = path.join(tmp, 'app');
   fs.mkdirSync(project);
@@ -28,9 +29,14 @@ test('autorizzazione: solo il comando identico approvato passa, e il broker la r
   const { connect, request } = await import('../src/bus.mjs');
   const real = await import('../src/herdr.mjs');
   const vault = await import('../src/vault.mjs');
-  const { loadTeam, teamRuleErrors } = await import('../src/config.mjs');
-  assert.deepEqual(teamRuleErrors(loadTeam('remediation')), []);
-  // il team remediation lavora in container: qui non si costruiscono immagini, conta il flusso di approvazione
+  const teams = await import('../src/teams.mjs');
+  const { loadTeam, teamRuleErrors, teamDir } = await import('../src/config.mjs');
+  // Un team di prova, generico, installato fuori dalla repo: il motore non conosce nomi di team.
+  const fixture = new URL('./fixtures/team-ops', import.meta.url).pathname;
+  teams.importTeam(teams.readSource(fixture)[0], { outside: true });
+  assert.ok(teamDir('ops').startsWith(path.join(tmp, 'work')));
+  assert.deepEqual(teamRuleErrors(loadTeam('ops')), []);
+  // il team lavora in container: qui non si costruiscono immagini, conta il flusso di approvazione
   let n = 0;
   const scripts = [];
   const fake = { agentCommand: real.agentCommand, launchScript: real.launchScript, openTab: ({ script }) => (scripts.push(script), { tab: `w:${++n}` }), closeTab: () => {}, alert: () => {} };
@@ -46,7 +52,7 @@ test('autorizzazione: solo il comando identico approvato passa, e il broker la r
   await new Promise((r) => client.once('connect', r));
   await new Promise((r) => setTimeout(r, 200));
 
-  const task = await call({ op: 'create', title: 'sito giù', team: 'remediation', project, requestedBy: 'MCP monitor' });
+  const task = await call({ op: 'create', title: 'sito giù', team: 'ops', project, requestedBy: 'MCP monitor' });
   assert.equal(scripts.length, 1, 'team su richiesta: parte solo chi ha un incarico');
   // niente più ssh sul Mac: i server si raggiungono dal broker, col token del team
   assert.doesNotMatch(fs.readFileSync(scripts[0], 'utf8'), /YANO_REMOTE|YANO_SSH_USERS/);

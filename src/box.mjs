@@ -5,7 +5,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { HOME, ROOT, listTeams, loadTeam } from "./config.mjs";
+import { HOME, REPO_TEAMS, ROOT, listTeams, loadTeam, teamDir } from "./config.mjs";
+import { dockerfileFor } from "./pack.mjs";
 import { agentSettings } from "./context.mjs";
 import { ensureSecrets } from "./secrets.mjs";
 import { PORT, llmUpstream } from "./gateway.mjs";
@@ -27,14 +28,32 @@ export const exec = (team, args, { cwd, input } = {}) =>
   docker(["exec", ...(input === undefined ? [] : ["-i"]), ...(cwd ? ["-w", cwd] : []), boxName(team), ...args], input === undefined ? {} : { input });
 export const writeFile = (team, file, content) => exec(team, ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", file], { input: content });
 
-// L'immagine cambia solo se cambia ciò che ci finisce dentro.
+// L'immagine cambia solo se cambia ciò che ci finisce dentro. Per un team fuori dalla repo i suoi file
+// stanno in teamDir, non in teams/<nome>.
 export function imageInputs(team) {
   const walk = (p) => {
     if (!fs.existsSync(p)) return [];
     if (fs.statSync(p).isFile()) return [p];
     return fs.readdirSync(p).filter((f) => f !== ".DS_Store").sort().flatMap((f) => walk(path.join(p, f)));
   };
-  return ["package.json", "package-lock.json", "bin", "src", "extension", "playbooks", "teams/advisor.md", `teams/${team}`].flatMap((p) => walk(path.join(ROOT, p)));
+  const dir = teamDir(team);
+  const base = ["package.json", "package-lock.json", "bin", "src", "extension", "playbooks", "teams/advisor.md"].map((p) => path.join(ROOT, p));
+  return [...base, dir].flatMap((p) => walk(p));
+}
+
+// Il Dockerfile generico copia teams/${TEAM} dal contesto: per un team esterno il contesto è temporaneo.
+export function buildContext(team) {
+  const dir = teamDir(team);
+  if (dir.startsWith(REPO_TEAMS + path.sep)) return { context: ROOT, dockerfile: path.join(dir, "Dockerfile"), cleanup: () => {} };
+  const name = path.basename(dir);
+  const context = fs.mkdtempSync(path.join(os.tmpdir(), "yano-ctx-"));
+  for (const p of ["package.json", "package-lock.json", "bin", "src", "extension", "playbooks"]) fs.cpSync(path.join(ROOT, p), path.join(context, p), { recursive: true });
+  fs.mkdirSync(path.join(context, "teams"), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, "teams", "advisor.md"), path.join(context, "teams", "advisor.md"));
+  fs.cpSync(dir, path.join(context, "teams", name), { recursive: true });
+  const dockerfile = path.join(context, "teams", name, "Dockerfile");
+  if (!fs.existsSync(dockerfile)) fs.writeFileSync(dockerfile, dockerfileFor(loadTeam(team).dependencies));
+  return { context, dockerfile, cleanup: () => fs.rmSync(context, { recursive: true, force: true }) };
 }
 const BASE_FILE = path.join(ROOT, "teams", "yano-base.Dockerfile");
 export function baseTag() {
@@ -58,8 +77,13 @@ export function buildImage(team, { log = console.log } = {}) {
     if (spawnSync("docker", ["build", "-f", BASE_FILE, "-t", base, "-t", "yano-base:latest", ROOT], { stdio: "inherit" }).status !== 0) throw new Error("immagine comune yano-base non costruita");
   }
   log(`costruisco l'immagine ${tag}`);
-  const r = spawnSync("docker", ["build", "-f", path.join(ROOT, "teams", team, "Dockerfile"), "-t", tag, "--build-arg", `TEAM=${team}`, "--build-arg", `YANO_BASE=${base}`, ROOT], { stdio: "inherit" });
-  if (r.status !== 0) throw new Error(`immagine del team ${team} non costruita`);
+  const { context, dockerfile, cleanup } = buildContext(team);
+  try {
+    const r = spawnSync("docker", ["build", "-f", dockerfile, "-t", tag, "--build-arg", `TEAM=${path.basename(teamDir(team))}`, "--build-arg", `YANO_BASE=${base}`, context], { stdio: "inherit" });
+    if (r.status !== 0) throw new Error(`immagine del team ${team} non costruita`);
+  } finally {
+    cleanup();
+  }
   return tag;
 }
 

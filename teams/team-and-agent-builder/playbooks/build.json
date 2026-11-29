@@ -1,0 +1,88 @@
+{
+  "name": "build",
+  "title": "Nuovo team o nuovo agente",
+  "description": "Ricerca, progetto, costruzione e verifica di un team intero o di un singolo agente da aggiungere a un team esistente, in un file installabile",
+  "maxRounds": 3,
+  "escalateTo": "designer",
+  "taskLimitMin": 90,
+  "steps": [
+    {
+      "id": "plan",
+      "role": "researcher",
+      "review": "designer",
+      "allowSkip": true,
+      "limitMin": 10,
+      "goal": "Rileggi il brief e decidi cosa consegnare: un team intero (anche di un solo ruolo più revisore) o un singolo agente da aggiungere a un team che esiste già. Se è un agente, indica in consegne/piano.md il team di destinazione (deve esistere: yano team) e il ruolo nuovo, e segnala in skip i passi team o agente che non servono.",
+      "reviewGoal": "Controlla che la scelta fra team e agente sia giustificata dal brief, che il team di destinazione esista e che il ruolo proposto non sia già nel team."
+    },
+    {
+      "id": "research",
+      "role": "researcher",
+      "needs": [
+        "plan"
+      ],
+      "review": "designer",
+      "limitMin": 20,
+      "goal": "Studia l'esigenza del brief: come lavorano gli esperti di quel campo, errori tipici, strumenti, API e server MCP esistenti (verifica che i pacchetti esistano davvero con npm view o la documentazione), variabili e credenziali necessarie. Scrivi consegne/ricerca.md con le fonti. Cio che non puoi verificare dichiaralo.",
+      "reviewGoal": "Controlla che la ricerca risponda al brief, che pacchetti e servizi citati esistano e che nulla sia dato per certo senza fonte."
+    },
+    {
+      "id": "design",
+      "role": "designer",
+      "needs": [
+        "research"
+      ],
+      "review": "researcher",
+      "limitMin": 15,
+      "goal": "Progetta la cosa piu piccola che basta per il brief: un team intero (ruoli, modelli, skill, MCP, dipendenze, variabili e playbook, con la massima parallelizzazione dopo la pianificazione) oppure un solo agente (ruolo, modello, prompt, skill, MCP, variabili) da aggiungere a un team esistente. Scrivi consegne/progetto.md con la struttura esatta dei file.",
+      "reviewGoal": "Controlla che il progetto copra il brief senza allargarlo, rispetti il formato dei team o degli agenti e sfrutti il parallelismo."
+    },
+    {
+      "id": "team",
+      "role": "builder",
+      "needs": [
+        "design"
+      ],
+      "optional": true,
+      "review": "designer",
+      "limitMin": 20,
+      "goal": "Solo se il progetto e un team: scrivi in consegne/<nome-team>/ team.json, prompts/, playbooks/, skills/ e README.md secondo il progetto. Nel README scrivi cosa fa il team, cosa serve e un esempio di richiesta. Non fare il passo agent."
+    },
+    {
+      "id": "agent",
+      "role": "agent-builder",
+      "needs": [
+        "design"
+      ],
+      "optional": true,
+      "review": "designer",
+      "limitMin": 20,
+      "goal": "Solo se il progetto e un singolo agente: scrivi in consegne/<ruolo>/ agent.json, prompts/<ruolo>.md, skills/<skill>/SKILL.md e README.md opzionale secondo la sezione \"Agente singolo\" della skill yano-team-format. Il pacchetto deve aggiungersi a un team esistente senza toccare gli altri agenti, le variabili e i permessi. Non fare il passo team."
+    },
+    {
+      "id": "verify",
+      "role": "tester",
+      "kind": "gate",
+      "needs": [
+        "team",
+        "agent"
+      ],
+      "keep": ["consegne"],
+      "fixes": [
+        "team",
+        "agent"
+      ],
+      "limitMin": 15,
+      "goal": "Esegui: node \"$YANO_ROOT/bin/yano.mjs\" team pack consegne/<nome-team> consegne/<nome-team>.yano-team.json <oppure> node \"$YANO_ROOT/bin/yano.mjs\" agent pack consegne/<ruolo> consegne/<ruolo>.yano-agent.json . Deve riuscire. Poi rileggi il file come farebbe chi lo usa: il brief e coperto? prompt e skill bastano? nessun segreto o valore scritto nei file? Gli errori sono difetti del passo team o agent. Non correggere a mano.",
+      "reviewGoal": "Controlla che il file prodotto sia installabile e che non tocchi permessi, segreti o altri agenti del team di destinazione."
+    },
+    {
+      "id": "merge",
+      "type": "merge",
+      "needs": [
+        "verify"
+      ],
+      "review": "builder"
+    }
+  ]
+}
