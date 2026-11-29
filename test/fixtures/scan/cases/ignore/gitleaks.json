@@ -1,1 +1,1 @@
-[{"RuleID":"generic-api-key","File":"src/config.js","StartLine":3,"Commit":"abc1234","Description":"Generic API Key","Match":"api_key = \"sk_live_FAKEFAKEFAKEFAKE1234567890\"","Secret":"sk_live_FAKEFAKEFAKEFAKE1234567890"}]
+[{"RuleID":"generic-api-key","File":"src/config.js","StartLine":3,"Commit":"abc1234","Description":"Generic API Key","Match":"api_key = \"valore finto, non un segreto\"","Secret":"valore finto, non un segreto"}]

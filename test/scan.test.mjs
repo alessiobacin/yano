@@ -10,7 +10,8 @@ import { ROOT } from "../src/config.mjs";
 const FIX = path.join(ROOT, "test/fixtures/scan");
 const BIN = path.join(FIX, "bin/gitleaks.mjs");
 const LOCK = JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/lodash": { version: "4.17.11" } } }) + "\n";
-const SECRET = "sk_live_FAKEFAKEFAKEFAKE1234567890";
+// Valore finto, senza la forma di un segreto: gitleaks scansiona anche i test di yano stesso.
+const SECRET = "valore finto, non un segreto";
 const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
 // Progetto finto: un lockfile (così npm applicabile) e niente da segnalare per i controlli propri.
@@ -235,6 +236,9 @@ test("il file vero degli strumenti: versione sempre, impronta o verify:version, 
   assert.equal(real.semgrep.verify, "version");
   assert.ok(real.gitleaks.sha256?.["linux-arm64"]);
   assert.ok(real["osv-scanner"].sha256?.["linux-arm64"]);
+  // I file del worktree, non la storia: un segreto finto rimasto in un vecchio commit non si può
+  // correggere nel codice e terrebbe rossa la scansione di ogni task successivo.
+  assert.ok(real.gitleaks.args.includes("--no-git"), "gitleaks deve scansionare il worktree");
 });
 
 test("lockfile senza pacchetti: niente da controllare, skipped e non fallito", () => {
@@ -243,4 +247,23 @@ test("lockfile senza pacchetti: niente da controllare, skipped e non fallito", (
   assert.deepEqual(report.tools.filter((t) => t.name === "npm" || t.name === "osv-scanner").map((t) => t.status), ["skipped", "skipped"]);
   assert.deepEqual(report.errors, []);
   assert.equal(report.clean, true);
+});
+
+test("i sorgenti di yano non contengono valori con la forma che gitleaks segnala", () => {
+  // Il repo di yano si scansiona da solo: un valore finto scritto per intero nei test fa un finding
+  // "segreto" a ogni scansione (stripe-access-token, curl-auth-header). I test lo compongono a runtime.
+  const shapes = [/\bsk_(?:live|test)_[A-Za-z0-9]{10,}/, /\bsk-[A-Za-z0-9_-]{20,}/, /curl\s[^\n]*-H\s+['"]?authorization\s*:/i];
+  const skip = new Set(["node_modules", ".git", ".yano"]);
+  const walk = (dir) =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) return skip.has(e.name) ? [] : walk(full);
+      return /\.(m?js|cjs|json|md|ts|ya?ml|sh)$/.test(e.name) ? [full] : [];
+    });
+  for (const file of walk(ROOT)) {
+    const lines = fs.readFileSync(file, "utf8").split("\n");
+    for (const [i, line] of lines.entries()) {
+      for (const shape of shapes) assert.doesNotMatch(line, shape, `${path.relative(ROOT, file)}:${i + 1}`);
+    }
+  }
 });

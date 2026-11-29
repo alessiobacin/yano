@@ -9,7 +9,8 @@ import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const SECRET = "sk_live_FAKEFAKEFAKEFAKE1234567890";
+// Valore finto, senza la forma di un segreto: gitleaks scansiona anche i test di yano stesso.
+const SECRET = "valore finto, non un segreto";
 const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
 const LOCK = JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/lodash": { version: "4.17.11" } } }) + "\n";
 

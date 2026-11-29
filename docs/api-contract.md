@@ -1225,6 +1225,9 @@ tutta la suite: se un test legittimo supera 60 s, alza il suo `timeout` nel test
    passa al container.
 6. `package.json` di yano e `broker/package.json`: gli script `test` (e `test:unit`) contengono
    `--test-force-exit` e `--test-timeout=60000`; `npm test` in entrambe le cartelle finisce da solo.
+7. `src/scan/tools.json` passa `--no-git` a gitleaks: sulla cartella di lavoro l'esito è pulito
+   (nessun valore finto dei test), e un segreto vero scritto in un file resta `stripe-access-token`
+   (la scansione non è diventata cieca).
 
 ## E. Cosa NON cambia
 
@@ -1232,6 +1235,8 @@ tutta la suite: se un test legittimo supera 60 s, alza il suo `timeout` nel test
 - `YANO_BASH_TIMEOUT_MS`, `cap()` con `+60`, `toolguard.reap`, `unstick` e watchdog: identici alla v4.
 - Nessun «nessun output da N secondi»: il limite è sul tempo del comando, non sul silenzio. Gli agenti
   filtrano l'output con `tail`/`grep` e un comando sano può restare muto a lungo.
+- Le regole della v6 (gravità, `.yano-scan-ignore.json` comprese) restano: cambia solo **quali file**
+  legge gitleaks (punto G).
 
 ## F. Test che saranno scritti (prima rossi)
 
@@ -1241,3 +1246,22 @@ tutta la suite: se un test legittimo supera 60 s, alza il suo `timeout` nel test
 | `test/procs.test.mjs` | `testTimeoutMs()`: default 180000, override, valori assurdi ignorati, min con `toolTimeoutMs()` |
 | `test/session.test.mjs` | `herdr.agentCommand` porta `YANO_TEST_TIMEOUT_MS` nello script di lancio (host e container), come `YANO_BASH_TIMEOUT_MS` |
 | `test/stall.test.mjs` | invariato: il watchdog non cambia (nessun test nuovo, si verifica che resti verde) |
+| `test/scan.test.mjs` | sorgenti di yano senza valori con la forma che gitleaks segnala (stripe, `curl -H authorization`); `src/scan/tools.json` passa `--no-git` (punto G) |
+
+## G. gitleaks scansiona il worktree, non la storia (aggiunta al punto A della v6)
+
+`gitleaks detect` di default legge i **commit**: un valore con la forma di un segreto rimasto in un
+vecchio commit non si può correggere nel codice, e terrebbe `grave` la scansione di ogni task
+successivo. Un esito grave torna a chi sviluppa (`sendBack` ai `fixes`, v6 punto E) **prima** che
+l'agente security possa decidere se è un falso positivo: senza questa correzione il ciclo non si
+chiude mai, perché la correzione richiesta è modificare un commit già scritto.
+
+L'argomento di gitleaks diventa `--no-git`: la scansione guarda i **file della cartella di lavoro**
+(`task.worktree`, o `task.root` nei project senza worktree), cioè ciò che sta per essere unito.
+
+- Un segreto vero **ancora nel codice** resta un finding `high` e resta grave: nessuna perdita.
+- Un segreto tolto dal codice non ricompare dalla storia. Se è stato committato davvero va **ruotato**:
+  la scansione per task non è un audit della storia (quello resta un'operazione una tantum del progetto).
+- Vale per host e container: gli argomenti stanno in `src/scan/tools.json`, unici per tutti i team.
+- I valori finti dei test non si scrivono interi nei sorgenti (si compongono a runtime) o gitleaks li
+  segnala come segreti veri; `test/scan.test.mjs` controlla che non ne restino.

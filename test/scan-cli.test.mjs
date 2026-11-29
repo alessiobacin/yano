@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 const bin = fileURLToPath(new URL("../bin/yano.mjs", import.meta.url));
 const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
 const LOCK = JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/lodash": { version: "4.17.11" } } }) + "\n";
-const SECRET = "sk_live_FAKEFAKEFAKEFAKE1234567890";
+// Valore finto, senza la forma di un segreto: gitleaks scansiona anche i test di yano stesso.
+const SECRET = "valore finto, non un segreto";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-scan-cli-"));
 
 // Progetto di prova: il lockfile rende applicabili i controlli sulle dipendenze.
