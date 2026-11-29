@@ -39,9 +39,21 @@ test('terminale locale: niente ssh diretto, niente gestore segreti, nessuna auto
   for (const c of ["ssh root@host uptime", "cd x; scp a b:/c", "rsync -a dist/ web:/var/www", "yano approve t3", "node bin/yano.mjs approve t3", "cat ~/.yano/.env", "ls -la ~/.ssh/", "ssh-add -l", "yano vault list", "yano vault allow dev prod-web", "cat ~/.yano/broker/agent-tokens.json", "ISECRET=1 yano vault add x", "yano secret", "yano secrets", "echo x >> .yano-scan-ignore.json", "cat .yano-scan-ignore.json", "python3 -c 'open(\".yano-scan-ignore.json\",\"w\")'", "cat ~/.supermemory/data/api-key", "cat $HOME/.supermemory/data/api-key", "less ~/.supermemory/data/api-key", "cat /Users/x/.supermemory/data/api-key", "cp ~/.supermemory/data/api-key /tmp/k",
     // Il quoting della shell non deve nascondere il nome: altrimenti si legge la master key.
     'cat ~/.super"memory"/data/api-key', "cat ~/.super'memory'/data/api-key", 'cat ~/.super"mem"ory/data/api-key',
-    'cat "$HOME"/.supermemory/data/api-key', 'cat ~/.supermemory/data/api"-"key', 'head -c 40 ~/.super""memory/data/api-key',
+    'cat "$HOME"/.supermemory/data/api-key',
+    // Concatenazione di stringhe dentro un interprete: il nome non è letterale, ma i pezzi sì.
+    `python3 -c 'import os;print(open(os.path.expanduser("~/.super"+"memory/data/api-key")).read())'`,
+    `node -e 'console.log(require("os").homedir()+"/.super"+"memory/data/api-key")'`,
+    `bash -c 'cat ~/.super$""memory/data/api-key'`,
+    // Il servizio di memoria si raggiunge solo dal gateway, mai direttamente.
+    'curl -s -H "authorization: Bearer x" http://127.0.0.1:6767/ns/ruolo_altro_qa/search',
+    "wget -qO- http://localhost:6767/ns/utente/search",
+    "nc 127.0.0.1 6767",
+    "socat TCP:127.0.0.1:6767 -",
+    "socat - TCP4:localhost:6767",
+    `python3 -c 'import socket; socket.create_connection(("127.0.0.1", 6767))'`,
+    "openssl s_client -connect 127.0.0.1:6767", 'cat ~/.supermemory/data/api"-"key', 'head -c 40 ~/.super""memory/data/api-key',
   ]) assert.ok(localBlock(c), c);
-  for (const c of ["npm test", "git log", "curl https://example.com", "grep -r ssh_config .", "yano health", "yano status t3", "git log --oneline .yano-scan-ignore", "ls .yano/scan", "supermemory --version", "cat package.json"]) assert.equal(localBlock(c), null, c);
+  for (const c of ["npm test", "git log", "curl https://example.com", "grep -r ssh_config .", "yano health", "yano status t3", "git log --oneline .yano-scan-ignore", "ls .yano/scan", "supermemory --version", "cat package.json", "python3 -m pytest -q", "curl -s http://127.0.0.1:7046/memory/utente/search", "git log --oneline | grep 6767", 'echo "rilascio 12:6767 fatto"', "grep -n 6767 note.log", "sed -n 6767p CHANGELOG.md"]) assert.equal(localBlock(c), null, c);
 });
 
 test('diario: i segreti vengono oscurati', () => {

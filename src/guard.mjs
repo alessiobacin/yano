@@ -11,7 +11,13 @@ export function dataLoss(command) {
 
 // Il quoting della shell spezza i nomi (`~/.super"memory"/...`, `'api'-key`, `$''`): si tolgono
 // virgolette, apici e backslash prima di guardare, così non c'è modo di nascondere un percorso.
-const plain = (text) => String(text).replace(/['"`\\]/g, "").replace(/\$\s*\(\s*\)/g, "");
+// Oltre a virgolette/apici/backslash si tolgono `$(`, `${` e `+`: la concatenazione dentro un
+// interprete (`"~/.super"+"memory"`) non deve nascondere il nome del percorso.
+const plain = (text) =>
+  String(text)
+    .replace(/['"`\\]/g, "")
+    .replace(/\$[({]/g, " ")
+    .replace(/\+/g, "");
 
 // Nel terminale locale: i server si raggiungono solo con yano_ssh (via broker), e l'agente non si autorizza da solo.
 export function localBlock(command) {
@@ -22,6 +28,21 @@ export function localBlock(command) {
   // `supermemory` senza punto adiacente vale solo se nel comando c'è anche `api-key`.
   if (/(^|[\s=~/])\.supermemory(\/|\b)/.test(text) || (/\bsupermemory\b/.test(text) && /api-key/.test(text))) {
     return "la chiave di supermemory non si legge: la memoria passa dal gateway";
+  }
+  // Percorso costruito dentro un interprete: se si parla di `api-key` e c'è un interprete, si ferma.
+  if (/api-key/.test(text) && /\b(python[0-9.]?|node|deno|bun|perl|ruby|php|sh|bash|zsh|eval)\b/.test(text)) {
+    return "la chiave di supermemory non si legge: la memoria passa dal gateway";
+  }
+  // Il servizio si raggiunge solo dal gateway: una connessione diretta alla sua porta non serve a nessuno.
+  // Serve un indirizzo vero (IP, localhost, host con punto) o una URL: `echo "12:6767"` non è una
+  // connessione. La forma con spazio (`nc 127.0.0.1 6767`) vale solo con uno strumento di rete.
+  const net = /\b(curl|wget|nc|ncat|netcat|socat|telnet|openssl|ssh|python[0-9.]?|node|deno|bun|perl|ruby|php|socket|connect|tcp|http|https|fetch)\b/;
+  const address = /(?:(?:\d{1,3}\.){3}\d{1,3}|localhost|host\.docker\.internal|[a-z0-9-]+(?:\.[a-z0-9-]+)+):6767\b/i;
+  const url = /:\/\/[^\s"'\`;|&]*:6767\b/;
+  const spaced = !/:6767\b/.test(text) && /(^|[^\w.])6767([^\w]|$)/.test(text);
+  const port = url.test(text) || (net.test(text) && (address.test(text) || spaced));
+  if (port) {
+    return "la memoria si raggiunge solo dal gateway (yano_memory), non direttamente";
   }
   if (text.includes(".yano-scan-ignore.json")) return "le eccezioni alla scansione le approva l'utente: proponile in yano_submit";
   if (/yano(\.mjs)?\s+(vault|server|approve|env|secrets?)\b|\.yano\/(\.env|secrets\/|secrets\.json|broker\/|tasks\/)/.test(text)) return "autorizzazioni, segreti e stato di yano non si toccano";

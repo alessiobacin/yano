@@ -4220,8 +4220,16 @@ yano_memory({ query: string, namespace?: string, limit?: number }) → testo
   (`~/.supermemory/data/api-key`) resta al motore e alla CLI: non entra nell'ambiente di un agente
   (`YANO_AGENT` esclude il fallback alla chiave in `src/memory.mjs`: senza token la ricerca risponde
   `manca il token del team per la memoria`, non un 401 silenzioso) e `guard.localBlock` rifiuta i
-  comandi che leggono `~/.supermemory`: il confronto avviene sul comando **normalizzato** (via virgolette,
-  apici e backslash), quindi `~/.super"memory"/data/api-key` è bloccato come la forma piana. Se all'avvio manca il token del team: nessun `YANO_MEMORY_URL`
+  comandi che leggono `~/.supermemory`: il confronto avviene sul comando **normalizzato** (virgolette,
+  apici, backslash, `$(`, `${`, `+`), quindi `~/.super"memory"/data/api-key` e la concatenazione dentro
+  un interprete (`"~/.super"+"memory"`) sono bloccate come la forma piana; in più `api-key` in un
+  comando con un interprete (`python`, `node`, `perl`, …) è fermato. La porta di supermemory (`6767`)
+  è riservata: una connessione diretta è rifiutata con qualunque strumento (basta un indirizzo
+  `IP:6767`, `localhost:6767`, una URL con quella porta, o la forma con spazio con un tool di rete:
+  `curl`, `socat`, socket di un interprete…), quindi **la memoria si raggiunge solo dal gateway**. Una
+  stringa innocua che contiene `6767` (`echo "12:6767"`, `grep 6767 note.log`) non viene fermata. Limite dichiarato: il guard è deterministico, non una sandbox. La difesa strutturale
+  (agente con `HOME`/uid separato dal motore, così la chiave non è leggibile) è fuori da questo repo e
+  resta un rischio residuo. Se all'avvio manca il token del team: nessun `YANO_MEMORY_URL`
   e nessun `YANO_MEMORY=off` (che farebbe sparire lo strumento), un avviso nel log del motore, la riga
   nel brief `# Memoria degli agenti: non disponibile (manca il token del team).` e l'errore esplicito
   quando l'agente usa `yano_memory`. L'unico caso in cui lo strumento non c'è è

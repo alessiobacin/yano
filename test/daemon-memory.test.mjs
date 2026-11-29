@@ -422,11 +422,17 @@ test("guard dell'estensione: il quoting della shell non fa leggere la chiave mas
       "cat ~/.supermemory/data/api-key",
       `cat ${home}/.supermemory/data/api-key`,
       `cat ${home}/.super"memory"/data/api-key`,
+      // Il repro della QA: percorso concatenato dentro un interprete.
+      `python3 -c 'import os;print(open(os.path.expanduser("${home}/.super"+"memory/data/api-key")).read())'`,
+      `node -e 'console.log(require("fs").readFileSync("${home}/.super"+"memory/data/api-key","utf8"))'`,
+      // E il servizio non si raggiunge direttamente.
+      "curl -s http://127.0.0.1:6767/ns/ruolo_altro_qa/search",
+      "socat TCP:127.0.0.1:6767 -",
     ];
     for (const command of commands) {
       const res = await run(command);
       assert.equal(res?.block, true, `comando non bloccato: ${command}`);
-      assert.match(res.reason, /supermemory/);
+      assert.match(res.reason, /supermemory|gateway/);
     }
     // Un comando normale non viene fermato (nessuna chiamata al motore).
     assert.equal(await run("cat package.json"), undefined);
