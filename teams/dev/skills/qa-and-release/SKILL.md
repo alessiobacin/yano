@@ -6,13 +6,10 @@ description: >
 
 # Risk-based QA and release
 
-This is an original, markdown-only Paperclip skill designed for Pi Agent and Claude Code skill discovery. It guides work; it does not grant access, decide approvals, or replace the role's immutable playbook.
-
 ## Before starting
 
-- Read the assigned role instructions, COMPANY.md, BUSINESS.md, and the task acceptance criteria.
-- Confirm the task owner and required approval in Paperclip.
-- Use only tools, data, and environments authorized for this company.
+- Read the assignment, the plan, the repository instructions and the acceptance criteria.
+- Use only the tools, data and environments the task grants.
 
 ## Procedure
 
@@ -31,5 +28,4 @@ Block release recommendation for unresolved critical findings, missing authoriza
 
 ## References
 
-- https://docs.paperclip.ing/guides/agent-developer/writing-a-skill/
 - https://github.com/microsoft/playwright-mcp

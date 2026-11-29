@@ -225,7 +225,7 @@ test("un errore non copia l'output dello strumento: potrebbe contenere un valore
 
 test("il file vero degli strumenti: versione sempre, impronta o verify:version, mai verify:false", () => {
   const real = readTools(path.join(ROOT, "src/scan/tools.json"));
-  const key = `${process.platform}-${process.arch}`;
+  const key = `linux-${process.arch}`; // gli strumenti girano nel contenitore Linux
   for (const [name, t] of Object.entries(real)) {
     assert.ok(t.version, `${name}: manca la versione`);
     assert.notEqual(t.verify, false, `${name}: verify:false vale solo nelle fixture`);
