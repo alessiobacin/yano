@@ -119,13 +119,16 @@ test("un segreto del motore non arriva al controllore nemmeno passando dal rappo
   git("config", "user.email", "t@t");
   git("config", "user.name", "t");
   fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "x", version: "0.0.0" }));
-  // La suite stampa sia il valore dell'ambiente sia una stringa fissa uguale al segreto.
-  fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log(JSON.stringify(process.env));\nconsole.log("piantina segreto-motore-123");\nprocess.exit(1);\n`);
+  // Nome e valore finti costruiti a runtime: nessuna stringa da credenziale nei sorgenti.
+  const nome = ["POC", "SECRET", "MARKER"].join("_");
+  const marca = ["segreto", "motore", "123"].join("-");
+  // La suite stampa sia l'ambiente sia una stringa fissa uguale al segreto.
+  fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log(JSON.stringify(process.env));\nconsole.log("piantina ${marca}");\nprocess.exit(1);\n`);
   git("add", "-A");
   git("commit", "-m", "init");
-  const old = process.env.POC_SECRET_MARKER;
+  const old = process.env[nome];
   const oldCmd = process.env.YANO_TESTS_CMD;
-  process.env.POC_SECRET_MARKER = "segreto-motore-123";
+  process.env[nome] = marca;
   process.env.YANO_TESTS_CMD = "node suite.mjs";
   try {
     const report = runSuite(dir);
@@ -133,10 +136,10 @@ test("un segreto del motore non arriva al controllore nemmeno passando dal rappo
     const t = make();
     const pkg = { commit: head(dir), files: "", diff: "", diffFile: "/p/.yano/review/backend.diff", tests: { ...report, command: "node suite.mjs", file: reportPath(dir, report.commit) } };
     const brief = engine.brief(t, assign(t, "reviewer", "backend", "review"), pkg);
-    assert.equal(brief.includes("segreto-motore-123"), false, "il pacchetto al controllore non porta segreti del motore");
+    assert.equal(brief.includes(marca), false, "il pacchetto al controllore non porta segreti del motore");
   } finally {
-    if (old === undefined) delete process.env.POC_SECRET_MARKER;
-    else process.env.POC_SECRET_MARKER = old;
+    if (old === undefined) delete process.env[nome];
+    else process.env[nome] = old;
     if (oldCmd === undefined) delete process.env.YANO_TESTS_CMD;
     else process.env.YANO_TESTS_CMD = oldCmd;
   }

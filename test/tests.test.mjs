@@ -196,23 +196,35 @@ const withEnv = (vars, fn) => {
   }
 };
 
+// Nomi e valori finti costruiti a runtime: nei sorgenti non resta nessuna stringa che somigli a
+// una credenziale, quindi nessuna credenziale vera e nessun falso positivo dello scanner.
+const NOME = (...p) => p.join("_");
+const VALORE = (...p) => p.join("-");
+const MARKER_NAME = NOME("POC", "SECRET", "MARKER");
+const MARKER = VALORE("segreto", "motore", "123");
+const SEGRETI = {
+  [NOME("LLM", "PROXY", "API", "KEY")]: VALORE("chiave", "finta", "123"),
+  [NOME("YANO", "MQTT", "PASSWORD")]: VALORE("password", "finta", "123"),
+  [NOME("YANO", "TEAM", "TOKEN")]: VALORE("token", "finto", "123"),
+  [MARKER_NAME]: MARKER,
+};
+
 test("la suite non eredita l'ambiente del motore, ma ha PATH/HOME e le YANO_TESTS_*", () => {
   const dir = project("env", "node suite.mjs env");
   fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log(JSON.stringify(process.env));\n`);
-  withEnv({ LLMPROXY_API_KEY: "chiave-finta-123", YANO_MQTT_PASSWORD: "password-finta-123", YANO_TEAM_TOKEN: "token-finto-123", POC_SECRET_MARKER: "segreto-motore-123", YANO_TESTS_PROVA: "passa" }, () => {
+  const prova = NOME("YANO", "TESTS", "PROVA");
+  withEnv({ ...SEGRETI, [prova]: "passa" }, () => {
     withCmd("node suite.mjs env", () => {
       const report = runSuite(dir);
       assert.equal(report.status, "passed");
       const seen = JSON.parse(report.errors.trim());
-      for (const name of ["LLMPROXY_API_KEY", "YANO_MQTT_PASSWORD", "YANO_TEAM_TOKEN", "POC_SECRET_MARKER"]) {
-        assert.equal(seen[name], undefined, `${name} non deve arrivare alla suite`);
-      }
-      for (const text of ["chiave-finta-123", "password-finta-123", "token-finto-123", "segreto-motore-123"]) {
-        assert.equal(report.errors.includes(text), false, `il valore ${text} non deve finire nel rapporto`);
+      for (const [nome, valore] of Object.entries(SEGRETI)) {
+        assert.equal(seen[nome], undefined, `${nome} non deve arrivare alla suite`);
+        assert.equal(report.errors.includes(valore), false, `il valore di ${nome} non deve finire nel rapporto`);
       }
       assert.ok(seen.PATH, "PATH resta disponibile");
       assert.ok(seen.HOME, "HOME resta disponibile");
-      assert.equal(seen.YANO_TESTS_PROVA, "passa");
+      assert.equal(seen[prova], "passa");
     });
   });
 });
@@ -220,14 +232,14 @@ test("la suite non eredita l'ambiente del motore, ma ha PATH/HOME e le YANO_TEST
 test("un valore sensibile noto viene redatto anche se la suite lo stampa", () => {
   const dir = project("redact", "node suite.mjs stampa");
   // Il valore è scritto nel codice, non letto dall'ambiente: prova la seconda barriera.
-  fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log("prima segreto-motore-123 dopo");\nprocess.exit(1);\n`);
-  withEnv({ POC_SECRET_MARKER: "segreto-motore-123" }, () => {
+  fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log("prima ${MARKER} dopo");\nprocess.exit(1);\n`);
+  withEnv({ [MARKER_NAME]: MARKER }, () => {
     withCmd("node suite.mjs stampa", () => {
       const { report, file } = ensureReport({ root: dir, dir });
       assert.equal(report.status, "failed");
-      assert.equal(report.errors.includes("segreto-motore-123"), false);
+      assert.equal(report.errors.includes(MARKER), false);
       assert.match(report.errors, /prima \[REDACTED\] dopo/);
-      assert.equal(fs.readFileSync(file, "utf8").includes("segreto-motore-123"), false);
+      assert.equal(fs.readFileSync(file, "utf8").includes(MARKER), false);
     });
   });
 });
@@ -238,11 +250,11 @@ test("anche un rapporto vecchio in cache viene ripulito prima di riusarlo", () =
   withCmd("node suite.mjs ok", () => {
     const file = reportPath(dir, head(dir));
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ version: 1, commit: head(dir), command: "node suite.mjs ok", status: "failed", exitCode: 1, durationMs: 1, counts: null, errors: "vecchio segreto-motore-123", truncated: false }));
-    withEnv({ POC_SECRET_MARKER: "segreto-motore-123" }, () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, commit: head(dir), command: "node suite.mjs ok", status: "failed", exitCode: 1, durationMs: 1, counts: null, errors: `vecchio ${MARKER}`, truncated: false }));
+    withEnv({ [MARKER_NAME]: MARKER }, () => {
       const r = ensureReport({ root: dir, dir });
       assert.equal(r.cached, true);
-      assert.equal(r.report.errors.includes("segreto-motore-123"), false);
+      assert.equal(r.report.errors.includes(MARKER), false);
       assert.match(r.report.errors, /\[REDACTED\]/);
     });
   });

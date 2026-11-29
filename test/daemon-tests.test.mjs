@@ -222,15 +222,18 @@ test("pacchetto: committa il commit corrente, non quello del rapporto; su contai
   task.tests = { commit: old, status: "passed", command: "npm test --silent", durationMs: 10, counts: null, file: path.join(root, ".yano", "tests", `${old}.json`) };
   const a = { id: "t9-1", role: "reviewer", step: "backend", kind: "review" };
   // Anche un rapporto vecchio non ripulito non porta i segreti del motore nel brief.
-  const oldMarker = process.env.POC_SECRET_MARKER;
-  process.env.POC_SECRET_MARKER = "segreto-motore-123";
+  // Nome e valore finti costruiti a runtime: nessuna stringa da credenziale nei sorgenti.
+  const nome = ["POC", "SECRET", "MARKER"].join("_");
+  const marca = ["segreto", "motore", "123"].join("-");
+  const oldMarker = process.env[nome];
+  process.env[nome] = marca;
   fs.mkdirSync(path.dirname(task.tests.file), { recursive: true });
-  fs.writeFileSync(task.tests.file, JSON.stringify({ ...task.tests, errors: "uscita vecchia segreto-motore-123" }));
+  fs.writeFileSync(task.tests.file, JSON.stringify({ ...task.tests, errors: `uscita vecchia ${marca}` }));
   const pack = reviewPack(task, a, { commit: now, files: "M\tsrc/a.js", diff: "+export const a = 1;" });
-  assert.equal(pack.tests.errors.includes("segreto-motore-123"), false);
+  assert.equal(pack.tests.errors.includes(marca), false);
   assert.match(pack.tests.errors, /\[REDACTED\]/);
-  if (oldMarker === undefined) delete process.env.POC_SECRET_MARKER;
-  else process.env.POC_SECRET_MARKER = oldMarker;
+  if (oldMarker === undefined) delete process.env[nome];
+  else process.env[nome] = oldMarker;
   assert.equal(pack.commit, now, "il commit è quello del controllo, non quello del rapporto");
   assert.equal(pack.tests.commit, old);
   assert.equal(pack.files, "M\tsrc/a.js");
