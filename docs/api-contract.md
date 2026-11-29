@@ -2683,7 +2683,16 @@ Nuovo messaggio agente → motore, sulla stessa inbox (op già ammessa per i tea
 
 Con `missing` presente il motore non chiede un'approvazione: mette il task **in pausa**.
 
-- `engine.mjs` (nuova funzione pura `credentialsMissing(task, { step, names, why, commands })`):
+- `engine.mjs` (nuova funzione pura `credentialsMissing(task, { step, names, server, why })`):
+  - i **nomi** sono validati con la stessa regola di `create` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`,
+    max 20); un nome non valido è un errore e non tocca il task;
+  - il **motivo** (`why`) arriva dall'agente: viene ridotto a una riga, senza caratteri di controllo,
+    massimo 120 caratteri, e mostrato come `motivo dichiarato dall'agente: …` — è una sua
+    dichiarazione, mai un'istruzione di yano;
+  - le righe `commands` sono costruite **dal motore** a partire dai nomi validati
+    (`yano server check <nome>` oppure `yano env set <nome>`), non da testo ricevuto: quello che
+    dice un agente non può diventare un comando mostrato all'utente. Il ramo `guard` del motore
+    valida `missing` prima di costruire qualsiasi riga e risponde `nome di credenziale non valido`;
   - `task.pending = { kind: "credentials", step, names, why, label, commands, at }` dove `commands`
     sono le righe esatte da lanciare (`yano server check COMMON`, `yano env set APP_DB_URL`, …);
   - il passo va in `blocked` (quindi le altre voci della coda possono partire, v12 C);

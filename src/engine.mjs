@@ -466,18 +466,54 @@ export function decisionScan(task, { ok, by = "utente" }) {
   return { ok: true, effects: [{ type: "notify", event: "blocked", step: pending.step, reason: step.blockReason }] };
 }
 
+// Un nome di credenziale: segreto della cassaforte o variabile d'ambiente. Fuori da questa forma
+// non è un nome, e il testo dell'agente non deve mai diventare un comando da lanciare.
+export const CREDENTIAL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+/** Elenco di nomi, validato: è l'unico modo per far arrivare un nome fino ai comandi suggeriti. */
+export function normalizeCredentials(list) {
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list)) throw new Error("credenziali: serve un elenco di nomi");
+  if (list.length > 20) throw new Error("credenziali: massimo 20 nomi");
+  const out = [...new Set(list.map((n) => String(n ?? "").trim()))];
+  for (const name of out) if (!CREDENTIAL_NAME.test(name)) throw new Error(`nome di credenziale non valido: ${name.slice(0, 40)}`);
+  return out;
+}
+
+/** Il motivo arriva dall'agente: una riga sola, corto, senza caratteri di controllo. */
+const WHY_MAX = 120;
+function cleanWhy(why) {
+  return String(why ?? "")
+    .replace(/[\p{Cc}\p{Cf}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, WHY_MAX);
+}
+
 /**
  * Manca una credenziale a metà task: il passo si ferma e il task va in pausa, senza chiedere
  * un'autorizzazione (non c'è nulla da autorizzare). Riprende da solo quando il controllo passa.
+ * I comandi si costruiscono QUI dai nomi validati: quello che dice l'agente non li scrive.
  */
-export function credentialsMissing(task, { step, names = [], why = "", commands = [] } = {}) {
+export function credentialsMissing(task, { step, names = [], server, why = "" } = {}) {
   const s = task.steps[step];
   if (!s) return { ok: false, error: `passo sconosciuto: ${step}`, effects: [] };
-  const elenco = names.join(", ");
+  let clean;
+  try {
+    clean = normalizeCredentials(names);
+  } catch (e) {
+    return { ok: false, error: e.message, effects: [] };
+  }
+  if (!clean.length) return { ok: false, error: "serve almeno un nome di credenziale", effects: [] };
+  const commands = clean.map((n) => (n !== server && ENV_NAME.test(n) ? `yano env set ${n}` : `yano server check ${n}`));
+  const elenco = clean.join(", ");
+  const motivo = cleanWhy(why);
   const label = `servono credenziali: ${elenco}`;
-  task.pending = { kind: "credentials", step, names, why, label, commands, at: new Date().toISOString() };
+  task.pending = { kind: "credentials", step, names: clean, why: motivo, label, commands, at: new Date().toISOString() };
   s.status = "blocked";
-  s.blockReason = `manca una credenziale: ${elenco}${why ? ` (${why})` : ""}`;
+  // il motivo lo scrive l'agente: resta un motivo (una riga, corto) e si vede che è una sua dichiarazione
+  s.blockReason = `manca una credenziale: ${elenco}${motivo ? ` (motivo dichiarato dall'agente: ${motivo})` : ""}`;
   // solo nomi e comandi: nessun valore, mai
   log(task, `${s.blockReason} — da lanciare nel terminale: ${commands.join("; ")}`);
   record(task, { type: "blocked", step, kind: "credentials", text: `${elenco}: ${commands.join("; ")}` });

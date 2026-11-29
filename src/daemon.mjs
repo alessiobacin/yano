@@ -60,18 +60,8 @@ export function credentialsRecheckMs(env = process.env) {
   return Math.max(5_000, Math.round(raw));
 }
 
-// Nomi ammessi per una credenziale dichiarata: segreto della cassaforte o variabile d'ambiente.
-const CREDENTIAL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
-
-function normalizeCredentials(list) {
-  if (list === undefined || list === null) return [];
-  if (!Array.isArray(list)) throw new Error("credentials deve essere un elenco di nomi");
-  if (list.length > 20) throw new Error("credentials: massimo 20 nomi");
-  const out = [...new Set(list.map((n) => String(n ?? "").trim()))];
-  for (const name of out) if (!CREDENTIAL_NAME.test(name)) throw new Error(`nome di credenziale non valido: ${name}`);
-  return out;
-}
+// La validazione dei nomi sta nel motore (puro): qui si usa quella, una sola definizione.
+const normalizeCredentials = engine.normalizeCredentials;
 
 // Dà al motore solo ciò che serve a decidere: stato, motivo, rilievi, modelli, chiamate.
 function visualResultOf(report) {
@@ -791,10 +781,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const task = need(taskId);
       // Credenziale mancante: non c'è niente da autorizzare, il task va in pausa e riprende da solo.
       if (missing) {
-        const names = [].concat(missing).map((n) => String(n).trim()).filter(Boolean);
+        // il testo dell'agente non deve arrivare all'utente come comando: solo nomi validi
+        const names = normalizeCredentials([].concat(missing).map((n) => String(n).trim()).filter(Boolean));
         const step = task.assignments[role]?.step;
-        const commands = names.map((n) => (n !== server && ENV_NAME.test(n) ? `yano env set ${n}` : `yano server check ${n}`));
-        const r = engine.credentialsMissing(task, { step, names, why, commands });
+        const r = engine.credentialsMissing(task, { step, names, server, why });
         if (!r.ok) throw new Error(r.error);
         save(task);
         await run(task, r.effects);

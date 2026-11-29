@@ -123,6 +123,26 @@ test("guard con missing: pausa del task, passo bloccato, avviso credenziali; app
   daemon.stop();
 });
 
+test("guard con un nome di credenziale iniettato: rifiutato, nessun comando da lanciare", async () => {
+  const { daemon, op } = await boot();
+  const project = mkProject("iniezione");
+  verdicts.COMMON = [];
+  const t = await daemon.external.create({ project, title: "x", description: "y", team: "dev" });
+  const task = daemon.tasks.get(t.id);
+  const step = task.assignments.backend.step;
+  const r = await op({ op: "guard", taskId: t.id, role: "backend", server: "COMMON", command: "uptime", missing: "X; touch /tmp/pwned", why: "server non registrato" });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /nome di credenziale non valido/);
+  assert.equal(task.pending, undefined, "nessun pending creato");
+  assert.equal(task.steps[step].status === "blocked", false, "il passo non va in pausa per un nome non valido");
+  assert.ok(!JSON.stringify(task.history ?? []).includes("touch /tmp/pwned"));
+  // un nome valido invece mette in pausa, come prima
+  const ok = await op({ op: "guard", taskId: t.id, role: "backend", server: "COMMON", command: "uptime", missing: "COMMON", why: "server non registrato" });
+  assert.equal(ok.ok, true, ok.error);
+  assert.equal(task.pending.kind, "credentials");
+  daemon.stop();
+});
+
 test("recheck: appena la credenziale passa, il pending sparisce e il passo riparte", async () => {
   const { daemon } = await boot();
   const project = mkProject("riprende");
