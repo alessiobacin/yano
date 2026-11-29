@@ -445,6 +445,26 @@ yano cron run r1                     # subito; rm per eliminare
 
 **Avvio automatico:** `yano autostart on | off | status` (al login: Docker, Tailscale, Herdr, broker, motore, orchestratore).
 
+## QA visuale
+
+Quando il task tocca una pagina (frontend non saltato, oppure file di interfaccia consegnati), il motore esegue **da solo** una QA visuale **prima** della QA, come la scansione: nessun agente, nessun token.
+
+Cosa controlla, in ordine e senza modello: errori in console, elementi più larghi della finestra (390×844 e 1280×800), violazioni `serious`/`critical` di axe-core; poi quattro screenshot (desktop/mobile × chiaro/scuro) e poche domande a un modello di visione.
+
+- **Domande**: per ogni etichetta fra virgolette nei criteri di accettazione del piano (massimo 6) chiede «dove clicco per …?» e confronta le coordinate con il rettangolo misurato dal browser. Ci sono sempre almeno due controlli negativi (elementi assenti). L'esito non lo decide il modello: lo decide il DOM.
+- **Modelli** via llmProxy, in ordine (`src/visual/models.json`), header `x-llmproxy-strict-model: true`, 30 s per chiamata, tetto di 16 chiamate per task. Il formato delle coordinate (normalizzate o pixel) è una proprietà del modello, non del codice.
+- **NON ESEGUITA**: se nessun modello risponde (o si raggiunge il tetto), la QA visuale risulta non eseguita in rapporto, diario e notifica, e la QA prosegue; non è mai “superata”. La QA deve dare un verdetto vero/falso motivato per ogni rilievo; un rilievo vero è un difetto da correggere.
+
+Rapporto in `.yano/visual/<passo>.json` e `.md`, fuori da git.
+
+**Solo dati finti.** Gli endpoint gratuiti registrano i contenuti: gli screenshot si inviano solo a un'app avviata dal motore su `127.0.0.1`/`localhost`, con `NODE_ENV` diverso da `production` e `YANO_VISUAL` diverso da `off`. Altrimenti zero richieste e stato `unavailable`.
+
+Serve `playwright-cli` dove gira il motore (c'è nell'immagine base dei container; sul Mac va installato).
+
+Variabili: `YANO_VISUAL_MODELS`, `YANO_VISUAL_MAX_CALLS` (16), `YANO_VISUAL_TIMEOUT_MS` (30000), `YANO_VISUAL=off` (nessuno screenshot inviato), `YANO_VISUAL_LLM` (base finta, solo test), `YANO_VISUAL_AXE`.
+
+I test usano un finto server del modello su `127.0.0.1:3300`: nessuna chiamata reale.
+
 ## Sicurezza e limiti
 
 - Solo l'orchestratore lavora **sul tuo Mac**, con bash e i tuoi permessi: non è in una sandbox e può leggere ciò che puoi leggere tu, `~/.yano/.env` compreso. I team lavorano in container.

@@ -441,6 +441,7 @@ export default async function (pi: ExtensionAPI) {
       files: Type.Optional(Type.Array(Type.String())),
       skip: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: passi che non servono (contract, backend, frontend)" }))),
       defects: Type.Optional(Type.Array(Type.Object({ step: Type.String(), text: Type.String() }))),
+      visual: Type.Optional(Type.Array(Type.Object({ id: Type.String({ description: "id del rilievo della QA visuale" }), verdict: Type.String({ description: "true | false" }), reason: Type.String({ description: "perché è vero o falso, mai vuoto" }) }))),
     }),
     async execute(_id, p) {
       await call({ op: "submit", taskId, role, result: { ...p, models: [...served], usage, tools: used.tools, actions: used.actions, errors: used.errors } });

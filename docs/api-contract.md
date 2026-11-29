@@ -1197,9 +1197,9 @@ x-llmproxy-strict-model: true
   integrale: il rapporto porta solo coordinate normalizzate, pixel convertiti ed esito.
 - Se **nessun** modello risponde: `status: "unavailable"` (punto D), mai "superata".
 
-## C. `node src/visual.mjs <cartella> <porta> [--json]` — CLI (non API)
+## C. `node src/visual.mjs <cartella> <porta> [--json] [--plan <file>] [--remaining <n>]` — CLI (non API)
 
-- **Input**: la cartella del lavoro (`task.worktree`, o `task.root`) e la porta riservata al task. Il
+- **Input**: la cartella del lavoro (`task.worktree`, o `task.root`) e la porta riservata al task. Opzionali: `--plan <file>` (il summary del passo `plan`, da cui si estraggono le etichette; in alternativa `YANO_VISUAL_PLAN`) e `--remaining <n>` (budget di chiamate residuo; in alternativa `YANO_VISUAL_REMAINING`). Il
   processo avvia **l'app della cartella** (`npm run dev`, altrimenti `npm start`, con `PORT=<porta>` e
   `--port <porta>`; se nessuno dei due script esiste il passo è `failed`), aspetta `HTTP 200` su
   `http://127.0.0.1:<porta>/` per 60 s, esegue i controlli, e **ferma il server** (gruppo di processi

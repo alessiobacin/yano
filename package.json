@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@dietrichgebert/ponytail": "5.3.3",
+    "axe-core": "4.14.1",
     "mqtt": "^5.16.1",
     "pi-caveman": "1.0.12"
   },

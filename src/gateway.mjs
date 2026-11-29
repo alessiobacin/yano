@@ -66,6 +66,9 @@ export function startGateway({ port = PORT, llm = llmUpstream, memory = memoryUp
         // La cache dei prompt di llmProxy si ritrova solo con una sessione stabile: validata, mai com'è.
         const session = cacheSessionId(req.headers["x-opencode-session"]);
         if (session) headers["x-opencode-session"] = session;
+        // Modello vincolato alla QA visuale: dato del client, solo true/false, altrimenti scartato.
+        const strict = req.headers["x-llmproxy-strict-model"];
+        if (strict === "true" || strict === "false") headers["x-llmproxy-strict-model"] = strict;
       } else if (space) {
         const [, namespace, action] = space;
         const access = memoryAccess(team, namespace);

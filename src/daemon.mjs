@@ -14,6 +14,8 @@ import * as vault from "./vault.mjs";
 import * as diary from "./diary.mjs";
 import { startMcp } from "./mcp.mjs";
 import { scan, writeScan } from "./scan.mjs";
+import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
+import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
 import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, orchestratorFile, teamPlaybooks } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree } from "./git.mjs";
@@ -30,7 +32,17 @@ const RELAUNCH_WINDOW = 10 * 60_000;
 // sì (serve al broker), approvare mai: la decisione è dell utente sul Mac.
 export const TEAM_OPS = new Set(["submit", "consult", "consulted", "guard"]);
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram } = {}) {
+// Dà al motore solo ciò che serve a decidere: stato, motivo, rilievi, modelli, chiamate.
+function visualResultOf(report) {
+  const status = report.status ?? "failed";
+  const errors = report.errors ?? [];
+  const summary = status === "ok" || status === "partial"
+    ? summaryLines(report).join("\n")
+    : errors[0] ?? (status === "unavailable" ? "nessun modello ha risposto" : "QA visuale non eseguita");
+  return { status, summary, findings: report.findings ?? [], probes: report.probes ?? [], models: report.models ?? [], calls: report.calls ?? 0 };
+}
+
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -105,6 +117,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } else if (e.type === "scan") {
         save(task);
         await scanStep(task, e.step);
+      } else if (e.type === "visual") {
+        save(task);
+        await visualStep(task, e.step);
       } else if (e.type === "notify") {
         await notify(task, e);
         if (e.event === "task_done") await release(task);
@@ -145,6 +160,31 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       ignoreFile.unshift(insideIgnore);
     }
     return JSON.parse(boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "scan.mjs"), dir, ...ignoreFile]));
+  }
+
+  // QA visuale: la esegue il motore come la scansione. Il rapporto resta fuori da git, sul Mac.
+  async function runVisualTask(task, step) {
+    const dir = task.worktree ?? task.root;
+    const remaining = Math.max(0, loadModels().maxCalls - (task.steps[step].calls ?? 0));
+    const plan = task.steps.plan?.summary ?? "";
+    if (!task.box) return runVisual({ dir, port: task.port, plan, remaining });
+    // Nel container gira la stessa CLI e stampa il rapporto in JSON; anche un'uscita 2 porta il rapporto.
+    const planFile = path.join(dir, ".yano", "visual", "plan.txt");
+    boxes.writeFile(task.team, planFile, plan);
+    const args = ["node", path.join(boxes.APP, "src", "visual.mjs"), dir, String(task.port), "--json", "--plan", planFile, "--remaining", String(remaining)];
+    try { return JSON.parse(boxes.exec(task.team, args)); }
+    catch (err) { if (err.stdout) { try { return JSON.parse(err.stdout); } catch {} } throw err; }
+  }
+
+  async function visualStep(task, step) {
+    let report;
+    try {
+      report = engine.visualApplicable(task) ? await (visual ?? runVisualTask)(task, step) : { status: "skipped" };
+      if (report.status !== "skipped") writeVisual(task.root, report, step);
+    } catch (err) {
+      report = { status: "failed", findings: [], probes: [], models: [], calls: 0, errors: [`QA visuale non eseguita: ${err.message}`] };
+    }
+    await run(task, engine.visualResult(task, step, visualResultOf(report)).effects);
   }
 
   async function merge(task, step) {

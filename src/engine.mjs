@@ -48,6 +48,10 @@ function schedule(task) {
       // La scansione la esegue il motore: nessun agente, nessun token.
       step.status = "scanning";
       effects.push({ type: "scan", step: d.id });
+    } else if (d.type === "visual") {
+      // La QA visuale la esegue il motore come la scansione: nessun agente.
+      step.status = "visual_qa";
+      effects.push({ type: "visual", step: d.id });
     } else step.status = "queued";
   }
   const busy = new Set(Object.entries(task.steps).filter(([, s]) => BUSY.has(s.status)).map(([id]) => roleFor(task, id)));
@@ -138,7 +142,16 @@ export function advisorEligible(task, a) {
   return true;
 }
 
-export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], usage, tools, actions, errors }) {
+// La QA visuale serve solo se c'è una pagina: frontend non saltato o almeno un file di interfaccia.
+const UI_FILE = [/^(app|pages|src)\/.+\.(tsx|jsx|vue|svelte|astro|html)$/, /\.(css|scss|sass|less)$/, /^public\//];
+export function visualApplicable(task) {
+  const frontend = task.steps.frontend;
+  if (frontend && !frontend.skipped) return true;
+  const files = task.playbook.steps.flatMap((d) => task.steps[d.id].files ?? []);
+  return files.some((f) => UI_FILE.some((re) => re.test(f)));
+}
+
+export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], visual = [], usage, tools, actions, errors }) {
   const a = task.assignments[role];
   if (task.status !== "running" || !a || a.id !== assignmentId) return { ok: false, error: "incarico non attivo", effects: [] };
   const id = a.step;
@@ -179,6 +192,20 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     if (bad.length) return { ok: false, error: `non si possono saltare: ${bad.join(", ")}`, effects: [] };
     if (skip.includes("backend") && skip.includes("frontend")) return { ok: false, error: "almeno uno tra backend e frontend deve lavorare", effects: [] };
   }
+  // La QA visuale non supera se stessa: chi giudica deve dare un verdetto motivato per ogni rilievo.
+  const findings = a.kind === "gate" ? (d.needs ?? []).flatMap((n) => (def(task, n)?.type === "visual" ? task.steps[n].findings ?? [] : [])) : [];
+  const verdicts = visual.filter((v) => v && typeof v.id === "string");
+  if (findings.length) {
+    const ids = findings.map((f) => f.id);
+    const got = verdicts.map((v) => v.id);
+    if (got.length !== ids.length || new Set(got).size !== got.length || ids.some((i) => !got.includes(i)) || got.some((i) => !ids.includes(i))) {
+      return { ok: false, error: `serve un verdetto per ogni rilievo, una volta sola: ${ids.join(", ")}`, effects: [] };
+    }
+    const invalid = verdicts.find((v) => (v.verdict !== "true" && v.verdict !== "false") || !String(v.reason ?? "").trim());
+    if (invalid) return { ok: false, error: `verdetto non valido per ${invalid.id}: serve true/false e un motivo`, effects: [] };
+    if (verdict === "passed" && verdicts.some((v) => v.verdict === "true")) return { ok: false, error: "un rilievo vero è un difetto: non si può consegnare passed", effects: [] };
+    if (verdicts.some((v) => v.verdict === "true") && !defects.length) return { ok: false, error: "un rilievo vero va indicato anche in defects", effects: [] };
+  }
   if (a.kind === "review" || a.kind === "gate") {
     const checked = (a.kind === "gate" ? d.fixes : [id]).filter((c) => !task.steps[c].skipped);
     if (!independent(task, checked, models)) {
@@ -197,6 +224,10 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   // Il consumo si somma sul passo: somma dei giri, contesto massimo, compattazioni comprese.
   count();
   record(task, { ...entry, type: "deliver", verdict, summary, files, defects });
+  // I verdetti della QA visuale restano nel diario, uno per rilievo.
+  for (const v of verdicts) {
+    if (findings.length) record(task, { type: "visual", role, step: id, text: `Rilievo ${v.id}: ${v.verdict === "true" ? "vero" : "falso"} — ${v.reason}` });
+  }
   log(task, `${role} -> ${id}: ${verdict}${models.length ? ` [${models.join(", ")}]` : ""}`);
   const effects = [];
 
@@ -292,13 +323,56 @@ export function scanResult(task, stepId, { status = "ok", findings = [], summary
 
 const MAX_MERGE_FIXES = 2;
 
+// Esito della QA visuale fatta dal motore. Solo "ok" senza rilievi si può dire superata; senza
+// modello risponde "NON ESEGUITA" e la QA prosegue col brief, mai "superata".
+export function visualResult(task, stepId, { status = "ok", summary = "", findings = [], probes = [], models = [], calls = 0, report } = {}) {
+  const step = task.steps[stepId];
+  if (step?.status !== "visual_qa") return { ok: false, error: "nessuna QA visuale in corso", effects: [] };
+  step.calls = (step.calls ?? 0) + (calls ?? 0);
+  step.models = models;
+  step.probes = probes;
+  step.visualStatus = status;
+  if (report) step.report = report;
+  if (status === "skipped") {
+    step.status = "done";
+    step.skipped = true;
+    step.summary = "QA visuale non applicabile: nessun lavoro frontend";
+    record(task, { type: "deliver", step: stepId, kind: "visual", verdict: "skipped", summary: step.summary });
+    log(task, `QA visuale saltata su ${stepId}: nessun lavoro frontend`);
+    return { ok: true, effects: schedule(task) };
+  }
+  if (status === "failed") {
+    step.status = "blocked";
+    const reason = summary || "QA visuale non eseguita";
+    record(task, { type: "blocked", step: stepId, kind: "visual", text: reason });
+    log(task, `QA visuale fallita su ${stepId}: ${reason}`);
+    return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason }, ...schedule(task)] };
+  }
+  if (status === "unavailable") {
+    step.status = "done";
+    step.findings = [];
+    step.summary = `QA visuale NON ESEGUITA: ${summary || "nessun modello ha risposto"}`;
+    record(task, { type: "deliver", step: stepId, kind: "visual", verdict: "not_run", summary: step.summary });
+    log(task, `QA visuale non eseguita su ${stepId}: ${summary}`);
+    return { ok: true, effects: [{ type: "notify", event: "visual_not_run", step: stepId, reason: summary }, ...schedule(task)] };
+  }
+  // ok / partial
+  step.status = "done";
+  step.findings = findings;
+  step.summary = summary || `QA visuale ${status}`;
+  const verdict = status === "ok" ? (findings.length ? "found" : "passed") : "partial";
+  record(task, { type: "deliver", step: stepId, kind: "visual", verdict, summary: step.summary });
+  log(task, `QA visuale ${status} su ${stepId}: ${findings.length} rilievi`);
+  return { ok: true, effects: schedule(task) };
+}
+
 // Esito del merge eseguito dal motore. kind: dirty, conflict, updated, user.
 // Il codice è cambiato dopo i controlli: si rifanno tutti quelli che precedono il merge (QA,
 // scansione, sicurezza). La scansione si ripete, non si salta.
 function recheck(task, from, direct = true) {
   for (const n of from.needs ?? []) {
     const d = def(task, n);
-    const repeat = d.kind === "gate" || d.type === "scan";
+    const repeat = d.kind === "gate" || d.type === "scan" || d.type === "visual";
     if (!direct && !repeat) continue;
     if (!task.steps[n].skipped) task.steps[n].status = "pending";
     if (repeat) recheck(task, d, false);
@@ -345,7 +419,7 @@ export function retry(task, note) {
   if (!blocked.length) return { ok: false, error: "nessun passo bloccato", effects: [] };
   for (const [id, s] of blocked) {
     const d = def(task, id);
-    Object.assign(s, { status: d.type === "merge" || d.type === "scan" ? "pending" : "queued", round: 0, escalations: 0 });
+    Object.assign(s, { status: d.type === "merge" || d.type === "scan" || d.type === "visual" ? "pending" : "queued", round: 0, escalations: 0 });
     if (note) s.feedback.push(`Indicazioni dell'orchestratore: ${note}`);
     log(task, `ripreso: ${id}`);
     record(task, { type: "retry", step: id, text: `Ripreso${note ? ` con indicazioni: ${note}` : ""}` });
@@ -399,6 +473,13 @@ export function brief(task, a) {
   for (const n of (d.needs ?? []).filter((id) => def(task, id)?.type === "scan")) {
     lines.push(``, `La scansione "${n}" è deterministica e non conosce falsi positivi: decidi tu, con un motivo, cosa è vero e cosa no. Aggiungi le eccezioni in .yano-scan-ignore.json solo per i falsi positivi dimostrati (è compito tuo, non di chi ha scritto il codice). Cerca ciò che gli scanner non vedono: autorizzazioni, logica, dati di altri utenti. Per ogni difetto indica la correzione e il test che la dimostra: la correzione la fa il team dev in TDD.`);
     lines.push(`Rapporto completo della scansione: .yano/scan/${n}.json`);
+  }
+  // La QA visuale la giudica il gate: ogni rilievo ha bisogno di un verdetto vero/falso motivato.
+  for (const n of (d.needs ?? []).filter((id) => def(task, id)?.type === "visual")) {
+    lines.push(``, `Rapporto completo della QA visuale: .yano/visual/${n}.json`);
+    const findings = task.steps[n].findings ?? [];
+    if (findings.length) lines.push(`Per ogni rilievo rispondi in visual: [{id, verdict: "true"|"false", reason}]: un rilievo vero è un difetto da indicare anche in defects, con lo step da correggere. Rilievi: ${findings.map((f) => f.id).join(", ")}`);
+    if (task.steps[n].visualStatus === "unavailable") lines.push(`La QA visuale NON è stata eseguita (${task.steps[n].summary}): dillo in summary e prova tu i criteri nel browser, non dichiararla superata.`);
   }
   if (d.role !== a.role && a.kind !== "review") lines.push(`Ruolo originale: ${d.role}.`);
   if (step.feedback.length) lines.push(``, `Da correggere (più recente in fondo):`, ...step.feedback.slice(-3).map((f) => `- ${f}`));
