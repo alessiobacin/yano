@@ -243,3 +243,75 @@ test("prima del merge c'è la revisione di sicurezza; se trova falle si rifanno 
   assert.equal(t.assignments.backend.step, "backend");
   assert.equal(t.steps.qa.status, "pending");
 });
+
+test("un passo saltato non sblocca il merge: il caso t17", () => {
+  const t = make();
+  send(t, "backend", "done", { skip: ["frontend", "security"] });
+  const r = send(t, "cto", "approved");
+  assert.equal(t.steps.merge.status, "pending");
+  assert.ok(!r.effects.some((e) => e.type === "merge"));
+  assert.equal(t.steps.backend.status, "working");
+  assert.equal(t.steps.qa.status, "pending");
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  assert.equal(t.steps.merge.status, "pending");
+  send(t, "qa", "passed");
+  // Il merge aspetta anche la scansione, che è a monte di security.
+  assert.equal(t.steps.merge.status, "pending");
+  scanned(t);
+  assert.equal(t.steps.merge.status, "merging");
+});
+
+const chain = {
+  name: "chain", maxRounds: 2, escalateTo: "cto",
+  steps: [
+    { id: "plan", role: "backend", allowSkip: true, review: "cto", goal: "p" },
+    { id: "works", role: "backend", needs: ["plan"], review: "reviewer", goal: "w" },
+    { id: "a", role: "cto", optional: true, needs: ["works"], goal: "a" },
+    { id: "b", role: "cto", optional: true, needs: ["a"], goal: "b" },
+    { id: "merge", type: "merge", needs: ["b"], review: "backend" },
+  ],
+};
+
+test("un salto a catena non sblocca il merge finché la catena non è finita", () => {
+  const t = engine.createTask(chain, { id: "t2", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
+  send(t, "backend", "done", { skip: ["a", "b"] });
+  send(t, "cto", "approved");
+  assert.deepEqual([t.steps.a.status, t.steps.b.status], ["done", "done"]);
+  assert.equal(t.steps.merge.status, "pending");
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  assert.equal(t.steps.merge.status, "merging");
+});
+
+test("il merge non chiude il task con passi non finiti", () => {
+  const t = toBuild();
+  for (const s of t.playbook.steps) t.steps[s.id].status = "done";
+  t.steps.merge.status = "merging";
+  t.steps.qa.status = "pending";
+  const r = engine.merged(t, "merge", { ok: true });
+  assert.equal(t.status, "running");
+  assert.equal(t.steps.merge.status, "blocked");
+  assert.deepEqual([r.effects[0].type, r.effects[0].event], ["notify", "blocked"]);
+});
+
+test("se il QA torna indietro il passo saltato non riceve incarico e il merge aspetta", () => {
+  const t = make();
+  send(t, "backend", "done", { skip: ["security"] });
+  send(t, "cto", "approved");
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "frontend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "qa", "failed", { defects: [{ step: "backend", text: "delete rotto" }] });
+  assert.deepEqual([t.steps.security.status, t.steps.security.skipped], ["done", true]);
+  assert.equal(t.assignments.security, undefined);
+  assert.equal(t.steps.merge.status, "pending");
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "qa", "passed");
+  assert.equal(t.steps.merge.status, "pending");
+  scanned(t);
+  assert.equal(t.steps.merge.status, "merging");
+  assert.equal(t.assignments.security, undefined);
+});
