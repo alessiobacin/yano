@@ -93,6 +93,18 @@ test('/v1/db: readOnly rifiuta le scritture, writable chiede conferma una volta'
     assert.equal(ro.status, 403);
     assert.equal((await ro.json()).error.code, 'READ_ONLY');
 
+    // scritture nascoste: INTO e le fasi di aggregazione $out/$merge
+    for (const sql of ['select * into t_evil from utenti', 'select 1; truncate utenti']) {
+      const r = await call(url, 'tok-db', { secret: 'DB_RO', op: 'query', sql });
+      assert.equal(r.status, 403, sql);
+      assert.equal((await r.json()).error.code, 'READ_ONLY', sql);
+    }
+    for (const command of [{ aggregate: 'utenti', pipeline: [{ $out: 'copia' }] }, { aggregate: 'utenti', pipeline: [{ $merge: { into: 'copia' } }] }]) {
+      const r = await call(url, 'tok-db', { secret: 'MONGO', op: 'command', command });
+      assert.equal(r.status, 403, JSON.stringify(command));
+      assert.equal((await r.json()).error.code, 'READ_ONLY');
+    }
+
     const rw = { ...insert, secret: 'DB_RW' };
     const first = await call(url, 'tok-db', rw);
     assert.equal(first.status, 428);

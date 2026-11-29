@@ -9,7 +9,7 @@ import { loadVault, vaultStamp, home as defaultHome } from '../vault.mjs';
 import { bearer, json, readJson, sendError } from '../proto.mjs';
 import { requireClient, scopedSecret } from './auth.mjs';
 import { authenticate } from './policy.mjs';
-import { classify, classifyHttp, digest } from '../../../src/classify.mjs';
+import { classify, classifyHttp, digest, httpCommand } from '../../../src/classify.mjs';
 import { consumeApproval } from './approvals.mjs';
 import { commandFromArgv, identityOf, openSession, runSsh, sudoCommand } from './ssh.mjs';
 import { observeDeploy, planDeploy, sudoCommandsFrom } from './deploy.mjs';
@@ -325,13 +325,15 @@ export async function startBroker({
         if (secret.kind !== 'api') throw new YError('BAD_REQUEST', 'il segreto non è di tipo api');
         if (!secret.origin) throw new YError('USAGE_UNDECLARED', 'il segreto non ha un origine dichiarata');
         const method = String(body.method ?? 'GET').toUpperCase();
-        gate(secret, `HTTP ${method} ${body.path}`, classifyHttp(method, body.path));
+        // l'autorizzazione lega metodo, percorso, query, header e corpo: il digest non copre solo il path
+        const command = httpCommand({ method, path: String(body.path ?? ''), query: body.query ?? {}, headers: body.headers ?? {}, body: body.body, bodyBase64: body.bodyBase64 });
+        gate(secret, command, classifyHttp(method, body.path));
         const rate = limiter.take(`${secretName}\u0000${client}`, secret.rate);
         if (!rate.ok) {
           res.setHeader('retry-after', String(rate.retryAfterSec));
           throw new YError('RATE_LIMITED', `troppe richieste: riprova fra ${rate.retryAfterSec} s`, { retryAfterSec: rate.retryAfterSec });
         }
-        const out = await callHttp({ secret, body, redact, lookup });
+        const out = await callHttp({ secret, body, redact, values: secretValues(secretName, secret), lookup });
         audit({ secret: secretName, action, method, path: String(body.path ?? '').split('?')[0], status: out.status, result: 'ok', digest: approved });
         return json(res, 200, { ...out, rateRemaining: rate.remaining });
       }

@@ -3353,7 +3353,8 @@ Output 200 (lo stato dell'upstream sta **dentro** il body, non nell'HTTP del bro
 ```
 
 `content-type` testuale (`text/*`, `application/json`, `application/xml`,
-`application/x-www-form-urlencoded`) → `body` stringa; altrimenti `bodyBase64` + `bodyBytes`.
+`application/x-www-form-urlencoded`) → `body` stringa; altrimenti `bodyBase64` + `bodyBytes`. La
+redazione copre anche i **byte** di un corpo binario (valori e varianti, non solo utf8).
 Risposta oltre 1 MiB → troncata con `truncated: true`.
 
 Errori (JSON `{error:{code,message,...}}` come v1):
@@ -3463,7 +3464,8 @@ Ogni voce mantiene `name`, `kind`, `target`, `lastUsedAt` e aggiunge `usable` (b
 - **Contenuto**: `headers` dell'agente circoscritti a `accept`, `content-type`, `user-agent`,
   `x-request-id`, `idempotency-key` e `x-*` diversi dall'intestazione di autenticazione del
   segreto; niente CR/LF; `query` non può contenere il nome del parametro di autenticazione.
-  `path` senza `//`, `@`, `\`, schema, segmenti `..`.
+  `path` senza `//`, `@`, `\`, schema, segmenti `..`, **anche percent-encoded**: si decodifica
+  (fino a tre volte) e si confronta con `allow.paths` sul percorso come lo vedra' l'upstream.
 
 ## D. Conferme dell'utente
 
@@ -3477,7 +3479,9 @@ comando canonico è identico):
   path contiene una parola rischiosa (`pay|charge|refund|transfer|withdraw|purchase|order|delete|
   remove|destroy|revoke|reset|rotate|close|cancel|disable|drop|truncate|admin|password|token|key|
   secret|member|invite|permission|role`); altrimenti `safe`. Comando canonico:
-  `HTTP <METHOD> <PATH>`.
+  `HTTP <METHOD> <PATH>[?query][ headers=<json>][ body=<corpo>]` (`httpCommand` in
+  `src/classify.mjs`, lo stesso usato da broker ed estensione): l'autorizzazione lega anche query,
+  header e corpo, così un corpo diverso richiede una nuova conferma.
 - `classifyDb(op, text)` → `dangerous` per `insert|update|delete|drop|truncate|alter|create|
   replace|dropDatabase|deleteMany|updateMany|...`; altrimenti `safe`. Comandi canonici:
   `DB query <sql>`, `DB find <collection> <json filter>`, `DB command <json command>`.

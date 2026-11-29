@@ -326,6 +326,7 @@ export default async function (pi: ExtensionAPI) {
   const vaultToken = process.env.YANO_VAULT_TOKEN;
   if (vaultUrl && vaultToken) {
     const guard = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "guard.mjs")).href);
+    const classify = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "classify.mjs")).href);
     // Credenziale mancante: il task va in pausa, non si chiede nessun valore in chat.
     const missingReason = async (err: any, server: string) => {
       if (![404, 424].includes(Number(err?.status))) return null;
@@ -446,7 +447,9 @@ export default async function (pi: ExtensionAPI) {
         for (const [k, v] of new URLSearchParams(String(p.query ?? ""))) query[k] = v;
         const body: any = { secret: p.secret, taskId, method, path: p.path, query };
         if (p.body !== undefined) body.body = p.body;
-        const { text: raw } = await approved("/v1/http", p.secret, body, `HTTP ${method} ${p.path}`);
+        // stesso comando canonico del broker: l'autorizzazione lega corpo, query e header
+        const command = classify.httpCommand({ method, path: p.path, query, body: p.body });
+        const { text: raw } = await approved("/v1/http", p.secret, body, command);
         return text(show(raw));
       },
     });

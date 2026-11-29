@@ -87,7 +87,8 @@ export function classifyHttp(method, path) {
   return { level: 'safe', why: '' };
 }
 
-const DB_WRITE = /\b(insert|update|delete|drop|truncate|alter|create|replace|dropdatabase|renamecollection|collmod|createindex|dropindex|grant|revoke|copy|vacuum|reindex|refresh)\b/i;
+// `into` copre SELECT ... INTO; $out/$merge sono le fasi di aggregazione che scrivono.
+const DB_WRITE = /\b(insert|update|delete|drop|truncate|alter|create|replace|dropdatabase|renamecollection|collmod|createindex|dropindex|grant|revoke|copy|vacuum|reindex|refresh|into)\b|\$(out|merge)\b/i;
 
 /** Rischio di un'operazione sul database: scritture e comandi che toccano i dati. */
 export function classifyDb(op, text) {
@@ -97,6 +98,22 @@ export function classifyDb(op, text) {
     return DB_WRITE.test(raw) ? { level: 'dangerous', why: 'scrive o cancella dati' } : { level: 'safe', why: '' };
   }
   return { level: 'dangerous', why: 'operazione non riconosciuta' };
+}
+
+const sortEntries = (o) => Object.entries(o ?? {}).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
+/**
+ * Comando canonico di una richiesta HTTP: metodo, percorso, query, header e corpo.
+ * L'autorizzazione lega tutto cio' che viene spedito, non solo il percorso.
+ */
+export function httpCommand({ method = 'GET', path = '/', query = {}, headers = {}, body, bodyBase64 } = {}) {
+  const q = new URLSearchParams(sortEntries(query)).toString();
+  const h = sortEntries(headers);
+  let suffix = '';
+  if (h.length) suffix += ` headers=${JSON.stringify(Object.fromEntries(h))}`;
+  if (typeof body === 'string' && body !== '') suffix += ` body=${body}`;
+  else if (typeof bodyBase64 === 'string' && bodyBase64 !== '') suffix += ` bodyBase64=${bodyBase64}`;
+  return `HTTP ${String(method).toUpperCase()} ${path}${q ? `?${q}` : ''}${suffix}`;
 }
 
 /** Chiave dell'approvazione: comando identico, su quel segreto. */

@@ -12,6 +12,7 @@ import { recordApproval } from '../lib/broker/approvals.mjs';
 import { readAudit } from '../lib/audit.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
 import { assertAllowedTarget } from '../lib/broker/net.mjs';
+import { httpCommand } from '../../src/classify.mjs';
 
 const PASS = 'passphrase-di-prova';
 const KEY = 'Fake-Api-Key-1234';
@@ -25,6 +26,11 @@ function fakeUpstream() {
     if (path === '/redirect') {
       res.writeHead(302, { location: 'https://evil.test/x' });
       return res.end();
+    }
+    if (path === '/bin') {
+      // corpo non testuale che riflette la chiave: la redazione deve coprire i byte, non solo utf8
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      return res.end(Buffer.concat([Buffer.from([0xff, 0x00]), Buffer.from(KEY)]));
     }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ id: 'ch_1', key: req.headers['x-api-key'], query: req.url }));
@@ -44,7 +50,7 @@ async function boot() {
   const api = (extra = {}) =>
     normalizeSecret('STRIPE', {
       kind: 'api', origin: upstream.origin, auth: { type: 'header', name: 'X-Api-Key', scheme: '' }, key: KEY,
-      allow: { methods: ['GET', 'HEAD', 'POST', 'DELETE'], paths: ['/echo*', '/redirect', '/v1/*'] },
+      allow: { methods: ['GET', 'HEAD', 'POST', 'DELETE'], paths: ['/echo*', '/redirect', '/bin', '/v1/*'] },
       rate: { max: 50, windowSec: 60 }, allowPrivate: true, ...extra,
     });
   data.secrets.STRIPE = api();
@@ -220,4 +226,65 @@ test('SSRF: metadata cloud sempre negati, interni solo con allowPrivate, tutti g
   // DNS rebinding: basta un indirizzo interno fra quelli risolti
   await assert.rejects(() => assertAllowedTarget('http://x.test', { lookup: lookup(['93.184.216.34', '127.0.0.1']) }), /interno/);
   await assert.rejects(() => assertAllowedTarget('http://x.test', { lookup: lookup(['::1']) }), /interno/);
+  // IPv4 mappato in IPv6: ogni notazione (dotted ed esadecimale) deve contare come loopback
+  await assert.rejects(() => assertAllowedTarget('http://x.test', { lookup: lookup(['::ffff:127.0.0.1']) }), /interno/);
+  await assert.rejects(() => assertAllowedTarget('http://x.test', { lookup: lookup(['::ffff:7f00:1']) }), /interno/);
+  await assert.rejects(() => assertAllowedTarget('http://[::ffff:7f00:1]', {}), /interno/);
+  // e il metadata cloud resta negato anche in forma mappata
+  await assert.rejects(() => assertAllowedTarget('http://x.test', { allowPrivate: true, lookup: lookup(['::ffff:a9fe:a9fe']) }), /indirizzo/);
+});
+
+test('/v1/http: un traversal codificato non scavalca allow.paths', async () => {
+  const { broker, upstream, url } = await boot();
+  try {
+    for (const path of ['/v1/%2e%2e/admin', '/v1/%2E%2E/admin', '/v1/%252e%252e/admin', '/v1/..%2fadmin']) {
+      const r = await call(url, '/v1/http', 'tok-api', { secret: 'STRIPE', path });
+      assert.equal(r.status, 403, path);
+      assert.equal((await r.json()).error.code, 'PATH_NOT_ALLOWED', path);
+    }
+    assert.equal(upstream.seen.length, 0, 'nessuna richiesta deve raggiungere l upstream');
+  } finally {
+    await broker.close();
+    await upstream.close();
+  }
+});
+
+test('/v1/http: nel corpo binario (bodyBase64) la chiave non compare', async () => {
+  const { broker, upstream, url } = await boot();
+  try {
+    const r = await call(url, '/v1/http', 'tok-api', { secret: 'STRIPE', path: '/bin' });
+    assert.equal(r.status, 200, await r.clone().text());
+    const out = await r.json();
+    assert.equal(typeof out.bodyBase64, 'string');
+    const decoded = Buffer.from(out.bodyBase64, 'base64');
+    assert.ok(!decoded.includes(Buffer.from(KEY)), 'chiave in chiaro nei byte restituiti');
+    assert.match(decoded.toString('latin1'), /REDACTED:STRIPE/);
+  } finally {
+    await broker.close();
+    await upstream.close();
+  }
+});
+
+test('/v1/http: l autorizzazione lega corpo, query e header (corpo diverso → nuovo 428)', async () => {
+  const { broker, upstream, url, home } = await boot();
+  try {
+    const one = { secret: 'STRIPE', method: 'POST', path: '/v1/charges', body: '{"amount":100}' };
+    assert.equal((await call(url, '/v1/http', 'tok-api', one)).status, 428);
+    recordApproval({ home, secret: 'STRIPE', command: httpCommand(one), ok: true, by: 'test' });
+    assert.equal((await call(url, '/v1/http', 'tok-api', one)).status, 200);
+
+    const bigger = { ...one, body: '{"amount":1000000}' };
+    const again = await call(url, '/v1/http', 'tok-api', bigger);
+    assert.equal(again.status, 428, 'approvazione non deve coprire un corpo diverso');
+    assert.equal(upstream.seen.length, 1);
+    recordApproval({ home, secret: 'STRIPE', command: httpCommand(bigger), ok: true, by: 'test' });
+    assert.equal((await call(url, '/v1/http', 'tok-api', bigger)).status, 200);
+
+    // anche query e header entrano nella chiave
+    const q = { ...one, query: { flow: 'x' } };
+    assert.equal((await call(url, '/v1/http', 'tok-api', q)).status, 428);
+  } finally {
+    await broker.close();
+    await upstream.close();
+  }
 });

@@ -23,16 +23,30 @@ function v6Private(ip) {
   if (s === '::1' || s === '::') return true;
   if (/^f[cd]/.test(s)) return true; // ULA fc00::/7
   if (/^fe[89ab]/.test(s)) return true; // link-local fe80::/10
-  // IPv4 mappato (::ffff:a.b.c.d)
-  const m = /::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(s);
-  return m ? v4Private(m[1]) : false;
+  const v4 = mappedV4(s);
+  return v4 ? v4Private(v4) : false;
+}
+
+/** IPv4 dentro IPv6: ::ffff:a.b.c.d, ::ffff:xxxx:xxxx, ::a.b.c.d e ::xxxx:xxxx. */
+function mappedV4(input) {
+  const s = String(input).toLowerCase();
+  let m = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(s) ?? /^::(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (m) return m[1];
+  m = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(s) ?? /^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(s);
+  if (!m) return null;
+  const hi = parseInt(m[1], 16);
+  const lo = parseInt(m[2], 16);
+  return [hi >> 8, hi & 255, lo >> 8, lo & 255].join('.');
 }
 
 /** L'indirizzo è interno? (loopback, RFC1918, link-local, ULA, CGNAT) */
 export function isPrivateAddress(ip) {
-  const family = net.isIP(ip);
-  if (family === 4) return v4Private(ip);
-  if (family === 6) return v6Private(ip);
+  const s = String(ip).toLowerCase();
+  const mapped = mappedV4(s);
+  if (mapped) return v4Private(mapped);
+  const family = net.isIP(s);
+  if (family === 4) return v4Private(s);
+  if (family === 6) return v6Private(s);
   return true; // non riconosciuto: si nega
 }
 
@@ -51,8 +65,11 @@ export async function assertAllowedTarget(origin, { allowPrivate = false, lookup
     throw new YError('UPSTREAM_ERROR', `nome non risolvibile: ${host}`);
   }
   if (!Array.isArray(addresses) || !addresses.length) throw new YError('UPSTREAM_ERROR', `nome non risolvibile: ${host}`);
-  for (const { address } of addresses) {
-    if (METADATA.has(address)) throw new YError('SSRF_BLOCKED', `indirizzo non permesso: ${host}`);
+  for (const { address: raw } of addresses) {
+    const address = String(raw).toLowerCase().replace(/^\[|\]$/g, '');
+    const v4 = mappedV4(address) ?? (net.isIP(address) === 4 ? address : null);
+    // i metadata restano negati in ogni notazione, anche IPv4 dentro IPv6 e con allowPrivate
+    if (METADATA.has(address) || (v4 && METADATA.has(v4))) throw new YError('SSRF_BLOCKED', `indirizzo non permesso: ${host}`);
     if (isPrivateAddress(address) && !allowPrivate) {
       throw new YError('SSRF_BLOCKED', `${host} risolve a un indirizzo interno (loopback/privato): per usarlo serve --allow-private al yano vault add`);
     }

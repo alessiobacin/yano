@@ -4,18 +4,39 @@ import http from 'node:http';
 import https from 'node:https';
 import { YError } from '../errors.mjs';
 import { assertAllowedTarget } from './net.mjs';
+import { redactBuffer } from '../redact.mjs';
 
 const MAX_RESPONSE = 1024 * 1024;
 const MAX_BODY = 320 * 1024;
 const TEXT_TYPE = [/^text\//i, /^application\/(json|xml|x-www-form-urlencoded)/i];
 const HEADER_OK = /^(accept|content-type|user-agent|x-request-id|idempotency-key|x-[a-z0-9-]+)$/i;
 
+function decodePath(path) {
+  // L'URL decodifica prima di normalizzare: si guarda il percorso come lo vedrà l'upstream.
+  let s = path;
+  for (let i = 0; i < 3; i++) {
+    let next;
+    try {
+      next = decodeURIComponent(s);
+    } catch {
+      throw new YError('BAD_REQUEST', 'path non valido: codifica');
+    }
+    if (next === s) return s;
+    s = next;
+  }
+  return s;
+}
+
 export function validatePath(path) {
   if (typeof path !== 'string' || !path.startsWith('/')) throw new YError('BAD_REQUEST', 'path deve iniziare con /');
   if (path.length > 2048) throw new YError('BAD_REQUEST', 'path troppo lungo');
-  if (path.includes('//') || path.includes('@') || path.includes('\\') || path.includes('..')) throw new YError('BAD_REQUEST', 'path non valido');
-  if (/^\/\//.test(path) || /^[a-z]+:/i.test(path)) throw new YError('BAD_REQUEST', 'path deve essere relativo all origine fissa');
-  return path;
+  const decoded = decodePath(path);
+  // .. e // (anche percent-encoded) cambierebbero la destinazione rispetto all'elenco ammesso
+  if (decoded.includes('..') || decoded.includes('//') || decoded.includes('\\') || decoded.includes('@')) {
+    throw new YError('PATH_NOT_ALLOWED', `percorso non valido: ${path}`);
+  }
+  if (!decoded.startsWith('/') || /^[a-z]+:/i.test(decoded)) throw new YError('BAD_REQUEST', 'path deve essere relativo all origine fissa');
+  return decoded;
 }
 
 /** Percorsi ammessi: uguaglianza, oppure prefisso se l'ultima voce finisce con `*`. */
@@ -117,7 +138,7 @@ function cleanHeaders(headers, redact) {
 }
 
 /** Esegue la richiesta. `redact` è il redattore del broker. */
-export async function callHttp({ secret, body = {}, redact = (s) => s, lookup }) {
+export async function callHttp({ secret, body = {}, redact = (s) => s, values = [], lookup }) {
   if (secret.kind !== 'api') throw new YError('BAD_REQUEST', 'il segreto non è di tipo api');
   if (!secret.origin) throw new YError('USAGE_UNDECLARED', 'il segreto non ha un origine dichiarata');
   const method = validateMethod(body.method);
@@ -151,8 +172,9 @@ export async function callHttp({ secret, body = {}, redact = (s) => s, lookup })
   const out = { status: res.status, headers: outHeaders, truncated: res.truncated };
   if (textual(type)) out.body = redact(res.buf.toString('utf8'));
   else {
-    out.bodyBase64 = res.buf.toString('base64');
-    out.bodyBytes = res.buf.length;
+    const safe = redactBuffer(values, res.buf);
+    out.bodyBase64 = safe.toString('base64');
+    out.bodyBytes = safe.length;
   }
   return out;
 }

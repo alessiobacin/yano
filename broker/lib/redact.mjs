@@ -48,3 +48,35 @@ export function redactDeep(redact, value) {
   }
   return value;
 }
+
+function replaceAllBuffer(buf, term, repl) {
+  const parts = [];
+  let at = 0;
+  for (;;) {
+    const i = buf.indexOf(term, at);
+    if (i < 0) break;
+    parts.push(buf.subarray(at, i), repl);
+    at = i + term.length;
+  }
+  if (!parts.length) return buf;
+  parts.push(buf.subarray(at));
+  return Buffer.concat(parts);
+}
+
+/** Oscura i valori (e le varianti) dentro un corpo binario, prima di codificarlo. */
+export function redactBuffer(pairs, buf) {
+  const terms = [];
+  for (const [name, value] of pairs) {
+    if (typeof value !== 'string' || !value) continue;
+    const repl = Buffer.from(`[REDACTED:${name}]`);
+    terms.push([Buffer.from(value, 'utf8'), repl]);
+    if (value.length < MIN_LEN) continue;
+    for (const v of variants(value)) {
+      if (v && v.length >= MIN_LEN) terms.push([Buffer.from(v, 'utf8'), repl]);
+    }
+  }
+  terms.sort((a, b) => b[0].length - a[0].length);
+  let out = buf;
+  for (const [term, repl] of terms) out = replaceAllBuffer(out, term, repl);
+  return out;
+}
