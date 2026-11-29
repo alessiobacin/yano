@@ -421,13 +421,22 @@ async function teamCommand(sub, ...rest) {
     writeJson(sourcesFile, { last: path.resolve(source) });
     if (found.length === 1 && found[0].kind === "yano-agent") {
       if (outside) throw new Error("per un agente serve --into <team>");
-      const r = teams.importAgent(readJson(found[0].dir), { into, check });
+      const pkg = readJson(found[0].dir);
+      // Prima si valida e si mostra cosa porterebbe nel team: MCP, pacchetti, variabili, estensioni.
+      const plan = teams.importAgent(pkg, { into, check: true });
+      console.log(teams.describeAgent(pkg));
       if (check) {
-        console.log(r.plan);
+        console.log(plan.plan);
         return;
       }
+      if (!yes) {
+        if (!process.stdin.isTTY) throw new Error("conferma necessaria: aggiungi --yes");
+        if (!/^s/i.test(await ask("Installo? [s/N] "))) throw new Error("annullato");
+      }
+      const r = teams.importAgent(pkg, { into });
       console.log(`aggiunto ${r.role} a ${into} (${r.files.length} file)`);
       for (const v of r.variables) console.log(`    nuova variabile: yano env set ${v}`);
+      await askVariables(into);
       if (build) {
         try {
           box.buildImage(into);

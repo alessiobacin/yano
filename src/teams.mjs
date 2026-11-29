@@ -286,6 +286,20 @@ export function describe(pkg) {
   ].join("\n");
 }
 
+// Un agente: cosa porterebbe nel team, da mostrare e confermare prima di scrivere.
+export function describeAgent(pkg) {
+  const mcp = new Map();
+  for (const [n, m] of Object.entries(pkg.agent?.mcp ?? {})) mcp.set(n, m.url ?? [m.command, ...(m.args ?? [])].join(" "));
+  return [
+    `${pkg.role}: ${pkg.description ?? ""}`,
+    `  modello: ${pkg.agent?.model}`,
+    `  pacchetti nel container: ${[...(pkg.dependencies?.apt ?? []).map((p) => `apt ${p}`), ...(pkg.dependencies?.npm ?? []).map((p) => `npm ${p}`)].join(", ") || "nessuno oltre alla base"}`,
+    `  server MCP: ${[...mcp].map(([n, c]) => `${n} → ${c}`).join("; ") || "nessuno"}`,
+    `  variabili: ${(pkg.variables ?? []).map((v) => v.name).join(", ") || "nessuna"}`,
+    `  estensioni: ${(pkg.extensions ?? []).join(", ") || "nessuna"}`,
+  ].join("\n");
+}
+
 // --- Installazione, confronto, rimozione ---
 const teamsDir = (root) => path.join(root, "teams");
 // Un team sta nella repo o fuori: si cerca in tutte e due, con l'alias del vecchio nome.

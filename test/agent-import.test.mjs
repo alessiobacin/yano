@@ -5,6 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-agent-"));
 process.env.YANO_HOME = path.join(tmp, "home");
@@ -142,6 +144,42 @@ test("pacchetto invalido: elenco di errori e nessuna scrittura; --check non scri
   assert.match(plan.plan, /^piano: \+ruolo seo-report, \+1 file, \+variabili REPORT_DIR \(niente scritto\)$/);
   assert.equal(hash(teamDir), before, "--check non scrive");
   assert.equal(readJson(path.join(teamDir, "team.json")).agents["seo-report"], undefined);
+});
+
+test("yano team import di un agente: mostra cosa installa e senza --yes non scrive", () => {
+  // team di destinazione fuori dalla repo, creato qui: la CLI lo trova da sola
+  const cliTeam = path.join(process.env.YANO_WORK, "teams", "cli");
+  write(path.join(cliTeam, "team.json"), JSON.stringify({ name: "cli", description: "destinazione", playbook: "feature", agents: { lead: { model: "opencode-go:muse-spark-1.3-contributor", prompt: "lead.md", skills: [], cli: {}, mcp: {} } } }));
+  write(path.join(cliTeam, "prompts", "lead.md"), "Sei il lead.\n");
+  const file = path.join(tmp, "cli.yano-agent.json");
+  write(file, JSON.stringify({
+    format: "yano-agent/v1", role: "seo-cli", description: "controlla la SEO",
+    agent: { model: "opencode-go:deepseek-v4.1-flash", prompt: "seo-cli.md", skills: [], cli: { curl: "leggere" }, mcp: { serp: { command: "npx", args: ["-y", "serp-mcp@1.2.3"], env: { SERP_API_KEY: "${SERP_API_KEY}" } } } },
+    variables: [{ name: "SERP_API_KEY", description: "serve a serp" }],
+    dependencies: { apt: ["jq"], npm: ["serp-mcp@1.2.3"] },
+    files: { "prompts/seo-cli.md": "Sei l'auditor SEO.\n" },
+  }));
+  const bin = fileURLToPath(new URL("../bin/yano.mjs", import.meta.url));
+  const run = (args) => spawnSync(process.execPath, [bin, "team", "import", file, ...args], { input: "", encoding: "utf8", env: { ...process.env, YANO_HOME: path.join(tmp, "cli-home"), YANO_WORK: process.env.YANO_WORK } });
+
+  const blocked = run(["--into", "cli", "--no-build"]);
+  assert.match(blocked.stdout, /server MCP: serp → npx -y serp-mcp@1\.2\.3/);
+  assert.match(blocked.stdout, /pacchetti nel container: apt jq, npm serp-mcp@1\.2\.3/);
+  assert.match(blocked.stdout + blocked.stderr, /conferma necessaria/);
+  assert.ok(!fs.existsSync(path.join(cliTeam, "prompts", "seo-cli.md")), "senza --yes non scrive");
+
+  const check = run(["--into", "cli", "--check"]);
+  assert.match(check.stdout, /server MCP: serp/);
+  assert.match(check.stdout, /piano: \+ruolo seo-cli/);
+  assert.ok(!fs.existsSync(path.join(cliTeam, "prompts", "seo-cli.md")));
+
+  const ok = run(["--into", "cli", "--yes", "--no-build"]);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /aggiunto seo-cli a cli \(1 file\)/);
+  assert.ok(fs.existsSync(path.join(cliTeam, "prompts", "seo-cli.md")));
+  const after = readJson(path.join(cliTeam, "team.json"));
+  assert.deepEqual(after.agents["seo-cli"].mcp.serp.env, { SERP_API_KEY: "${SERP_API_KEY}" });
+  assert.deepEqual(after.dependencies, { apt: ["jq"], npm: ["serp-mcp@1.2.3"] });
 });
 
 test("il motore non conosce nomi di team: l'origine del pacchetto non nomina il team", () => {

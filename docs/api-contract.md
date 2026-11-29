@@ -3386,6 +3386,10 @@ Le opzioni `--as`, `--all`, `--yes`, `--no-build` restano valide per i pacchetti
 `--into` e `--outside` si escludono a vicenda: `--into` per un agente, `--outside` per un team.
 `--check` su un pacchetto `yano-team/v1` non installa niente e stampa
 `piano: team <nome> (<n> agenti) (niente scritto)` (è il controllo di G.1).
+L'import di un agente mostra **prima** cosa porterebbe nel team (modello, server MCP con comando/url,
+pacchetti apt/npm, variabili, estensioni) e chiede conferma come per i team: senza un terminale serve
+`--yes`, altrimenti `conferma necessaria: aggiungi --yes` e nessuna scrittura. `--check` stampa la
+stessa descrizione e il piano, e non chiede nulla.
 
 ## F. Immagine di un team esterno (`src/box.mjs`)
 
