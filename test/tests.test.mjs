@@ -203,7 +203,7 @@ const VALORE = (...p) => p.join("-");
 const MARKER_NAME = NOME("POC", "SECRET", "MARKER");
 const MARKER = VALORE("segreto", "motore", "123");
 const SEGRETI = {
-  [NOME("LLM", "PROXY", "API", "KEY")]: VALORE("chiave", "finta", "123"),
+  [NOME("LLMPROXY", "API", "KEY")]: VALORE("chiave", "finta", "123"),
   [NOME("YANO", "MQTT", "PASSWORD")]: VALORE("password", "finta", "123"),
   [NOME("YANO", "TEAM", "TOKEN")]: VALORE("token", "finto", "123"),
   [MARKER_NAME]: MARKER,
