@@ -979,7 +979,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         tmp = boxes.tmpDir(id);
         boxes.exec(teamName, ["mkdir", "-p", tmp]);
       } else {
-        tmp = path.join(HOME, "tmp", id);
+        // Fuori da `~/.yano`: risalire con `..` non porta a `secrets.json`. La suite lo usa come TMPDIR.
+        tmp = path.join(os.tmpdir(), "yano-tmp", id);
         fs.mkdirSync(tmp, { recursive: true });
       }
       const memoryState = { enabled: memory.enabled(), written: [], deleted: [] };

@@ -181,7 +181,9 @@ test("porte, cartella temporanea e ambiente sono diversi per ogni task", async (
   assert.notEqual(a.port, b.port, "due task vivi non condividono la porta");
   for (const t of [a, b]) {
     assert.equal((t.port - 3100) % 10, 0, "porta nella forma 3100+10k");
-    assert.equal(t.tmp, path.join(HOME, "tmp", t.id));
+    // Fuori dalla HOME di yano: risalire con `..` non porta a `secrets.json`.
+    assert.equal(t.tmp, path.join(os.tmpdir(), "yano-tmp", t.id));
+    assert.ok(path.relative(HOME, t.tmp).startsWith(".."));
     assert.equal(fs.existsSync(t.tmp), true, "cartella temporanea del task creata");
   }
   // L'agente sa chi è: id, porta, cartella temporanea e nome del database di prova.

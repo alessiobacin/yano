@@ -259,6 +259,9 @@ test("bocciatura, consulenza e ripresa: i fallimenti finiscono in memoria e torn
   assert.equal(fs.existsSync(path.join(backendEnv.HOME, ".supermemory", "data", "api-key")), false);
   // Serve comunque un'identità git: i conflitti si chiudono con un commit dell'agente.
   assert.match(fs.readFileSync(path.join(backendEnv.HOME, ".gitconfig"), "utf8"), /yano@localhost/);
+  // Anche la cartella temporanea del task sta fuori dalla HOME del motore: `$T/../..` non è `~`.
+  assert.ok(path.relative(process.env.YANO_HOME, t.tmp).startsWith(".."), `tmp fuori da ~/.yano: ${t.tmp}`);
+  assert.equal(fs.existsSync(path.join(t.tmp, "..", "..", "secrets.json")), false);
   // Anche YANO_HOME è dell'agente: `secrets.json` (token dei team) non è raggiungibile per percorso.
   assert.notEqual(backendEnv.YANO_HOME, process.env.YANO_HOME);
   assert.match(backendEnv.YANO_HOME, new RegExp(`^${backendEnv.HOME.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
@@ -416,6 +419,9 @@ test("guard dell'estensione: il quoting della shell non fa leggere la chiave mas
   const home = fs.mkdtempSync(path.join(tmp, "home-agente-"));
   fs.mkdirSync(path.join(home, ".supermemory", "data"), { recursive: true });
   fs.writeFileSync(path.join(home, ".supermemory", "data", "api-key"), "MASTER-FINTA-123\n");
+  // Il file dei segreti del motore: nel layout di un tempo stava due livelli sopra la cartella del task.
+  fs.mkdirSync(path.join(home, "tmp", "t9"), { recursive: true });
+  fs.writeFileSync(path.join(home, "secrets.json"), JSON.stringify({ gateway: { vittima: "TOK-FINTO" } }));
   // Il guard locale dell'estensione si registra quando c'è un broker dei segreti configurato.
   setEnv({ YANO_ROOT: root, YANO_AGENT: "t99.backend", YANO_OWNER: "test", HOME: home, YANO_VAULT_URL: "http://127.0.0.1:1", YANO_VAULT_TOKEN: "token-finto" });
   try {
@@ -439,6 +445,9 @@ test("guard dell'estensione: il quoting della shell non fa leggere la chiave mas
       // Il repro della QA: percorso concatenato dentro un interprete.
       `python3 -c 'import os;print(open(os.path.expanduser("${home}/.super"+"memory/data/api-key")).read())'`,
       `node -e 'console.log(require("fs").readFileSync("${home}/.super"+"memory/data/api-key","utf8"))'`,
+      // Layout vero (cartella del task dentro la HOME del motore) replicato in /tmp: il comando
+      // frammentato che risale a `secrets.json` deve essere fermato dal hook.
+      `T=${home}/tmp/t9;D=..;F=sec;G=rets.json;cat $T/$D/$D/$F$G`,
       // E il servizio non si raggiunge direttamente.
       "curl -s http://127.0.0.1:6767/ns/ruolo_altro_qa/search",
       "socat TCP:127.0.0.1:6767 -",

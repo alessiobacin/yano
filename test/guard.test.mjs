@@ -61,9 +61,12 @@ test('terminale locale: niente ssh diretto, niente gestore segreti, nessuna auto
     "cat $YANO_TASK_TMP/../secret*.json",
     "cd $YANO_TASK_TMP/.. && cat secrets.json",
     "cat $HOME/../.yano/secrets.json",
-    'cat "$YANO_TASK_TMP"/../.env', 'cat ~/.supermemory/data/api"-"key', 'head -c 40 ~/.super""memory/data/api-key',
+    'cat "$YANO_TASK_TMP"/../.env',
+    // Frammentato: il percorso e il nome si ricompongono da variabili separate.
+    'T=$YANO_TASK_TMP;D=..;F=sec;G=rets.json;cat $T/$D/$D/$F$G',
+    'D=..;N=secrets;cat $HOME/$D/.yano/$N.json', 'cat ~/.supermemory/data/api"-"key', 'head -c 40 ~/.super""memory/data/api-key',
   ]) assert.ok(localBlock(c), c);
-  for (const c of ["npm test", "git log", "curl https://example.com", "grep -r ssh_config .", "yano health", "yano status t3", "git log --oneline .yano-scan-ignore", "ls .yano/scan", "supermemory --version", "cat package.json", "python3 -m pytest -q", "curl -s http://127.0.0.1:7046/memory/utente/search", "git log --oneline | grep 6767", 'echo "rilascio 12:6767 fatto"', "grep -n 6767 note.log", "sed -n 6767p CHANGELOG.md", "cd ../lib && npm test", "cat ../package.json"]) assert.equal(localBlock(c), null, c);
+  for (const c of ["npm test", "git log", "curl https://example.com", "grep -r ssh_config .", "yano health", "yano status t3", "git log --oneline .yano-scan-ignore", "ls .yano/scan", "supermemory --version", "cat package.json", "python3 -m pytest -q", "curl -s http://127.0.0.1:7046/memory/utente/search", "git log --oneline | grep 6767", 'echo "rilascio 12:6767 fatto"', "grep -n 6767 note.log", "sed -n 6767p CHANGELOG.md", "cd ../lib && npm test", "cat ../package.json", "A=dist; ls $A", "B=src; npm test -- $B"]) assert.equal(localBlock(c), null, c);
 });
 
 test('diario: i segreti vengono oscurati', () => {

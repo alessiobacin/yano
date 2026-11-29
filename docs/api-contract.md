@@ -4105,9 +4105,10 @@ nell'incarico e **come** si spegne senza fermare i task. Nessuna implementazione
 - Il guard dei comandi resta una seconda rete (normalizzazione di quote/`$`/`+`, composizione con
   variabili, `secrets.json`/`api-key`/`.env` per nome, traversal `..` con `$HOME`/`$YANO_*` o cartelle
   di yano, strumenti di rete, porta diretta `6767`), non la difesa principale: la difesa è che la
-  chiave non è lì. Limite noto: `YANO_TASK_TMP` dice all'agente dove sta la cartella temporanea del
-  task (che è del motore); da lì `../secrets.json` è bloccato dal guard, e la HOME dell'agente non è
-  lì dentro.
+  chiave non è lì. La cartella temporanea del task (`YANO_TASK_TMP`) sta in `<tmp di
+  sistema>/yano-tmp/<task>`, **fuori** da `~/.yano`: risalire con `..` non arriva a `secrets.json`.
+  Il guard risolve anche le composizioni (`D=..;F=sec;G=rets.json;cat $T/$D/$D/$F$G` diventa
+  `cat $T/../../secrets.json` e viene fermata), ma resta una seconda rete.
 
 Nessun altro namespace è ammesso. `team_<team>` è **legacy**: non è più né scrivibile né leggibile
 (`memoryAccess` risponde `403` a tutto ciò che non è `ruolo_<team>_*`, `utente` o `progetto_*`) e

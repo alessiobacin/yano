@@ -13,6 +13,20 @@ export function dataLoss(command) {
 // virgolette, apici e backslash prima di guardare, così non c'è modo di nascondere un percorso.
 // Oltre a virgolette/apici/backslash si tolgono `$(`, `${` e `+`: la concatenazione dentro un
 // interprete (`"~/.super"+"memory"`) non deve nascondere il nome del percorso.
+// Risolve le assegnazioni letterali e sostituisce i dereference: un percorso composto a pezzi
+// (`D=..;F=sec;G=rets.json;cat $T/$D/$D/$F$G`) torna leggibile prima di essere guardato.
+const expand = (text) => {
+  const vars = new Map();
+  for (const m of String(text).matchAll(/(?:^|[;\s&|(])([A-Za-z_][A-Za-z0-9_]*)=([^;\s&|)]*)/g)) vars.set(m[1], m[2].replace(/^["']|["']$/g, ""));
+  let out = String(text);
+  for (let i = 0; i < 4; i++) {
+    const next = out.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (whole, name) => (vars.has(name) ? vars.get(name) : whole));
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+};
+
 const plain = (text) =>
   String(text)
     .replace(/['"`\\]/g, "")
@@ -22,7 +36,7 @@ const plain = (text) =>
 // Nel terminale locale: i server si raggiungono solo con yano_ssh (via broker), e l'agente non si autorizza da solo.
 export function localBlock(command) {
   const raw = String(command); // per `$VAR`/`${VAR}`, che `plain` compatta
-  const text = plain(command);
+  const text = plain(expand(raw));
   if (/(^|[;&|(]\s*|\bsudo\s+)(ssh|scp|sftp)\b|\brsync\b[^;&|]*\s[\w.@-]+:/.test(text)) return "per i server remoti usa lo strumento yano_ssh";
   if (/(^|[\s=~/])\.ssh(\/|\b)|\bssh-add\b/.test(text)) return "chiavi e configurazione ssh non si leggono né si toccano";
   // La chiave di supermemory è la master key: gli agenti leggono la memoria dal gateway.
