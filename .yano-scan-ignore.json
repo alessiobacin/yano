@@ -1,0 +1,95 @@
+{
+ "version": 1,
+ "ignore": [
+  {
+   "tool": "gitleaks",
+   "rule": "stripe-access-token",
+   "file": "test/daemon-scan.test.mjs",
+   "line": 12,
+   "commit": "6ad12f5d5214aba6cf277145ca262183d0855533",
+   "reason": "finto sk_live_FAKE x test scansione",
+   "by": "security"
+  },
+  {
+   "tool": "gitleaks",
+   "rule": "stripe-access-token",
+   "file": "test/fixtures/scan/cases/grave/gitleaks.json",
+   "line": 1,
+   "commit": "6ad12f5d5214aba6cf277145ca262183d0855533",
+   "reason": "fixture finta per test",
+   "by": "security"
+  },
+  {
+   "tool": "gitleaks",
+   "rule": "stripe-access-token",
+   "file": "test/fixtures/scan/cases/ignore/gitleaks.json",
+   "line": 1,
+   "commit": "6ad12f5d5214aba6cf277145ca262183d0855533",
+   "reason": "fixture finta per test",
+   "by": "security"
+  },
+  {
+   "tool": "gitleaks",
+   "rule": "curl-auth-header",
+   "file": "test/guard.test.mjs",
+   "line": 40,
+   "commit": "585148d7a6b835ea1ada9262a59a4035aa33bcc2",
+   "reason": "header finta x test oscuramento",
+   "by": "security"
+  },
+  {
+   "tool": "gitleaks",
+   "rule": "stripe-access-token",
+   "file": "test/scan-cli.test.mjs",
+   "line": 13,
+   "commit": "6ad12f5d5214aba6cf277145ca262183d0855533",
+   "reason": "finto sk_live_FAKE x test scansione",
+   "by": "security"
+  },
+  {
+   "tool": "gitleaks",
+   "rule": "stripe-access-token",
+   "file": "test/scan.test.mjs",
+   "line": 13,
+   "commit": "6ad12f5d5214aba6cf277145ca262183d0855533",
+   "reason": "finto sk_live_FAKE x test scansione",
+   "by": "security"
+  },
+  {
+   "tool": "gitleaks",
+   "rule": "generic-api-key",
+   "file": "test/summary.test.mjs",
+   "line": 35,
+   "commit": "afc86fc090e748b4050897d3a1e214c8f751b721",
+   "reason": "token segnaposto del test",
+   "by": "security"
+  },
+  {
+   "tool": "yano",
+   "rule": "cors-aperto",
+   "file": "src/scan.mjs",
+   "line": 162,
+   "commit": null,
+   "reason": "riga del rilevatore: regex nel codice, nessun header CORS in src/",
+   "by": "security"
+  },
+  {
+   "tool": "yano",
+   "rule": "ascolto-0.0.0.0",
+   "file": "test/scan.test.mjs",
+   "line": 136,
+   "commit": null,
+   "reason": "stringa in finto progetto del test, nessun listen",
+   "by": "security"
+  },
+  {
+   "tool": "yano",
+   "rule": "cors-aperto",
+   "file": "test/scan.test.mjs",
+   "line": 136,
+   "commit": null,
+   "reason": "stringa in finto progetto del test, nessun header",
+   "by": "security"
+  }
+ ]
+}
