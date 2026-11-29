@@ -29,7 +29,10 @@ const grave = {
   clean: false,
   grave: true,
   summary: 'Scansione GRAVE: 1 segnalazioni\nStrumenti: gitleaks ok (1)',
-  findings: [{ tool: "gitleaks", rule: "generic-api-key", file: "src/config.js", line: 3, commit: "abc1234", severity: "high", grave: true, message: "segreto rilevato", fixAvailable: false }],
+  // Il valore è composto a runtime (nei sorgenti non si scrive un segreto con la forma vera) e
+  // sta solo nel finding: il motore non deve copiarlo né nel feedback né nella storia.
+  findings: [{ tool: "gitleaks", rule: "generic-api-key", file: "src/config.js", line: 3, commit: "abc1234", severity: "high", grave: true, message: "segreto rilevato", fixAvailable: false, secret: 
+    `sk-${"abcdefghijklmnopqrstuvwx"}` }],
 };
 
 test("dopo il QA la scansione parte da sola, senza incarico a nessun agente", () => {
@@ -49,9 +52,10 @@ test("esito grave: torna a chi sviluppa, la scansione si ripete, security non ri
   assert.equal(t.assignments.security, undefined);
   assert.deepEqual(Object.keys(t.assignments).sort(), ["backend", "frontend"]);
   for (const role of ["backend", "frontend"]) assert.match(t.steps[role].feedback.at(-1), /Scan: src\/config\.js:3 generic-api-key/);
-  // Nessun valore di segreto nel feedback né nella storia (va nel diario).
-  assert.equal(JSON.stringify(t.steps).includes("sk_live"), false);
-  assert.equal(JSON.stringify(t.history).includes("sk_live"), false);
+  // Nel feedback e nella storia solo posizione e regola: il valore del finding non passa.
+  assert.match(t.steps.backend.feedback.at(-1), /^Scan: src\/config\.js:3 generic-api-key$/);
+  assert.equal(JSON.stringify(t.steps).includes(grave.findings[0].secret), false);
+  assert.equal(JSON.stringify(t.history).includes(grave.findings[0].secret), false);
 });
 
 test("esito pulito: la scansione è fatta e security riceve il riassunto nel brief", () => {

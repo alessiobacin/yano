@@ -37,11 +37,16 @@ test("il comando dell'agente porta la sessione del passo corrente", async () => 
   assert.notEqual(cmd.args.join(" "), next.args.join(" "));
   // Il limite dei comandi viaggia con lo script di lancio: vale anche dentro i container.
   assert.equal(cmd.env.YANO_BASH_TIMEOUT_MS, "600000");
+  assert.equal(cmd.env.YANO_TEST_TIMEOUT_MS, "180000");
   process.env.YANO_BASH_TIMEOUT_MS = "30000";
+  process.env.YANO_TEST_TIMEOUT_MS = "20000";
   try {
-    assert.equal(herdr.agentCommand({ id: "t12.backend", role: "backend", step: "plan", cwd: "/w", team: "dev", spec: {}, promptFile: "/w/p.md" }).env.YANO_BASH_TIMEOUT_MS, "30000");
+    const env = herdr.agentCommand({ id: "t12.backend", role: "backend", step: "plan", cwd: "/w", team: "dev", spec: {}, promptFile: "/w/p.md" }).env;
+    assert.equal(env.YANO_BASH_TIMEOUT_MS, "30000");
+    assert.equal(env.YANO_TEST_TIMEOUT_MS, "20000");
   } finally {
     delete process.env.YANO_BASH_TIMEOUT_MS;
+    delete process.env.YANO_TEST_TIMEOUT_MS;
   }
 });
 

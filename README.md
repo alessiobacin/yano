@@ -273,9 +273,17 @@ vedeva "al lavoro" — ha solo chiesto consulenze inutili all'advisor.
 Adesso yano mette un tetto, dal codice (nessun prompt da riscrivere):
 
 ```
-limite        = YANO_BASH_TIMEOUT_MS / 1000                    default 600 (10 min)
+limiteBash = YANO_BASH_TIMEOUT_MS / 1000                   default 600 (10 min)
+limiteTest = YANO_TEST_TIMEOUT_MS / 1000                   default 180 (3 min)
+limite     = comandoDiTest ? min(limiteTest, limiteBash) : limiteBash
 input.timeout = min(quello chiesto dall'agente, limite + 60)     // 12 min: rete di sicurezza di pi
 ```
+
+I comandi che lanciano test (`node --test`, `npm test`, `npm run test[:*]`, `vitest`, `jest`,
+`playwright test`, `pytest`, `cargo test`, `go test`) hanno un limite più breve: se sono sani
+finiscono in secondi, se non chiudono il processo non devono pesare 10 minuti. La classificazione
+guarda i primi token di ogni segmento (`&&`, `||`, `;`, `|`), non il testo: un `git log` che cita
+«npm test» resta al limite lungo.
 
 Un timeout più basso chiesto dall'agente si rispetta: il limite è un tetto, non un minimo. Quando un
 comando arriva al limite, l'estensione chiude **tutto l'albero dei processi** (SIGTERM, poi SIGKILL
@@ -286,6 +294,10 @@ l'agente legge, in coda all'output già prodotto:
 Comando interrotto dopo 10 min (limite YANO_BASH_TIMEOUT_MS): processo e figli chiusi.
 Rilanciarlo in background o a pezzi; per un server usare un timeout esplicito.
 ```
+
+Per un comando di test il messaggio porta il limite vero e la variabile giusta («dopo 3 min (limite
+`YANO_TEST_TIMEOUT_MS`)»); se il segmento è un `node --test` senza `--test-force-exit` aggiunge cosa
+fare: rilanciare con `--test-force-exit` (e `--test-timeout=60000`).
 
 **Il watchdog interviene prima dell'advisor.** Il battito dell'agente ora dice anche quale comando è
 in corso e da quando (`toolSince`, `toolName`, `toolCallId`). Se il comando è appeso (nessuna attività
@@ -304,6 +316,7 @@ orfani.
 | Variabile | Default | Effetto |
 |---|---|---|
 | `YANO_BASH_TIMEOUT_MS` | `600000` | tetto di un comando `bash`; il motore la passa agli agenti |
+| `YANO_TEST_TIMEOUT_MS` | `180000` | tetto di un comando che lancia test (mai oltre `YANO_BASH_TIMEOUT_MS`); il motore la passa agli agenti |
 | `YANO_WATCH_TOOL_STUCK_MS` | `YANO_BASH_TIMEOUT_MS + 120000` | quando un comando è considerato appeso |
 | `YANO_WATCH_UNSTICK_GRACE_MS` | `120000` | attesa fra `unstick` e riavvio dell'agente |
 | `YANO_WATCH_MAX_UNSTICKS` | `1` | `unstick` concessi per lo stesso comando |
@@ -480,6 +493,11 @@ npm test            # motore, MQTT e git veri; agenti e Herdr simulati
 
 `npm test` azzera le variabili `YANO_*` dell'ambiente in cui gira (`test/scrub-env.mjs`): dentro un
 container di yano i test userebbero altrimenti i topic e le credenziali dell'agente.
+
+Lo script `test` passa `--test-force-exit --test-timeout=60000`: senza il primo un handle lasciato
+aperto da un test tiene in vita il runner (e il comando resta appeso fino al limite); il secondo
+ferma **un singolo test** che si pianta invece di far scadere tutta la suite. Se un test legittimo
+supera 60 s, alza il suo `timeout` nel test, non il globale.
 
 ### Sicurezza del gestore segreti (limiti dichiarati)
 
