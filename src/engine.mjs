@@ -19,6 +19,9 @@ export function createTask(playbook, meta) {
 
 const def = (task, id) => task.playbook.steps.find((s) => s.id === id);
 const maxRounds = (task) => task.playbook.maxRounds ?? 3;
+// Un passo saltato regge solo se reggono le sue dipendenze: altrimenti non sblocca chi sta a valle.
+const satisfied = (task, id) =>
+  task.steps[id].status === "done" && (!task.steps[id].skipped || (def(task, id).needs ?? []).every((n) => satisfied(task, n)));
 const log = (task, text) => task.log.push({ at: new Date().toISOString(), text });
 // La storia strutturata alimenta il diario del progetto.
 export const record = (task, entry) => (task.history ??= []).push({ at: new Date().toISOString(), ...entry });
@@ -37,7 +40,7 @@ function schedule(task) {
   for (const d of task.playbook.steps) {
     const step = task.steps[d.id];
     if (step.status !== "pending") continue;
-    if (!(d.needs ?? []).every((n) => task.steps[n].status === "done")) continue;
+    if (!(d.needs ?? []).every((n) => satisfied(task, n))) continue;
     if (d.type === "merge") {
       step.status = "merging";
       effects.push({ type: "merge", step: d.id });
@@ -82,6 +85,8 @@ function resetDownstream(task, ids) {
     if (dirty.has(d.id) || !(d.needs ?? []).some((n) => dirty.has(n))) continue;
     dirty.add(d.id);
     const step = task.steps[d.id];
+    // Un passo già saltato non torna a lavorare, ma resta dirty per chi sta a valle.
+    if (step.skipped) continue;
     for (const [role, a] of Object.entries(task.assignments)) {
       if (a.step === d.id) {
         delete task.assignments[role];
@@ -267,6 +272,14 @@ export function merged(task, stepId, { ok, kind, detail = "" }) {
   const step = task.steps[stepId];
   if (step?.status !== "merging") return { ok: false, error: "nessun merge in corso", effects: [] };
   if (ok) {
+    const unfinished = task.playbook.steps.filter((d) => d.id !== stepId && !satisfied(task, d.id));
+    if (unfinished.length) {
+      step.status = "blocked";
+      const reason = `merge eseguito con passi non finiti: ${unfinished.map((d) => d.id).join(", ")}`;
+      log(task, reason);
+      record(task, { type: "merge_problem", step: stepId, text: reason });
+      return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason }] };
+    }
     step.status = "done";
     log(task, "merge completato");
     record(task, { type: "merge", step: stepId, text: `Lavoro unito al branch ${task.base ?? ""} del progetto.` });
