@@ -1,0 +1,26 @@
+{
+  "gitleaks": {
+    "bin": "gitleaks",
+    "version": "8.28.0",
+    "sha256": { "linux-arm64": "3770c7ebeb625e3e96c183525ca18285a01aedef2d75a2c41ceb3e141af2e8b7" },
+    "args": ["detect", "--no-banner", "--redact", "--report-format", "json", "--report-path", "{report}"]
+  },
+  "npm": {
+    "bin": "npm",
+    "version": "10.9.0",
+    "verify": "version",
+    "args": ["audit", "--json"]
+  },
+  "osv-scanner": {
+    "bin": "osv-scanner",
+    "version": "2.2.2",
+    "sha256": { "linux-arm64": "62004a8b3c84d5041e6565113cc98af17da8d5ef9ebd070d355f1522bcd1d383" },
+    "args": ["--lockfile", "{lockfile}", "--format", "json"]
+  },
+  "semgrep": {
+    "bin": "semgrep",
+    "version": "1.100.0",
+    "verify": "version",
+    "args": ["--config", "{rules}", "--json", "--quiet", "--metrics", "off", "--disable-version-check", "{dir}"]
+  }
+}

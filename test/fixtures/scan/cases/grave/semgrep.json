@@ -1,0 +1,1 @@
+{"results":[{"check_id":"yano.sql-injection","path":"app/page.js","start":{"line":12},"extra":{"severity":"ERROR","message":"Query SQL costruita con input esterno."}}],"errors":[]}

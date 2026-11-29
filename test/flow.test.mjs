@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async () => {
   const { default: Aedes } = await import("aedes");
@@ -15,6 +16,9 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-"));
   process.env.YANO_HOME = path.join(tmp, "home");
   process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
+  // La scansione la esegue il motore: strumenti finti e nessun finding.
+  process.env.YANO_SCAN_TOOLS = fileURLToPath(new URL("fixtures/scan/tools.json", import.meta.url));
+  process.env.YANO_SCAN_FAKE = fileURLToPath(new URL("fixtures/scan/cases/clean", import.meta.url));
   const project = path.join(tmp, "app");
   fs.mkdirSync(project);
   const git = (...a) => execFileSync("git", a, { cwd: project, encoding: "utf8" });

@@ -12,6 +12,12 @@ const send = (t, role, verdict, extra = {}) => {
   assert.ok(r.ok, r.error);
   return r;
 };
+// La scansione la esegue il motore: qui la si fa passare subito.
+const scanned = (t) => {
+  if (t.steps.scan.status !== "scanning") return;
+  const r = engine.scanResult(t, "scan", { status: "ok", clean: true, grave: false, summary: "Scansione pulita: 0 segnalazioni" });
+  assert.ok(r.ok, r.error);
+};
 const planned = (t) => {
   send(t, "backend", "done");
   send(t, "cto", "approved");
@@ -58,6 +64,7 @@ test("il QA parte solo a review superate e riapre solo il responsabile", () => {
   send(t, "backend", "done");
   send(t, "reviewer", "approved");
   send(t, "qa", "passed");
+  scanned(t);
   send(t, "security", "passed");
   assert.equal(t.steps.merge.status, "merging");
   assert.ok(engine.merged(t, "merge", { ok: true }).ok);
@@ -93,6 +100,7 @@ const toMerge = () => {
   send(t, "frontend", "done");
   send(t, "reviewer", "approved");
   send(t, "qa", "passed");
+  scanned(t);
   send(t, "security", "passed");
   return t;
 };
@@ -109,9 +117,11 @@ test("al merge: pulizia e conflitti al CTO e poi controllati; progetto avanzato 
   send(t, "backend", "approved");
   assert.equal(t.assignments.qa.step, "qa");
   send(t, "qa", "passed");
+  scanned(t);
   send(t, "security", "passed");
   engine.merged(t, "merge", { ok: false, kind: "updated" });
   send(t, "qa", "passed");
+  scanned(t);
   send(t, "security", "passed");
   engine.merged(t, "merge", { ok: false, kind: "dirty", detail: "?? y" });
   assert.equal(t.steps.merge.status, "blocked");
@@ -165,6 +175,7 @@ test("chi pianifica può saltare i passi inutili, ma solo dopo l'approvazione de
   send(t, "frontend", "done");
   send(t, "reviewer", "approved");
   send(t, "qa", "passed");
+  scanned(t);
   send(t, "security", "passed");
   assert.equal(t.steps.qa.status, "done");
 });
@@ -225,6 +236,7 @@ test("prima del merge c'è la revisione di sicurezza; se trova falle si rifanno 
   const t = toBuild();
   for (const r of ["backend", "frontend"]) { send(t, r, "done"); send(t, "reviewer", "approved"); }
   send(t, "qa", "passed");
+  scanned(t);
   assert.equal(t.assignments.security.step, "security");
   assert.equal(t.steps.merge.status, "pending");
   send(t, "security", "failed", { defects: [{ step: "backend", text: "SQL injection" }] });

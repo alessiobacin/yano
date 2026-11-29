@@ -19,6 +19,7 @@ import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
 import * as teams from "../src/teams.mjs";
 import * as diary from "../src/diary.mjs";
+import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
 import readline from "node:readline";
 
@@ -64,6 +65,7 @@ yano env init                scrive il file con tutte le variabili note, da comp
 yano env set <NOME> [--team <team>]   valore chiesto di nascosto
 yano env rm <NOME> | yano env apply
 yano log [progetto] | yano log <task>   diario di cosa è successo
+yano scan <cartella> [--json] [--tools <file>]   scansione deterministica: segreti, dipendenze, statica
 yano vault                   gestore segreti: stato, segreti e permessi (mai i valori)
 yano vault init              crea la cassaforte e il token del Mac
 yano vault add <nome> [--kind ssh|web …]      aggiunge un segreto (valore chiesto di nascosto)
@@ -777,6 +779,25 @@ function demo(target) {
   console.log(`App di prova pronta in ${dir}`);
 }
 
+function scanCommand(target, ...rest) {
+  if (!target) throw new Error("uso: yano scan <cartella> [--json] [--tools <file>]");
+  const dir = path.resolve(target);
+  if (!fs.existsSync(dir)) {
+    console.error(`yano: cartella inesistente: ${dir}`);
+    process.exitCode = 2;
+    return;
+  }
+  const at = rest.indexOf("--tools");
+  const tools = at >= 0 ? readTools(rest[at + 1]) : undefined;
+  const result = scan(dir, tools ? { tools } : {});
+  const files = writeScan(path.join(dir, ".yano", "scan"), result);
+  if (rest.includes("--json")) process.stdout.write(JSON.stringify(result.report, null, 2) + "\n");
+  else console.log(`${result.summary}\nRapporto: ${path.relative(process.cwd(), files.report)}`);
+  const { report } = result;
+  const broken = report.errors.length || report.tools.some((t) => t.status === "missing" || t.status === "failed");
+  process.exitCode = report.clean ? 0 : broken ? 2 : 1;
+}
+
 const [a, b, c] = args;
 try {
   if (cmd === "up") await up();
@@ -797,6 +818,7 @@ try {
   else if (cmd === "vault") await vaultCommand(...args);
   else if (cmd === "setup") await setup(a);
   else if (cmd === "log") logCommand(a, b);
+  else if (cmd === "scan") scanCommand(a, ...args.slice(1));
   else if (cmd === "approve") await engine({ op: "approve", taskId: a, ok: b !== "--no", by: `${env.owner()} da terminale` });
   else if (cmd === "mcp") mcpCommand(...args);
   else if (cmd === "down") await down();
