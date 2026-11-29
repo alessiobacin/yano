@@ -2860,3 +2860,260 @@ Porta riservata a questo task: **3350**. Tutto il resto usa porte effimere (`lis
 - llmProxy, MQTT verso i container, sessioni, compattazione, `queue.json`: invariati.
 - `yano vault` resta il comando per i segreti generici; `yano server` è il percorso comodo per un
   server SSH con utente `deploy`.
+
+---
+
+# Contratto v14 — il motore si aggiorna da solo e committa ciò che scrive in main (task t26)
+
+Versione: **14** (task t26, fase piano). Le v2–v13 restano **vincolanti e invariate** dove non
+toccate qui. Nessuna implementazione in questo passo. Perimetro: **nessun frontend** (passo
+saltato, il lavoro è tutto nel motore).
+
+Quando un task unito modifica **il codice di yano stesso** (motore, playbook, team, container), il
+processo del motore continua a girare con il codice vecchio già caricato in memoria. Questo
+contratto dice come il motore porta sé stesso sul codice nuovo senza lasciare lavoro a metà, e
+come non lascia mai modifiche non committate in `main` per colpa sua.
+
+## A. Quando scatta: riconoscere il proprio repository
+
+Un task è "sul codice di yano" se la radice del suo progetto è **lo stesso repository** della
+cartella da cui gira il motore (`ROOT`, cioè `src/config.mjs`, di solito `~/.yano/app`):
+
+- `isOwnRepo(project, { root })` → confronto fra `git -C <project> rev-parse --show-toplevel` e
+  `git -C <root> rev-parse --show-toplevel`, entrambi passati per `realpath`; `false` se una delle
+  due non è un repository (nessuna eccezione).
+- Dopo un merge riuscito, i file cambiati si leggono con `git -C root diff --name-only <from>..<to>`.
+- `affectsEngine(files)` è vero se almeno un file sta in `bin/`, `src/`, `extension/`, `playbooks/`,
+  `teams/` oppure è `package.json`/`package-lock.json`. Tutto il resto (README, docs, test, esempi)
+  **non** richiede riavvio e **non** marca niente: un task che tocca solo la documentazione non
+  ferma la coda.
+- Se `isOwnRepo` è vero ma nessun file cambia il motore, non succede nulla.
+- Il riconoscimento si fa **dopo** il merge, sull'esito `ok` di `mergeTask`: un merge rimandato non
+  marca nulla.
+
+## B. Stato su file: `~/.yano/update.json`
+
+Un solo file nuovo, `0600`, scrittura atomica (`writeJson`), schema:
+
+```json
+{ "version": 1,
+  "phase": "pending",
+  "taskId": "t3",
+  "from": "<sha di main prima del merge>",
+  "commit": "<sha unito in main>",
+  "files": ["src/engine.mjs"],
+  "images": true,
+  "attempts": 0,
+  "at": "<iso>",
+  "reason": null,
+  "lastGood": { "commit": "<sha>", "at": "<iso>" } }
+```
+
+Fasi e transizioni (nessun altro stato è ammesso; file assente = `idle`):
+
+| Da | Evento | A |
+|---|---|---|
+| `idle` | merge `ok` + `isOwnRepo` + `affectsEngine` | `pending` (`from`, `commit`, `files`, `images`, `taskId`, `attempts: 0`) |
+| `pending` | nessun task attivo → suite su `main` `passed` e immagini ricostruite | `restarting` |
+| `pending` | suite non `passed` (o immagini non costruite, o `root` non è un repo) | `tests_failed` (`reason` con esito e commit) |
+| `restarting` | processo nuovo: `health` vitale tutto `ok` | `idle` (`lastGood = {commit: HEAD(root)}`) |
+| `restarting` | `health` non `ok` e guardie del rollback rispettate | `restarting` (`attempts: 1`, dopo `git reset --hard from`) |
+| `restarting` | `health` non `ok` e guardie non rispettate, o `attempts` ≥ 1 | `broken` (`reason`) |
+| `tests_failed`, `broken` | `ops.selfUpdate { action: "retry" }` | `pending` |
+
+Guardie del rollback (tutte obbligatorie, altrimenti nessun comando git):
+`from` presente; `from === lastGood.commit`; `git -C root status --porcelain` **vuoto**;
+`attempts < 1`. Il reset è `git -C root reset --hard from` (nessun altro comando git lo sostituisce):
+il commit unito resta raggiungibile dal branch `yano/<task>` e dal reflog, e il motivo dell'annullamento
+finisce nel diario di progetto e negli avvisi.
+
+`blocks(state)` → `true` per `pending`, `restarting`, `tests_failed`, `broken`: sono le uniche fasi
+in cui la coda **non** avvia voci (D).
+
+`YANO_UPDATE=off` disattiva del tutto la funzione (nessuna marca, nessun riavvio); il valore è letto
+a ogni giro, non congelato all'avvio.
+
+## C. Il ciclo di aggiornamento nel motore
+
+In `promote()` (catena periodica `supervise → guard → promote → schedule`), **prima** di qualunque
+avvio di voce:
+
+1. `state = selfUpdate.load()`.
+2. Se `blocks(state)`: **non si avvia nessuna voce**, nemmeno se ci sono posti liberi (requisito: la
+   coda non parte mentre è in attesa del riavvio).
+3. Se ci sono **task attivi** — almeno un incarico aperto, `Object.keys(task.assignments).length > 0` —
+   non si fa altro: si aspetta il giro dopo. **Un task attivo non viene mai interrotto**, e un task
+   bloccato o con una domanda aperta non è attivo e non trattiene l'aggiornamento.
+4. Con `phase: "pending"` e nessun task attivo, si applica l'aggiornamento e si esce (le voci
+   partono al giro successivo):
+   - **suite su `main`**: `runSuite(root)` con il limite di tempo di `tests.mjs`
+     (`YANO_TESTS_TIMEOUT_MS`); `passed` solo con uscita 0. Non `passed` (o `not_run`, o `timeout`)
+     → `tests_failed`: **nessun riavvio**, il processo resta sul codice che sta girando (l'ultima
+     versione funzionante), la coda resta ferma, si avvisa (§E).
+   - **immagini**: se `images` è vero e ci sono team in container, `box.buildImage(team)` per ognuno
+     (le stesse immagini di `yano up`); un errore di build vale come `tests_failed`.
+   - **riavvio**: si scrive `restarting`, si chiude gateway, MCP e chat del processo corrente, si
+     avvia `node <root>/src/daemon.mjs` staccato (log su `~/.yano/engine.log`, lo stesso di `yano up`)
+     e il processo vecchio esce con codice 0. Il processo nuovo aspetta che il pid precedente
+     (`~/.yano/run/engine.json`) sia morto (max 30 s) prima di scrivere il proprio e collegarsi:
+     un solo motore alla volta. `yano down`/`up` restano gli stessi comandi.
+   - **health**: il processo nuovo, appena avviato motore e gateway, esegue `health.checkAll({ probe: true, boxes: false })`
+     e ripete finché i controlli **vitali** (`vitalFails`, gli stessi di `yano up`: `herdr`, `mqtt`,
+     `cli pi-bolt`, `llmproxy`, il modello dell'orchestratore, l'estensione caveman) non passano o non
+     scade `YANO_UPDATE_HEALTH_WAIT_MS` (default 120000). Esito secondo la tabella B.
+   - **coda**: in `restarting`/`tests_failed`/`broken` non parte niente; quando la fase torna `idle`
+     la coda riparte da sola al giro dopo. Nessuna voce viene persa o avviata due volte (vale la
+     riconciliazione della v12, D).
+
+La suite e la build girano dentro la catena del motore, come già fanno i test dei task
+(`testsStep`): `shortcut: aggiornamento sincrono nella catena, se serve diventa un effetto asincrono`.
+
+## D. Superfici (MQTT, CLI). Nessuna rotta HTTP nuova
+
+### D1. `selfUpdate` (operazione del motore)
+
+Non è in `TEAM_OPS`: **un team in container non può** leggerla né comandarla.
+
+Richiesta (topic `yano/engine/inbox`, come le altre operazioni):
+
+```json
+{ "op": "selfUpdate", "action": "status" }
+{ "op": "selfUpdate", "action": "retry" }
+```
+
+- `status` → `{ ok: true, data: { phase, reason, taskId, from, commit, files, images, attempts, at,
+  lastGood, head: "<HEAD attuale di root>", pid, root } }` (`phase: "idle"` e campi `null` quando non
+  c'è nessun aggiornamento; il file non si crea leggendo).
+- `retry` → da `tests_failed` o `broken` riporta a `pending` e restituisce lo stesso oggetto di
+  `status`. Errori: `nessun aggiornamento da riprovare` (fase `idle`, `pending`, `restarting`);
+  `azione sconosciuta: <x>`.
+
+### D2. `queue` — un campo in più nella risposta di `list`
+
+`ops.queue { action: "list" }` aggiunge `update: { phase, reason } | null` (null quando la fase è
+`idle`). `queue.json` **non cambia schema**: nessun campo nuovo, nessuno stato nuovo per le voci, che
+restano `pending` e partono quando l'aggiornamento è finito. `yano queue list` stampa, quando c'è,
+una riga `aggiornamento di yano: <phase> — <reason> (yano update)`.
+
+### D3. Avviso all'orchestratore e all'utente
+
+Quando una fase diventa `tests_failed`, `broken`, `idle` (aggiornamento riuscito) o si fa un
+rollback, il motore:
+
+- manda all'inbox dell'orchestratore (`yano/engine/inbox` → orchestratore)
+  `{ "type": "notify", "event": "self_update", "phase": "<fase>", "reason": "<testo>", "commit": "<sha|nuovo>", "taskId": "<tN|null>" }`;
+- chiama `herdr.alert` e `notifier.raise("self-update", <testo>)`: **Telegram quando sei assente**,
+  come gli altri avvisi (v2/v4), senza nuovi file di configurazione;
+- scrive una riga nel diario del progetto del task che ha innescato l'aggiornamento
+  (`record` `{type: "self_update", text}`), e il motivo in `task.log`.
+
+Il testo dice sempre cosa fare: `yano update retry` dopo aver corretto, oppure il nome del commit
+su cui si è tornati.
+
+### D4. CLI `yano update [status|retry]`
+
+- `yano update` / `yano update status`: fase, task, commit, file, esito dell'ultima suite, `lastGood`,
+  HEAD attuale, e la riga da lanciare per riprovare. Senza motore attivo lo dice
+  (`il motore non è attivo (yano up)`) ed esce 1.
+- `yano update retry`: come l'operazione omonima. Esce 1 con il motivo su errore.
+- `yano up`, `yano down`, `yano health`, `yano status`, `yano queue …` restano identici.
+
+## E. Ciò che il motore scrive in `main` viene committato subito
+
+Vale per ogni scrittura del motore nella radice del progetto, a partire da
+`.yano-scan-ignore.json` (effetto `scan-ignore`, v10 punto F):
+
+- dopo `addScanIgnores` il motore fa un commit **solo di quel file**:
+  `commitFiles(task.root, [".yano-scan-ignore.json"], "yano(scan): eccezioni approvate da <by>")`,
+  con `git` nella radice del progetto (mai nel worktree). Un commit per approvazione, nessun
+  `git add -A`, nessun altro file;
+- verifica dopo il commit: il file è **tracciato** (`git ls-files --error-unmatch`) e
+  `git status --porcelain -- .yano-scan-ignore.json` è vuoto. Se non lo è (file in `.gitignore`,
+  repo non scrivibile, hook che rifiuta) l'utente riceve l'evento `commit_failed` con
+  `step` della scansione e il motivo, e la riga va nel diario. Le eccezioni restano comunque scritte
+  e valide: non si perde nessuna approvazione;
+- l'evento `commit_failed` non blocca nessun passo: l'utente committa a mano e riprende.
+
+## F. `main` sporca non blocca più un merge in silenzio
+
+`mergeTask` controlla **prima** di toccare git che il branch del progetto sia pulito:
+
+```
+git -C <root> status --porcelain
+```
+
+- Vuoto → si procede come oggi (worktree pulito, branch giusto, `merge` nel worktree, `merge --no-ff`
+  nel progetto).
+- Non vuoto → `{ ok: false, kind: "user", detail: "il branch <base> ha modifiche non committate:\n<file>\n<br>yano non le tocca: committale o mettile da parte, poi `yano retry <task>`" }`,
+  **nessun comando git di merge eseguito**. Il motore, come già per `kind: "user"`, blocca il passo
+  `merge` e manda l'avviso `blocked` con quel testo: mai un merge abortito a metà né un silenzio.
+- L'ordine dei controlli resta: worktree sporco (`dirty`, pulizia affidata agli agenti) → branch del
+  progetto diverso da `base` (`user`) → **`main` sporca** (`user`) → merge.
+- Il motore non scrive mai `main` senza committare (§E), quindi con yano in funzione la condizione
+  arriva solo da modifiche tue.
+
+## G. Impostazioni (ambiente, nessun file nuovo oltre `~/.yano/update.json`)
+
+| Variabile | Default | Cosa fa |
+|---|---|---|
+| `YANO_UPDATE` | attivo | `off` disattiva rilevamento e riavvio automatico |
+| `YANO_UPDATE_HEALTH_WAIT_MS` | `120000` | quanto si aspetta che `health` vitale passi dopo il riavvio (minimo 5000) |
+
+## H. Criteri di accettazione (verificabili)
+
+1. `isOwnRepo` è vero per un task sulla radice del motore e falso per un altro progetto (o per una
+   cartella che non è un repo); non lancia eccezioni.
+2. `affectsEngine(["src/engine.mjs"])`, `["teams/dev/team.json"]`, `["playbooks/feature.json"]`,
+   `["package.json"]` sono veri; `["README.md", "docs/api-contract.md", "test/x.test.mjs"]` è falso.
+3. Un merge `ok` di un task su un altro progetto, o di un task sul repo del motore che tocca solo
+   `README.md`, **non** marca nessun aggiornamento (`phase` resta `idle`, nessun
+   `~/.yano/update.json` scritto).
+4. Con `phase: "pending"` e un incarico aperto: `promote()` non avvia voci e non esegue la suite; il
+   task attivo non viene toccato (nessuna tab chiusa, nessun incarico cancellato); quando l'incarico
+   si chiude parte l'aggiornamento.
+5. Con `phase: "pending"` e nessun task attivo: `promote()` esegue la suite **prima** di qualunque
+   avvio; una voce `pending` non parte in quel giro; con la suite `passed` si passa a `restarting` e
+   poi (health `ok`) a `idle`, e la voce parte al giro successivo.
+6. Suite `failed`/`timeout`/`not_run` → `tests_failed`, **nessun riavvio**, coda ferma, evento
+   `self_update` all'orchestratore con il motivo e avviso utente (Telegram quando assente).
+7. Health vitale `failed` dopo il riavvio → `broken`, coda ferma, avviso; con le guardie rispettate
+   (tree pulito, `from === lastGood.commit`, `attempts 0`) un solo rollback (`reset --hard from`) e
+   un secondo tentativo; al secondo esito negativo `broken` senza altri comandi git.
+8. `ops.selfUpdate retry` da `tests_failed`/`broken` riporta a `pending` e la coda riparte dopo un
+   aggiornamento riuscito; `retry` in fase `idle` → errore `nessun aggiornamento da riprovare`.
+9. `queue list` espone `update` e `queue.json` resta valido per la v12 (nessuno stato nuovo,
+   riconciliazione invariata); un team in container che manda `selfUpdate` riceve
+   `il team <team> non può eseguire selfUpdate`.
+10. Dopo l'ok dell'utente, `.yano-scan-ignore.json` finisce in **un commit** che contiene solo quel
+    file e `git status` in `main` resta pulito; se il commit non è possibile (file in `.gitignore`)
+    arriva `commit_failed` e le eccezioni restano valide.
+11. `mergeTask` con `main` sporca (file modificato e file non tracciato) restituisce `kind: "user"`
+    con l'elenco dei file e **non** esegue alcun merge: il branch del task resta intatto e il passo
+    `merge` si blocca con l'avviso.
+12. `npm test` resta verde; nessun passo dei playbook toccato; nessun test scrive in `~/.yano` o
+    `~/.ssh` reali (segreti finti, chiavi finte costruite a pezzi); nessun valore di segreto in
+    `update.json`, nel diario o negli avvisi.
+
+## I. Test che saranno scritti (prima rossi)
+
+| File | Copre |
+|---|---|
+| `test/selfupdate.test.mjs` (nuovo) | 1, 2, 7, 9: `src/selfupdate.mjs` da solo su repository temporanei — `isOwnRepo`, `affectsEngine`, macchina delle fasi con le transizioni ammesse e quelle rifiutate, `blocks`, persistenza `0600` e rilettura identica, guardie del rollback (tree sporco, `from ≠ lastGood`, `attempts ≥ 1`), `YANO_UPDATE=off` |
+| `test/daemon-selfupdate.test.mjs` (nuovo, porta **3360**) | 3–6, 8, 9: motore + MQTT veri, repo finto come "radice del motore" e `suite`/`restart`/`health` iniettati — merge che marca `pending`, coda ferma con incarico aperto, suite eseguita prima di ogni avvio, nessuna voce nel giro dell'aggiornamento, `tests_failed` con evento `self_update`, `retry`, campo `update` nella lista, `selfUpdate` negata a un team |
+| `test/merge.test.mjs` (nuovo) | 11: `mergeTask` su repository temporanei — `main` sporca (modificato e non tracciato) rifiutata con elenco file e nessun commit/branch nuovo; `main` pulita unita come prima (regressione); branch sbagliato resta `user` |
+| `test/daemon-scan.test.mjs` (aggiornato) | 10: `.yano-scan-ignore.json` committato in `main` con un solo file e `status` pulito; file in `.gitignore` → `commit_failed` con le eccezioni ancora valide |
+
+La CLI `yano update` è uno strato sottile sulle operazioni D1 (come `yano queue`): non ha un test
+proprio, la logica sta nel motore ed è coperta sopra.
+
+## J. Cosa NON cambia
+
+- Playbook `feature` e gli altri: nessun passo nuovo, nessuno tolto, `security` resta obbligatorio;
+  `src/engine.mjs` (funzioni pure del playbook) **non cambia**.
+- Nessuna rotta HTTP, nessun messaggio MQTT nuovo verso gli agenti, nessun campo nuovo in
+  `task.json` o in `queue.json` (cambia solo la risposta di `queue list`).
+- `TEAM_OPS`, `ops.create/submit/retry/close/approve/status`, `yano up/down/health/queue`: invariati.
+- Nessun file nuovo oltre `src/selfupdate.mjs`, `~/.yano/update.json` e i tre test nuovi.
+- Nessun segreto nuovo, nessun accesso a `~/.ssh`; non si tocca mai la configurazione di sistema.
+
+Porta riservata a questo task: **3360** (broker MQTT finto dei test del motore).
