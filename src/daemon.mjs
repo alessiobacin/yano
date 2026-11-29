@@ -53,6 +53,16 @@ export function reviewPack(task, a, pack) {
 // sì (serve al broker), approvare mai: la decisione è dell utente sul Mac.
 export const TEAM_OPS = new Set(["submit", "consult", "consulted", "guard"]);
 
+/** Ogni quanto il motore ricontrolla le credenziali mancanti. Default 60s, minimo 5s. */
+export function credentialsRecheckMs(env = process.env) {
+  const raw = Number(env.YANO_CREDENTIALS_RECHECK_MS);
+  if (!Number.isFinite(raw) || raw <= 0) return 60_000;
+  return Math.max(5_000, Math.round(raw));
+}
+
+// La validazione dei nomi sta nel motore (puro): qui si usa quella, una sola definizione.
+const normalizeCredentials = engine.normalizeCredentials;
+
 // Dà al motore solo ciò che serve a decidere: stato, motivo, rilievi, modelli, chiamate.
 function visualResultOf(report) {
   const status = report.status ?? "failed";
@@ -63,7 +73,7 @@ function visualResultOf(report) {
   return { status, summary, findings: report.findings ?? [], probes: report.probes ?? [], models: report.models ?? [], calls: report.calls ?? 0 };
 }
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, credentials = { missing: vault.missingCredentials } } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -659,7 +669,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   const ops = {
-    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId }) {
+    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared }) {
+      // Le credenziali si controllano PRIMA del worktree: se manca qualcosa il task non nasce.
+      const creds = normalizeCredentials(declared);
+      if (creds.length) {
+        const missing = await credentials.missing(creds);
+        if (missing.length) throw new Error(`credenziali mancanti, task non creato:\n${missing.join("\n")}`);
+      }
       if (!project && loadTeam(teamName).workspace === "documents") project = documentsProject(teamName);
       if (!project || !path.isAbsolute(project)) throw new Error("serve il percorso assoluto del progetto");
       if (!title?.trim()) throw new Error("serve un titolo");
@@ -710,7 +726,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       });
       const attached = inBox && copies.length ? boxes.copyIn(teamName, copies, `/work/attachments/${id}`) : copies;
       const advisor = team.advisor?.model ? { maxPerStep: 2, maxPerTask: 5, ...team.advisor } : null;
-      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port: 3100 + n * 10, box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...wt });
+      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port: 3100 + n * 10, box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...wt });
       tasks.set(id, task);
       save(task);
       if (!team.onDemand) for (const role of Object.keys(team.agents)) spawnAgent(task, role);
@@ -761,8 +777,19 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       return { recorded: true };
     },
     // Un comando rischioso passa solo se chi ha chiesto il lavoro lo ha autorizzato, identico.
-    async guard({ taskId, role, server, command, why }) {
+    async guard({ taskId, role, server, command, why, missing }) {
       const task = need(taskId);
+      // Credenziale mancante: non c'è niente da autorizzare, il task va in pausa e riprende da solo.
+      if (missing) {
+        // il testo dell'agente non deve arrivare all'utente come comando: solo nomi validi
+        const names = normalizeCredentials([].concat(missing).map((n) => String(n).trim()).filter(Boolean));
+        const step = task.assignments[role]?.step;
+        const r = engine.credentialsMissing(task, { step, names, server, why });
+        if (!r.ok) throw new Error(r.error);
+        save(task);
+        await run(task, r.effects);
+        return { allowed: false, missing: names };
+      }
       const label = server ? `[${server}] ${command}` : command;
       const decided = task.approvals?.findLast((a) => (a.server ?? null) === (server ?? null) && (a.raw ?? a.command) === command);
       if (decided) return { allowed: decided.ok, denied: !decided.ok };
@@ -774,6 +801,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     async approve({ taskId, ok = true, by = "utente" }) {
       const task = need(taskId);
       if (!task.pending) throw new Error(`il task ${taskId} non ha nulla da autorizzare`);
+      // Un pending di credenziali non si approva: si lancia il comando nel terminale.
+      if (task.pending.kind === "credentials") {
+        const what = task.pending.commands?.[0] ?? `yano server check ${task.pending.names?.[0] ?? "…"}`;
+        throw new Error(`manca una credenziale: ${what} (non c'è nulla da autorizzare)`);
+      }
       // Le eccezioni alla scansione passano dalla stessa decisione, senza toccare il broker.
       if (task.pending.kind === "scan") {
         const entries = task.pending.entries.length;
@@ -793,6 +825,24 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (r.ok) await run(task, r.effects);
       else save(task);
       return { command, approved: !!ok };
+    },
+    // Il giro delle credenziali: appena tutte passano, il task riparte da solo.
+    async recheck() {
+      const resumed = [];
+      for (const task of tasks.values()) {
+        if (task.status !== "running" || task.pending?.kind !== "credentials") continue;
+        const names = task.pending.names ?? [];
+        if ((await credentials.missing(names)).length) continue;
+        const step = task.pending.step;
+        delete task.pending;
+        if (task.steps[step]) delete task.steps[step].blockReason;
+        log(`[${task.id}] credenziali pronte: ${names.join(", ")}`);
+        const r = engine.retry(task, `credenziali pronte: ${names.join(", ")}`);
+        if (r.ok) await run(task, r.effects);
+        else save(task);
+        resumed.push(task.id);
+      }
+      return resumed;
     },
     async retry({ taskId, note }) {
       const task = need(taskId);
@@ -984,9 +1034,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }).catch((err) => log(`errore: ${err.stack}`));
   client.on("close", () => online.clear());
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(() => schedule()).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs)] : [];
+  const recheckMs = credentialsRecheckMs();
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(() => schedule()).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, promote, schedule, external, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, schedule, external, recheck: () => queued(() => ops.recheck()), stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

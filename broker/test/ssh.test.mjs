@@ -8,6 +8,8 @@ import { normalizeSecret } from '../lib/model.mjs';
 import { hashToken } from '../lib/broker/auth.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
 import { startFakeSsh, clientKeyPair } from './helpers/fakessh.mjs';
+import { createHost } from './helpers/fakehost.mjs';
+import { openSession } from '../lib/broker/ssh.mjs';
 
 const PASS = 'passphrase-di-prova';
 const SSH_PW = 'Ssh-Test-Pw-123';
@@ -110,6 +112,8 @@ test('host key non nota: rifiuto, nessuna accettazione automatica', async () => 
     const r = await ssh(url, { secret: 'prod', argv: ['id'] });
     assert.equal(r.status, 424, r.text);
     assert.equal(r.json.error.code, 'UNKNOWN_HOST_KEY');
+    // il messaggio dice il comando yano da lanciare, non quello del broker
+    assert.match(r.json.error.message, /yano vault hostkey add/);
     assert.equal(sshd.seen.length, 0, 'il broker non deve nemmeno tentare la connessione');
   } finally {
     await broker.close();
@@ -185,6 +189,27 @@ test('timeoutMs vale anche per un comando che non termina, non solo per il conne
     assert.ok(elapsed < 5000, `timeout troppo lento: ${elapsed}ms`);
   } finally {
     await broker.close();
+    await sshd.close();
+  }
+});
+
+test('sudo con password e stdin del comando: prima la password, poi il contenuto', async () => {
+  const fake = createHost({ sudoPassword: SSH_PW });
+  const sshd = await startFakeSsh({ user: ['ubuntu'], password: SSH_PW, onCommand: fake.onCommand });
+  const home = mkdtempSync(join(tmpdir(), 'ysecret-stdin-'));
+  writeFileSync(join(home, 'known_hosts'), sshd.knownHostsLine() + '\n', { mode: 0o600 });
+  const secret = {
+    kind: 'ssh', host: '127.0.0.1', port: sshd.port, user: 'ubuntu',
+    auth: { type: 'password', password: SSH_PW }, sudo: { mode: 'password', password: SSH_PW },
+  };
+  const session = await openSession({ secret, home, as: 'admin' });
+  try {
+    const r = await session.run('cat > /tmp/yano-test', { stdin: 'contenuto\n' });
+    assert.equal(r.code, 0, r.stderr);
+    // il file non deve contenere la password: la prima riga la consuma sudo
+    assert.equal(fake.read('/tmp/yano-test').content, 'contenuto\n');
+  } finally {
+    session.close();
     await sshd.close();
   }
 });

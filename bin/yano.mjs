@@ -17,6 +17,7 @@ import * as notify from "../src/notify.mjs";
 import * as mcp from "../src/mcp.mjs";
 import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
+import * as serverCli from "../src/server.mjs";
 import * as teams from "../src/teams.mjs";
 import * as diary from "../src/diary.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
@@ -39,7 +40,7 @@ yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [
 yano queue remove <id>       toglie una voce non ancora avviata
 yano queue start <id>        rilascia una voce che aspetta l'utente
 yano queue max [n]           quanti task alla volta (1-8, default 2)
-yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design '<json>']
+yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design '<json>'] [--credentials A,B]
 yano design list             marchi ammessi, commit fissato, versione dell'estrattore
 yano design brand <marchio> [--project <cartella>] [--team dev]
 yano design ref <url>       [--project <cartella>] [--team dev]
@@ -86,6 +87,9 @@ yano vault deny <team> <segreto…|*>          revoca
 yano vault web <team> on|off                 concede o nega il login web
 yano vault token <team> | --host | --rotate  mostra una volta il token del container
 yano vault hostkey add <host[:porta]>        host key da stdin (formato known_hosts)
+yano server add <nome> [--host …] [--user …] [--auth key|password] [--key-file …] [--sudo password|nopasswd]
+                             prepara il server per gli agenti: utente deploy, chiave, sudo chiuso
+yano server check <nome>     riparazione e controllo ripetibili (mostra le differenze, chiede conferma)
 yano vault audit [n]         ultime righe del registro del broker
 yano approve <task> [--no]   autorizza o nega un comando che può perdere dati
 yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
@@ -469,17 +473,46 @@ function cron(sub = "list", id, ...rest) {
 }
 
 // Il token non deve comparire sullo schermo né nella cronologia della shell.
-function ask(question, { secret = false } = {}) {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-  return new Promise((resolve) => {
-    rl.question(question, (answer) => {
-      rl.close();
-      if (secret) process.stdout.write("\n");
-      resolve(answer.trim());
-    });
-    if (secret) rl._writeToOutput = () => {};
+// Un lettore a coda per tutto il comando: readline può consegnare più righe insieme e
+// `question` ne terrebbe una sola, perdendo le altre (flusso guidato muto dopo la prima risposta).
+let prompt = null;
+function reader() {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY === true });
+  const lines = [];
+  const waiters = [];
+  let ended = false;
+  rl.on('line', (line) => {
+    const next = waiters.shift();
+    if (next) next(line.trim());
+    else lines.push(line.trim());
   });
+  // EOF senza risposta (automazione senza --yes) vale come "no": niente attese eterne
+  rl.on('close', () => {
+    ended = true;
+    while (waiters.length) waiters.shift()('');
+  });
+  return {
+    ask(question, { secret = false } = {}) {
+      if (ended) return Promise.resolve('');
+      process.stdout.write(question);
+      if (secret) rl._writeToOutput = () => {};
+      else delete rl._writeToOutput;
+      if (lines.length) {
+        const value = lines.shift();
+        process.stdout.write('\n');
+        return Promise.resolve(value);
+      }
+      return new Promise((resolve) => waiters.push((value) => {
+        delete rl._writeToOutput;
+        resolve(value);
+      }));
+    },
+    close() {
+      try { rl.close(); } catch {}
+    },
+  };
 }
+const ask = (question, opts) => (prompt ??= reader()).ask(question, opts);
 
 async function setupTelegram(token) {
   const config = notify.readConfig();
@@ -901,6 +934,13 @@ try {
     await envCommand(...args);
   }
   else if (cmd === "vault") await vaultCommand(...args);
+  else if (cmd === "server") {
+    process.exitCode = await serverCli.serverCommand(a, args.slice(1), {
+      ask, log: console.log, error: console.error, tty: () => process.stdin.isTTY === true,
+    });
+    // Un controllo riuscito fa ripartire subito i task in pausa per una credenziale, senza aspettare il timer.
+    if (process.exitCode === 0 && enginePid()) await engine({ op: "recheck" }, { print: false }).catch(() => {});
+  }
   else if (cmd === "setup") await setup(a);
   else if (cmd === "log") logCommand(a, b);
   else if (cmd === "scan") scanCommand(a, ...args.slice(1));
@@ -922,12 +962,20 @@ try {
     const rest = args.slice(3);
     const dj = rest.indexOf("--design");
     const choice = dj >= 0 ? JSON.parse(rest[dj + 1]) : undefined;
-    const [team = "dev", playbook] = rest.filter((x, i) => !x.startsWith("--") && !(dj >= 0 && (i === dj || i === dj + 1)));
-    await engine({ op: "create", project: a === "-" ? undefined : path.resolve(a), title: b, description: c ?? "", team, playbook, ...(choice ? { design: choice } : {}), requestedBy: `${env.owner()} da terminale` });
+    // Credenziali: solo nomi. Il motore non crea il task se una non passa il controllo.
+    const cj = rest.indexOf("--credentials");
+    const credentials = cj >= 0 ? String(rest[cj + 1] ?? "").split(",").map((x) => x.trim()).filter(Boolean) : undefined;
+    // un elenco vuoto non è "nessuna credenziale": è un errore di battitura da dire subito
+    if (cj >= 0 && !credentials?.length) throw new Error("uso: --credentials A,B (nomi delle credenziali, mai valori)");
+    const taken = new Set([dj, dj + 1, cj, cj + 1].filter((i) => i >= 0));
+    const [team = "dev", playbook] = rest.filter((x, i) => !x.startsWith("--") && !taken.has(i));
+    await engine({ op: "create", project: a === "-" ? undefined : path.resolve(a), title: b, description: c ?? "", team, playbook, ...(choice ? { design: choice } : {}), ...(credentials ? { credentials } : {}), requestedBy: `${env.owner()} da terminale` });
   } else if (cmd === "retry") await engine({ op: "retry", taskId: a, note: b });
   else if (cmd === "close") await engine({ op: "close", taskId: a });
   else console.log(USAGE);
 } catch (e) {
   console.error(`yano: ${e.message}`);
   process.exitCode = 1;
+} finally {
+  prompt?.close();
 }

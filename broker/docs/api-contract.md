@@ -1,6 +1,8 @@
 # Contratto API — ysecret broker ↔ client
 
 Versione: 1 (fase piano). Contratto **vincolante** per CLI, client agenti e test.
+Per le estensioni successive vale il contratto in `docs/api-contract.md` (radice del repository):
+la v13 aggiunge `sudo`/`deploy` al segreto ssh, `POST /v1/check` e `yano server add|check`.
 Nessuna implementazione in questo passo.
 
 ## Invariante assoluto

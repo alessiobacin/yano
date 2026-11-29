@@ -1,0 +1,292 @@
+// Profilo dell'utente deploy: definito in codice, applicato da qui. Gli agenti lavorano come
+// deploy; ciò che richiede root passa dal sudo chiuso qui sotto o dalle credenziali di
+// amministratore, mai da un agente. Nessun valore di credenziale esce da questo modulo.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import ssh2 from 'ssh2';
+import { YError } from '../errors.mjs';
+
+const { utils } = ssh2;
+
+/** L'elenco chiuso dei comandi che deploy può eseguire come root. Aggiungerne uno è una modifica al codice. */
+export const SUDO_COMMANDS = [
+  '/usr/bin/systemctl start yano-*.service',
+  '/usr/bin/systemctl stop yano-*.service',
+  '/usr/bin/systemctl restart yano-*.service',
+  '/usr/bin/systemctl reload yano-*.service',
+  '/usr/bin/systemctl status yano-*.service',
+  '/usr/bin/journalctl -u yano-*.service',
+];
+
+// Comandi che non devono MAI comparire in un sudoers generato: root libero, shell, editor, copie.
+const FORBIDDEN = /(^|[\s:,/])(ALL|sh|bash|dash|zsh|vi|vim|nano|ed|sed|tee|cp|mv|rm|chmod|chown|dd|env|su|sudo|python3?|perl|awk)([\s,]*$|[\s,])/;
+
+export const SUDOERS_PATH = '/etc/sudoers.d/yano-deploy';
+export const MARKER = '.yano-deploy';
+
+/** Profilo: chi è deploy e cosa può fare. `publicKey` lo aggiunge il chiamante con la chiave del broker. */
+export const PROFILE = { user: 'deploy', shell: '/bin/bash', appDir: '/var/www', docker: false, sudo: SUDO_COMMANDS };
+
+/**
+ * Chiave ed25519 di deploy: privata custodita dal broker, pubblica in authorized_keys.
+ * Generata con ssh2 e riletta con parseKey: nessun uso di getPublicSSH (inaffidabile).
+ */
+export function generateDeployKey(comment = 'yano-deploy') {
+  // come dice il contratto: ssh-keygen quando c'è (default della piattaforma), altrimenti ssh2
+  // con la chiave riletta e verificata. In entrambi i casi nessun uso di getPublicSSH.
+  const external = generateWithSshKeygen(comment);
+  if (external) return external;
+  for (let i = 0; i < 5; i++) {
+    const kp = utils.generateKeyPairSync('ed25519');
+    const priv = utils.parseKey(kp.private);
+    const pub = utils.parseKey(kp.public);
+    if (priv?.type === 'ssh-ed25519' && pub?.type === 'ssh-ed25519') {
+      return { privateKey: kp.private, publicKey: `${pub.type} ${kp.public.split(' ')[1]} ${comment}` };
+    }
+  }
+  throw new YError('INTERNAL', 'generazione della chiave di deploy non riuscita');
+}
+
+/** I comandi concessi da un sudoers letto dal server: solo percorsi, nessun valore. */
+export function sudoCommandsFrom(content, user = PROFILE.user) {
+  return String(content ?? '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'))
+    .map((l) => (user ? l.replace(new RegExp(`^${user}\\s*=\\s*\\(root\\)\\s*NOPASSWD:\\s*`), '') : l))
+    .filter(Boolean);
+}
+
+function generateWithSshKeygen(comment) {
+  const dir = mkdtempSync(join(tmpdir(), 'yano-key-'));
+  try {
+    const file = join(dir, 'id_ed25519');
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', comment, '-f', file], { stdio: 'ignore' });
+    const privateKey = readFileSync(file, 'utf8');
+    const publicKey = readFileSync(`${file}.pub`, 'utf8').trim();
+    if (utils.parseKey(privateKey)?.type === 'ssh-ed25519' && utils.parseKey(publicKey)?.type === 'ssh-ed25519') {
+      return { privateKey, publicKey };
+    }
+    return null;
+  } catch {
+    return null; // nessun ssh-keygen (o non utilizzabile): si prosegue con ssh2
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Il file sudoers del profilo: prima riga fissa, poi una riga per comando. Nessun ALL. */
+export function renderSudoers(profile = PROFILE) {
+  const lines = ['# gestito da yano: non modificare a mano'];
+  for (const command of profile.sudo ?? SUDO_COMMANDS) {
+    if (FORBIDDEN.test(command) || command.includes('ALL')) throw new YError('BAD_REQUEST', `comando non ammesso nel sudoers: ${command}`);
+    lines.push(`${profile.user} = (root) NOPASSWD: ${command}`);
+  }
+  return lines.join('\n') + '\n';
+}
+
+/** Quotatura solo quando serve: i percorsi normali restano leggibili nel piano. */
+const shellQuote = (value) => {
+  const arg = String(value);
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
+};
+
+const base = (profile) => ({ ...PROFILE, ...profile });
+const home = (profile) => `/home/${profile.user}`;
+
+/**
+ * Le operazioni sul server le fa l'amministratore con sudo: senza, su un host vero falliscono.
+ * Il `sudo` viene riscritto dal broker (password su stdin o -n), mai da un agente.
+ */
+const rootOnly = (run) => (command, opts = {}) => run(`sudo ${command}`, opts);
+
+/** Esegue e restituisce l'uscita; un comando di sola lettura che fallisce non ferma l'osservazione. */
+async function read(run, command) {
+  const r = await run(command).catch(() => ({ code: 1, stdout: '', stderr: '' }));
+  return { ok: r.code === 0, out: String(r.stdout ?? ''), err: String(r.stderr ?? ''), code: r.code };
+}
+
+/** Stato del server, letto e basta: nessun comando scrive. */
+export async function observeDeploy(run, profile = {}) {
+  const p = base(profile);
+  const dir = p.appDir;
+  const h = home(p);
+  const root = rootOnly(run); // passwd -S, authorized_keys, sudoers sono di root
+  const id = await read(run, `id -u ${p.user}`);
+  const passwd = id.ok ? await read(run, `getent passwd ${p.user}`) : { ok: false, out: '' };
+  const fields = passwd.ok ? passwd.out.trim().split(':') : null;
+  const hh = fields?.[5] || h;
+  const groups = id.ok ? (await read(run, `id -nG ${p.user}`)).out.trim().split(/\s+/).filter(Boolean) : [];
+  const locked = id.ok ? (await read(root, `passwd -S ${p.user}`)).out.trim().split(/\s+/)[1] === 'L' : true;
+  const marker = id.ok ? await read(root, `cat ${shellQuote(`${hh}/${MARKER}`)}`) : { ok: false, out: '' };
+  const app = await read(run, `stat -c '%U %G %a' ${shellQuote(dir)}`);
+  const keys = id.ok ? await read(root, `cat ${shellQuote(`${hh}/.ssh/authorized_keys`)}`) : { ok: false, out: '' };
+  const sudo = await read(root, `cat ${shellQuote(SUDOERS_PATH)}`);
+  const valid = sudo.ok ? (await read(root, `visudo -cf ${shellQuote(SUDOERS_PATH)}`)).ok : null;
+  return {
+    user: {
+      name: p.user,
+      exists: id.ok,
+      home: hh,
+      shell: fields?.[6] ?? null,
+      locked,
+      groups,
+      readFailed: id.ok && !passwd.ok,
+    },
+    marker: marker.ok ? parseMarker(marker.out) : null,
+    appDir: { path: dir, exists: app.ok, owner: app.ok ? app.out.trim().split(/\s+/)[0] : null, group: app.ok ? app.out.trim().split(/\s+/)[1] : null, mode: app.ok ? app.out.trim().split(/\s+/)[2] : null },
+    authorizedKeys: keys.ok ? keys.out : '',
+    sudoers: { exists: sudo.ok, content: sudo.ok ? sudo.out : '', valid },
+    docker: groups.includes('docker'),
+  };
+}
+
+function parseMarker(text) {
+  try {
+    const m = JSON.parse(text);
+    return m?.managedBy === 'yano' ? m : { managedBy: 'altro' };
+  } catch {
+    return { managedBy: 'altro' };
+  }
+}
+
+/**
+ * Piano deterministico: le azioni mancanti, in ordine, e le differenze da mostrare.
+ * `state`: missing (utente assente), unmanaged (esiste senza marker), differs, ready, unknown.
+ */
+export function planDeploy(observed, profile = {}) {
+  const p = base(profile);
+  const o = observed;
+  if (!o || o.user.readFailed) return { state: 'unknown', actions: [], differs: ['stato del server non leggibile'] };
+  const actions = [];
+  const differs = [];
+  // un marker che non è di yano vale come assente: utente non creato da noi
+  const managed = o.marker?.managedBy === 'yano';
+  const hh = o.user.home || home(p);
+  const keyLine = p.publicKey ?? null;
+
+  if (!o.user.exists) {
+    actions.push({
+      id: 'user',
+      describe: `crea l'utente ${p.user} con shell ${p.shell} e password bloccata`,
+      steps: [
+        { command: `useradd --create-home --home-dir ${shellQuote(hh)} --shell ${p.shell} --user-group ${p.user}` },
+        { command: `passwd -l ${p.user}` },
+      ],
+    });
+  } else {
+    if (o.user.shell !== p.shell) {
+      differs.push(`shell di ${p.user}: ${o.user.shell ?? '?'} invece di ${p.shell}`);
+      actions.push({ id: 'shell', describe: `shell di ${p.user} -> ${p.shell}`, steps: [{ command: `usermod --shell ${p.shell} ${p.user}` }] });
+    }
+    if (!o.user.locked) {
+      differs.push(`password di ${p.user} non bloccata`);
+      actions.push({ id: 'lock', describe: `blocca la password di ${p.user}`, steps: [{ command: `passwd -l ${p.user}` }] });
+    }
+  }
+
+  const ownerOk = o.appDir.exists && o.appDir.owner === p.user && o.appDir.group === p.user && o.appDir.mode === '755';
+  if (!ownerOk) {
+    differs.push(o.appDir.exists ? `${p.appDir} appartiene a ${o.appDir.owner}:${o.appDir.group} (${o.appDir.mode}), non a ${p.user}` : `${p.appDir} non esiste`);
+    actions.push({
+      id: 'appDir',
+      describe: `crea ${p.appDir} di ${p.user}:${p.user} modo 0755`,
+      steps: [{ command: `install -d -m 0755 -o ${p.user} -g ${p.user} ${shellQuote(p.appDir)}` }],
+    });
+  }
+
+  if (keyLine && !o.authorizedKeys.split('\n').some((l) => l.trim().split(/\s+/).slice(0, 2).join(' ') === keyLine.split(/\s+/).slice(0, 2).join(' '))) {
+    differs.push(`chiave di deploy assente da ${hh}/.ssh/authorized_keys`);
+    actions.push({
+      id: 'authorized-key',
+      describe: `aggiunge la chiave di deploy a ${hh}/.ssh/authorized_keys (solo aggiunta)`,
+      steps: [
+        { command: `install -d -m 0700 -o ${p.user} -g ${p.user} ${shellQuote(`${hh}/.ssh`)}` },
+        { command: `cat >> ${shellQuote(`${hh}/.ssh/authorized_keys`)}`, stdin: `${keyLine}\n` },
+        { command: `chown ${p.user}:${p.user} ${shellQuote(`${hh}/.ssh/authorized_keys`)}` },
+        { command: `chmod 0600 ${shellQuote(`${hh}/.ssh/authorized_keys`)}` },
+      ],
+    });
+  }
+
+  const wanted = renderSudoers(p);
+  if (!o.sudoers.exists || o.sudoers.content !== wanted || o.sudoers.valid === false) {
+    differs.push(o.sudoers.exists ? `sudoers di ${p.user} diverso da quello atteso` : `sudoers di ${p.user} assente`);
+    const tmp = '/tmp/yano-deploy.sudoers.tmp';
+    const bak = '/tmp/yano-deploy.sudoers.bak';
+    actions.push({
+      id: 'sudoers',
+      describe: `installa ${SUDOERS_PATH} (${(p.sudo ?? SUDO_COMMANDS).length} comandi, 0440 root:root) dopo visudo -cf`,
+      steps: [
+        // PRIMO passo: la copia di quello che c'è. Così qualunque fallimento dopo (anche il
+        // `visudo -cf` sul temporaneo) ripristina lo stesso contenuto invece di cancellare il vivo.
+        { command: `sh -c 'test -f ${SUDOERS_PATH} && cp -p ${SUDOERS_PATH} ${bak} || true'` },
+        { command: `cat > ${tmp}`, stdin: wanted },
+        { command: `visudo -cf ${tmp}` },
+        { command: `install -m 0440 -o root -g root ${tmp} ${SUDOERS_PATH}` },
+        { command: 'visudo -c' },
+      ],
+      // il temporaneo si toglie sempre; la copia di sicurezza solo se il lavoro è andato a buon fine
+      cleanup: [{ command: `rm -f ${tmp}` }],
+      cleanupOk: [{ command: `rm -f ${bak}` }],
+      onFail: [
+        // il ripristino consuma la copia solo se è andato: altrimenti la copia resta, per un altro tentativo
+        { command: `sh -c 'if [ -f ${bak} ]; then install -m 0440 -o root -g root ${bak} ${SUDOERS_PATH} && rm -f ${bak}; else rm -f ${SUDOERS_PATH}; fi'` },
+      ],
+    });
+  }
+
+  if (!managed && o.user.exists) differs.push(`${hh}/${MARKER}: utente esistente non creato da yano`);
+  if (!managed) {
+    const created = { managedBy: 'yano', user: p.user, createdAt: new Date().toISOString() };
+    actions.push({
+      id: 'marker',
+      describe: `scrive ${hh}/${MARKER}`,
+      steps: [
+        { command: `cat > ${shellQuote(`${hh}/${MARKER}`)}`, stdin: JSON.stringify(created) + '\n' },
+        { command: `chown ${p.user}:${p.user} ${shellQuote(`${hh}/${MARKER}`)}` },
+      ],
+    });
+  }
+
+  const wantDocker = !!p.docker;
+  if (wantDocker && !o.docker) {
+    differs.push(`il gruppo docker non è attivo per ${p.user} (equivale a root)`);
+    actions.push({ id: 'docker-add', describe: `aggiunge ${p.user} al gruppo docker (root di fatto)`, steps: [{ command: `usermod -aG docker ${p.user}` }] });
+  }
+  if (!wantDocker && o.docker) {
+    differs.push(`il gruppo docker è attivo per ${p.user} ma non è richiesto`);
+    actions.push({ id: 'docker-remove', describe: `toglie ${p.user} dal gruppo docker`, steps: [{ command: `gpasswd -d ${p.user} docker` }] });
+  }
+
+  const state = !o.user.exists ? 'missing' : !managed ? 'unmanaged' : actions.length ? 'differs' : 'ready';
+  return { state, actions, differs };
+}
+
+/**
+ * Esegue le azioni del piano, come root: un passo fallito ferma tutto e nulla viene dato per
+ * applicato. `cleanup` gira sempre (file temporanei), `onFail` solo se il passo fallisce.
+ */
+export async function applyDeploy(run, actions) {
+  const applied = [];
+  const root = rootOnly(run);
+  for (const action of actions) {
+    try {
+      for (const step of action.steps ?? []) {
+        const r = await root(step.command, step.stdin === undefined ? {} : { stdin: step.stdin });
+        if (r.code !== 0) throw new YError('DEPLOY_FAILED', `${action.id}: comando fallito (${r.code}): ${String(r.stderr ?? '').trim().slice(0, 200)}`);
+      }
+    } catch (e) {
+      // un sudoers appena installato e non valido va tolto subito: potrebbe rompere sudo
+      for (const step of action.onFail ?? []) await root(step.command).catch(() => {});
+      for (const step of action.cleanup ?? []) await root(step.command).catch(() => {});
+      throw e instanceof YError ? e : new YError('DEPLOY_FAILED', `${action.id}: ${e.message}`);
+    }
+    for (const step of action.cleanup ?? []) await root(step.command).catch(() => {});
+    for (const step of action.cleanupOk ?? []) await root(step.command).catch(() => {});
+    applied.push(action.id);
+  }
+  return { applied };
+}
