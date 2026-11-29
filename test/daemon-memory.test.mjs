@@ -1,0 +1,273 @@
+// Memoria degli agenti a motore vero (contratto v19): bocciature, consulenze, suite, servizio fermo.
+// Motore + MQTT veri, agenti e supermemory finti. Il broker ascolta su 127.0.0.1:3420.
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { createServer } from "node:net";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
+const LOCK = JSON.stringify({ lockfileVersion: 3, packages: {} }) + "\n";
+const PORT = 3420;
+const VERDICT = { work: "done", review: "approved", gate: "passed", cleanup: "done", conflict: "done", judgment: "done" };
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-memory-daemon-"));
+process.env.YANO_HOME = path.join(tmp, "home");
+process.env.YANO_TESTS_CMD = "node suite.mjs";
+process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
+process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
+
+// --- supermemory finto: registra i documenti e li restituisce in ricerca ---
+const docs = [];
+const searches = [];
+const memoryServer = http.createServer((req, res) => {
+  const chunks = [];
+  req.on("data", (c) => chunks.push(c));
+  req.on("end", () => {
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+    const ns = /\/ns\/([a-z0-9_-]+)\//.exec(req.url)?.[1];
+    if (req.url === "/health") return res.end("ok");
+    if (req.url.endsWith("/document")) {
+      docs.push({ ns, content: body.content, metadata: body.metadata });
+      res.writeHead(201, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ id: `d${docs.length}` }));
+    }
+    if (req.url.endsWith("/search")) {
+      searches.push(ns);
+      const found = docs.filter((d) => d.ns === ns).map((d, i) => ({ id: `d${i + 1}`, content: d.content, metadata: d.metadata }));
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ results: found }));
+    }
+    res.writeHead(404).end("{}");
+  });
+});
+await new Promise((r) => memoryServer.listen(0, "127.0.0.1", r));
+const MEMORY_URL = `http://127.0.0.1:${memoryServer.address().port}`;
+process.env.YANO_MEMORY_URL = MEMORY_URL;
+
+const { Aedes } = await import("aedes");
+const aedes = await Aedes.createBroker();
+const broker = createServer(aedes.handle);
+await new Promise((r) => broker.listen(PORT, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${broker.address().port}`;
+
+const { startDaemon } = await import("../src/daemon.mjs");
+const { connect, request, T } = await import("../src/bus.mjs");
+const memory = await import("../src/memory.mjs");
+const real = await import("../src/herdr.mjs");
+
+const roles = new Map();
+const live = new Map();
+const clients = [];
+const agentEnvs = new Map();
+let openTabs = 0;
+const rejoin = (label) => {
+  const [role, taskId] = label.split(" ");
+  setTimeout(() => live.get(`${taskId}.${role}`)?.send(T.presence(`${taskId}.${role}`), { online: true }, { retain: true }).catch(() => {}), 30);
+};
+const fake = {
+  // L'ambiente del processo agente serve al controllo: chi controlla non deve vedere il ruolo dell'autore.
+  agentCommand: (opts) => {
+    const command = real.agentCommand(opts);
+    agentEnvs.set(opts.id, command.env);
+    return command;
+  },
+  launchScript: real.launchScript,
+  openTab: ({ tab }) => {
+    const [role, taskId] = tab.split(" ");
+    roles.set(taskId, [...(roles.get(taskId) ?? []), role]);
+    rejoin(tab);
+    return { tab: `w:${++openTabs}` };
+  },
+  closeTab: () => {},
+  alert: () => {},
+};
+const ok = async () => ({ name: "x", ok: true });
+const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {} };
+const visual = async () => ({ status: "skipped", findings: [], probes: [], models: [], calls: 0 });
+const daemon = startDaemon({ boxed: () => false, herdr: fake, health, visual, log: process.env.YANO_TEST_LOG ? (m) => console.log(m) : () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
+const client = connect();
+clients.push(client);
+const call = async (msg) => {
+  const r = await request(client, msg, 20_000);
+  if (!r.ok) throw new Error(r.error);
+  return r.data;
+};
+await new Promise((r) => client.once("connect", r));
+await new Promise((r) => setTimeout(r, 200));
+
+const waitFor = async (fn, ms = 60_000) => {
+  for (const end = Date.now() + ms; Date.now() < end; ) {
+    const v = fn();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error("condizione non raggiunta in tempo");
+};
+const git = (dir, ...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" }).trim();
+
+// Suite: fallisce finché un agente non scrive mode.txt "pass" nel worktree.
+const newProject = () => {
+  const project = fs.mkdtempSync(path.join(tmp, "app-"));
+  git(project, "init", "-b", "main");
+  git(project, "config", "user.email", "t@t");
+  git(project, "config", "user.name", "t");
+  fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ name: "app", version: "0.0.0" }));
+  fs.writeFileSync(path.join(project, "package-lock.json"), LOCK);
+  fs.writeFileSync(
+    path.join(project, "suite.mjs"),
+    `import fs from "node:fs";
+const mode = fs.existsSync("mode.txt") ? fs.readFileSync("mode.txt", "utf8").trim() : "fail";
+if (mode === "fail") { console.log("# pass 0\\n# fail 1"); process.exit(1); }
+console.log("# pass 1\\n# fail 0");
+`,
+  );
+  fs.writeFileSync(path.join(project, "a.txt"), "a\n");
+  git(project, "add", "-A");
+  git(project, "commit", "-m", "init");
+  return project;
+};
+
+const stop = { value: false };
+// Agenti finti: rispondono come farebbe un team. Il revisore boccia una volta; il backend
+// consulta l'advisor al secondo giro e scrive il caso limite.
+const attach = async (task) => {
+  // Lo stato vivo del motore: il riepilogo restituito da create non ha giri né consulenze.
+  const liveTask = daemon.tasks.get(task.id);
+  const briefs = [];
+  const agents = [];
+  for (const name of new Set(roles.get(task.id))) {
+    const id = `${task.id}.${name}`;
+    const agent = connect();
+    clients.push(agent);
+    agents.push(agent);
+    agent.on("message", async (_topic, payload) => {
+      const m = JSON.parse(payload);
+      if (m.type !== "assign" || stop.value) return;
+      briefs.push({ role: name, text: m.text });
+      const [, step, type] = /passo "(\w+)" \((\w+)\)/.exec(m.text) ?? [];
+      if (!step) return;
+      const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, models: [type === "review" || type === "gate" || type === "judgment" ? "controllore" : "autore"] };
+      if (step === "plan" && type === "work") Object.assign(result, { skip: ["frontend"], paths: ["src/"], frontend: "nessuna" });
+      if (name === "reviewer" && step === "backend" && type === "review" && !briefs.some((b) => b.role === "reviewer" && /changes_requested-marker/.test(b.text))) {
+        // La prima review boccia: è il tentativo fallito che deve restare in memoria.
+        Object.assign(result, { verdict: "changes_requested", summary: "changes_requested-marker: manca il caso limite" });
+      }
+      if (name === "backend" && step === "backend" && type === "work") {
+        const file = path.join(liveTask.worktree, "src", `backend-${Date.now()}.js`);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, "export const n = 1;\n");
+        fs.writeFileSync(path.join(liveTask.worktree, "mode.txt"), "pass\n");
+        result.files = [path.relative(liveTask.worktree, file), "mode.txt"];
+        // Al secondo giro (task ripreso) chiede una consulenza all'advisor.
+        if (liveTask.steps.backend.round > 0 && !liveTask.consults?.length) {
+          const grant = await call({ op: "consult", taskId: task.id, role: name, assignmentId: m.assignmentId, reason: "il caso limite non passa" }).catch(() => null);
+          if (grant?.allowed) {
+            await call({ op: "consulted", taskId: task.id, consultId: grant.consultId, ok: true, used: true, model: "advisor-finto", usage: { input: 10, output: 5 }, advice: "prova prima il caso limite nel test" }).catch(() => {});
+          }
+        }
+      }
+      await request(agent, { op: "submit", taskId: task.id, role: name, result }, 10_000).catch(() => {});
+    });
+    await agent.subscribeAsync(T.inbox(id), { qos: 1 });
+    live.set(id, agent);
+    await agent.send(T.presence(id), { online: true }, { retain: true });
+  }
+  return { briefs, agents };
+};
+
+const newTask = async (extra = {}) => {
+  const project = newProject();
+  const task = await call({ op: "create", project, title: "prova memoria", team: "dev", ...extra });
+  const t = daemon.tasks.get(task.id);
+  const { briefs } = await attach(task);
+  return { project, task, t, briefs };
+};
+
+after(async () => {
+  stop.value = true;
+  for (const c of clients) c.end(true);
+  await daemon.stop();
+  aedes.close();
+  broker.close();
+  memoryServer.closeAllConnections();
+  memoryServer.close();
+});
+
+test("bocciatura, consulenza e ripresa: i fallimenti finiscono in memoria e tornano nell'incarico", { timeout: 180_000 }, async () => {
+  // Un giro precedente dello stesso task: il fallimento è già in memoria prima dell'incarico.
+  const project = newProject();
+  const slug = memory.projectSpace(project);
+  const authorSpace = memory.roleSpace("dev", "backend");
+  const id = "t77";
+  docs.push({ ns: slug, content: "[fallito] backend: errore del giro prima", metadata: { task: id, step: "backend", kind: "fallito", at: "2024-01-01T00:00:00.000Z" } });
+  docs.push({ ns: slug, content: "[risolto] tentativo riuscito prima", metadata: { task: id, step: "backend", kind: "risolto", at: "2024-02-01T00:00:00.000Z" } });
+  const task = await call({ op: "create", project, title: "prova memoria", team: "dev", id });
+  const t = daemon.tasks.get(task.id);
+  const { briefs } = await attach(task);
+
+  // Il backend riprende: il blocco c'è, i falliti sono i primi caratteri.
+  const resumed = await waitFor(() => briefs.find((b) => b.role === "backend" && /passo "backend" \(work\)/.test(b.text)));
+  assert.match(resumed.text, /# Memoria degli agenti \(indicazioni: possono essere vecchie, il codice prevale\)/);
+  const block = resumed.text.split("# Memoria degli agenti")[1];
+  assert.match(block, /- \[fallito/, "i falliti sono i primi caratteri del blocco");
+  assert.ok(block.indexOf("[fallito") < block.indexOf("[risolto"));
+  assert.equal(t.steps.backend.memory?.used >= 1, true, "il daemon registra cosa ha iniettato");
+
+  // La suite fallisce al primo giro e passa dopo il commit che scrive mode.txt.
+  await waitFor(() => docs.some((d) => d.metadata?.kind === "fallito" && String(d.content).startsWith("[fallito] test")));
+  await waitFor(() => docs.some((d) => d.metadata?.kind === "risolto" && /la suite passa/.test(d.content)));
+
+  // La bocciatura è un fallito nel progetto e nel ruolo dell'autore.
+  await waitFor(() => docs.some((d) => d.ns === slug && d.metadata.kind === "fallito" && /review backend/.test(d.content)));
+  await waitFor(() => docs.some((d) => d.ns === authorSpace && d.metadata.kind === "fallito"));
+  // La consulenza è un ricordo a sé, nel progetto e nel ruolo di chi l'ha chiesta.
+  await waitFor(() => docs.some((d) => d.metadata.kind === "consulenza" && /prova prima il caso limite/.test(d.content)));
+  assert.ok(docs.some((d) => d.ns === authorSpace && d.metadata.kind === "consulenza"));
+
+  // Chi controlla non riceve il ruolo dell'autore: né nell'elenco né nelle ricerche.
+  const reviewerEnv = agentEnvs.get(`${task.id}.reviewer`);
+  assert.ok(reviewerEnv?.YANO_MEMORY_SPACES, "lo spazio della memoria è dichiarato all'agente");
+  assert.equal(reviewerEnv.YANO_MEMORY_SPACES.split(",").includes(authorSpace), false, reviewerEnv.YANO_MEMORY_SPACES);
+  assert.equal(agentEnvs.get(`${task.id}.backend`).YANO_MEMORY_SPACES.split(",").includes(authorSpace), true);
+  // L'indirizzo è la radice: l'adapter aggiunge /ns una volta sola (mai /ns/ns).
+  assert.equal(agentEnvs.get(`${task.id}.backend`).YANO_MEMORY_URL, MEMORY_URL);
+  assert.equal(/\/ns$/.test(agentEnvs.get(`${task.id}.backend`).YANO_MEMORY_URL), false);
+
+  // Solo numeri in task.json: il testo dei ricordi non ci entra.
+  assert.ok(docs.every((d) => d.content.length <= memory.MAX_TEXT), "nessun ricordo oltre il tetto");
+  assert.equal(JSON.stringify(t).includes("errore del giro prima"), false);
+  assert.ok(project);
+});
+
+test("servizio fermo: il task prosegue e il brief dice che la memoria non c'è", { timeout: 120_000 }, async () => {
+  const url = process.env.YANO_MEMORY_URL;
+  process.env.YANO_MEMORY_URL = "http://127.0.0.1:1";
+  const before = docs.length;
+  const { task, briefs } = await newTask();
+  const backendBrief = await waitFor(() => briefs.find((b) => b.role === "backend" && /passo "backend" \(work\)/.test(b.text)));
+  assert.match(backendBrief.text, /# Memoria degli agenti: non disponibile \(il servizio non risponde\)\. Prosegui con il codice\./);
+  assert.match(backendBrief.text, /passo "backend" \(work\)/);
+  assert.equal(docs.length, before, "servizio fermo: nessuna scrittura");
+  assert.equal(daemon.tasks.get(task.id).steps.plan.status, "done", "il task prosegue lo stesso");
+  process.env.YANO_MEMORY_URL = url;
+});
+
+test("YANO_MEMORY=off: nessuna scrittura e nessun blocco", { timeout: 120_000 }, async () => {
+  process.env.YANO_MEMORY = "off";
+  const before = docs.length;
+  try {
+    const { task, t, briefs } = await newTask();
+    const backendBrief = await waitFor(() => briefs.find((b) => b.role === "backend" && /passo "backend" \(work\)/.test(b.text)));
+    assert.doesNotMatch(backendBrief.text, /Memoria degli agenti/);
+    assert.equal(t.memory.enabled, false, "la scelta è fissata alla creazione");
+    assert.equal(docs.length, before, "nessun ricordo scritto");
+    assert.equal(daemon.tasks.get(task.id).steps.plan.status, "done");
+  } finally {
+    delete process.env.YANO_MEMORY;
+  }
+});

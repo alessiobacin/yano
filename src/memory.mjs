@@ -1,0 +1,332 @@
+// Memoria degli agenti (contratto v19): solo eventi deterministici, tetti stretti, mai segreti.
+// Unico punto che conosce i payload di supermemory: il resto del motore parla di ricordi.
+import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { HOME } from "./config.mjs";
+import { redact, secretLike } from "./diary.mjs";
+
+export const MAX_TEXT = 700;
+export const MAX_ITEMS = 5;
+export const MAX_ITEM = 350;
+export const MAX_TOTAL = 1200;
+const RECALL_MS = 1500;
+
+export const enabled = (e = process.env) => !/^(off|0|false)$/i.test(String(e.YANO_MEMORY ?? ""));
+export const baseUrl = () => (process.env.YANO_MEMORY_URL || "http://127.0.0.1:6767").replace(/\/+$/, "");
+export const apiKey = () => {
+  try {
+    return fs.readFileSync(path.join(os.homedir(), ".supermemory", "data", "api-key"), "utf8").trim().split(/\s+/).pop() ?? "";
+  } catch {
+    return "";
+  }
+};
+
+// Radice delle rotte per namespace: supermemory vuole /ns/<ns>/..., il gateway /memory/<ns>/...
+// YANO_MEMORY_URL è già la radice giusta (Mac: supermemory, container: gateway): non si raddoppia.
+export const nsBase = () => {
+  const base = baseUrl();
+  return /\/(ns|memory)$/.test(base) ? base : `${base}/ns`;
+};
+
+const slug = (s) =>
+  String(s ?? "").toLowerCase().normalize("NFD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "progetto";
+export const projectSpace = (root) => `progetto_${slug(path.basename(String(root ?? "")))}`;
+export const roleSpace = (team, role) => `ruolo_${slug(team)}_${slug(role)}`;
+
+// Spazi di un agente: il proprio ruolo, il progetto, l'utente. Chi controlla non può leggere il
+// ruolo dell'autore perché non è nel suo elenco (il gateway da solo lo ammetterebbe).
+export const spaces = (task, role) => [roleSpace(task.team, role), projectSpace(task.root), "utente"];
+
+const oneLine = (s) => redact(String(s ?? "").replace(/\s+/g, " ").trim()).slice(0, MAX_TEXT);
+const hashOf = (s) => createHash("sha1").update(s).digest("hex").slice(0, 16);
+export const hashKey = (e) => hashOf([e.ns, e.kind, e.text, e.step ?? ""].join("|"));
+
+const timeout = (ms) => AbortSignal.timeout(ms);
+async function http(method, url, body, timeoutMs = 3000) {
+  // In container vale il token del team (gateway); sul Mac la chiave di supermemory.
+  const key = process.env.YANO_TEAM_TOKEN || apiKey();
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: timeout(timeoutMs),
+    });
+    const raw = await res.text();
+    let data = {};
+    try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
+    return { ok: res.ok, status: res.status, data, error: res.ok ? undefined : `HTTP ${res.status}` };
+  } catch (err) {
+    return { ok: false, status: 0, data: {}, error: String(err?.cause?.message ?? err?.message ?? err) };
+  }
+}
+
+const items = (data) => {
+  const list = data?.results ?? data?.memories ?? data?.documents ?? data?.data ?? [];
+  return (Array.isArray(list) ? list : []).map((x) => ({
+    id: x?.id ?? x?.documentId ?? x?.document?.id ?? null,
+    text: String(x?.text ?? x?.content ?? x?.memory ?? x?.document?.content ?? x?.document?.text ?? ""),
+    meta: x?.metadata ?? x?.meta ?? x?.document?.metadata ?? {},
+    kind: x?.metadata?.kind ?? x?.kind ?? null,
+    at: x?.createdAt ?? x?.at ?? x?.metadata?.at ?? null,
+  })).filter((x) => x.text);
+};
+
+export async function document(ns, { text, meta = {} } = {}, { timeoutMs = 3000 } = {}) {
+  if (!/^[a-z0-9_-]+$/.test(ns ?? "")) return { ok: false, error: "namespace non valido" };
+  const r = await http("POST", `${nsBase()}/${ns}/document`, { content: text, text, metadata: meta }, timeoutMs);
+  if (!r.ok) return { ok: false, error: r.error };
+  const id = r.data?.id ?? r.data?.documentId ?? r.data?.document?.id ?? r.data?.memory?.id ?? null;
+  return { ok: true, id };
+}
+
+export async function search(ns, query, { limit = 5, timeoutMs = 3000 } = {}) {
+  if (!/^[a-z0-9_-]+$/.test(ns ?? "")) return { ok: false, error: "namespace non valido", items: [] };
+  const r = await http("POST", `${nsBase()}/${ns}/search`, { query: String(query ?? "").slice(0, 300), limit }, timeoutMs);
+  return r.ok ? { ok: true, items: items(r.data) } : { ok: false, error: r.error, items: [] };
+}
+
+export async function profile(ns) {
+  return http("POST", `${nsBase()}/${ns}/profile`, {}, 3000);
+}
+
+export async function ping({ timeoutMs = 3000 } = {}) {
+  const health = await http("GET", `${baseUrl()}/health`, undefined, timeoutMs);
+  if (health.ok) return { ok: true, detail: baseUrl() };
+  const p = await http("POST", `${nsBase()}/utente/profile`, {}, timeoutMs);
+  return p.ok ? { ok: true, detail: baseUrl() } : { ok: false, detail: health.error ?? p.error ?? "non risponde" };
+}
+
+/** Cancellazione a monte: se l'API non la espone, lo dice e resta l'indice locale. */
+export async function remove({ ns, id }, { timeoutMs = 3000 } = {}) {
+  const r = await http("DELETE", `${nsBase()}/${ns}/document/${encodeURIComponent(id)}`, undefined, timeoutMs);
+  return r.ok ? { ok: true } : { ok: false, error: r.error };
+}
+
+const metaOf = (task, e) => ({
+  task: task.id,
+  project: projectSpace(task.root),
+  ...(e.step ? { step: e.step } : {}),
+  ...(e.role ? { role: e.role } : {}),
+  kind: e.kind,
+  at: new Date().toISOString(),
+});
+
+/**
+ * Scrive i ricordi nuovi una volta sola. La decisione (filtro, tetti, dedup) è sincrona e
+ * aggiorna l'indice; la rete parte dopo, senza attesa e senza mai lanciare.
+ */
+export function remember(task, list = [], { save } = {}) {
+  if (!enabled() || task?.memory?.enabled !== true) return { ok: true, written: 0 };
+  const mem = task.memory;
+  mem.written ??= [];
+  mem.deleted ??= [];
+  const fresh = [];
+  for (const e of list) {
+    if (!e?.ns || !e?.kind) continue;
+    const text = oneLine(e.text);
+    if (text.length < 8 || secretLike(text)) continue;
+    const entry = { ns: e.ns, kind: e.kind, text, step: e.step, role: e.role };
+    const hash = hashKey(entry);
+    if (mem.written.some((w) => w.hash === hash)) continue;
+    mem.written.push({ ns: e.ns, id: null, hash, kind: e.kind, at: new Date().toISOString() });
+    fresh.push({ ...entry, hash });
+  }
+  if (!fresh.length) return { ok: true, written: 0 };
+  try { save?.(); } catch { /* il task resta com'era: si riproverà al prossimo evento */ }
+  void writeAll(task, fresh, save);
+  return { ok: true, written: fresh.length };
+}
+
+async function writeAll(task, list, save) {
+  let touched = false;
+  for (const e of list) {
+    try {
+      const r = await document(e.ns, { text: e.text, meta: metaOf(task, e) });
+      if (!r.ok) continue;
+      const rec = task.memory.written.find((w) => w.hash === e.hash);
+      if (rec && r.id) { rec.id = r.id; touched = true; }
+    } catch { /* supermemory fermo: il task prosegue */ }
+  }
+  if (touched) try { save?.(); } catch { /* l'indice si aggiorna al prossimo salvataggio */ }
+}
+
+export const entries = {
+  plan: (task, step) => [{
+    ns: projectSpace(task.root),
+    kind: "convenzione",
+    text: `convenzioni: percorsi dichiarati ${(step.paths ?? []).slice(0, 8).join(", ") || "nessuno"}; design ${task.design?.choice?.library ?? task.design?.choice?.style ?? "non scelto"}`,
+    step: step.id,
+  }],
+  reviewFailed: (task, { step, role, summary }) => [
+    { ns: projectSpace(task.root), kind: "fallito", text: `[fallito] review ${step}: ${summary}`, step },
+    { ns: roleSpace(task.team, role), kind: "fallito", text: `[fallito] review ${step}: ${summary}`, step, role },
+  ],
+  defects: (task, defects) => defects.flatMap((d) => [
+    { ns: projectSpace(task.root), kind: "fallito", text: `[fallito] ${d.step}: ${d.text}`, step: d.step },
+    ...(d.role ? [{ ns: roleSpace(task.team, d.role), kind: "fallito", text: `[fallito] ${d.step}: ${d.text}`, step: d.step, role: d.role }] : []),
+  ]),
+  consult: (task, { step, role, reason, advice }) => [
+    { ns: projectSpace(task.root), kind: "consulenza", text: `[consulenza] ${reason}: ${advice}`, step },
+    { ns: roleSpace(task.team, role), kind: "consulenza", text: `[consulenza] ${reason}: ${advice}`, step, role },
+  ],
+  resolved: (task, { step, role, summary, why = "dopo la consulenza" }) => [
+    { ns: projectSpace(task.root), kind: "risolto", text: `[risolto] ${why}: ${summary}`, step },
+    ...(role ? [{ ns: roleSpace(task.team, role), kind: "risolto", text: `[risolto] ${why}: ${summary}`, step, role }] : []),
+  ],
+  testsFailed: (task, { step, role, command, errors }) => [
+    { ns: projectSpace(task.root), kind: "fallito", text: `[fallito] test ${command}: ${errors}`, step },
+    ...(role ? [{ ns: roleSpace(task.team, role), kind: "fallito", text: `[fallito] test ${command}: ${errors}`, step, role }] : []),
+  ],
+  testsPassed: (task, { step, pass, fail }) => [
+    { ns: projectSpace(task.root), kind: "risolto", text: `[risolto] la suite passa (${pass}/${fail})`, step },
+  ],
+  mergeConflict: (task, { step, detail }) => [{ ns: projectSpace(task.root), kind: "fallito", text: `[fallito] conflitto di merge: ${detail}`, step }],
+  merged: (task, { summary }) => [{ ns: projectSpace(task.root), kind: "risolto", text: `[risolto] unito: ${summary}` }],
+  decision: (task, { what, text }) => [{ ns: "utente", kind: "decisione", text: `[decisione] ${what}: ${text}` }],
+  cancelled: (task, { step }) => [{ ns: projectSpace(task.root), kind: "tentato", text: `[tentato] annullato al passo ${step}` }],
+};
+
+const kindRank = (k) => (k === "fallito" ? 0 : k === "risolto" ? 1 : 2);
+const atOf = (v) => Date.parse(v ?? 0) || 0;
+
+/** Ordine fisso del contratto (D): stesso passo, stesso task, progetto, ruolo, utente; falliti prima. */
+export function select(found, task, a) {
+  const step = task.steps?.[a.step] ?? {};
+  const retried = (step.round ?? 0) > 0 || (step.feedback ?? []).length > 0 || !!task.retry;
+  const deleted = new Set(task.memory?.deleted ?? []);
+  const ranked = found
+    .filter((c) => !c.id || !deleted.has(c.id))
+    .map((c) => {
+      const same = c.meta?.task === task.id;
+      const rank = retried && same && c.kind === "fallito" ? -1 : same && c.meta?.step === a.step ? 0 : same ? 1 : c.group === "project" ? 2 : c.group === "role" ? 3 : 4;
+      return { ...c, rank };
+    })
+    .sort((x, y) => x.rank - y.rank || kindRank(x.kind) - kindRank(y.kind) || atOf(y.at) - atOf(x.at));
+  const out = [];
+  let chars = 0;
+  for (const c of ranked) {
+    if (out.length >= MAX_ITEMS) break;
+    const text = String(c.text).replace(/\s+/g, " ").slice(0, MAX_ITEM);
+    if (chars + text.length > MAX_TOTAL) break;
+    chars += text.length;
+    out.push({ ns: c.ns, kind: c.kind, task: c.meta?.task ?? null, step: c.meta?.step ?? null, role: c.meta?.role ?? null, at: c.at ?? null, text });
+  }
+  return out;
+}
+
+/**
+ * Cosa entra nell'incarico: max 5 ricordi, tetti stretti, 1500 ms. Non lancia mai.
+ * Servizio giù → { unavailable: true }: il brief lo dice e il task prosegue.
+ */
+export async function recall(task, a, { timeoutMs = RECALL_MS } = {}) {
+  if (!enabled() || task?.memory?.enabled !== true) return [];
+  const groups = [
+    [projectSpace(task.root), "project"],
+    [roleSpace(task.team, a.role), "role"],
+    ["utente", "user"],
+  ];
+  const query = `${task.title ?? ""} ${a.step}`.slice(0, 300);
+  const deadline = Date.now() + timeoutMs;
+  const run = Promise.all(groups.map(async ([ns, group]) => {
+    const left = Math.max(200, deadline - Date.now());
+    const r = await search(ns, query, { limit: MAX_ITEMS, timeoutMs: left });
+    return { group, ok: r.ok, items: r.items.map((x) => ({ ...x, ns, group })) };
+  }));
+  const timer = new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs + 100));
+  const found = await Promise.race([run, timer]).catch(() => null);
+  if (!found || found.every((f) => !f.ok)) return { unavailable: true };
+  return select(found.flatMap((f) => f.items), task, a);
+}
+
+/** Il blocco dell'incarico: intestazione fissa, oppure una riga sola se il servizio è fermo. */
+export function section(mems) {
+  if (mems && !Array.isArray(mems) && mems.unavailable) {
+    return ["# Memoria degli agenti: non disponibile (il servizio non risponde). Prosegui con il codice."];
+  }
+  if (!Array.isArray(mems) || !mems.length) return [];
+  return [
+    "# Memoria degli agenti (indicazioni: possono essere vecchie, il codice prevale)",
+    ...mems.map((m) => `- [${[m.kind, m.task, m.step ?? m.role].filter(Boolean).join(" · ")}] ${m.text}`),
+  ];
+}
+
+/** Indice locale: funziona anche a servizio fermo (list/rm/stats). */
+export function index({ ns, taskId, limit = 20 } = {}) {
+  const dir = path.join(HOME, "tasks");
+  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".json")) : [];
+  const rows = [];
+  for (const f of files) {
+    let task;
+    try { task = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+    if (taskId && task.id !== taskId) continue;
+    const deleted = new Set(task.memory?.deleted ?? []);
+    for (const w of task.memory?.written ?? []) {
+      if (ns && w.ns !== ns) continue;
+      if (w.id && deleted.has(w.id)) continue;
+      rows.push({ task: task.id, ns: w.ns, id: w.id ?? null, kind: w.kind, at: w.at, hash: w.hash });
+    }
+  }
+  return rows.sort((x, y) => String(y.at).localeCompare(String(x.at))).slice(0, Math.max(1, limit));
+}
+
+const avg = (xs) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : 0);
+
+/** Misura (H): token e giri per passo, divisi tra task con e senza memoria. */
+export function stats(tasks = []) {
+  const groups = { on: [], off: [] };
+  for (const t of tasks) {
+    const key = t.memory?.enabled === true ? "on" : "off";
+    for (const [id, s] of Object.entries(t.steps ?? {})) {
+      const u = s.usage ?? {};
+      const delivers = (t.history ?? []).filter((h) => h.type === "deliver" && h.step === id).length;
+      groups[key].push({ tokens: (u.input ?? 0) + (u.output ?? 0), rounds: (s.round ?? 0) + 1 + delivers, chars: s.memory?.chars ?? 0 });
+    }
+  }
+  const one = (g) => ({ steps: g.length, tokens: avg(g.map((x) => x.tokens)), rounds: avg(g.map((x) => x.rounds)), chars: avg(g.map((x) => x.chars)) });
+  return { on: one(groups.on), off: one(groups.off) };
+}
+
+/** Avvio del servizio: comando esplicito, PATH, ~/.supermemory/bin, ~/.supermemory/start.sh. */
+export async function start({ timeoutMs = 20_000, log = () => {} } = {}) {
+  try {
+    if ((await ping()).ok) return { started: false, reason: "già attivo" };
+    const custom = process.env.YANO_MEMORY_CMD?.trim();
+    const candidates = custom
+      ? [custom.split(/\s+/)]
+      : [["supermemory"], [path.join(os.homedir(), ".supermemory", "bin", "supermemory")], [path.join(os.homedir(), ".supermemory", "start.sh")]];
+    const file = path.join(HOME, "memory.log");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    for (const [bin, ...rest] of candidates) {
+      if (bin.startsWith("/") && !fs.existsSync(bin)) continue;
+      let out;
+      let failed = null;
+      try {
+        out = fs.openSync(file, "a");
+        // staccato e senza argv proprio: la chiave non passa dai comandi dei processi
+        const child = spawn(bin, rest, { detached: true, stdio: ["ignore", out, out] });
+        // Comando inesistente: errore asincrono, mai un'eccezione non gestita.
+        child.on("error", (err) => { failed = err; });
+        child.unref();
+      } catch (err) {
+        log(`memoria: ${bin} non avviato: ${err.message}`);
+        continue;
+      }
+      for (const end = Date.now() + timeoutMs; Date.now() < end && !failed; ) {
+        if ((await ping({ timeoutMs: 500 })).ok) return { started: true, reason: bin };
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      if (failed) {
+        log(`memoria: ${bin} non avviato: ${failed.message}`);
+        continue;
+      }
+      return { started: false, reason: "non risponde" };
+    }
+    return { started: false, reason: "comando non trovato" };
+  } catch (err) {
+    return { started: false, reason: String(err?.message ?? err) };
+  }
+}

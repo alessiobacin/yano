@@ -20,6 +20,7 @@ import * as vault from "../src/vault.mjs";
 import * as serverCli from "../src/server.mjs";
 import * as teams from "../src/teams.mjs";
 import * as diary from "../src/diary.mjs";
+import * as memory from "../src/memory.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
 import * as design from "../src/design.mjs";
@@ -100,6 +101,12 @@ yano vault audit [n]         ultime righe del registro del broker
 yano approve <task> [--no]   autorizza o nega un comando che può perdere dati
 yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
 yano mcp key add <nome> [--team <team>] | yano mcp key rm <nome>
+yano memory                  memoria degli agenti: stato, indirizzo, ricordi per namespace
+yano memory list [--ns N] [--task ID] [--limit N]   cosa ha scritto yano (indice locale, anche offline)
+yano memory search "<testo>" [--ns N] [--limit N]    ricerca vera in supermemory
+yano memory rm <id> [--ns N]                          cancella: supermemory e indice
+yano memory stats [--json]                            token e giri con e senza memoria
+yano memory start            avvia supermemory (lo fa anche yano up)
 yano down                    ferma motore, orchestratore e broker`;
 
 const engineFile = path.join(HOME, "run", "engine.json");
@@ -157,6 +164,9 @@ async function up({ foreground = false } = {}) {
   await health.startBroker();
   const secrets = await health.startVault();
   if (secrets.reason) console.log(`segreti: ${secrets.reason}`);
+  // Anche dopo un riavvio del Mac: `yano boot` passa da qui.
+  const mem = await memory.start({ log: (m) => console.log(m) });
+  console.log(`memoria: ${mem.started ? "avviata" : mem.reason}`);
   for (const team of resident()) box.ensureBox(team);
   // Le immagini dei team già usati si aggiornano adesso: dentro il motore la build fermerebbe tutto.
   for (const team of box.boxTeams()) if (loadTeam(team).onDemand && spawnSync("docker", ["container", "inspect", box.boxName(team)], { stdio: "ignore" }).status === 0) box.buildImage(team);
@@ -206,6 +216,95 @@ async function autostartCommand(action) {
       if (!enginePid()) await up();
     }
   } else console.log(fs.existsSync(autostart.PLIST) ? "avvio automatico: attivo" : "avvio automatico: non attivo");
+}
+
+// Memoria degli agenti (contratto v19, F): indice locale, ricerca vera, tetti stretti.
+async function memoryCommand(...rest) {
+  const [action = "status", ...args] = rest;
+  const flag = (name, fallback) => {
+    const at = args.indexOf(name);
+    return at >= 0 ? args[at + 1] : fallback;
+  };
+  const limit = Number(flag("--limit", 20)) || 20;
+  const ns = flag("--ns");
+  const tasksDir = path.join(HOME, "tasks");
+  const readTasks = () =>
+    (fs.existsSync(tasksDir) ? fs.readdirSync(tasksDir).filter((f) => f.endsWith(".json")) : [])
+      .flatMap((f) => { try { return [readJson(path.join(tasksDir, f))]; } catch { return []; } });
+  const saveTask = (id, task) => writeJson(path.join(tasksDir, `${id}.json`), task);
+
+  if (action === "status") {
+    const p = await memory.ping();
+    const rows = memory.index({ limit: 100_000 });
+    const byNs = rows.reduce((m, r) => ({ ...m, [r.ns]: (m[r.ns] ?? 0) + 1 }), {});
+    console.log(`memoria: ${p.ok ? "attiva" : "ferma"} (${memory.baseUrl()})${p.ok ? "" : ` — ${p.detail}`}`);
+    console.log(`ricordi: ${rows.length}${rows.length ? "" : " (nessuno scritto finora)"}`);
+    for (const [name, n] of Object.entries(byNs).sort()) console.log(`  ${name}: ${n}`);
+    return;
+  }
+  if (action === "list") {
+    const rows = memory.index({ ns, taskId: flag("--task"), limit });
+    for (const r of rows) console.log(`${r.id ?? r.hash}  ${r.kind ?? "-"}  ${r.ns}  ${r.task}  ${r.at ?? "-"}`);
+    if (!rows.length) console.log("nessun ricordo nell'indice");
+    return;
+  }
+  if (action === "search") {
+    const q = args.find((x) => !x.startsWith("--") && args[args.indexOf(x) - 1] !== "--ns" && args[args.indexOf(x) - 1] !== "--limit");
+    if (!q) throw new Error('uso: yano memory search "<testo>" [--ns N] [--limit N]');
+    const names = ns ? [ns] : [...new Set([...memory.index({ limit: 100_000 }).map((r) => r.ns), "utente"])];
+    let found = 0;
+    for (const name of names) {
+      const r = await memory.search(name, q, { limit });
+      if (!r.ok) {
+        console.error(`memoria non disponibile: ${r.error}`);
+        process.exitCode = 1;
+        return;
+      }
+      for (const m of r.items) {
+        found += 1;
+        console.log(`[${m.kind ?? "?"}${m.meta?.task ? ` · ${m.meta.task}` : ""}] ${name}  ${String(m.text).replace(/\s+/g, " ").slice(0, 300)}`);
+      }
+    }
+    if (!found) console.log("nessun ricordo trovato");
+    return;
+  }
+  if (action === "rm") {
+    const id = args.find((x) => !x.startsWith("--") && args[args.indexOf(x) - 1] !== "--ns");
+    if (!id) throw new Error("uso: yano memory rm <id> [--ns N]");
+    const hits = memory.index({ ns, limit: 100_000 }).filter((r) => r.id === id || r.hash === id);
+    if (!hits.length) throw new Error(`ricordo sconosciuto: ${id}`);
+    let upstream = { ok: false, error: "senza id a monte si cancella solo qui" };
+    for (const hit of hits) if (hit.id) upstream = await memory.remove({ ns: hit.ns, id: hit.id });
+    for (const hit of hits) {
+      const task = readTasks().find((t) => t.id === hit.task);
+      if (!task?.memory) continue;
+      task.memory.written = (task.memory.written ?? []).filter((w) => w.hash !== hit.hash);
+      if (hit.id) task.memory.deleted = [...new Set([...(task.memory.deleted ?? []), hit.id])];
+      saveTask(task.id, task);
+    }
+    if (upstream.ok) console.log(`cancellato: ${id}`);
+    else {
+      // shortcut: cancellazione locale se supermemory non la supporta, da togliere quando l'API a monte la espone
+      console.error(`rimosso da yano, non da supermemory: ${upstream.error}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (action === "stats") {
+    const data = memory.stats(readTasks());
+    if (args.includes("--json")) return console.log(JSON.stringify(data, null, 2));
+    const line = (label, g) => `${label}: ${g.steps} passi, ${g.tokens} token medi, ${g.rounds} giri medi, ${g.chars} caratteri di memoria`;
+    console.log(line("con memoria", data.on));
+    console.log(line("senza memoria", data.off));
+    console.log("confronto: due task uguali, uno lanciato con YANO_MEMORY=off");
+    return;
+  }
+  if (action === "start") {
+    const r = await memory.start({ log: (m) => console.log(m) });
+    console.log(`memoria: ${r.started ? "avviata" : r.reason}`);
+    return;
+  }
+  throw new Error(`azione sconosciuta: ${action} (status, list, search, rm, stats, start)`);
 }
 
 async function down() {
@@ -1120,6 +1219,7 @@ try {
   else if (cmd === "design") await designCommand(a, ...args.slice(1));
   else if (cmd === "approve") await engine({ op: "approve", taskId: a, ok: b !== "--no", by: `${env.owner()} da terminale` });
   else if (cmd === "mcp") mcpCommand(...args);
+  else if (cmd === "memory") await memoryCommand(...args);
   else if (cmd === "down") await down();
   else if (cmd === "health" || cmd === "doctor") process.exitCode = (await check()).every((c) => c.ok) ? 0 : 1;
   else if (cmd === "logs") process.stdout.write(fs.readFileSync(logFile, "utf8").split("\n").slice(-60).join("\n"));
