@@ -11,7 +11,7 @@
     "yano": "./bin/yano.mjs"
   },
   "scripts": {
-    "test": "node --import ./test/scrub-env.mjs --test --test-concurrency=1 test/*.test.mjs"
+    "test": "node --import ./test/scrub-env.mjs --test --test-force-exit --test-timeout=60000 --test-concurrency=1 test/*.test.mjs"
   },
   "dependencies": {
     "@dietrichgebert/ponytail": "5.3.3",

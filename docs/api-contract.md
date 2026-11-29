@@ -1115,10 +1115,141 @@ Il resto del brief (skill security-review, gate, difetti, `files`) resta come ne
 
 ---
 
-# Contratto v7 — QA visuale deterministica prima della QA (task t20)
+# Contratto v7 — limite breve ai comandi di test (task t19)
 
-Versione: **7** (task t20, fase piano). Le v2 (broker/segreti), v3 (`submit`/`assign`), v4
-(timeout/watchdog), v5 (cache/tool output) e v6 (scansione) restano vincolanti e invariate.
+Versione: **7** (task t19, fase piano). Le v2 (broker/segreti), v3 (`submit`/`assign`), v4 (limite
+`bash`, battito, `unstick`), v5 (cache prompt, output compatti) e v6 (`yano scan`) restano
+**vincolanti e invariate**, salvo i due punti qui sotto (A e B): cambiano solo il **limite di tempo**
+dei comandi che lanciano test e lo **script `test`** dei `package.json` di yano e broker.
+
+Perimetro: **nessuna rotta HTTP**, nessun messaggio MQTT nuovo, nessun campo nuovo in `task.json`,
+nessun file di configurazione nuovo, **niente frontend**. Tutto passa dalle variabili d'ambiente già
+consegnate all'agente (v4, punto F).
+
+## A. Limite breve per i comandi di test
+
+Motivo: nel passato 13 comandi hanno preso ~3 ore, fino a 42 minuti ciascuno, quasi tutti `test` che
+non chiudevano il processo (runner che resta in ascolto di una porta o di un figlio). Il limite unico
+di 10 minuti è troppo lungo per un comando che, se è sano, finisce in pochi secondi.
+
+Regola, applicata nello stesso punto della v4 (gestore `tool_call` / `tool_execution_start`
+dell'estensione, `toolName === "bash"`):
+
+```
+limiteBash = YANO_BASH_TIMEOUT_MS / 1000                   default 600 (10 min)   [v4, invariato]
+limiteTest = YANO_TEST_TIMEOUT_MS / 1000                   default 180 (3 min)
+limite     = comandoDiTest ? min(limiteTest, limiteBash) : limiteBash
+input.timeout = min(input.timeout ?? ∞, limite + 60)
+```
+
+- `YANO_TEST_TIMEOUT_MS` assente, `0`, negativo o non numerico → 180000. Più alto di
+  `YANO_BASH_TIMEOUT_MS` → vale il limite `bash` (il limite breve non può allungare la vita di un
+  comando).
+- **Come si riconosce un comando di test** (`isTestCommand(command)`, funzione pura in
+  `src/toolguard.mjs`): il comando si spezza sui separatori di shell `&&`, `||`, `;`, `|`, newline; per
+  ogni segmento si prendono i primi token saltando le assegnazioni `NAME=valore`; è un test se il
+  primo token (o il suo `basename`, per i percorsi `./node_modules/.bin/...`) è uno di:
+
+  | Forma | Esempio |
+  |---|---|
+  | `node` … con un argomento che è esattamente `--test` | `node --test test/*.test.mjs` |
+  | `npm test` | `npm test` |
+  | `npm run test` / `npm run test:<qualcosa>` / `npm run tests` | `npm run test:unit` |
+  | `vitest`, `jest`, `pytest` | `vitest run`, `jest src` |
+  | `npx <uno dei precedenti o playwright>` | `npx vitest run` |
+  | `playwright test` | `npx playwright test e2e` |
+  | `cargo test`, `go test` | `go test ./...` |
+  | `python`/`python3` con `-m pytest` | `python3 -m pytest -q` |
+
+  Un testo che **parla** di un test non lo è: `echo "npm test"`, `git log --grep="npm test"`,
+  `cat package.json`, `npm install`, `npm run build`, `node script.mjs` restano al limite di 10
+  minuti. È la ragione per cui si guardano i primi token del segmento e non una regex su tutta la
+  stringa: un `git log` lento non deve morire a 3 minuti.
+- Il resto della v4 è invariato: timer dell'estensione che scatta prima di quello di pi, chiusura di
+  tutto l'albero (SIGTERM, poi SIGKILL), `pi` mai toccato, `reap` a fine passo, `unstick` del watchdog.
+- Il watchdog **non cambia** (v4, punto E): il suo `toolStuckMs` resta `YANO_BASH_TIMEOUT_MS + 120000`.
+  Un comando di test viene chiuso dal nostro timer a 3 minuti, molto prima che il watchdog lo veda
+  appeso: `unstick` non entra in gioco.
+
+### Messaggio all'agente
+
+Forma della v4, con il limite vero del comando, più un suggerimento **solo** quando serve:
+
+```
+Comando interrotto dopo 3 min (limite YANO_TEST_TIMEOUT_MS): processo e figli chiusi.
+Rilanciarlo in background o a pezzi; per un server usare un timeout esplicito.
+```
+
+Con un comando di test il nome della variabile nel messaggio è quello che l'ha limitato. Se il
+segmento di test è un `node --test` **senza** `--test-force-exit`, si aggiunge:
+
+```
+Il runner non chiude da solo: rilanciare con --test-force-exit (e --test-timeout=60000).
+```
+
+Con `--test-force-exit` già presente il suggerimento non compare. Il messaggio continua a essere un
+**errore** del tool, in coda al testo già prodotto.
+
+## B. Script `test` che chiude davvero
+
+`package.json` di yano: lo script `test` passa `--test-force-exit` e `--test-timeout=60000`. Idem i
+due script (`test`, `test:unit`) di `broker/package.json`. Motivo: un test che lascia aperto un
+handle tiene in vita il runner; senza `--test-force-exit` il comando resta appeso e il limite di 3
+minuti morde. `--test-timeout=60000` ferma **un singolo test** che si pianta, invece di far scadere
+tutta la suite: se un test legittimo supera 60 s, alza il suo `timeout` nel test, non il globale.
+
+## C. Impostazioni (aggiunta alla tabella v4, punto F)
+
+| Variabile | Default | Chi la legge | Effetto |
+|---|---|---|---|
+| `YANO_TEST_TIMEOUT_MS` | `180000` | estensione | tetto di un comando `bash` che lancia test (punto A) |
+
+`YANO_TEST_TIMEOUT_MS` viaggia con `YANO_BASH_TIMEOUT_MS` nello script di lancio dell'agente
+(`src/herdr.mjs`): vale per agenti sull'host, nei container e per ogni team, e per l'orchestratore.
+
+## D. Criteri di accettazione (verificabili)
+
+1. `YANO_TEST_TIMEOUT_MS` assente/`0`/negativo/non numerico → 180000; `=20000` → 20000; `=900000`
+   con `YANO_BASH_TIMEOUT_MS=600000` → 600000 (min).
+2. `isTestCommand`: vero per `node --test …`, `npm test`, `npm run test`, `npm run test:unit`,
+   `vitest`, `npx vitest run`, `jest`, `npx playwright test`, `pytest`, `python3 -m pytest -q`,
+   `cargo test`, `go test ./...`, `sleep 1 && npm test`; falso per `echo "npm test"`,
+   `git log --grep="npm test"`, `cat package.json`, `npm install`, `npm run build`,
+   `node script.mjs`, `npm run lint`.
+3. `guard.start(id, "bash", "npm test")` arma un timer da 180000 ms; `guard.start(id, "bash", "sleep 5")`
+   uno da 600000 ms; `cap(undefined, "npm test")` → 240 e `cap(undefined, "sleep 5")` → 660 (il timeout
+   più basso chiesto dall'agente resta rispettato: `cap(300, "sleep 5")` → 300, come v4).
+4. Comando di test oltre il limite: albero morto, `pi` vivo, risultato d'errore con «interrotto dopo
+   3 min» e `YANO_TEST_TIMEOUT_MS`; il suggerimento `--test-force-exit` compare per `node --test`
+   senza il flag e **non** compare con il flag.
+5. `herdr.agentCommand` restituisce `env.YANO_TEST_TIMEOUT_MS` (default `"180000"`, e il valore
+   impostato nell'ambiente di yano), quindi lo script di lancio lo esporta e `docker exec -e` lo
+   passa al container.
+6. `package.json` di yano e `broker/package.json`: gli script `test` (e `test:unit`) contengono
+   `--test-force-exit` e `--test-timeout=60000`; `npm test` in entrambe le cartelle finisce da solo.
+
+## E. Cosa NON cambia
+
+- Nessuna rotta HTTP, nessun messaggio MQTT, nessun campo di `task.json`, nessun frontend.
+- `YANO_BASH_TIMEOUT_MS`, `cap()` con `+60`, `toolguard.reap`, `unstick` e watchdog: identici alla v4.
+- Nessun «nessun output da N secondi»: il limite è sul tempo del comando, non sul silenzio. Gli agenti
+  filtrano l'output con `tail`/`grep` e un comando sano può restare muto a lungo.
+
+## F. Test che saranno scritti (prima rossi)
+
+| File | Copre |
+|---|---|
+| `test/toolguard.test.mjs` | tabella `isTestCommand` (positivi e negativi); timer breve/lungo per chiamata; `cap` con e senza comando di test; messaggio con il limite vero, nome variabile giusto, suggerimento `--test-force-exit` solo quando manca; `--test-force-exit` già presente → nessun suggerimento; flag negli script `test` dei due `package.json` |
+| `test/procs.test.mjs` | `testTimeoutMs()`: default 180000, override, valori assurdi ignorati, min con `toolTimeoutMs()` |
+| `test/session.test.mjs` | `herdr.agentCommand` porta `YANO_TEST_TIMEOUT_MS` nello script di lancio (host e container), come `YANO_BASH_TIMEOUT_MS` |
+| `test/stall.test.mjs` | invariato: il watchdog non cambia (nessun test nuovo, si verifica che resti verde) |
+
+---
+
+# Contratto v8 — QA visuale deterministica prima della QA (task t20)
+
+Versione: **8** (task t20, fase piano). Le v2 (broker/segreti), v3 (`submit`/`assign`), v4
+(timeout/watchdog), v5 (cache/tool output), v6 (scansione) e v7 (limite breve ai comandi di test) restano vincolanti e invariate.
 Nessuna implementazione in questo passo.
 
 Perimetro: **nessuna pagina nuova, nessuna interfaccia** (passo frontend saltato: il task tocca solo

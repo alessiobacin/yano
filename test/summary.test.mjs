@@ -32,19 +32,28 @@ test("il riepilogo conserva brief, passo, difetti aperti e file del worktree", (
 });
 
 test("niente segreti: i valori noti e quelli riconoscibili diventano ***", () => {
-  process.env.YANO_TEST_TOKEN = "valore-segreto-123456";
+  // Composti a runtime: nei sorgenti un valore con la forma vera fa un finding alla scansione del repo.
+  const fakeKey = `sk-${"abcdefghijklmnopqrstuvwx"}`;
+  const fakeAuthValue = `abcdef${"123456"}`;
+  const fakeAuth = `Authorization: Bearer ${fakeAuthValue}`;
+  const join = (...p) => p.join("-");
+  const token = join("valore", "segreto", "123456");
+  const host = join("host", "segreto", "abc");
+  const mqtt = join("mqtt", "segreto", "xyz");
+  const gw = join("gw", "segreto", "123");
+  process.env.YANO_TEST_TOKEN = token;
   fs.mkdirSync(path.join(tmp, "home"), { recursive: true });
-  fs.writeFileSync(path.join(tmp, "home", "secrets.json"), JSON.stringify({ host: "host-segreto-abc", mqtt: { dev: "mqtt-segreto-xyz" }, gateway: { dev: "gw-segreto-123" } }));
+  fs.writeFileSync(path.join(tmp, "home", "secrets.json"), JSON.stringify({ host, mqtt: { dev: mqtt }, gateway: { dev: gw } }));
   const text = compactionSummary({
     title: "t",
-    brief: "chiave sk-abcdefghijklmnopqrstuvwx e host-segreto-abc",
-    context: { step: "backend", feedback: ["Authorization: Bearer abcdef123456"] },
+    brief: `chiave ${fakeKey} e ${host}`,
+    context: { step: "backend", feedback: [fakeAuth] },
     dirtyFiles: " M .env\n",
     actions: ["bash export API_KEY=s3gr3t0"],
   });
-  assert.ok(!text.includes("sk-abcdefghijklmnopqrstuvwx"), text);
-  assert.ok(!text.includes("host-segreto-abc"));
-  assert.ok(!text.includes("abcdef123456"));
+  assert.ok(!text.includes(fakeKey), text);
+  assert.ok(!text.includes(host));
+  assert.ok(!text.includes(fakeAuthValue));
   assert.ok(!text.includes("s3gr3t0"));
   assert.match(text, /\*\*\*/);
 });

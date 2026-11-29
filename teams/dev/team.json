@@ -47,11 +47,11 @@
       "prompt": "frontend.md",
       "skills": [
         "nextjs-development",
-        "impeccable",
+        "vercel-react-best-practices",
+        "shadcn",
         "design-taste-frontend",
-        "redesign-existing-projects",
         "unslop",
-        "vercel-react-best-practices"
+        "impeccable"
       ],
       "cli": {
         "node": "eseguire script",

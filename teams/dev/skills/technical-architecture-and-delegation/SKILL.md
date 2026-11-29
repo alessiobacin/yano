@@ -6,13 +6,10 @@ description: >
 
 # Technical architecture and delegation
 
-This is an original, markdown-only Paperclip skill designed for Pi Agent and Claude Code skill discovery. It guides work; it does not grant access, decide approvals, or replace the role's immutable playbook.
-
 ## Before starting
 
-- Read the assigned role instructions, COMPANY.md, BUSINESS.md, and the task acceptance criteria.
-- Confirm the task owner and required approval in Paperclip.
-- Use only tools, data, and environments authorized for this company.
+- Read the assignment, the plan, the repository instructions and the acceptance criteria.
+- Use only the tools, data and environments the task grants.
 
 ## Procedure
 
@@ -27,9 +24,5 @@ A short technical decision record and implementation plan with named owners, int
 
 ## Stop and escalate
 
-Escalate unknown production access, regulated data, security findings, major migrations, and infrastructure spend to the human Owner.
+Escalate unknown production access, regulated data, security findings, major migrations, and infrastructure spend to the user (verdict needs_user).
 
-## References
-
-- https://docs.paperclip.ing/guides/org/org-structure/
-- https://docs.paperclip.ing/guides/power/execution-policy/

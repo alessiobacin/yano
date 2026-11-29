@@ -1,0 +1,11 @@
+{
+  "slug": "shadcn",
+  "repository": "https://github.com/shadcn-ui/ui",
+  "commit": "0e5b2e621a9ee4cf6a604bbe6c5c0d5b70561eb4",
+  "sourcePath": "skills/shadcn",
+  "license": "MIT",
+  "licenseUrl": "https://github.com/shadcn-ui/ui/blob/0e5b2e621a9ee4cf6a604bbe6c5c0d5b70561eb4/LICENSE.md",
+  "note": "CLI fissata a shadcn@4.23.1",
+  "licensePath": "LICENSE.md",
+  "sha256": "09f9ea127cb0f3a9904a37df5aa0ecab57955a6bed274de45d0e03be71444a54"
+}
