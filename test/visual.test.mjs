@@ -23,6 +23,7 @@ const MODELS = {
 function modelServer(handler) {
   const calls = [];
   const server = http.createServer((req, res) => {
+    res.setHeader("connection", "close"); // ogni test ha il suo server: niente connessioni riusate (Node 22)
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
