@@ -15,7 +15,8 @@ export const empty = () => ({ version: 1, max: DEFAULT_MAX, items: [] });
 export function load() {
   if (!fs.existsSync(QUEUE_FILE)) return empty();
   const state = readJson(QUEUE_FILE);
-  return { ...empty(), ...state, items: state.items ?? [] };
+  // `recoverable` arriva dalla v15: senza il campo una voce ferma è definitiva.
+  return { ...empty(), ...state, items: (state.items ?? []).map((i) => ({ recoverable: false, ...i })) };
 }
 
 // Contiene percorsi e brief, mai segreti: comunque leggibile solo da te.
@@ -59,6 +60,7 @@ export function add(state, { project, title, description, brief, team: teamName 
     taskId: null,
     reason: null,
     notified: false,
+    recoverable: false,
   };
   state.items.push(item);
   return item;
@@ -93,28 +95,33 @@ export function setMax(state, value) {
 
 // Dipendenze e attesa dell'utente: gli stati si ricalcolano da soli a ogni giro.
 // Più passate perché una voce ferma deve fermare anche chi aspettava lei.
+// Il fermo per dipendenza è recuperabile (v15): vale con `recoverable` e senza task suo.
 const MOVING = new Set(["pending", "waiting_after", "waiting_user"]);
+const movable = (item) => MOVING.has(item.status) || (item.status === "stopped" && item.recoverable && !item.taskId);
 export function refresh(state) {
   let changed = false;
   for (let pass = 0; pass <= state.items.length; pass++) {
     const done = new Set(state.items.filter((i) => i.status === "done").map((i) => i.id));
-    const stopped = new Set(state.items.filter((i) => i.status === "stopped").map((i) => i.id));
-    const known = new Set(state.items.map((i) => i.id));
+    const known = new Map(state.items.map((i) => [i.id, i]));
     let moved = false;
     for (const item of state.items) {
-      if (!MOVING.has(item.status)) continue;
-      const gone = item.after.filter((d) => !known.has(d) || stopped.has(d));
+      if (!movable(item)) continue;
+      const gone = item.after.filter((d) => !known.has(d) || (known.get(d).status === "stopped" && !known.get(d).recoverable));
+      const soft = item.after.filter((d) => known.get(d)?.status === "stopped" && known.get(d).recoverable);
       const waiting = item.after.filter((d) => !done.has(d));
-      const [status, reason] = gone.length
-        ? ["stopped", `dopo fermato o rimosso: ${gone.join(", ")}`]
-        : waiting.length
-          ? ["waiting_after", `dopo ${waiting.join(", ")}`]
-          : item.needsUser
-            ? ["waiting_user", `aspetta te: yano queue start ${item.id}`]
-            : ["pending", null];
-      if (item.status !== status || item.reason !== reason) {
+      const [status, reason, recoverable] = gone.length
+        ? ["stopped", `dopo fermato o rimosso: ${gone.join(", ")}`, false]
+        : soft.length
+          ? ["stopped", `dopo fermato: ${soft.join(", ")}`, true]
+          : waiting.length
+            ? ["waiting_after", `dopo ${waiting.join(", ")}`, false]
+            : item.needsUser
+              ? ["waiting_user", `aspetta te: yano queue start ${item.id}`, false]
+              : ["pending", null, false];
+      if (item.status !== status || item.reason !== reason || item.recoverable !== recoverable) {
         item.status = status;
         item.reason = reason;
+        item.recoverable = recoverable;
         changed = moved = true;
       }
     }
@@ -145,27 +152,31 @@ const halted = (task) => {
 };
 
 // Riavvio del motore: nessuna voce persa, nessuna avviata due volte (contratto v12, D).
+// Il fermo per blocco è temporaneo (v15): la voce segue il task quando lo si riprende o lo si unisce.
 export function reconcile(state, { taskOf, branchOf }) {
   let changed = false;
+  const visit = (item) => item.status === "starting" || item.status === "started" || (item.status === "stopped" && item.recoverable && item.taskId);
   for (const item of state.items) {
-    if (item.status !== "starting" && item.status !== "started") continue;
+    if (!visit(item)) continue;
     const task = item.taskId ? taskOf(item.taskId) : undefined;
     let next = null;
     if (item.status === "starting") {
-      if (task) next = ["started", null];
-      else if (branchOf(item)) next = ["stopped", `avvio interrotto dal riavvio; il branch yano/${item.taskId} resta nel progetto`];
-    } else if (!task) next = ["stopped", `task ${item.taskId} non trovato`];
-    else if (task.status === "done") next = ["done", null];
-    else if (task.status === "cancelled") next = ["stopped", `task ${item.taskId} annullato`];
+      if (task) next = ["started", null, false];
+      else if (branchOf(item)) next = ["stopped", `avvio interrotto dal riavvio; il branch yano/${item.taskId} resta nel progetto`, false];
+    } else if (!task) next = ["stopped", `task ${item.taskId} non trovato`, false];
+    else if (task.status === "done") next = ["done", null, false];
+    else if (task.status === "cancelled") next = ["stopped", `task ${item.taskId} annullato`, false];
     else {
       const why = halted(task);
-      if (why) next = ["stopped", why];
+      if (why) next = ["stopped", why, true];
+      else if (item.status === "stopped") next = ["started", null, false];
     }
     if (!next) continue;
-    const [status, reason] = next;
-    if (item.status !== status || item.reason !== reason) {
+    const [status, reason, recoverable] = next;
+    if (item.status !== status || item.reason !== reason || item.recoverable !== recoverable) {
       item.status = status;
       item.reason = reason;
+      item.recoverable = recoverable;
       changed = true;
     }
   }

@@ -698,6 +698,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     try { herdr.alert(`yano: coda, ${item.id} ferma`, item.reason ?? ""); } catch {}
     if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_stopped", queueId: item.id, taskId: item.taskId, title: item.title, reason: item.reason });
   };
+  // La ripresa sostituisce il testo del fermo: se eri via ti arriva il fermo, poi la ripresa.
+  const announceResumed = async (item) => {
+    const text = `yano: la voce ${item.id} "${item.title}" è ripartita (${item.status}).`;
+    log(`coda: ${item.id} riparte (${item.status})`);
+    notifier.raise(`queue:${item.id}`, text);
+    if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_resumed", queueId: item.id, taskId: item.taskId, title: item.title, status: item.status });
+  };
   // L'id del task si riserva su file prima di creare: un riavvio a metà creazione non fa doppioni.
   const nextTaskId = (project) => {
     let n = 1;
@@ -708,6 +715,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     item.taskId ??= nextTaskId(item.project);
     item.status = "starting";
     item.reason = null;
+    item.recoverable = false;
     queueApi.save(state);
     try {
       await ops.create({ project: item.project, title: item.title, description: item.brief, team: item.team, playbook: item.playbook, images: item.images, design: item.design ?? undefined, id: item.taskId, queueId: item.id });
@@ -734,6 +742,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // "starting" rimaste da un riavvio: si ritenta con lo stesso taskId, mai un secondo task.
       for (const item of state.items.filter((i) => i.status === "starting" && !tasks.has(i.taskId))) changed = (await launch(state, item)) || changed;
       for (const item of queueApi.pick(state, occupants())) changed = (await launch(state, item)) || changed;
+    }
+    // `notified` acceso = fermo già annunciato: se la voce non è più ferma, la ripresa va annunciata una
+    // volta sola. Regge anche se un `queue list` ha già fatto ripartire la voce tra due giri.
+    for (const item of state.items) {
+      if (item.status === "stopped" || !item.notified) continue;
+      item.notified = false;
+      changed = true;
+      await announceResumed(item);
     }
     for (const item of state.items.filter((i) => i.status === "stopped" && !i.notified)) {
       item.notified = true;

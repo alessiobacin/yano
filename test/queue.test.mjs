@@ -26,8 +26,8 @@ test("add scrive la voce completa, con id progressivi mai riusati", () => {
   const state = queue.empty();
   const item = queue.add(state, base);
   assert.deepEqual(
-    { id: item.id, project: item.project, title: item.title, brief: item.brief, team: item.team, playbook: item.playbook, status: item.status, taskId: item.taskId },
-    { id: "q1", project: app, title: base.title, brief: base.description, team: "dev", playbook: "feature", status: "pending", taskId: null },
+    { id: item.id, project: item.project, title: item.title, brief: item.brief, team: item.team, playbook: item.playbook, status: item.status, taskId: item.taskId, recoverable: item.recoverable },
+    { id: "q1", project: app, title: base.title, brief: base.description, team: "dev", playbook: "feature", status: "pending", taskId: null, recoverable: false },
   );
   assert.deepEqual({ design: item.design, images: item.images, after: item.after, needsUser: item.needsUser, parallel: item.parallel }, { design: null, images: [], after: [], needsUser: false, parallel: false });
   assert.ok(Date.parse(item.createdAt), "createdAt è una data");
@@ -251,5 +251,103 @@ test("reconcile: un task sparito ferma la voce", () => {
   Object.assign(state.items[0], { status: "started", taskId: "t7" });
   queue.reconcile(state, { taskOf: () => undefined, branchOf: () => false });
   assert.equal(state.items[0].status, "stopped");
+  assert.equal(state.items[0].recoverable, false, "task sparito: fermo definitivo");
   assert.match(state.items[0].reason, /task t7 non trovato/);
+});
+
+test("reconcile: il fermo per blocco è temporaneo e segue il task", () => {
+  const state = queue.empty();
+  queue.add(state, base);
+  const item = state.items[0];
+  Object.assign(item, { status: "started", taskId: "t1" });
+  const running = { id: "t1", status: "running", steps: { plan: { status: "working" } } };
+  const blocked = { id: "t1", status: "running", steps: { plan: { status: "blocked", blockReason: "serve il tuo ok" } } };
+
+  assert.equal(queue.reconcile(state, { taskOf: () => blocked, branchOf: () => true }), true);
+  assert.equal(item.status, "stopped");
+  assert.equal(item.recoverable, true, "il fermo per blocco non è definitivo");
+  assert.match(item.reason, /bloccato/);
+
+  // Il task viene ripreso: la voce segue il task, non resta ferma.
+  assert.equal(queue.reconcile(state, { taskOf: () => running, branchOf: () => true }), true);
+  assert.equal(item.status, "started");
+  assert.equal(item.recoverable, false);
+  assert.equal(item.reason, null);
+
+  // Di nuovo bloccato, poi unito: la voce diventa done.
+  queue.reconcile(state, { taskOf: () => blocked, branchOf: () => true });
+  assert.equal(item.status, "stopped");
+  assert.equal(item.recoverable, true);
+  queue.reconcile(state, { taskOf: () => ({ ...running, status: "done" }), branchOf: () => true });
+  assert.equal(item.status, "done");
+  assert.equal(item.recoverable, false);
+
+  // Un fermo già definitivo non viene toccato, anche se il task gira.
+  Object.assign(item, { status: "stopped", recoverable: false, taskId: "t9", reason: "annullato" });
+  assert.equal(queue.reconcile(state, { taskOf: () => running, branchOf: () => true }), false);
+  assert.equal(item.status, "stopped");
+});
+
+test("reconcile: annullamento e scomparsa chiudono il fermo per sempre", () => {
+  const state = queue.empty();
+  queue.add(state, base);
+  const item = state.items[0];
+  Object.assign(item, { status: "stopped", taskId: "t2", reason: "passo plan bloccato", recoverable: true });
+
+  queue.reconcile(state, { taskOf: () => ({ id: "t2", status: "cancelled", steps: {} }), branchOf: () => true });
+  assert.equal(item.status, "stopped");
+  assert.equal(item.recoverable, false, "task annullato: fermo definitivo");
+  assert.match(item.reason, /annullato/);
+
+  Object.assign(item, { recoverable: true, reason: "passo plan bloccato" });
+  queue.reconcile(state, { taskOf: () => undefined, branchOf: () => true });
+  assert.equal(item.status, "stopped");
+  assert.equal(item.recoverable, false, "task sparito: fermo definitivo");
+  assert.match(item.reason, /non trovato/);
+});
+
+test("refresh: il dipendente di una voce bloccata si sblocca da solo", () => {
+  const state = queue.empty();
+  queue.add(state, base); // q1
+  queue.add(state, { ...base, title: "dopo", after: ["q1"] }); // q2
+  const [one, two] = state.items;
+  Object.assign(one, { status: "stopped", taskId: "t1", reason: "passo plan bloccato", recoverable: true });
+
+  queue.refresh(state);
+  assert.equal(two.status, "stopped");
+  assert.equal(two.recoverable, true, "dipendenza recoverable: fermo temporaneo");
+  assert.match(two.reason, /q1/);
+
+  // La dipendenza viene ripresa (reconcile l'ha riportata started): il dipendente torna in attesa.
+  Object.assign(one, { status: "started", recoverable: false, reason: null });
+  queue.refresh(state);
+  assert.equal(two.status, "waiting_after");
+  assert.equal(two.recoverable, false);
+
+  // La dipendenza finisce: il dipendente è candidabile.
+  Object.assign(one, { status: "done" });
+  queue.refresh(state);
+  assert.equal(two.status, "pending");
+  assert.equal(two.reason, null);
+});
+
+test("refresh: dipendenza annullata o rimossa ferma la voce per sempre", () => {
+  const state = queue.empty();
+  queue.add(state, base); // q1
+  queue.add(state, { ...base, title: "dopo", after: ["q1"] }); // q2
+  const [one, two] = state.items;
+
+  Object.assign(one, { status: "stopped", recoverable: false, reason: "task t1 annullato" });
+  queue.refresh(state);
+  assert.equal(two.status, "stopped");
+  assert.equal(two.recoverable, false, "dipendenza definitivamente ferma: fermo definitivo");
+  assert.match(two.reason, /q1/);
+
+  // Rimosso dalla coda: stessa storia, la voce resta ferma.
+  queue.remove(state, "q1");
+  Object.assign(two, { status: "pending", recoverable: false, reason: null });
+  queue.refresh(state);
+  assert.equal(two.status, "stopped");
+  assert.equal(two.recoverable, false);
+  assert.match(two.reason, /q1/);
 });

@@ -3194,10 +3194,11 @@ riparte, così un nuovo fermo avvisa di nuovo.
 
 ## D. `src/daemon.mjs` — `promote()` e avvisi
 
-`promote()` fotografa gli stati prima di `reconcile`/`refresh` e, dopo avvii e riprese, per ogni
-voce:
-- era `stopped` e ora non lo è → `notified: false`, poi `queue_resumed` (v. sotto).
-- è `stopped` e `notified: false` → `notified: true`, poi `queue_stopped` come in v12.
+`promote()` applica `reconcile`/`refresh`, poi dopo avvii e riprese, per ogni voce:
+- è `stopped` e `notified: false` → `notified: true`, poi `queue_stopped` come in v12 (fermo).
+- **non** è più `stopped` e `notified: true` (il fermo era già stato annunciato) → `notified: false`,
+  poi `queue_resumed` (ripresa). `notified` fa da segno del fermo: così la ripresa si annuncia una
+  volta sola anche se un `yano queue list` ha già fatto ripartire la voce tra due giri.
 
 Nessun altro comportamento del motore cambia: un task bloccato continua a **non** essere rilanciato
 dalla coda (nessun `retry` automatico) e continua a non occupare un posto; è la **voce** che segue il
