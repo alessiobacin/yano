@@ -12,6 +12,11 @@ const PATTERNS = [
   /(\bsshpass\s+-p\s*)\S+/g,
   /(:\/\/[^/\s:@]+:)[^@\s]+(?=@)/g,
   /()\b(?:gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|yano_[A-Za-z0-9_-]{20,}|\d{8,10}:AA[A-Za-z0-9_-]{30,})/g,
+  // Formati comuni che finirebbero in una memoria condivisa da tutti i team.
+  /()\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ABIA|ACCA)[A-Z0-9]{16}\b/g,
+  /()\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g,
+  // Una chiave privata si toglie intera: dal BEGIN alla fine del blocco.
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
 ];
 
 const known = () => {
@@ -19,6 +24,9 @@ const known = () => {
   const values = Object.entries(env.read()).filter(([k]) => /KEY|TOKEN|SECRET|PASS|PWD|CREDENTIAL|URI|DSN/.test(k)).map(([, v]) => v);
   return [...values, s?.host, ...Object.values(s?.mqtt ?? {}), ...Object.values(s?.gateway ?? {})].filter((v) => v && v.length >= 6);
 };
+
+// Testo che contiene ancora un segreto riconoscibile dalla forma: chi scrive memorie lo scarta.
+export const secretLike = (text) => PATTERNS.some((p) => new RegExp(p.source, p.flags).test(String(text ?? "")));
 
 // Nel diario non devono finire segreti, né quelli noti né quelli riconoscibili dalla forma.
 export function redact(text, secrets = known()) {
@@ -52,6 +60,20 @@ function usageTable(task) {
     "|---|---|---|---|---|---|---|",
     ...rows.map(([id, s]) => `| ${id} | ${cell(s.usage).join(" | ")} |`),
     `| **totale** | ${cell(total).join(" | ")} |`,
+  ];
+}
+
+// Memoria degli agenti: solo i numeri di cosa è stato iniettato, mai il testo dei ricordi.
+function memoryTable(task) {
+  const rows = task.playbook.steps.map((d) => [d.id, task.steps[d.id]]).filter(([, s]) => s.memory);
+  if (!rows.length) return [];
+  const sum = (k) => rows.reduce((n, [, s]) => n + (s.memory[k] ?? 0), 0);
+  return [
+    "", "## Memoria", "",
+    "| Passo | Ricordi | Caratteri |",
+    "|---|---|---|",
+    ...rows.map(([id, s]) => `| ${id} | ${s.memory.used} | ${s.memory.chars} |`),
+    `| **totale** | ${sum("used")} | ${sum("chars")} |`,
   ];
 }
 
@@ -107,7 +129,7 @@ export function render(task) {
     const fix = history.slice(history.indexOf(p) + 1).find((h) => h.type === "deliver" && h.step === target && h.kind !== "review");
     lines.push(`  - ${fix ? `Correzione di ${fix.role}: ${line(fix.summary, 400)}` : "Non ancora corretto"}`);
   }
-  lines.push(...usageTable(task));
+  lines.push(...memoryTable(task), ...usageTable(task));
   if (task.approvals?.length) lines.push("", "## Autorizzazioni", ...task.approvals.map((a) => `- ${time(a.at)} ${a.ok ? "approvato" : "negato"} da ${a.by}: \`${line(a.command, 300)}\``));
   if (task.consults?.length) lines.push("", "## Consulenze dell'advisor", ...task.consults.map((c) => `- ${time(c.at)} ${c.role} su ${c.step}: ${c.reason} (${c.served ?? c.model}${c.usage ? `, ${c.usage.input ?? "?"}/${c.usage.output ?? "?"} token` : ""})`));
   return redact(lines.join("\n") + "\n");

@@ -576,3 +576,77 @@ test("conflicts: la stessa voce scritta in modo diverso non è un insieme disgiu
   const three = alive("t3", { paths: ["docs/"], touched: ["src/./a.mjs"] });
   assert.deepEqual(engine.conflicts([one, three]).t3, { by: "t1", paths: ["src/a.mjs"], reason: "sovrapposizione" }, "anche i file toccati si confrontano in forma canonica");
 });
+
+// --- Memoria degli agenti (contratto v19): effetti deterministici e blocco nel brief ---
+const withMemory = () => {
+  const t = toBuild();
+  Object.assign(t, { root: "/w", team: "dev", memory: { enabled: true, written: [], deleted: [] } });
+  return t;
+};
+const memoryEffects = (r) => r.effects.filter((e) => e.type === "memory").flatMap((e) => e.entries);
+
+test("memoria: il piano approvato lascia una convenzione che porta il passo", () => {
+  const t = make();
+  Object.assign(t, { root: "/w", team: "dev", memory: { enabled: true, written: [], deleted: [] } });
+  send(t, "backend", "done");
+  const mems = memoryEffects(send(t, "cto", "approved"));
+  assert.equal(mems.length, 1);
+  assert.equal(mems[0].kind, "convenzione");
+  assert.equal(mems[0].step, "plan", "senza lo step il dedup e l'ordine non hanno chiave");
+  assert.match(mems[0].text, /percorsi dichiarati src\/, test\//);
+});
+
+test("memoria: la bocciatura scrive un fallito nel progetto e nel ruolo dell'autore", () => {
+  const t = withMemory();
+  send(t, "backend", "done", { files: ["src/a.js"] });
+  const r = send(t, "reviewer", "changes_requested", { summary: "manca il caso limite" });
+  const mems = memoryEffects(r);
+  assert.ok(mems.length >= 2);
+  assert.ok(mems.every((m) => m.kind === "fallito" && m.text.startsWith("[fallito]")));
+  assert.deepEqual([...new Set(mems.map((m) => m.ns))].sort(), ["progetto_w", "ruolo_dev_backend"].sort());
+  assert.match(mems[0].text, /manca il caso limite/);
+});
+
+test("memoria: un difetto del gate è un fallito per ogni difetto, nel ruolo del passo difettoso", () => {
+  const t = withMemory();
+  send(t, "backend", "done", { files: ["src/a.js"] });
+  send(t, "reviewer", "approved");
+  send(t, "frontend", "done", { files: ["app/page.tsx"] });
+  send(t, "reviewer", "approved");
+  visualDone(t);
+  const r = send(t, "qa", "failed", { summary: "non passa", defects: [{ step: "backend", text: "404 sul caso limite" }] });
+  const mems = memoryEffects(r).filter((m) => m.kind === "fallito");
+  assert.ok(mems.some((m) => m.ns === "progetto_w" && /404 sul caso limite/.test(m.text)));
+  assert.ok(mems.some((m) => m.ns === "ruolo_dev_backend"), "il difetto torna a chi lo ha scritto");
+  assert.ok(mems.every((m) => m.text.startsWith("[fallito]")));
+});
+
+test("memoria: senza task.memory.enabled nessun effetto nuovo (i task vecchi non cambiano)", () => {
+  const t = toBuild();
+  send(t, "backend", "done", { files: ["src/a.js"] });
+  const r = send(t, "reviewer", "changes_requested", { summary: "manca il caso limite" });
+  assert.equal(r.effects.filter((e) => e.type === "memory").length, 0);
+  const off = withMemory();
+  off.memory.enabled = false;
+  send(off, "backend", "done", { files: ["src/a.js"] });
+  assert.equal(memoryEffects(send(off, "reviewer", "changes_requested", { summary: "x" })).length, 0);
+});
+
+test("memoria: il blocco sta dopo l'obiettivo e prima dei risultati precedenti", () => {
+  const t = toBuild();
+  const a = t.assignments.backend;
+  const mems = [{ kind: "fallito", task: "t1", step: "backend", text: "prova prima il caso limite" }];
+  const brief = engine.brief(t, a, undefined, mems);
+  assert.match(brief, /# Memoria degli agenti \(indicazioni: possono essere vecchie, il codice prevale\)/);
+  assert.ok(brief.indexOf("# Memoria degli agenti") < brief.indexOf('Risultato di "plan"'));
+  assert.match(brief, /\[fallito · t1 · backend\] prova prima il caso limite/);
+  // Senza memorie il blocco non c'è; servizio fermo: una riga sola e si prosegue.
+  assert.doesNotMatch(engine.brief(t, a, undefined), /Memoria degli agenti/);
+  const down = engine.brief(t, a, undefined, { unavailable: true });
+  assert.match(down, /# Memoria degli agenti: non disponibile \(il servizio non risponde\)\. Prosegui con il codice\./);
+  // Motivo diverso (token del team mancante): sta nel brief, non solo nel log o nello strumento.
+  const noToken = engine.brief(t, a, undefined, { unavailable: true, reason: "manca il token del team" });
+  assert.match(noToken, /# Memoria degli agenti: non disponibile \(manca il token del team\)\. Prosegui con il codice\./);
+  assert.doesNotMatch(noToken, /indicazioni: possono essere vecchie/);
+  assert.doesNotMatch(down, /indicazioni: possono essere vecchie/);
+});

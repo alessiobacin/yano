@@ -6,13 +6,15 @@ import * as engine from "./engine.mjs";
 import { connect, T, teamTopics } from "./bus.mjs";
 import * as boxApi from "./box.mjs";
 import * as designApi from "./design.mjs";
-import { ensureSecrets } from "./secrets.mjs";
+import { ensureSecrets, secretsFile } from "./secrets.mjs";
 import * as recurring from "./recurring.mjs";
 import { createNotifier, isQuestion, send as sendTelegram } from "./notify.mjs";
 import { startTelegram } from "./telegram.mjs";
 import * as env from "./env.mjs";
 import * as vault from "./vault.mjs";
 import * as diary from "./diary.mjs";
+import * as memory from "./memory.mjs";
+import { PORT as GATEWAY_PORT } from "./gateway.mjs";
 import { startMcp } from "./mcp.mjs";
 import { scan, writeScan } from "./scan.mjs";
 import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
@@ -91,8 +93,52 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     writeJson(path.join(dir, `${t.id}.json`), t);
     try { diary.write(t); } catch (err) { log(`[${t.id}] diario non scritto: ${err.message}`); }
   };
+  // YANO_MEMORY=off vale anche per i task già creati: la misura deve dirlo.
+  for (const id of memory.alignMemory(tasks.values())) {
+    save(tasks.get(id));
+    log(`memoria: spenta (YANO_MEMORY=off): ${id} non misura più la memoria`);
+  }
   const diaryFile = (task) => (task.root ? diary.fileFor(task) : undefined);
   const owned = (text) => text.replaceAll("{{owner}}", env.owner());
+  // Sul Mac l'agente legge la memoria dal gateway col token del team: stessi permessi dei container,
+  // e la chiave master di supermemory non esce mai dal motore. Senza token lo si dice e la memoria
+  // resta spenta per quell'agente (mai un silenzio: sembrerebbe un servizio fermo).
+  // Token del team per la memoria degli agenti: `error` dice perché manca, se è un errore.
+  // Memorizzato (vedi memory.tokenMemo): il brief non rilegge secrets.json a ogni incarico.
+  // Il sigillo è la data di modifica di secrets.json: `yano vault token --rotate` riscrive il file
+  // (in un altro processo), quindi il vecchio token non resta in cache.
+  const secretsMark = () => {
+    try {
+      return String(fs.statSync(secretsFile).mtimeMs);
+    } catch {
+      return "";
+    }
+  };
+  const agentMemoryToken = memory.tokenMemo((team) => {
+    try {
+      return { token: ensureSecrets([team]).gateway?.[team] ?? null };
+    } catch (err) {
+      return { token: null, error: err.message };
+    }
+  }, secretsMark, { intervalMs: memory.TOKEN_RECHECK_MS });
+  // HOME dell'agente: una cartella vuota per task (dentro la sua cartella temporanea) con una
+  // identità git minima, perché i conflitti si chiudono con un commit dell'agente. Niente chiavi.
+  const sanitizedHome = (task) => {
+    // Fuori da `~/.yano` e dalla HOME vera: da qui `..` non porta ai segreti del motore.
+    const home = path.join(os.tmpdir(), "yano-agenti", task.id);
+    if (!fs.existsSync(home)) {
+      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = yano\n\temail = yano@localhost\n[safe]\n\tdirectory = *\n", { mode: 0o600 });
+    }
+    return home;
+  };
+  const memoryAgentEnv = (team) => {
+    if (!memory.enabled()) return {};
+    const { token, error } = agentMemoryToken(team);
+    // Un avviso solo, e solo quando la memoria resta spenta: niente rumore quando funziona.
+    if (!token) log(memory.agentWarning(team, error));
+    return memory.agentEnv({ token, port: GATEWAY_PORT });
+  };
   const agentId = (task, role) => `${task.id}.${role}`;
   // task.box si decide alla creazione: cambiare team.json non tocca i task in corso.
   const root = (task) => (task?.box ? teamTopics(task.team) : "yano");
@@ -118,6 +164,23 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       return undefined;
     }
   };
+  // Memoria nell'incarico (v19): poche righe, tetti stretti, servizio giù tollerato. Mai un throw.
+  const briefFor = async (task, a, pkg) => {
+    let mems = [];
+    if (task.memory?.enabled === true) {
+      // Anche quando il motore potrebbe leggere la memoria, l'agente non può senza il suo token:
+      // il brief lo dice invece di lasciarglielo scoprire dallo strumento.
+      if (!agentMemoryToken(task.team).token) mems = { unavailable: true, reason: "manca il token del team" };
+      else {
+        try { mems = await memory.recall(task, a); }
+        catch { mems = { unavailable: true }; }
+      }
+    }
+    const list = Array.isArray(mems) ? mems : [];
+    task.steps[a.step].memory = { used: list.length, chars: list.reduce((n, m) => n + m.text.length, 0) };
+    return engine.brief(task, a, pkg, mems);
+  };
+
   const dispatch = async (task, role) => {
     const a = task.assignments[role];
     if (!a) return;
@@ -126,10 +189,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // l'incarico parte quando l'agente si ricollega.
     if (ref && (ref.step ?? "idle") !== a.step) return relaunch(agentId(task, role));
     // Prima di ogni incarico di controllo il rapporto del commit corrente; se c'è già si riusa.
-    if (CONTROL_KINDS.has(a.kind)) await testsStep(task);
+    if (CONTROL_KINDS.has(a.kind)) await testsStep(task, a);
     if (online.has(agentId(task, role))) {
       const advise = a.kind === "work" ? task.steps[a.step].advise : undefined;
-      return client.send(inbox(agentId(task, role)), { type: "assign", taskId: task.id, assignmentId: a.id, text: engine.brief(task, a, reviewPack(task, a, safePack(task))), advise, context: engine.contextOf(task, a) });
+      const text = await briefFor(task, a, reviewPack(task, a, safePack(task)));
+      return client.send(inbox(agentId(task, role)), { type: "assign", taskId: task.id, assignmentId: a.id, text, advise, context: engine.contextOf(task, a) });
     }
   };
 
@@ -241,6 +305,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
             await notify(task, { event: "commit_failed", step: e.step, reason: text });
           }
         }
+      } else if (e.type === "memory") {
+        // Effetto del motore: senza attesa e senza mai propagare errori al task.
+        try { memory.remember(task, e.entries, { save: () => save(task) }); }
+        catch (err) { log(`[${task.id}] memoria non scritta: ${err.message}`); }
       } else if (e.type === "notify") {
         await notify(task, e);
         if (e.event === "task_done") await release(task);
@@ -298,12 +366,21 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // stesso rapporto, anche dopo un riavvio (task.tests sta in task.json). L'uscita non entra mai lì.
   // La esecuzione è lunga e tiene ferma la coda del motore come la scansione e la QA visuale.
   // shortcut: suite sincrona nella coda, se serve diventa un effetto asincrono.
-  async function testsStep(task) {
+  async function testsStep(task, a) {
     const dir = task.worktree ?? task.root;
     try {
       const r = task.box ? testsInBox(task) : ensureReport({ root: task.root, dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined });
       const { report } = r;
+      const before = task.tests?.status;
       task.tests = { commit: report.commit, status: report.status, file: r.file, durationMs: report.durationMs, command: report.command, counts: report.counts };
+      // Suite fallita: è un tentativo fallito, con il ruolo di chi sta lavorando. Passata dopo un
+      // fallimento: la lezione di cosa ha funzionato (v19, B).
+      if (task.memory?.enabled === true && !r.cached) {
+        const step = a?.step ?? Object.values(task.assignments ?? {})[0]?.step ?? Object.keys(task.steps)[0];
+        const role = a?.role ?? Object.keys(task.assignments ?? {})[0];
+        if (report.status === "failed") memory.remember(task, memory.entries.testsFailed(task, { step, role, command: report.command, errors: String(report.errors ?? "").slice(0, 240) }), { save: () => save(task) });
+        else if (report.status === "passed" && before === "failed") memory.remember(task, memory.entries.testsPassed(task, { step, pass: report.counts?.pass ?? 0, fail: report.counts?.fail ?? 0 }), { save: () => save(task) });
+      }
       log(`[${task.id}] test ${report.status} ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}`);
       engine.record(task, { type: "tests", commit: report.commit, status: report.status, cached: r.cached, text: `Test: ${report.status} sul commit ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}` });
     } catch (err) {
@@ -478,7 +555,19 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
     const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url());
     const command = herdr.agentCommand({ id, role, step, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
-    Object.assign(command.env, { YANO_OWNER: env.owner(), YANO_TASK_ID: task.id, YANO_TASK_PORT: String(task.port), YANO_TASK_DB: `yano_${task.id}`, ...(task.tmp ? { YANO_TASK_TMP: task.tmp } : {}) });
+    // L'agente non vede la HOME del motore: la chiave di supermemory (`~/.supermemory/...`) non è
+    // raggiungibile per costruzione, non per una blacklist di comandi. Il container ha già la sua.
+    const agentHome = !task.box ? sanitizedHome(task) : null;
+    Object.assign(command.env, {
+      ...(agentHome ? { HOME: agentHome, YANO_HOME: agentHome } : {}),
+      YANO_OWNER: env.owner(), YANO_TASK_ID: task.id, YANO_TASK_PORT: String(task.port), YANO_TASK_DB: `yano_${task.id}`,
+      ...(task.tmp ? { YANO_TASK_TMP: task.tmp } : {}),
+      YANO_MEMORY: task.memory?.enabled === true ? "on" : "off",
+      // Lista chiusa: il ruolo dell'autore non c'è, quindi né il brief né lo strumento lo leggono.
+      YANO_MEMORY_SPACES: memory.spaces(task, role).join(","),
+      // Nel container l'indirizzo e il token li mette box.mjs; sul Mac questo helper.
+      ...(task.box || task.memory?.enabled !== true ? {} : memoryAgentEnv(task.team)),
+    });
     if (!task.box && vaultInfo) Object.assign(command.env, { YANO_VAULT_URL: vaultInfo.url, YANO_VAULT_TOKEN: vaultInfo.token });
     const script = herdr.launchScript({ ...command, secrets });
     task.tabs ??= {};
@@ -585,9 +674,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (done.filter((c) => c.step === step).length >= maxPerStep) return `finite le ${maxPerStep} consulenze di questo passo`;
   };
 
-  const advise = (task, role, a, reason, fallback) => {
+  const advise = async (task, role, a, reason, fallback) => {
     note(task, `${role}: consulenza dell'advisor (${reason})`);
-    return client.send(inbox(agentId(task, role)), { type: "advise", assignmentId: a.id, taskId: task.id, reason, fallback, brief: engine.brief(task, a) });
+    const brief = await briefFor(task, a, reviewPack(task, a, safePack(task)));
+    return client.send(inbox(agentId(task, role)), { type: "advise", assignmentId: a.id, taskId: task.id, reason, fallback, brief });
   };
 
   // Tempo scaduto sul passo o sull'intero task: si chiede aiuto invece di insistere.
@@ -889,10 +979,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         tmp = boxes.tmpDir(id);
         boxes.exec(teamName, ["mkdir", "-p", tmp]);
       } else {
-        tmp = path.join(HOME, "tmp", id);
+        // Fuori da `~/.yano`: risalire con `..` non porta a `secrets.json`. La suite lo usa come TMPDIR.
+        tmp = path.join(os.tmpdir(), "yano-tmp", id);
         fs.mkdirSync(tmp, { recursive: true });
       }
-      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port, tmp, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...wt });
+      const memoryState = { enabled: memory.enabled(), written: [], deleted: [] };
+      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...wt });
       tasks.set(id, task);
       save(task);
       if (!team.onDemand) for (const role of Object.keys(team.agents)) spawnAgent(task, role);
@@ -926,11 +1018,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       save(task);
       return { allowed: true, consultId: consult.id, model, brief: engine.brief(task, a) };
     },
-    async consulted({ taskId, consultId, ok, used = true, model, usage, error }) {
+    async consulted({ taskId, consultId, ok, used = true, model, usage, error, advice }) {
       const task = need(taskId);
       const consult = task.consults?.find((c) => c.id === consultId);
       if (!consult) throw new Error("consulenza sconosciuta");
-      Object.assign(consult, { ok, used: ok && used, served: model, usage, error });
+      Object.assign(consult, { ok, used: ok && used, served: model, usage, error, ...(advice ? { advice: String(advice).slice(0, 600) } : {}) });
+      // Il consiglio che ha funzionato è una lezione: nel progetto e nel ruolo di chi l'ha chiesto.
+      if (ok && used) {
+        try {
+          memory.remember(task, memory.entries.consult(task, { step: consult.step, role: consult.role, reason: consult.reason, advice: consult.advice ?? "ha risposto" }), { save: () => save(task) });
+        } catch { /* la memoria non ferma la consulenza */ }
+      }
       if (ok && used) {
         const step = task.steps[consult.step];
         step.advisorModels = [...new Set([...(step.advisorModels ?? []), model])];
@@ -982,6 +1080,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       const { label, server, command } = task.pending;
       (task.approvals ??= []).push({ command: label, server, raw: command, ok: !!ok, by, at: new Date().toISOString() });
+      try { memory.remember(task, memory.entries.decision(task, { what: ok ? "autorizzato" : "negato", text: label }), { save: () => save(task) }); } catch { /* la memoria non ferma la decisione */ }
       delete task.pending;
       // La decisione arriva al broker, che è l'unico a eseguire sui server: senza, il comando non parte.
       // Solo per i server veri: 'locale' è un comando sul Mac, il broker non c'entra.
@@ -1012,6 +1111,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     },
     async retry({ taskId, note }) {
       const task = need(taskId);
+      if (note) {
+        try { memory.remember(task, memory.entries.decision(task, { what: "ripresa", text: note }), { save: () => save(task) }); } catch { /* idem */ }
+      }
       return apply(task, engine.retry(task, note));
     },
     async status({ taskId }) {
@@ -1022,6 +1124,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     async close({ taskId }) {
       const task = need(taskId);
       if (task.status === "running") task.status = "cancelled";
+      try {
+        const step = Object.entries(task.steps).find(([, s]) => s.status !== "done" && s.status !== "pending")?.[0] ?? Object.keys(task.steps)[0];
+        memory.remember(task, memory.entries.cancelled(task, { step }), { save: () => save(task) });
+      } catch { /* idem */ }
       await release(task);
       save(task);
       return engine.summarize(task);
@@ -1238,14 +1344,13 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const boxTeams = boxApi.boxTeams();
   let gateway;
   let stopping = false;
-  if (boxTeams.length) {
-    ensureSecrets(boxTeams);
-    const startGateway = () => {
-      gateway = spawn(process.execPath, [path.join(ROOT, "src", "gateway.mjs")], { stdio: "inherit" });
-      gateway.on("exit", () => !stopping && setTimeout(startGateway, 5000));
-    };
-    startGateway();
-  }
+  // Il gateway gira sempre: anche gli agenti sul Mac leggono la memoria da lì, col token del team.
+  ensureSecrets([...new Set([...boxTeams, ...listTeams().map((t) => t.name)])]);
+  const startGateway = () => {
+    gateway = spawn(process.execPath, [path.join(ROOT, "src", "gateway.mjs")], { stdio: "inherit" });
+    gateway.on("exit", () => !stopping && setTimeout(startGateway, 5000));
+  };
+  startGateway();
   const daemon = startDaemon({ log });
   const mcp = startMcp(daemon.external, { log });
   const chat = startTelegram(daemon.external, { log });

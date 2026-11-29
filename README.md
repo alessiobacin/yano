@@ -733,7 +733,36 @@ Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo 
 - Le CLI assegnate sono dichiarate e controllate, non c'è un blocco sulle altre.
 - Il merge nel branch corrente è automatico.
 - L'aggiornamento automatico del motore (**`~/.yano/update.json`**) esegue la suite e si riavvia da solo: durante la suite il motore sta fermo, come quando esegue i test di un task. Se non vuoi che si riavvii, `YANO_UPDATE=off`. Il rollback automatico è `git reset --hard` sul commit sano: il lavoro unito resta sul branch `yano/<task>` e nel reflog, ma `main` torna indietro di un commit.
-- La memoria condivisa fra agenti non è ancora usata.
+
+## Memoria degli agenti
+
+Gli agenti non si ripetono gli stessi errori: yano scrive in **supermemory** (`127.0.0.1:6767`) solo
+eventi strutturati, mai trascrizioni, diff o file.
+
+- **Namespace**: `utente` (preferenze e decisioni), `progetto_<slug>` (architettura, convenzioni,
+  trappole; tentativi, fallimenti e soluzioni del progetto), `ruolo_<team>_<ruolo>` (lezioni di
+  mestiere). `<slug>` è il nome della cartella del progetto.
+- **Cosa si scrive**: piano approvato, review bocciata, difetti del gate (uno per difetto), advisor
+  che ha risposto, suite fallita e poi passata, merge in conflitto o riuscito, decisioni dell'utente
+  (autorizzazioni, riprese, annullamenti). Un tentativo fallito è marcato `[fallito]`: chi legge non
+  deve interpretarlo. Prima di ogni scrittura il testo passa dal filtro dei segreti; oltre 700
+  caratteri si taglia, e lo stesso evento non si scrive due volte. Il filtro copre anche i formati
+  comuni: id di chiave AWS, token Slack, blocchi di chiave privata.
+- **Cosa entra nell'incarico**: al massimo 5 ricordi (350 caratteri ciascuno, 1200 in tutto), in
+  ordine fisso (stesso passo, stesso task, progetto, ruolo, utente) e con i falliti per primi. Un task
+  ripreso riceve per primi i suoi tentativi falliti. Il blocco è dichiarato per quello che è:
+  *indicazioni che possono essere vecchie, il codice prevale*. Chi controlla (review, gate) non riceve
+  le memorie di ruolo dell'autore.
+- **Lo strumento** `yano_memory` cerca soltanto, e solo nei namespace dell'incarico: scrive il motore.
+  Gli agenti non vedono mai la chiave di supermemory: passano dal gateway di yano col token del team
+  (sul Mac come in container), quindi un agente non legge le memorie di un altro team.
+- **Se supermemory è fermo** il task prosegue: nel brief c'è una riga «memoria non disponibile»,
+  `yano health` lo segnala come guasto non vitale, niente si blocca. `YANO_MEMORY=off` spegne tutto.
+- **Avvio**: `yano up` lo avvia (anche dopo un riavvio del Mac, perché `yano boot` passa da lì), con
+  `YANO_MEMORY_CMD` per un comando esplicito. `yano down` non lo ferma: supermemory non è di yano.
+- **Misura**: `yano memory stats` divide i passi dei task con e senza memoria e stampa token
+  (`input + output`) e giri medi, più i caratteri di memoria iniettati. Il confronto onesto è su due
+  task uguali, uno con `YANO_MEMORY=off`.
 
 ## Tutti i comandi
 
@@ -750,6 +779,7 @@ Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo 
 | `yano retry`, `close`, `approve` | gestione di un task |
 | `yano team …`, `model …`, `cli …`, `build` | team e modelli |
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |
+| `yano memory [list\|search\|rm\|stats\|start]` | memoria degli agenti: cosa ha scritto yano, ricerca, cancellazione, misura, avvio |
 | `yano shots <url>`, `yano demo <cartella>` | screenshot e app di prova |
 
 ## Sviluppo
