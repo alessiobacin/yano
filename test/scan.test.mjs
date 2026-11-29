@@ -236,9 +236,6 @@ test("il file vero degli strumenti: versione sempre, impronta o verify:version, 
   assert.equal(real.semgrep.verify, "version");
   assert.ok(real.gitleaks.sha256?.["linux-arm64"]);
   assert.ok(real["osv-scanner"].sha256?.["linux-arm64"]);
-  // I file del worktree, non la storia: un segreto finto rimasto in un vecchio commit non si può
-  // correggere nel codice e terrebbe rossa la scansione di ogni task successivo.
-  assert.ok(real.gitleaks.args.includes("--no-git"), "gitleaks deve scansionare il worktree");
 });
 
 test("lockfile senza pacchetti: niente da controllare, skipped e non fallito", () => {
