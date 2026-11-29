@@ -84,7 +84,7 @@ test("QA visuale non eseguita: rapporto scritto, diario not_run, notifica, QA as
       const files = type === "work" ? [`${step}.txt`] : [];
       for (const f of files) fs.writeFileSync(path.join(task.worktree, f), step);
       const verdict = { work: "done", review: "approved", gate: "passed", cleanup: "done", conflict: "done" }[type];
-      await request(agent, { op: "submit", taskId: task.id, role, result: { assignmentId: m.assignmentId, verdict, summary: `ok ${step}`, files, ...(step === "plan" && type === "work" ? { frontend: "app" } : {}), models: [type === "review" || type === "gate" ? "b" : "a"] } }, 2000).catch(() => {});
+      await request(agent, { op: "submit", taskId: task.id, role, result: { assignmentId: m.assignmentId, verdict, summary: `ok ${step}`, files, ...(step === "plan" && type === "work" ? { frontend: "app", paths: ["src/"] } : {}), models: [type === "review" || type === "gate" ? "b" : "a"] } }, 2000).catch(() => {});
     });
     await agent.subscribeAsync(T.inbox(id), { qos: 1 });
     live.set(id, agent);

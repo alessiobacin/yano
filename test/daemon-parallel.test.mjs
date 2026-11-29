@@ -1,0 +1,247 @@
+// Task in parallelo quando i file non si sovrappongono (contratto v17), motore e MQTT veri su
+// 127.0.0.1:3410 (porta riservata a questo file). Progetti git finti; gli incarichi si consegnano
+// direttamente via `submit`, senza agenti, così il gate è quello vero del motore.
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createServer } from "node:net";
+import { execFileSync } from "node:child_process";
+
+const PORT = 3410;
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-parallel-"));
+process.env.YANO_HOME = path.join(tmp, "home");
+// La suite dei progetti finti non è quella di yano: un comando minimo, nessun tempo perso.
+process.env.YANO_TESTS_CMD = "node suite.mjs";
+
+const { Aedes } = await import("aedes");
+const aedes = await Aedes.createBroker();
+const server = createServer(aedes.handle);
+await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
+
+const { startDaemon } = await import("../src/daemon.mjs");
+const { connect, request, T } = await import("../src/bus.mjs");
+const real = await import("../src/herdr.mjs");
+const { HOME } = await import("../src/config.mjs");
+const queue = await import("../src/queue.mjs");
+
+const fake = {
+  agentCommand: real.agentCommand,
+  launchScript: real.launchScript,
+  openTab: ({ tab, script }) => (scripts.push({ tab, script }), { tab: `w:${tab}` }),
+  closeTab: () => {},
+  alert: () => {},
+  panes: () => [],
+  reportAgent: () => {},
+};
+const scripts = [];
+const ok = async () => ({ name: "x", ok: true });
+const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {} };
+
+const clients = [];
+let daemon;
+let client;
+
+const git = (dir, ...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" }).trim();
+const mkProject = (name) => {
+  const project = fs.mkdtempSync(path.join(tmp, `${name}-`));
+  git(project, "init", "-b", "main");
+  git(project, "config", "user.email", "t@t");
+  git(project, "config", "user.name", "t");
+  fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ name, version: "0.0.0" }));
+  fs.writeFileSync(path.join(project, "suite.mjs"), "console.log('# pass 1\\n# fail 0');\n");
+  fs.writeFileSync(path.join(project, "a.txt"), "a\n");
+  git(project, "add", "-A");
+  git(project, "commit", "-m", "init");
+  return project;
+};
+
+const call = async (msg) => {
+  const r = await request(client, msg, 20_000);
+  if (!r.ok) throw new Error(r.error);
+  return r.data;
+};
+const create = (project, title = "prova", extra = {}) => call({ op: "create", project, title, team: "dev", ...extra });
+const taskOf = (created) => daemon.tasks.get(created.id);
+const submit = (task, role, result) => call({ op: "submit", taskId: task.id, role, result });
+const planDone = async (task, paths, extra = {}) => {
+  await submit(task, "backend", { assignmentId: task.assignments.backend.id, verdict: "done", summary: "piano", frontend: "nessuna", paths, models: ["a"], ...extra });
+  return submit(task, "cto", { assignmentId: task.assignments.cto.id, verdict: "approved", summary: "ok", models: ["b"] });
+};
+const workDone = (task, role, files = []) => submit(task, role, { assignmentId: task.assignments[role].id, verdict: "done", summary: "fatto", files, models: ["a"] });
+const finish = (task) => {
+  for (const step of Object.values(task.steps)) step.status = "done";
+  task.status = "done";
+};
+
+daemon = startDaemon({ boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0 });
+client = connect();
+clients.push(client);
+await new Promise((r) => client.once("connect", r));
+await new Promise((r) => setTimeout(r, 150));
+
+after(async () => {
+  for (const c of clients) c.end(true);
+  await daemon.stop();
+  aedes.close();
+  server.close();
+});
+
+test("due task dello stesso progetto con percorsi disgiunti sviluppano insieme", async () => {
+  const project = mkProject("parallelo");
+  const one = taskOf(await create(project, "prima"));
+  const two = taskOf(await create(project, "seconda"));
+  // I piani partono sempre, anche sugli stessi file: il confronto c'è dopo.
+  assert.equal(one.steps.plan.status, "working");
+  assert.equal(two.steps.plan.status, "working");
+  assert.deepEqual(two.paused, { by: one.id, paths: [], reason: "dichiarazione mancante" });
+
+  await planDone(one, ["src/a/"]);
+  assert.equal(one.admitted, true);
+  assert.equal(one.steps.backend.status, "working", "il primo sviluppa");
+  assert.equal(two.paused ?? null, null, "la dichiarazione del primo è arrivata e i file sono disgiunti");
+  assert.notEqual(two.steps.backend.status, "working", "il secondo aspetta di aver chiuso il suo piano");
+
+  await planDone(two, ["src/b/"]);
+  assert.equal(two.admitted, true);
+  assert.equal(one.steps.backend.status, "working");
+  assert.equal(two.steps.backend.status, "working", "file disgiunti: i due sviluppi convivono");
+  assert.deepEqual(one.paths, ["src/a/"]);
+  assert.deepEqual(two.paths, ["src/b/"]);
+});
+
+test("percorsi sovrapposti: il secondo resta fermo, nessuno sviluppo, e la coda dice perché", async () => {
+  const project = mkProject("sovrapposti");
+  const one = taskOf(await create(project, "prima"));
+  const two = taskOf(await create(project, "seconda"));
+  await planDone(one, ["src/queue.mjs", "docs/api-contract.md"]);
+  await planDone(two, ["src/queue.mjs", "src/daemon.mjs"]);
+  assert.deepEqual(two.paused, { by: one.id, paths: ["src/queue.mjs"], reason: "sovrapposizione" });
+  assert.notEqual(two.steps.backend.status, "working", "nessun passo di sviluppo");
+  assert.equal(two.assignments.backend, undefined);
+  assert.equal(one.steps.backend.status, "working");
+
+  // La coda lo dice: il fermo del task e il progetto occupato da un altro task.
+  const state = queue.load();
+  const item = queue.add(state, { project, title: "ferma" });
+  Object.assign(item, { status: "started", taskId: two.id });
+  const pending = queue.add(state, { project, title: "in attesa" });
+  queue.save(state);
+  const list = await call({ op: "queue", action: "list" });
+  const waiting = (id) => list.items.find((i) => i.id === id).waiting;
+  assert.deepEqual(waiting(item.id), { by: one.id, paths: ["src/queue.mjs"], reason: "sovrapposizione" }, "chi ferma e quali file");
+  assert.deepEqual(waiting(pending.id), { by: one.id, paths: [], reason: "progetto occupato" });
+  assert.equal(list.items.find((i) => i.id === item.id).status, "started", "il fermo non ferma la voce");
+});
+
+test("dichiarazione mancante: il successivo aspetta e riparte da solo appena arriva il piano", async () => {
+  const project = mkProject("mancante");
+  const one = taskOf(await create(project, "prima"));
+  const two = taskOf(await create(project, "seconda"));
+  assert.equal(two.paused.reason, "dichiarazione mancante");
+  // Il piano del primo si chiude su file disgiunti: il secondo è libero di lavorare.
+  await planDone(one, ["src/a/"]);
+  assert.equal(two.paused ?? null, null);
+  await planDone(two, ["src/b/"]);
+  assert.equal(two.steps.backend.status, "working", "riparte da solo, senza intervento");
+});
+
+test("un file non dichiarato, scoperto dal diff, ferma il secondo senza perdere il commit", async () => {
+  const project = mkProject("non-dichiarato");
+  const one = taskOf(await create(project, "prima"));
+  const two = taskOf(await create(project, "seconda"));
+  await planDone(one, ["src/a/"]);
+  await planDone(two, ["src/b/"]);
+  assert.equal(two.steps.backend.status, "working");
+
+  const file = "src/a/raccolto.js";
+  fs.mkdirSync(path.join(two.worktree, "src", "a"), { recursive: true });
+  fs.writeFileSync(path.join(two.worktree, file), "export const raccolto = 1;\n");
+  await workDone(two, "backend", [file]);
+  // Il commit lo fa yano quando il revisore approva: da lì il diff dice cosa il task ha toccato.
+  await submit(two, "reviewer", { assignmentId: two.assignments.reviewer.id, verdict: "approved", summary: "ok", models: ["b"] });
+  assert.deepEqual(two.paused, { by: one.id, paths: [file], reason: "sovrapposizione" }, "il diff ha scoperto il file non dichiarato");
+  assert.ok(two.touched.includes(file), "i file toccati sono aggiornati");
+  assert.match(git(two.worktree, "log", "--pretty=%s"), /yano\(backend\)/, "il commit resta sul ramo");
+
+  // Il primo finisce: il secondo riparte dallo stesso passo, lavoro intatto.
+  const round = two.steps.frontend.round;
+  finish(one);
+  await daemon.gate();
+  assert.equal(two.paused ?? null, null);
+  assert.equal(two.steps.frontend.round, round, "round intatto");
+  assert.match(git(two.worktree, "log", "--pretty=%s"), /yano\(backend\)/, "nessun reset");
+});
+
+test("porte, cartella temporanea e ambiente sono diversi per ogni task", async () => {
+  const a = taskOf(await create(mkProject("porte-a"), "a"));
+  const b = taskOf(await create(mkProject("porte-b"), "b"));
+  assert.notEqual(a.port, b.port, "due task vivi non condividono la porta");
+  for (const t of [a, b]) {
+    assert.equal((t.port - 3100) % 10, 0, "porta nella forma 3100+10k");
+    assert.equal(t.tmp, path.join(HOME, "tmp", t.id));
+    assert.equal(fs.existsSync(t.tmp), true, "cartella temporanea del task creata");
+  }
+  // L'agente sa chi è: id, porta, cartella temporanea e nome del database di prova.
+  // launchScript scrive un file .sh con gli export: si legge quello che l'agente riceve davvero.
+  const script = scripts.map((s) => fs.readFileSync(s.script, "utf8")).join("\n");
+  for (const t of [a, b]) {
+    for (const line of [`YANO_TASK_ID='${t.id}'`, `YANO_TASK_PORT='${t.port}'`, `YANO_TASK_TMP='${t.tmp}'`, `YANO_TASK_DB='yano_${t.id}'`]) {
+      assert.ok(script.includes(line), `manca ${line} nell'ambiente dell'agente`);
+    }
+  }
+});
+
+test("un task vecchio senza percorsi non ferma il motore né gli altri progetti", async () => {
+  const project = mkProject("vecchio");
+  const old = taskOf(await create(project, "senza percorsi"));
+  for (const step of Object.values(old.steps)) step.status = "done";
+  old.status = "running";
+  old.steps.merge.status = "pending";
+  delete old.paths;
+  delete old.admitted;
+  const later = taskOf(await create(project, "dopo un vecchio"));
+  assert.equal(later.paused.reason, "dichiarazione mancante", "attesa prudente, non stallo");
+  // Un altro progetto non c'entra niente e lavora.
+  const elsewhere = taskOf(await create(mkProject("altrove"), "altro progetto"));
+  await planDone(elsewhere, ["src/altro/"]);
+  assert.equal(elsewhere.admitted, true);
+  assert.equal(elsewhere.steps.backend.status, "working");
+});
+
+test("la suite del task gira con TMPDIR della sua cartella temporanea", async () => {
+  const project = mkProject("tmpdir");
+  // La suite del progetto finto scrive dove crede di poter scrivere: la cartella del task.
+  fs.writeFileSync(path.join(project, "suite.mjs"), `import fs from "node:fs";\nfs.writeFileSync("suite-tmpdir.txt", process.env.TMPDIR ?? "");\nconsole.log("# pass 1\\n# fail 0");\n`);
+  git(project, "add", "-A");
+  git(project, "commit", "-m", "suite che guarda TMPDIR");
+  const t = taskOf(await create(project, "tmpdir"));
+  // Un revisore finto si collega: la suite la esegue il motore prima di consegnargli l'incarico.
+  const agent = connect();
+  clients.push(agent);
+  await new Promise((r) => agent.once("connect", r));
+  await agent.subscribeAsync(T.inbox(`${t.id}.cto`), { qos: 1 });
+  await submit(t, "backend", { assignmentId: t.assignments.backend.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/t/"], models: ["a"] });
+  // Il revisore si ricollega sulla sessione del passo: adesso il motore esegue la suite del task.
+  await agent.send(T.presence(`${t.id}.cto`), { online: true }, { retain: true });
+  for (const end = Date.now() + 5000; !fs.existsSync(path.join(t.worktree, "suite-tmpdir.txt")) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(fs.readFileSync(path.join(t.worktree, "suite-tmpdir.txt"), "utf8").trim(), t.tmp);
+});
+
+test("una modifica non committata a un file dichiarato da un altro ferma il secondo, senza perdere niente", async () => {
+  const project = mkProject("non-committato");
+  const one = taskOf(await create(project, "prima"));
+  const two = taskOf(await create(project, "seconda"));
+  await planDone(one, ["a.txt"]);
+  await planDone(two, ["src/b/"]);
+  assert.equal(two.steps.backend.status, "working");
+  // Il secondo tocca `a.txt` senza committare: il gate lo deve vedere lo stesso.
+  const file = path.join(two.worktree, "a.txt");
+  fs.writeFileSync(file, "modifica non committata\n");
+  await daemon.gate();
+  assert.ok(two.touched.includes("a.txt"), `toccati: ${JSON.stringify(two.touched)}`);
+  assert.deepEqual(two.paused, { by: one.id, paths: ["a.txt"], reason: "sovrapposizione" });
+  assert.equal(fs.readFileSync(file, "utf8"), "modifica non committata\n", "nessun reset, nessun checkout");
+});

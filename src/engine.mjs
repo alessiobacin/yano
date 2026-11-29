@@ -1,5 +1,6 @@
 import { bareModel } from "./config.mjs";
 import { addUsage } from "./usage.mjs";
+import { normalizeMany, overlap } from "./paths.mjs";
 // Motore del playbook: funzioni pure, nessun LLM e nessun I/O.
 // Ogni operazione muta il task e restituisce gli effetti da eseguire.
 // Stati di un passo: pending, queued, working, review_queued, reviewing,
@@ -33,6 +34,8 @@ const satisfied = (task, id) =>
 const log = (task, text) => task.log.push({ at: new Date().toISOString(), text });
 const FRONTEND_KINDS = ["app", "vetrina", "rifacimento", "nessuna"];
 const planStep = (task) => task.playbook.steps.find((s) => s.allowSkip)?.id;
+// Finché il gate non ha confrontato i percorsi, solo il piano lavora (contratto v17, B).
+const held = (task, id) => id !== planStep(task) && (!!task.paused || (Array.isArray(task.paths) && task.admitted !== true));
 export const frontendKindOf = (task) => (planStep(task) ? task.steps[planStep(task)].frontendKind ?? null : null);
 // Quale skill di design deve leggere il frontend: la libreria scelta vince sul tipo dichiarato nel piano.
 export function designSkill(task) {
@@ -62,7 +65,7 @@ function schedule(task) {
   if (task.status !== "running") return effects;
   for (const d of task.playbook.steps) {
     const step = task.steps[d.id];
-    if (step.status !== "pending") continue;
+    if (step.status !== "pending" || held(task, d.id)) continue;
     if (!(d.needs ?? []).every((n) => satisfied(task, n))) continue;
     if (d.type === "merge") {
       step.status = "merging";
@@ -83,7 +86,7 @@ function schedule(task) {
   for (const wanted of ["fix_queued", "escalate_queued", "review_queued", "judgment_queued", "queued"]) {
     for (const d of task.playbook.steps) {
       const step = task.steps[d.id];
-      if (step.status !== wanted) continue;
+      if (step.status !== wanted || held(task, d.id)) continue;
       const role = roleFor(task, d.id);
       if (busy.has(role)) continue;
       busy.add(role);
@@ -177,7 +180,7 @@ export function visualApplicable(task) {
   return files.some((f) => UI_FILE.some((re) => re.test(f)));
 }
 
-export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], frontend, visual = [], suppressions, usage, tools, actions, errors }) {
+export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], frontend, paths, visual = [], suppressions, usage, tools, actions, errors }) {
   const a = task.assignments[role];
   if (task.status !== "running" || !a || a.id !== assignmentId) return { ok: false, error: "incarico non attivo", effects: [] };
   const id = a.step;
@@ -232,6 +235,16 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     if (a.kind !== "work" || !d.allowSkip) return { ok: false, error: "frontend vale solo quando consegni il piano", effects: [] };
     if (!FRONTEND_KINDS.includes(frontend)) return { ok: false, error: `tipo frontend non valido: ${frontend} (${FRONTEND_KINDS.join(", ")})`, effects: [] };
   }
+  // Il piano dichiara i file e le cartelle che il task toccherà: senza, il passo non si chiude.
+  let declared;
+  if (paths !== undefined || (a.kind === "work" && d.allowSkip)) {
+    if (a.kind !== "work" || !d.allowSkip) return { ok: false, error: "paths vale solo quando consegni il piano", effects: [] };
+    try {
+      declared = normalizeMany(paths);
+    } catch (e) {
+      return { ok: false, error: e.message, effects: [] };
+    }
+  }
   const needsFrontend = !!task.design?.types && task.playbook.steps.some((s) => s.id === "frontend");
   if (a.kind === "work" && d.allowSkip && needsFrontend && !skip.includes("frontend") && frontend === undefined) {
     return { ok: false, error: "il piano deve dichiarare il tipo del frontend in frontend: app, vetrina, rifacimento o nessuna", effects: [] };
@@ -279,6 +292,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
 
   if (a.kind === "work") {
     if (d.allowSkip) step.skip = skip;
+    if (declared) step.paths = declared;
     if (frontendKind) step.frontendKind = frontendKind;
     step.summary = summary;
     step.files = [...new Set([...step.files, ...files])];
@@ -305,6 +319,12 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     if (verdict === "approved") {
       step.status = "done";
       effects.push({ type: "commit", step: id, files: step.files });
+      // Il piano approvato lascia la sua dichiarazione al task: lo sviluppo aspetta il gate.
+      if (step.paths) {
+        task.paths = step.paths;
+        task.admitted = false;
+        log(task, `percorsi dichiarati: ${step.paths.length} (${step.paths.slice(0, 5).join(", ")}${step.paths.length > 5 ? ", …" : ""})`);
+      }
       // Il salto vale solo dopo che il revisore del piano lo ha approvato.
       for (const s of step.skip ?? []) {
         Object.assign(task.steps[s], { status: "done", skipped: true, summary: `Passo saltato: non serve per questo task (vedi il piano).` });
@@ -634,6 +654,48 @@ export function contextOf(task, a) {
   return { title: task.title, step: a.step, round: step.round, kind: a.kind, goal: d.goal, feedback: step.feedback.slice(-3), delivered: step.files.slice(-20) };
 }
 
+// Il gate dei percorsi (v17, C): funzione pura, nessun I/O. Per ogni task vivo il fermo o null.
+// Conta solo il primo precedente che ferma: la decisione è riproducibile.
+export function conflicts(list) {
+  const groups = new Map();
+  for (const t of list.filter(occupying)) groups.set(t.root, [...(groups.get(t.root) ?? []), t]);
+  const num = (id) => Number(String(id).replace(/^t/, "")) || 0;
+  const setOf = (t) => [...new Set([...(t.paths ?? []), ...(t.touched ?? [])])];
+  const out = {};
+  for (const group of groups.values()) {
+    group.sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")) || num(a.id) - num(b.id));
+    for (const [i, t] of group.entries()) {
+      out[t.id] = null;
+      if (t.parallel) continue;
+      for (const e of group.slice(0, i)) {
+        if (e.parallel) continue;
+        if (!Array.isArray(e.paths)) {
+          out[t.id] = { by: e.id, paths: [], reason: "dichiarazione mancante" };
+          break;
+        }
+        const common = overlap(setOf(e), setOf(t));
+        if (common.length) {
+          out[t.id] = { by: e.id, paths: common, reason: "sovrapposizione" };
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// Il fermo è sparito: si riprende dallo stesso passo, con round e feedback intatti.
+export function admit(task) {
+  const was = task.paused ?? null;
+  task.paused = null;
+  task.admitted = true;
+  if (was) {
+    log(task, `riparte: era fermo (${was.reason}${was.by ? ` con ${was.by}` : ""})`);
+    record(task, { type: "admit", text: `Riparte dopo il fermo: ${was.reason}${was.by ? ` con ${was.by}` : ""}` });
+  }
+  return { ok: true, effects: schedule(task) };
+}
+
 export function summarize(task) {
   return {
     id: task.id,
@@ -643,6 +705,8 @@ export function summarize(task) {
     worktree: task.worktree,
     ...(task.box ? { container: `yano-${task.team}`, project: task.root } : {}),
     port: task.port,
+    ...(task.paths ? { paths: task.paths } : {}),
+    ...(task.paused ? { paused: task.paused } : {}),
     steps: Object.fromEntries(task.playbook.steps.map((d) => [d.id, `${task.steps[d.id].status}${task.steps[d.id].round ? ` (giro ${task.steps[d.id].round})` : ""}`])),
     blocked: task.playbook.steps.filter((d) => task.steps[d.id].status === "blocked").map((d) => d.id),
   };
@@ -727,6 +791,8 @@ export function brief(task, a, pkg) {
     task.description,
     ``,
     `Cartella di lavoro: ${task.worktree}. Porta riservata a questo task: ${task.port}.`,
+    task.tmp ? `Cartella temporanea del task (TMPDIR della suite): ${task.tmp}. Database di prova: yano_${task.id}.` : ``,
+    task.paths ? `Percorsi dichiarati dal piano: ${task.paths.join(", ")}.` : ``,
     a.kind === "cleanup" ? `Prima del merge nel worktree ci sono file non committati:\n${step.fix.detail}\nOccupatene tu: i file che servono al progetto elencali in files (li committa yano); gli altri cancellali oppure aggiungili a .gitignore (ed elenca .gitignore in files). Ciò che sta in consegne/ sono risultati del task: non si cancella mai, anche se si può rigenerare.`
     : a.kind === "conflict" ? `Il merge di ${task.base} nel branch del task va in conflitto:\n${step.fix.detail}\nNel worktree esegui "git merge ${task.base}", risolvi i conflitti, verifica e chiudi il merge con git commit (solo in questo caso il commit lo fai tu).`
     : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Consegna: ${step.summary}`].filter(Boolean).join("\n") : d.goal,

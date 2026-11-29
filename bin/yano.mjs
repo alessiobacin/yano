@@ -258,6 +258,13 @@ async function updateCommand(...rest) {
   if (s.phase === "tests_failed" || s.phase === "broken") console.log("per riprovare dopo aver corretto: yano update retry");
 }
 
+// Perché una voce aspetta, in una riga: chi la ferma e quali file (contratto v17, F).
+const waitingText = (w) => {
+  if (w.reason === "progetto occupato") return `fermo: progetto occupato da ${w.by}`;
+  if (w.reason === "dichiarazione mancante") return `fermo: ${w.by} non ha ancora chiuso il piano (dichiarazione mancante)`;
+  return `fermo: ${w.reason} con ${w.by}${w.paths?.length ? ` (${w.paths.join(", ")})` : ""}`;
+};
+
 // La coda: umile tabella, una riga per voce, nell'ordine degli id.
 async function queueCommand(...rest) {
   const [action = "list", ...more] = rest;
@@ -268,7 +275,7 @@ async function queueCommand(...rest) {
     if (update) console.log(`aggiornamento di yano: ${update.phase}${update.reason ? ` — ${update.reason}` : ""} (yano update)`);
     if (!items.length) return console.log("la coda è vuota");
     for (const i of items) {
-      const suffix = i.status === "waiting_after" ? ` — dopo ${i.after.join(", ")}` : i.status === "waiting_user" ? " — aspetta te" : i.reason ? ` — ${i.reason}` : "";
+      const suffix = i.status === "waiting_after" ? ` — dopo ${i.after.join(", ")}` : i.status === "waiting_user" ? " — aspetta te" : i.waiting ? ` — ${waitingText(i.waiting)}` : i.reason ? ` — ${i.reason}` : "";
       console.log(`${i.id.padEnd(4)}${String(i.status).padEnd(14)}${(i.taskId ?? "").padEnd(5)}${`${i.team}/${i.playbook}`.padEnd(15)}${i.project}   ${i.title}${suffix}`);
     }
     return;

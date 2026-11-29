@@ -259,3 +259,14 @@ test("anche un rapporto vecchio in cache viene ripulito prima di riusarlo", () =
     });
   });
 });
+
+test("la suite eredita il TMPDIR che le passa il motore, e nient'altro di segreto", () => {
+  const dir = project("tmpdir", "node suite.mjs env");
+  fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log(JSON.stringify({ tmp: process.env.TMPDIR }));\n`);
+  const taskTmp = fs.mkdtempSync(path.join(tmp, "task-tmp-"));
+  withCmd("node suite.mjs env", () => {
+    const report = runSuite(dir, { env: { TMPDIR: taskTmp } });
+    assert.equal(report.status, "passed");
+    assert.equal(JSON.parse(report.errors.trim()).tmp, taskTmp, "TMPDIR è quello del task");
+  });
+});

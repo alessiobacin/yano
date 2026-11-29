@@ -15,6 +15,9 @@ import { vaultEnv } from "./vault.mjs";
 export const APP = "/opt/yano";
 export const AGENT_DIR = "/home/node/yano-agent";
 export const RUN_DIR = "/home/node/yano-run";
+// Cartella temporanea di un task dentro il container: separata per task come quella sul Mac.
+export const TMP_DIR = "/work/tmp";
+export const tmpDir = (id) => `${TMP_DIR}/${id}`;
 export const boxName = (team) => `yano-${team}`;
 export const boxed = (team) => !!loadTeam(team).container;
 export const boxTeams = () => listTeams().filter((t) => t.container).map((t) => t.name);

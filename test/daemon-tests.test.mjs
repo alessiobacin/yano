@@ -127,7 +127,7 @@ const newTask = async () => {
       briefs.push({ role: name, text: m.text, runs: runs() });
       const [, step, type] = /passo "(\w+)" \((\w+)\)/.exec(m.text);
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, models: [type === "review" || type === "gate" ? "b" : "a"] };
-      if (step === "plan" && type === "work") result.skip = ["frontend"];
+      if (step === "plan" && type === "work") Object.assign(result, { skip: ["frontend"], paths: ["src/"] });
       // Ogni consegna di lavoro cambia un file davvero: il commit fa cambiare il rapporto.
       if (step !== "plan" && type !== "review" && type !== "gate") {
         const file = path.join(task.worktree, "src", `${step}-${++counters.writes}.js`);

@@ -128,11 +128,12 @@ export function writeReport(root, report) {
 }
 
 // Stesso commit = stesso rapporto: la suite parte una volta sola, anche dopo un riavvio del motore.
-export function ensureReport({ root, dir }) {
+// `env` sono le variabili della singola esecuzione (il TMPDIR del task, contratto v17 E).
+export function ensureReport({ root, dir, env }) {
   const commit = head(dir);
   const cached = readReport(root, commit);
   if (cached) return { report: cached, file: reportPath(root, commit), cached: true };
-  const report = runSuite(dir);
+  const report = runSuite(dir, { env });
   return { report, file: writeReport(root, report), cached: false };
 }
 

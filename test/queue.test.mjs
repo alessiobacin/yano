@@ -351,3 +351,17 @@ test("refresh: dipendenza annullata o rimossa ferma la voce per sempre", () => {
   assert.equal(two.recoverable, false);
   assert.match(two.reason, /q1/);
 });
+
+test("pick: un task fermo per sovrapposizione non conta nel tetto, ma il suo progetto resta occupato", () => {
+  const quarto = dir("quarto");
+  const state = queue.empty();
+  queue.setMax(state, 3);
+  queue.add(state, { ...base, title: "uno", project: app }); // q1
+  queue.add(state, { ...base, title: "due", project: web }); // q2
+  queue.add(state, { ...base, title: "tre", project: other }); // q3
+  queue.add(state, { ...base, title: "quattro", project: quarto }); // q4
+  // Un task vivo occupa un posto e il suo progetto: due posti restano due.
+  assert.deepEqual(queue.pick(state, [{ taskId: "t1", root: other }]).map((i) => i.id), ["q1", "q2"]);
+  // Un task fermo tiene i suoi file e il suo progetto, non il posto: passano anche q3 e q4.
+  assert.deepEqual(queue.pick(state, [{ taskId: "t1", root: other, paused: true }]).map((i) => i.id), ["q1", "q2", "q4"], "il progetto del fermo resta occupato");
+});

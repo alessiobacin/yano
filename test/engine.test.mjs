@@ -8,8 +8,12 @@ const make = () => engine.createTask(loadPlaybook("feature"), { id: "t1", title:
 const send = (t, role, verdict, extra = {}) => {
   const a = t.assignments[role];
   const models = [a?.kind === "review" || a?.kind === "gate" ? "controllore" : "autore"];
-  const r = engine.submit(t, role, { assignmentId: a?.id, verdict, summary: "s", models, ...extra });
+  // Il piano dichiara i percorsi (v17): senza, il passo non si chiude.
+  const plan = a?.kind === "work" && t.playbook.steps.find((s) => s.id === a.step)?.allowSkip ? { paths: ["src/", "test/"] } : {};
+  const r = engine.submit(t, role, { assignmentId: a?.id, verdict, summary: "s", models, ...plan, ...extra });
   assert.ok(r.ok, r.error);
+  // Nella prova il ruolo del gate lo fa chi chiama: il piano approvato ammette lo sviluppo.
+  if (a?.kind === "review" && verdict === "approved" && t.playbook.steps.find((s) => s.id === a.step)?.allowSkip) engine.admit(t);
   return r;
 };
 // La scansione la esegue il motore: qui la si fa passare subito.
@@ -38,6 +42,7 @@ test("il backend pianifica per primo, il CTO controlla; poi backend e frontend l
   send(t, "backend", "done");
   assert.deepEqual([t.assignments.cto.step, t.assignments.cto.kind], ["plan", "review"]);
   send(t, "cto", "approved");
+  engine.admit(t); // il gate ammette i percorsi dichiarati: solo allora backend e frontend partono
   assert.deepEqual(Object.keys(t.assignments).sort(), ["backend", "frontend"]);
 });
 
@@ -412,4 +417,162 @@ test("dopo la credenziale il passo riparte con engine.retry, senza pending", () 
   assert.ok(r.ok, r.error);
   assert.notEqual(t.steps[step].status, "blocked");
   assert.ok(t.steps[step].feedback.some((f) => f.includes("credenziali pronte")));
+});
+
+// --- v17: percorsi dichiarati dal piano, gate deterministico, ripresa dallo stesso passo ---
+
+const raw = (t, role, result) =>
+  engine.submit(t, role, { assignmentId: t.assignments[role]?.id, summary: "s", models: [t.assignments[role]?.kind === "review" || t.assignments[role]?.kind === "gate" ? "controllore" : "autore"], ...result });
+
+test("il piano senza paths non si chiude, le voci non valide nemmeno, quelle valide si normalizzano", () => {
+  const t = make();
+  const refused = (paths) => raw(t, "backend", { verdict: "done", ...(paths === undefined ? {} : { paths }) });
+  let r = refused(undefined);
+  assert.equal(r.ok, false);
+  assert.match(r.error, /il piano deve dichiarare in paths i file e le cartelle che il task toccherà/);
+  r = refused([]);
+  assert.equal(r.ok, false, "un elenco vuoto è una dichiarazione mancante");
+  for (const [bad, re] of [["/etc/passwd", /percorso assoluto/], ["src/../x", /contiene \.\./], ["", /voce vuota/]]) {
+    r = refused([bad]);
+    assert.equal(r.ok, false, `paths ${JSON.stringify(bad)} doveva essere rifiutato`);
+    assert.match(r.error, /paths non valido:/);
+    assert.match(r.error, re);
+  }
+  r = refused(Array.from({ length: 201 }, (_, i) => `src/f${i}.mjs`));
+  assert.match(r.error, /paths non valido: 201 voci \(massimo 200\)/);
+  assert.equal(t.steps.plan.status, "working", "dopo un errore il passo è ancora aperto");
+  assert.equal(t.steps.plan.paths, undefined, "niente su step.paths");
+
+  r = refused(["test/b.test.mjs", "src/a.mjs", "src/a.mjs"]);
+  assert.ok(r.ok, r.error);
+  assert.deepEqual(t.steps.plan.paths, ["src/a.mjs", "test/b.test.mjs"]);
+});
+
+
+test("paths vale solo quando consegni il piano", () => {
+  const t = toBuild();
+  const r = raw(t, "frontend", { verdict: "done", paths: ["src/a.mjs"] });
+  assert.equal(r.ok, false);
+  assert.equal(r.error, "paths vale solo quando consegni il piano");
+});
+
+test("task.paths al done del piano, admitted=false: lo sviluppo aspetta il gate, il piano no", () => {
+  const t = make();
+  raw(t, "backend", { verdict: "done", paths: ["src/queue.mjs", "docs/api-contract.md"] });
+  assert.equal(t.paths, undefined, "il piano non è ancora approvato");
+  const r = raw(t, "cto", { verdict: "approved" });
+  assert.ok(r.ok, r.error);
+  assert.deepEqual(t.paths, ["docs/api-contract.md", "src/queue.mjs"]);
+  assert.equal(t.admitted, false);
+  assert.equal(t.steps.backend.status, "pending", "nessun incarico di sviluppo prima del gate");
+  assert.deepEqual(Object.keys(t.assignments), []);
+  assert.ok(!r.effects.some((e) => e.type === "dispatch"), "nemmeno un effetto di dispatch");
+
+  // Il gate ammette: si riparte dallo stesso passo, con round e feedback intatti.
+  t.steps.backend.round = 1;
+  t.steps.backend.feedback.push("QA: manca il test");
+  const admitted = engine.admit(t);
+  assert.ok(admitted.ok, admitted.error);
+  assert.equal(t.admitted, true);
+  assert.equal(t.paused ?? null, null);
+  assert.deepEqual(Object.keys(t.assignments).sort(), ["backend", "frontend"]);
+  assert.equal(t.steps.backend.round, 1);
+  assert.deepEqual(t.steps.backend.feedback, ["QA: manca il test"]);
+});
+
+test("un task fermo lascia partire il piano e tiene fermo lo sviluppo; admit lo riprende", () => {
+  const t = make();
+  t.paused = { by: "t9", paths: [], reason: "dichiarazione mancante" };
+  raw(t, "backend", { verdict: "done", paths: ["src/a.mjs"] });
+  const r = raw(t, "cto", { verdict: "approved" });
+  assert.ok(r.ok, r.error);
+  assert.equal(t.steps.frontend.status, "pending", "lo sviluppo non parte");
+  assert.equal(t.assignments.frontend, undefined);
+  engine.admit(t);
+  assert.equal(t.paused, null);
+  assert.equal(t.assignments.frontend.step, "frontend");
+});
+
+test("admit su un task che non era fermo è innocuo e non duplica incarichi", () => {
+  const t = toBuild();
+  const before = { ...t.assignments };
+  const r = engine.admit(t);
+  assert.ok(r.ok, r.error);
+  assert.deepEqual(Object.keys(t.assignments).sort(), Object.keys(before).sort());
+});
+
+// Il gate dei percorsi è una funzione pura: nessun I/O, decide solo sugli insiemi dichiarati.
+const alive = (id, extra = {}) => ({
+  id,
+  root: "/p",
+  status: "running",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  steps: { plan: { status: "done" }, backend: { status: "pending" } },
+  ...extra,
+});
+
+test("conflicts: insiemi disgiunti passano, sovrapposti fermano il secondo", () => {
+  const one = alive("t1", { paths: ["src/a.mjs"] });
+  const two = alive("t2", { paths: ["src/b.mjs"] });
+  assert.deepEqual(engine.conflicts([one, two]), { t1: null, t2: null });
+
+  two.paths = ["src/"];
+  assert.deepEqual(engine.conflicts([one, two]), { t1: null, t2: { by: "t1", paths: ["src/a.mjs"], reason: "sovrapposizione" } });
+  // L'ordine della lista non conta: decide createdAt, a parità il numero dell'id.
+  assert.deepEqual(engine.conflicts([two, one]), engine.conflicts([one, two]));
+});
+
+test("conflicts: dichiarazione mancante, ordine per createdAt, gruppi per progetto", () => {
+  // Chi è partito prima e non ha ancora chiuso il piano ferma chi viene dopo.
+  const early = alive("t2", { createdAt: "2026-01-01T00:00:01.000Z" });
+  const late = alive("t1", { createdAt: "2026-01-01T00:00:02.000Z", paths: ["src/a.mjs"] });
+  assert.deepEqual(engine.conflicts([late, early]), { t1: { by: "t2", paths: [], reason: "dichiarazione mancante" }, t2: null });
+  early.paths = ["src/b.mjs"];
+
+  // Progetti diversi non si confrontano mai.
+  const elsewhere = alive("t3", { root: "/altro", paths: ["src/"] });
+  assert.equal(engine.conflicts([early, elsewhere]).t3, null);
+
+  // Chi è fermo continua a tenere i suoi file: il terzo si ferma sul primo.
+  const third = alive("t3", { root: "/p", createdAt: "2026-01-01T00:00:03.000Z", paths: ["src/a.mjs"] });
+  const pausedToo = alive("t4", { root: "/p", createdAt: "2026-01-01T00:00:04.000Z", paths: ["src/a.mjs"] });
+  assert.deepEqual(engine.conflicts([early, third, pausedToo]).t4, { by: "t3", paths: ["src/a.mjs"], reason: "sovrapposizione" });
+});
+
+test("conflicts: parallel non viene fermato e non ferma nessuno; touched entra nell'insieme", () => {
+  const big = alive("t1", { paths: ["src/"], parallel: true });
+  const two = alive("t2", { paths: ["src/a.mjs"], createdAt: "2026-01-01T00:00:01.000Z" });
+  assert.deepEqual(engine.conflicts([big, two]), { t1: null, t2: null });
+
+  // Un file non dichiarato, scoperto dal diff, conta come gli altri.
+  const worker = alive("t1", { paths: ["docs/"], touched: ["package.json"] });
+  const other = alive("t2", { paths: ["package.json"], createdAt: "2026-01-01T00:00:01.000Z" });
+  assert.deepEqual(engine.conflicts([worker, other]).t2, { by: "t1", paths: ["package.json"], reason: "sovrapposizione" });
+});
+
+test("conflicts: solo i task vivi entrano nel confronto", () => {
+  const done = alive("t1", { status: "done", paths: ["src/"] });
+  const two = alive("t2", { paths: ["src/a.mjs"] });
+  assert.deepEqual(engine.conflicts([done, two]), { t2: null });
+  const blocked = alive("t1", { steps: { plan: { status: "blocked" }, backend: { status: "pending" } }, paths: ["src/"] });
+  assert.deepEqual(engine.conflicts([blocked, two]), { t2: null });
+});
+
+test("summarize porta paths e paused quando ci sono", () => {
+  const t = toBuild();
+  t.paused = { by: "t9", paths: ["src/a.mjs"], reason: "sovrapposizione" };
+  const s = engine.summarize(t);
+  assert.deepEqual(s.paths, ["src/", "test/"]);
+  assert.deepEqual(s.paused, { by: "t9", paths: ["src/a.mjs"], reason: "sovrapposizione" });
+  const plain = engine.createTask(chain, { id: "t2", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
+  assert.equal("paused" in engine.summarize(plain), false, "senza fermo il campo non c'è");
+});
+
+test("conflicts: la stessa voce scritta in modo diverso non è un insieme disgiunto", () => {
+  // Riproduzione QA: `src//a.mjs` e `src/./a.mjs` sono lo stesso file di `src/a.mjs`.
+  const one = alive("t1", { paths: ["src/a.mjs"] });
+  const two = alive("t2", { paths: ["src//a.mjs"] });
+  assert.deepEqual(engine.conflicts([one, two]).t2, { by: "t1", paths: ["src/a.mjs"], reason: "sovrapposizione" });
+  const three = alive("t3", { paths: ["docs/"], touched: ["src/./a.mjs"] });
+  assert.deepEqual(engine.conflicts([one, three]).t3, { by: "t1", paths: ["src/a.mjs"], reason: "sovrapposizione" }, "anche i file toccati si confrontano in forma canonica");
 });

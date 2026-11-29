@@ -10,8 +10,13 @@ const cfg = () => designConfig("dev");
 const make = (design) => engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 1, ...(design ? { design } : {}) }).task;
 const plan = (frontend, { skip, verdict = "done" } = {}) => ({ verdict, summary: "piano", models: ["a"], ...(frontend ? { frontend } : {}), ...(skip ? { skip } : {}) });
 // Il piano del flusso feature lo consegna il backend, lo controlla il cto.
-const submitPlan = (t, result) => engine.submit(t, "backend", { assignmentId: t.assignments.backend.id, ...result });
-const approve = (t, role, step) => engine.submit(t, role, { assignmentId: t.assignments[role].id, verdict: "approved", summary: "ok", models: ["b"] });
+const submitPlan = (t, result) => engine.submit(t, "backend", { assignmentId: t.assignments.backend.id, paths: ["src/"], ...result });
+const approve = (t, role, step) => {
+  const r = engine.submit(t, role, { assignmentId: t.assignments[role].id, verdict: "approved", summary: "ok", models: ["b"] });
+  // Il piano approvato aspetta il gate dei percorsi: nella prova lo fa chi chiama.
+  if (t.playbook.steps.find((s) => s.id === step)?.allowSkip) engine.admit(t);
+  return r;
+};
 
 test("piano senza tipo del frontend rifiutato; con tipo valido accettato e registrato", () => {
   const t = make(taskDesign("dev", cfg(), {}));

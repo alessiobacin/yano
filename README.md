@@ -526,6 +526,43 @@ yano queue start q3         # rilascia una voce che aspetta te
 - Se c'è un **aggiornamento del motore in sospeso** (vedi sotto) la coda non avvia niente: le voci
   restano `pending` e partono quando il motore gira sul codice nuovo. `yano queue list` lo dice.
 
+### Task in parallelo quando non toccano gli stessi file
+
+Il motore può tenere due task sullo stesso progetto insieme, ma **solo** se non scrivono gli stessi
+file. La decisione è sua, deterministica, e non costa token.
+
+- Il passo di piano dichiara in `yano_submit` (campo `paths`) i file e le cartelle che il task toccherà,
+  compresi i condivisi: `package.json` e lockfile, schema e migrazioni del database,
+  `docs/api-contract.md`, rotte, configurazione. Percorsi relativi al progetto; una cartella finisce
+  con `/` e copre tutto ciò che sta sotto (`src/new/`). Massimo 200 voci. **Senza la dichiarazione il
+  piano non si chiude**: è la sola cosa che il motore chiede in più.
+- I piani partono sempre, anche insieme sullo stesso progetto. Lo **sviluppo** parte solo dopo il
+  confronto: il task partito dopo resta **fermo** se un task precedente non ha ancora dichiarato i
+  file o se gli insiemi si sovrappongono. Non perde niente: il ramo e i commit restano, e riparte dallo
+  stesso passo (stesso giro di correzioni) appena il fermo sparisce.
+- A ogni giro il motore guarda anche il **diff** del task: un file toccato ma non dichiarato conta come
+  gli altri. Se si sovrappone a un task precedente, il task partito dopo si ferma.
+- `yano queue list` dice perché una voce aspetta: `fermo: sovrapposizione con t1 (src/queue.mjs)`,
+  `fermo: progetto occupato da t1`, `fermo: t1 non ha ancora chiuso il piano (dichiarazione mancante)`.
+  Una voce ferma per sovrapposizione **non conta** nel tetto di `yano queue max`: tiene i suoi file,
+  non il posto.
+- `--parallel` resta la forzatura esplicita: quella voce parte anche con il progetto occupato e il suo
+  task non viene mai fermato dai percorsi.
+- Ogni task ha la sua porta (la più piccola `3100+10k` libera fra i task vivi, quindi 3100, 3110, …,
+  mai presa dall'id), la sua cartella temporanea (`~/.yano/tmp/<id>` sul Mac, `/work/tmp/<id>` nel
+  container, passata alla suite come `TMPDIR`: il percorso è quello del posto dove la suite gira) e il
+  suo database di prova
+  (`yano_<id>`, per convenzione: il motore non crea database). L'agente riceve `YANO_TASK_ID`,
+  `YANO_TASK_PORT`, `YANO_TASK_TMP`, `YANO_TASK_DB`.
+- **Limite dichiarato**: il container resta **uno per team** (`yano-<team>`). Un container per task
+  moltiplicherebbe la memoria per ogni task e non isolerebbe nulla in più: i file vivono già in worktree
+  separati, e porta, cartella temporanea e database sono distinti per task.
+- L'**integrazione resta una alla volta**: prima di unire si porta `main` nel ramo del task e si
+  rieseguono QA, scansione e sicurezza. File disgiunti non escludono conflitti logici, e un conflitto
+  torna al CTO.
+- Un task creato da una versione precedente (senza `paths`) non viene fermato: il motore non si pianta,
+  ma i task nuovi sullo stesso progetto aspettano che finisca.
+
 ## Aggiornamento di yano
 
 Quando un task unito modifica **il codice di yano** (`bin/`, `src/`, `extension/`, `playbooks/`,

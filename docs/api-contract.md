@@ -3645,6 +3645,8 @@ porte effimere (`listen(0)`).
 - Nessuna variabile d'ambiente nuova obbligatoria; nessun valore di segreto in `argv`, output,
   registro, log o file oltre `vault.enc`.
 
+---
+
 # Contratto v17 — riordino dei team: repo minima, agenti importabili, team fuori dalla repo (task t29)
 
 Versione: **17** (task t29, fase piano). Vincolante per `src/config.mjs`, `src/teams.mjs`,
@@ -3846,3 +3848,227 @@ Per un team con `teamDir()` fuori da `<ROOT>`:
 - Nessuna variabile d'ambiente nuova (`YANO_WORK` esiste già), nessun messaggio MQTT nuovo.
 
 Porta riservata a questo task: **3390**.
+
+---
+
+# Contratto v18 — task in parallelo quando i file non si sovrappongono (task t30)
+
+Versione: **18** (task t30, fase piano). Le v2–v17 restano **vincolanti e invariate** dove non
+toccate qui. Questo contratto estende la v12/v15 (coda) e il merge della v14: due task sullo **stesso
+progetto** possono girare insieme **solo se** gli insiemi di file che toccano sono disgiunti, e la
+decisione la prende il motore in modo deterministico, senza LLM. Nessuna implementazione in questo
+passo.
+
+## A. Il piano dichiara i file e le cartelle (leggibile da script)
+
+Il passo `plan` (il primo, `allowSkip: true`) consegna un campo nuovo a `yano_submit`:
+
+```
+paths: ["src/queue.mjs", "src/daemon.mjs", "test/paths.test.mjs", "docs/api-contract.md", "src/new/"]
+```
+
+- Percorsi **relativi alla radice del progetto**, separatore `/`. Un file è `src/a.mjs`; una
+  **cartella** finisce con `/` (`src/new/`) e copre tutto ciò che sta sotto. Massimo **200** voci; i
+  duplicati si tolgono e l'elenco si ordina.
+- Esiste **una sola forma canonica** per un percorso: separatori ripetuti e segmenti `.` si
+  normalizzano, quindi `src//a.mjs`, `src/./a.mjs` e `./src/a.mjs` valgono tutti `src/a.mjs` (e
+  `src/.` vale `src/`). Il confronto del gate usa la forma canonica, anche per percorsi già persistiti.
+  Restano **vietati** i percorsi assoluti e i segmenti `..`: quelli non si risolvono, si rifiutano.
+- Vanno dichiarati **anche i file condivisi**: manifest e lockfile (`package.json`,
+  `package-lock.json`), schema e migrazioni del database, contratto API (`docs/api-contract.md`),
+  rotte, configurazione. Chi dichiara `package.json` confligge con chiunque altro lo dichiari: è il
+  punto — il motore lo vede e mette in fila.
+- Il campo è accettato **solo** quando si consegna il piano (`d.allowSkip`), come `skip` e `frontend`.
+- Validazione nel motore (deterministica, errore e passo non chiuso): elenco vuoto **o non
+  dichiarato** → `il piano deve dichiarare in paths i file e le cartelle che il task toccherà`;
+  voce vuota, assoluta, con `..` o oltre 200 voci → `paths non valido: <voce> (<motivo>)`, e `.` da
+  solo è `percorso vuoto` dopo la canonicalizzazione.
+
+Nel task nascono tre campi:
+
+| Campo | Quando | Significato |
+|---|---|---|
+| `steps.plan.paths` | alla consegna del piano | quello che l'agente dichiara |
+| `task.paths` | quando il piano è **unito/approvato** (passo `done`) | l'insieme dichiarato, normalizzato e ordinato |
+| `task.touched` | a ogni giro di gate, dal diff | i file che il task ha davvero toccato (committati e non tracciati) |
+
+L'insieme effettivo di un task è `S(task) = {task.paths} ∪ {task.touched}`. `task.paths` assente
+(`undefined`, task creati prima di questa versione) = «nessuna dichiarazione»: quei task non vengono
+fermati (compatibilità), ma **bloccano** quelli nuovi finché non finiscono (vedi C).
+
+## B. La coda avvia il piano in parallelo, lo sviluppo dopo il confronto
+
+- `pick` resta quello della v12 ma un task **fermo per sovrapposizione** (`paused`) **non conta** nel
+  tetto `yano queue max`: tiene i suoi file ma non il posto. Un task `parallel: true` non viene mai
+  fermato e non ferma nessuno (forzatura esplicita); nel tetto conta come nella v12.
+- Il **piano** parte sempre appena c'è posto: due piani possono girare insieme anche sullo stesso
+  progetto (vivono su worktree diversi). Lo **sviluppo** (`backend`, `frontend` e tutto ciò che segue)
+  parte solo dopo il confronto degli insiemi (C).
+- **La coda resta una voce per progetto** (v12, invariato): due task dello stesso progetto con file
+  disgiunti si hanno creando il secondo fuori dalla coda (orchestratore, MCP, `yano task`) oppure con
+  `--parallel` sulla voce. Dentro la coda due voci dello stesso progetto restano in fila, e la seconda
+  dice `progetto occupato` (F). Il gate è del motore, quindi vale per tutti i task comunque creati.
+
+## C. Il gate dei percorsi (deterministico, funzione pura)
+
+`engine.conflicts(tasks)` — funzione **pura**, nessun I/O:
+
+1. Si tengono i task **vivi** (`occupying(task)`, v12 C4: `running`, nessuna domanda aperta, nessun
+   passo `blocked`, almeno un passo non `done`) e non annullati. I task `done`/`cancelled` e i task
+   fermi in attesa dell'utente non entrano nel confronto.
+2. Si raggruppano **per `task.root`**: due progetti diversi non si confrontano mai (i percorsi sono
+   relativi al progetto).
+3. Dentro un gruppo si ordina per **`createdAt`** e, a parità, per numero dell'`id`: è l'ordine di
+   partenza, e non cambia fra due giri.
+4. Scorrendo in quell'ordine, `t` è **fermo** se esiste un task `e` **precedente** vivo con:
+   - `S(e)` **non nota** (piano non ancora chiuso, o `paths` assente) → `by: e.id`, `paths: []`,
+     `reason: "dichiarazione mancante"`; oppure
+   - `S(e) ∩ S(t) ≠ ∅` → `by: e.id`, `paths: <intersezione, ordinata>`.
+   Si segnala il **primo** precedente che ferma: la decisione è riproducibile.
+5. Un task `parallel: true` non viene mai fermato e non ferma nessuno. Un task fermo **precede comunque**
+   nel confronto: tiene i suoi file finché non finisce, così nessuno gli prende il lavoro.
+
+Effetto: `task.paused = { by, paths, reason }` oppure `null`. `schedule(task)` **non assegna passi
+diversi dal piano quando `task.paused`**: il lavoro già fatto resta sul branch, nessun `cancel`, nessun
+reset. Quando il fermo sparisce, il gate chiama `engine.admit(task)` che rimette `paused: null` e
+riprende `schedule(task)` dal passo dov'era (round e feedback intatti).
+
+Il gate gira **alla fine di ogni `run()`** (una consegna, un commit) e nella catena periodica del
+motore (`supervise → guard → promote → gate → schedule`): la prima consegna del piano fa partire lo
+sviluppo nello stesso giro, senza aspettare il tick.
+
+### C1. File non dichiarati scoperti dal diff (punto 3 del task)
+
+A ogni gate, per i task vivi con un worktree, `task.touched` si aggiorna da git:
+
+```
+git -C <worktree> diff --name-only <merge-base(base, HEAD)>..HEAD   # committati
+git -C <worktree> status --porcelain                                 # non tracciati (??)
+```
+
+Più `git.mjs → changedPaths(worktree, base)` (nuova, pochi: riusa la logica di `changedFiles`). La
+base è il `merge-base` con `task.base`, non il commit di creazione: dopo un merge della base nel ramo
+del task (v14, `updated`) il diff resta **solo** del task. `S(task)` diventa `paths ∪ touched`: un
+file non dichiarato che si sovrappone a un task precedente fa scattare il fermo del task **partito
+dopo**, senza perdere lavoro.
+
+## D. Integrazione uno alla volta (invariato nella forma, verificato qui)
+
+Il merge resta quello della v14, e basta: `mergeTask` porta **prima** `task.base` nel ramo del task
+(`git merge --no-edit`); se la base si è mossa (`updated`) il motore **riesegue** QA, scansione e
+sicurezza (`recheck`) prima di unire; se il merge va in conflitto, il passo torna `fix_queued` con
+`kind: "conflict"`, che `roleFor` assegna a `escalateTo` (`cto`). File disgiunti non escludono i
+conflitti logici: l'integrazione resta seriale, uno alla volta. Nessuna modifica a `src/git.mjs` oltre
+`changedPaths`.
+
+## E. Porte, database di prova, cartelle temporanee (e i container)
+
+Risorse di esecuzione **separate per task**, non negoziabili:
+
+| Risorsa | Come |
+|---|---|
+| porta | `task.port` assegnata dal motore come **più piccola `3100 + 10k` (k ≥ 0, quindi il primo task prende 3100) non usata da un task vivo**: non dipende dall'id, che può ripetersi fra progetti diversi |
+| cartella temporanea | `task.tmp` è il percorso **valido dove il task gira**: `~/.yano/tmp/<taskId>` sul Mac, `/work/tmp/<taskId>` dentro il container (creata lì, `box.tmpDir`). `TMPDIR` della suite = `task.tmp`, quindi mai un percorso del Mac dentro il container |
+| database di prova | nome deterministico `YANO_TASK_DB=yano_<taskId>` (convenzione dichiarata nel brief; il motore non crea database) |
+| worktree | già separato per task (`~/.yano/worktrees/<id>` o `/work/tasks/<id>`) |
+| ambiente dell'agente | `YANO_TASK_ID`, `YANO_TASK_PORT`, `YANO_TASK_TMP`, `YANO_TASK_DB` in `command.env` (host e container: `herdr` li passa con `-e`); nessun segreto |
+
+**Container: resta uno per team** (`yano-<team>`). Motivo dichiarato: un container per task
+moltiplicherebbe la memoria per task (`8g` nel team dev), cambierebbe `boxName` usato da salute,
+design e `yano up`, e non aggiunge isolamento ai file, che già vivono in worktree separati
+(`/work/tasks/<id>`) con porte e `TMPDIR` distinti. Questo è un **limite dichiarato** (va nel README),
+non una svista: due task paralleli dello stesso team condividono il container ma non toccano gli
+stessi file, la stessa porta, la stessa cartella temporanea o lo stesso database.
+
+## F. `yano queue list` dice perché una voce aspetta (CLI, non API)
+
+`list` aggiunge a ogni voce un campo `waiting` quando c'è un motivo, e la CLI lo stampa in coda alla
+riga:
+
+```json
+{ "id": "q2", "status": "started", "taskId": "t2",
+  "waiting": { "by": "t1", "paths": ["src/daemon.mjs", "src/queue.mjs"], "reason": "sovrapposizione" } }
+```
+
+Per una voce `pending` fermata da un altro task dello stesso progetto: `waiting: { by, paths: [], reason: "progetto occupato" }`.
+Per una voce `started` il cui task è `paused`: `by` = task che la ferma, `paths` = file in comune (o
+`[]` con `reason: "dichiarazione mancante"`).
+
+```
+q1  started       t1   dev/feature    /Users/tizia/app   le note non si salvano
+q2  started       t2   dev/feature    /Users/tizia/app   la spunta — fermo: sovrapposizione con t1 (src/daemon.mjs, src/queue.mjs)
+q3  pending            dev/feature    /Users/tizia/app   export csv — fermo: progetto occupato da t1
+q4  started       t4   dev/feature    /Users/tizia/app   refactor — fermo: t3 non ha ancora chiuso il piano (dichiarazione mancante)
+```
+
+`--parallel` resta la forzatura esplicita: la voce parte e il suo task non viene mai fermato dai
+percorsi. `yano status` aggiunge `paths` e `paused` alla fotografia del task.
+
+## G. Criteri di accettazione (verificabili)
+
+1. `plan` con `paths` validi: `task.paths` normalizzato e ordinato, `task.admitted = false` finché il
+   gate non decide; `plan` senza `paths`, con voce assoluta, con `..` o oltre 200 voci → errore, il
+   passo non si chiude, niente su `step.paths`.
+2. Due task sullo stesso progetto con insiemi **disgiunti** eseguono `backend`/`frontend` **insieme**
+   (entro `max`); con insiemi che si sovrappongono, il task partito **dopo** resta `paused` e **nessun**
+   passo di sviluppo gli viene assegnato; i due **piani** girano in parallelo in entrambi i casi.
+3. Dichiarazione **mancante** (task precedente col piano non chiuso, o senza `paths`): il task dopo
+   resta `paused` con `reason: "dichiarazione mancante"`; appena il piano del precedente arriva e i file
+   sono disgiunti riparte da solo, senza intervento.
+4. Un passo di sviluppo committa un file **non dichiarato** che si sovrappone a un task precedente: al
+   gate successivo `task.touched` lo contiene, il task partito dopo va `paused` **senza perdere il
+   lavoro** (ramo e commit restano; `git reset`/`checkout` mai eseguiti), e alla ripresa riparte dallo
+   stesso passo con `round` e `feedback` intatti.
+5. `parallel: true` (voce con `--parallel`): mai `paused`, non conta nel tetto, non ferma gli altri.
+6. Porte distinte per ogni task vivo anche con `t1` su due progetti diversi; `TMPDIR` della suite è la
+   cartella temporanea del task (creata prima di eseguirla); l'agente riceve `YANO_TASK_ID/PORT/TMP/DB`;
+   nessuno di questi valori è un segreto.
+7. Integrazione: base mossa → `updated` → QA, scansione e sicurezza rieseguite prima del merge;
+   conflitto → passo `fix_queued` `kind:"conflict"` assegnato a `cto`; `mergeTask` non cambia forma.
+8. `yano queue list` mostra `by` e i file per ogni voce ferma; una voce senza motivo non ha `waiting`.
+9. Compatibilità: un `task.json` senza `paths` (creato prima) **non** viene fermato e il motore non si
+   pianta; `queue.json`/`task.json` restano `0600`; i test usano `YANO_HOME` temporaneo e non toccano
+   `~/.yano` né `~/.ssh` reali.
+10. `npm test` resta verde; nessun passo del playbook `feature` toccato (`security` resta obbligatorio).
+
+## H. Test che saranno scritti (prima rossi)
+
+| File | Copre |
+|---|---|
+| `test/paths.test.mjs` (nuovo) | 1: `normalizeMany` — file e cartelle, ordine e dedup, errori (vuoto, assoluto, `..`, >200), `overlap` file/file, file/cartella, cartella/cartella |
+| `test/engine.test.mjs` (aggiornato) | 1, 2, 3, 4, 5: `submit` del piano con/senza `paths` e i suoi errori; `task.paths` al `done` del piano; `admitted=false` blocca lo sviluppo e lascia il piano libero; `conflicts` (ordine per `createdAt`/`id`, gruppi per `root`, sovrapposizione, dichiarazione mancante, `parallel`); `admit` riprende dallo stesso passo; `touched` entra in `S`; `summarize` con `paths`/`paused` |
+| `test/queue.test.mjs` (aggiornato) | 2, 5: `pick` non conta i `paused` nel tetto, stesso progetto invariato, `parallel` invariato |
+| `test/daemon-parallel.test.mjs` (nuovo, porta **3410**) | 2, 3, 4, 6, 8, 9: motore + MQTT veri, progetto git finto, agenti finti — due task disgiunti in parallelo; sovrapposizione → il secondo `paused` e `queue list` lo dice; dichiarazione mancante che aspetta e riparte; file non dichiarato scoperto dal diff (commit vero) → fermo del secondo senza perdere il commit, poi ripresa; porte e `TMPDIR` distinti; agente con `YANO_TASK_*`; task vecchio senza `paths` non fermato |
+| `test/merge.test.mjs` (aggiornato) | 7: base mossa → `updated` (nessun merge nel progetto e `recheck`), conflitto → `kind:"conflict"` |
+| `test/tests.test.mjs` (aggiornato) | 6: `runSuite` con `TMPDIR` della cartella temporanea del task |
+
+## I. Cosa NON cambia
+
+- Playbook `feature` e gli altri: nessun passo nuovo, nessuno tolto, `security` resta obbligatorio.
+- `mergeTask` (forma e ordine), `--parallel`, `--after`, `--needs-user`, `yano queue add/remove/start/max`,
+  `queue.json` (forma: nessun campo nuovo persistito lì; il motivo è calcolato da `task.json`).
+- `ops.create/submit/retry/close/approve/status`: stessa forma, campi aggiunti in lettura.
+- Nessuna rotta HTTP; nessun messaggio MQTT nuovo verso gli agenti; nessuna variabile d'ambiente nuova
+  obbligatoria per l'utente (quelle `YANO_TASK_*` sono della singola esecuzione, impostate dal motore).
+- Un container per team (limite dichiarato in E).
+- Nessun segreto: i percorsi sono nomi di file del progetto, mai valori.
+
+## J. Forma dell'implementazione (backend t30, coperta dai test)
+
+- `engine.conflicts(list)` → `{ [id]: { by, paths, reason } | null }` per ogni task **vivo** passato;
+  `reason` è `"sovrapposizione"` o `"dichiarazione mancante"`. `engine.admit(task)` mette
+  `paused: null` e `admitted: true` e restituisce `{ ok, effects }` con la schedulazione ripresa.
+- `schedule(task)` non assegna un passo diverso dal piano quando `task.paused` è impostato oppure
+  `task.paths` esiste e `task.admitted !== true`: il piano (`allowSkip`) resta sempre libero.
+- `git.changedPaths(repo, base, run?)` → elenco ordinato (dedup) dei file toccati dal
+  `merge-base(base, HEAD)`: committati, **modifiche del worktree in staging o no**, più i non tracciati.
+  `run` è opzionale per il worktree dentro il container.
+- `tests.mjs → ensureReport({ root, dir, env })`: `env` arriva alla suite (serve al `TMPDIR` del task).
+- In container la suite gira con `env TMPDIR=/work/tmp/<id>` davanti al comando (`box.tmpDir`), e
+  `task.tmp` è il percorso del container: `YANO_TASK_TMP` è quindi lo stesso valore valido là dentro.
+- `task.port` non dipende più dall'id del task: è la più piccola `3100+10k` libera (il primo task è 3100).
+- `yano queue list` calcola `waiting` leggendo `task.json` (niente di nuovo persistito in `queue.json`):
+  `waiting: { by, paths, reason }` con `reason` in `sovrapposizione | progetto occupato | dichiarazione mancante`.
+- `task.touched` si aggiorna a ogni gate solo per i task che hanno dichiarato `paths`: un task senza
+  dichiarazione non entra nel confronto come «insieme noto» (blocca comunque i successivi), quindi non
+  serve leggere il suo diff.

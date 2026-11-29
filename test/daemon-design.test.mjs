@@ -61,7 +61,7 @@ test("create con design: scelta nel task e nei brief, errori chiari", { timeout:
     assert.match(planBrief, /Scelta del design \(brief\): libreria shadcn; stile: marchio "apple" \(DESIGN\.md nella radice del progetto\)\./);
     // Il piano dichiara il tipo: il brief del frontend riceve la skill del tipo, non la libreria.
     const a = task.assignments.backend;
-    const plan = await call({ op: "submit", taskId: task.id, role: "backend", result: { assignmentId: a.id, verdict: "done", summary: "piano", models: ["a"], frontend: "vetrina" } });
+    const plan = await call({ op: "submit", taskId: task.id, role: "backend", result: { assignmentId: a.id, verdict: "done", summary: "piano", models: ["a"], frontend: "vetrina", paths: ["src/"] } });
     assert.equal(plan.ok, true, plan.error);
     const cto = task.assignments.cto;
     const review = await call({ op: "submit", taskId: task.id, role: "cto", result: { assignmentId: cto.id, verdict: "approved", summary: "ok", models: ["b"] } });
