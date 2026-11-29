@@ -866,7 +866,7 @@ try {
     const rest = args.slice(3);
     const dj = rest.indexOf("--design");
     const choice = dj >= 0 ? JSON.parse(rest[dj + 1]) : undefined;
-    const [team = "dev", playbook] = rest.filter((x, i) => !x.startsWith("--") && i !== dj && i !== dj + 1);
+    const [team = "dev", playbook] = rest.filter((x, i) => !x.startsWith("--") && !(dj >= 0 && (i === dj || i === dj + 1)));
     await engine({ op: "create", project: a === "-" ? undefined : path.resolve(a), title: b, description: c ?? "", team, playbook, ...(choice ? { design: choice } : {}), requestedBy: `${env.owner()} da terminale` });
   } else if (cmd === "retry") await engine({ op: "retry", taskId: a, note: b });
   else if (cmd === "close") await engine({ op: "close", taskId: a });
