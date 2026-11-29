@@ -98,9 +98,17 @@ yano vault add bank --kind web --origin https://app.example.com --login-url … 
   --username me@example.com
 ssh-keyscan -p 22 deploy.example.com | yano vault hostkey add deploy.example.com
 
-yano vault list                        # nomi, destinazioni e team: mai i valori
+yano vault add STRIPE --kind api --origin https://api.stripe.com \
+  --header Authorization --scheme Bearer --methods GET,POST --paths '/v1/*' --rate 60/60
+yano vault add DB_RO --kind db --engine postgres --host db.example.com --database app \
+  --user app_ro --read-only
+yano vault add GH --kind generic            # custodito: non usabile finché non dichiari come
+yano vault use GH --program /usr/local/bin/gh-mcp --env GH_TOKEN --mode mcp
+
+yano vault list                        # nomi, destinazioni, usabilità e team: mai i valori
 yano vault edit prod-web --user root   # cambia destinazione o credenziale (--password-stdin)
 yano vault rm bank
+yano vault import-env STRIPE_API_KEY   # sposta una variabile da .env alla cassaforte, senza mostrarla
 
 yano vault allow remediation prod-web  # chi può usare cosa; crea il token del container
 yano vault deny remediation prod-web
@@ -115,9 +123,42 @@ yano vault audit 20                    # chi ha usato cosa, dove, quando
   `~/.yano/broker/policy.json`, che è il playbook di sicurezza del broker. Team assente dalla policy =
   negato tutto. Il token del Mac (`yano vault token --host`) resta sul Mac.
 - Lo strumento `yano_ssh` dell'agente accetta il **nome di un server registrato** (li elenca
-  `yano_servers`): host, utente e chiave vengono dal segreto.
+  `yano_servers`): host, utente e chiave vengono dal segreto. Con `yano_http`, `yano_db` e
+  `yano_run` l'agente usa un segreto `api`, `db` o `generic` senza vederlo.
+- `yano env` avvisa per i nomi che sembrano segreti (`NOME: sembra un segreto — yano vault
+  import-env NOME`); `yano vault import-env` sposta il valore **solo dopo la verifica** e lascia
+  `.env` intatto se qualcosa non torna.
 - `yano up` avvia il broker, `yano down` lo ferma, `yano health` chiede davvero `/v1/health` (riga
   `segreti`). Registro e cassaforte stanno in `~/.yano/secrets`, i file di controllo in `~/.yano/broker`.
+
+### Cosa è nascosto agli agenti e cosa no
+
+| Cosa | L'agente lo vede? | Come lo usa |
+|---|---|---|
+| Valore di un segreto `ssh`, `web`, `api`, `db`, `generic` | **no**, mai in output, registro o log | il broker lo inserisce lui |
+| Host, porta, utente di un server ssh; origine di un'api; motore/host/database di un db | sì (nomi, non valori) | `yano_servers` |
+| Chiave privata di deploy, password, chiavi api, password dei db | **no** | `yano_ssh`, `yano_http`, `yano_db`, `yano_run`, MCP instradati |
+| Metodi e percorsi ammessi di un'api | sì (li decide l'utente al `vault add`) | il broker rifiuta ciò che è fuori elenco |
+| Variabili ancora in `~/.yano/.env` | **sì**, arrivano nell'ambiente dell'agente | come oggi (MCP, CLI) |
+| Segreto `generic` senza modo d'uso | **no**, e non è usabile (`agents: no`) | serve `yano vault use` |
+| Output di comandi, risposte HTTP e righe di database | redatto (`[REDACTED:<nome>]`) | sempre |
+| Registro, approvazioni, file della cassaforte | **no**, stanno sul Mac fuori dal container | — |
+
+Limiti dichiarati:
+
+- Il broker fa **proxy a livello di query** con i driver ufficiali (`pg`, `mongodb`), non un tunnel
+  TCP: niente client del database lato agente, niente MySQL/Redis/SQLite, niente transazioni su più
+  chiamate, niente accesso binario ai campi. I driver si installano a parte (`cd broker && npm i pg
+  mongodb`): senza, il segreto `db` risponde `UPSTREAM_ERROR`.
+- I permessi per metodo/percorso e il limite di frequenza stanno **sul segreto**, non sul team; il
+  limite è in memoria del broker (si azzera col riavvio) e non è condiviso fra processi.
+- L'elenco delle parole rischiose (pagamenti, cancellazioni) è una **rete contro gli errori**, non
+  una sandbox: la difesa vera sono `allow.paths`/`allow.methods`, `readOnly` e il programma
+  dichiarato dall'utente.
+- Nessun redirect viene seguito; l'origine è fissa e si controlla a ogni richiesta (loopback e
+  RFC1918 solo con `--allow-private`, metadata cloud sempre negati).
+- Il programma `generic` e i server MCP partono **sul Mac** con solo `PATH` e la variabile del
+  segreto: le loro azioni sono quelle del programma, non un comando libero dell'agente.
 
 ### `yano server`: credenziali prima del task, utente deploy
 

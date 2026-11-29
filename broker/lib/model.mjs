@@ -1,4 +1,6 @@
 import ssh2 from 'ssh2';
+import { statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { YError } from './errors.mjs';
 
 // v13: maiuscole ammesse (i server si chiamano COMMON), resto invariato
@@ -91,6 +93,121 @@ function reqString(value, field) {
   return value;
 }
 
+const HEADER_RE = /^[A-Za-z0-9_-]{1,64}$/; // trattino basso: il contratto usa api_key come esempio
+const SCHEME_RE = /^[A-Za-z]*$/;
+const ENV_NAME_RE = /^[A-Z][A-Z0-9_]{1,80}$/;
+const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+const PATH_RE = /^\/[A-Za-z0-9._~\-/*]*$/;
+const DB_ENGINES = new Set(['postgres', 'mongodb']);
+
+function bool(value, field, def) {
+  if (value === undefined) return def;
+  if (typeof value !== 'boolean') throw new YError('BAD_REQUEST', `${field} deve essere true o false`);
+  return value;
+}
+
+function secretText(value, field, max) {
+  if (typeof value !== 'string' || !value) throw new YError('BAD_REQUEST', `campo mancante: ${field}`);
+  if (Buffer.byteLength(value) > max) throw new YError('BAD_REQUEST', `${field}: massimo ${max} byte`);
+  return value;
+}
+
+/** api: origine fissa, autenticazione inserita dal broker, metodi/percorsi/limite dichiarati. */
+function normalizeApi(def) {
+  const origin = parseOrigin(def.origin);
+  const auth = def.auth ?? {};
+  const type = auth.type ?? (def.query ? 'query' : 'header');
+  if (type !== 'header' && type !== 'query') throw new YError('BAD_REQUEST', 'auth.type deve essere header o query');
+  const name = auth.name ?? (type === 'query' ? def.query : def.header) ?? 'Authorization';
+  if (typeof name !== 'string' || !HEADER_RE.test(name)) throw new YError('BAD_REQUEST', 'auth.name non valido');
+  const outAuth = { type, name };
+  if (type === 'header') {
+    const scheme = auth.scheme ?? '';
+    if (typeof scheme !== 'string' || !SCHEME_RE.test(scheme)) throw new YError('BAD_REQUEST', 'auth.scheme non valido: solo lettere');
+    outAuth.scheme = scheme;
+  }
+  const allowIn = def.allow ?? {};
+  const methodsIn = allowIn.methods ?? def.methods ?? ['GET', 'HEAD'];
+  if (!Array.isArray(methodsIn) || !methodsIn.length) throw new YError('BAD_REQUEST', 'allow.methods non può essere vuoto');
+  const methods = methodsIn.map((m) => String(m).toUpperCase());
+  for (const m of methods) if (!METHODS.has(m)) throw new YError('BAD_REQUEST', `metodo non valido: ${m}`);
+  const pathsIn = allowIn.paths ?? def.paths ?? ['/*'];
+  if (!Array.isArray(pathsIn) || pathsIn.length < 1 || pathsIn.length > 20) throw new YError('BAD_REQUEST', 'allow.paths deve avere 1..20 voci');
+  for (const p of pathsIn) {
+    if (typeof p !== 'string' || !PATH_RE.test(p) || p.includes('..')) throw new YError('BAD_REQUEST', `percorso non valido: ${p}`);
+  }
+  const rateIn = def.rate ?? {};
+  const max = rateIn.max ?? 60;
+  const windowSec = rateIn.windowSec ?? 60;
+  if (!Number.isInteger(max) || max < 1 || max > 10000) throw new YError('BAD_REQUEST', 'rate.max deve essere tra 1 e 10000');
+  if (!Number.isInteger(windowSec) || windowSec < 1 || windowSec > 86400) throw new YError('BAD_REQUEST', 'rate.windowSec deve essere tra 1 e 86400');
+  return {
+    kind: 'api',
+    origin,
+    auth: outAuth,
+    key: secretText(def.key, 'chiave api', 8192),
+    allow: { methods, paths: [...pathsIn] },
+    rate: { max, windowSec },
+    allowPrivate: bool(def.allowPrivate, 'allowPrivate', false),
+  };
+}
+
+/** db: il broker si autentica al posto dell'agente; in sola lettura finché l'utente non dice il contrario. */
+function normalizeDb(def) {
+  if (!DB_ENGINES.has(def.engine)) throw new YError('BAD_REQUEST', 'db.engine deve essere postgres o mongodb');
+  const port = def.port === undefined ? (def.engine === 'postgres' ? 5432 : 27017) : Number(def.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new YError('BAD_REQUEST', 'porta non valida');
+  return {
+    kind: 'db',
+    engine: def.engine,
+    host: reqString(def.host, 'host'),
+    port,
+    database: secretText(def.database, 'database', 256),
+    user: reqString(def.user, 'utente'),
+    password: secretText(def.password, 'password', 8192),
+    tls: bool(def.tls, 'tls', true),
+    readOnly: bool(def.readOnly, 'readOnly', true),
+  };
+}
+
+function strings(list, field) {
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) throw new YError('BAD_REQUEST', `${field} deve essere un elenco`);
+  for (const v of list) {
+    if (typeof v !== 'string' || /[\r\n]/.test(v)) throw new YError('BAD_REQUEST', `${field}: voce non valida`);
+  }
+  return [...list];
+}
+
+/** generic.use: come il programma dichiarato usa il valore (mai scelto dall'agente). */
+function normalizeUse(use) {
+  if (use === undefined || use === null) return null;
+  if (typeof use !== 'object' || Array.isArray(use)) throw new YError('BAD_REQUEST', 'use non valido');
+  if (use.type !== 'program') throw new YError('BAD_REQUEST', 'use.type deve essere program');
+  if (use.mode !== 'mcp' && use.mode !== 'exec') throw new YError('BAD_REQUEST', 'use.mode deve essere mcp o exec');
+  if (typeof use.command !== 'string' || !isAbsolute(use.command)) throw new YError('BAD_REQUEST', 'use.command deve essere un percorso assoluto');
+  let st;
+  try {
+    st = statSync(use.command);
+  } catch {
+    throw new YError('BAD_REQUEST', 'use.command non esiste');
+  }
+  if (!st.isFile()) throw new YError('BAD_REQUEST', 'use.command non è un file');
+  // gli agenti non devono poter cambiare il programma che il broker esegue con il segreto
+  if ((st.mode & 0o022) !== 0) throw new YError('BAD_REQUEST', 'use.command non deve essere scrivibile da gruppo o altri utenti');
+  if (typeof use.env !== 'string' || !ENV_NAME_RE.test(use.env)) throw new YError('BAD_REQUEST', 'use.env non valido');
+  const out = { type: 'program', mode: use.mode, command: use.command, args: strings(use.args, 'use.args'), env: use.env, allowArgs: strings(use.allowArgs, 'use.allowArgs') };
+  if (use.cwd !== undefined) {
+    if (typeof use.cwd !== 'string' || !isAbsolute(use.cwd)) throw new YError('BAD_REQUEST', 'use.cwd deve essere un percorso assoluto');
+    out.cwd = use.cwd;
+  }
+  return out;
+}
+
+function normalizeGeneric(def) {
+  return { kind: 'generic', value: secretText(def.value, 'valore', 65536), use: normalizeUse(def.use) };
+}
+
 export function normalizeSecret(name, def = {}) {
   if (!NAME_RE.test(String(name ?? ''))) {
     throw new YError('BAD_REQUEST', 'nome non valido: usa lettere, cifre e . _ -, max 64');
@@ -148,7 +265,10 @@ export function normalizeSecret(name, def = {}) {
       password: reqString(def.password, 'password'),
     };
   }
-  throw new YError('BAD_REQUEST', 'kind deve essere ssh o web');
+  if (kind === 'api') return normalizeApi(def);
+  if (kind === 'db') return normalizeDb(def);
+  if (kind === 'generic') return normalizeGeneric(def);
+  throw new YError('BAD_REQUEST', 'kind deve essere ssh, web, api, db o generic');
 }
 
 /** Valori da oscurare nell'output: mai esposti, sempre presenti al redattore. */
@@ -162,8 +282,14 @@ export function secretValues(name, s) {
     }
     if (s.sudo?.password) out.push([name, s.sudo.password]);
     if (s.deploy?.privateKey) out.push([name, s.deploy.privateKey]);
-  } else {
+  } else if (s.kind === 'web') {
     out.push([name, s.password]);
+  } else if (s.kind === 'api') {
+    out.push([name, s.key]);
+  } else if (s.kind === 'db') {
+    out.push([name, s.password]);
+  } else if (s.kind === 'generic') {
+    out.push([name, s.value]);
   }
   return out.filter(([, v]) => typeof v === 'string' && v.length > 0);
 }

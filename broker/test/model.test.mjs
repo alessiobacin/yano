@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { parseOrigin, originOf, normalizeSecret, secretValues } from '../lib/model.mjs';
 import { makeRedactor } from '../lib/redact.mjs';
 import ssh2 from 'ssh2';
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const { utils } = ssh2;
 
@@ -143,4 +146,80 @@ test('secretValues include sudo.password e deploy.privateKey, mai in chiaro dal 
   const flat = values.map(([, v]) => v);
   for (const v of ['admin-pw', 'sudo-pw', KEY]) assert.ok(flat.includes(v), v);
   assert.ok(values.every(([n]) => n === 'srv'));
+});
+
+test('normalizeSecret api: origine fissa, autenticazione e default', () => {
+  const s = normalizeSecret('STRIPE', {
+    kind: 'api', origin: 'https://API.example.com/', auth: { type: 'header', name: 'X-Api-Key', scheme: 'Bearer' }, key: 'k-1234',
+    allow: { methods: ['post', 'GET'], paths: ['/v1/*'] }, rate: { max: 5, windowSec: 30 },
+  });
+  assert.equal(s.origin, 'https://api.example.com');
+  assert.deepEqual(s.auth, { type: 'header', name: 'X-Api-Key', scheme: 'Bearer' });
+  assert.deepEqual(s.allow.methods, ['POST', 'GET']);
+  assert.deepEqual(s.rate, { max: 5, windowSec: 30 });
+  assert.equal(s.allowPrivate, false);
+  // default: GET/HEAD su tutto, 60/60
+  const d = normalizeSecret('X', { kind: 'api', origin: 'https://a.test', auth: { type: 'query', name: 'api_key' }, key: 'k' });
+  assert.deepEqual(d.allow, { methods: ['GET', 'HEAD'], paths: ['/*'] });
+  assert.deepEqual(d.rate, { max: 60, windowSec: 60 });
+  assert.deepEqual(d.auth, { type: 'query', name: 'api_key' });
+  assert.throws(() => normalizeSecret('X', { kind: 'api', origin: 'https://a.test', auth: { type: 'header', name: 'X' }, key: '' }), /chiave/);
+  assert.throws(() => normalizeSecret('X', { kind: 'api', origin: 'https://a.test', auth: { type: 'header', name: 'bad name' }, key: 'k' }), /auth\.name/);
+  assert.throws(() => normalizeSecret('X', { kind: 'api', origin: 'https://a.test', auth: { type: 'header', name: 'X' }, key: 'k', allow: { methods: ['TRACE'] } }), /metodo/);
+  assert.throws(() => normalizeSecret('X', { kind: 'api', origin: 'https://a.test', auth: { type: 'header', name: 'X' }, key: 'k', allow: { methods: ['GET'], paths: ['v1'] } }), /percorso/);
+  assert.throws(() => normalizeSecret('X', { kind: 'api', origin: 'https://a.test', auth: { type: 'header', name: 'X' }, key: 'k', rate: { max: 0 } }), /rate\.max/);
+});
+
+test('normalizeSecret db: due motori, porta di default, sola lettura di default', () => {
+  const pg = normalizeSecret('DB_RO', { kind: 'db', engine: 'postgres', host: 'db.test', database: 'app', user: 'app_ro', password: 'pw-db-1234' });
+  assert.equal(pg.port, 5432);
+  assert.equal(pg.tls, true);
+  assert.equal(pg.readOnly, true);
+  const mongo = normalizeSecret('MONGO', { kind: 'db', engine: 'mongodb', host: 'm.test', database: 'app', user: 'u', password: 'pw-db-5678', readOnly: false, tls: false });
+  assert.equal(mongo.port, 27017);
+  assert.equal(mongo.readOnly, false);
+  assert.throws(() => normalizeSecret('X', { kind: 'db', engine: 'mysql', host: 'h', database: 'd', user: 'u', password: 'p' }), /engine/);
+  assert.throws(() => normalizeSecret('X', { kind: 'db', engine: 'postgres', host: 'h', database: 'd', user: 'u', password: '' }), /password/);
+  assert.throws(() => normalizeSecret('X', { kind: 'db', engine: 'postgres', host: 'h', database: 'd', user: 'u', password: 'p', port: 0 }), /porta/);
+});
+
+test('normalizeSecret generic: custodito, con use dichiarato oppure no', () => {
+  const plain = normalizeSecret('GH', { kind: 'generic', value: 'ghp_finto_1234' });
+  assert.equal(plain.use, null);
+  const cmd = process.execPath;
+  const prog = normalizeSecret('GH', { kind: 'generic', value: 'ghp_finto_1234', use: { type: 'program', mode: 'mcp', command: cmd, args: ['--serve'], env: 'GH_TOKEN' } });
+  assert.deepEqual(prog.use, { type: 'program', mode: 'mcp', command: cmd, args: ['--serve'], env: 'GH_TOKEN', allowArgs: [] });
+  assert.throws(() => normalizeSecret('X', { kind: 'generic', value: '' }), /valore/);
+  assert.throws(() => normalizeSecret('X', { kind: 'generic', value: 'v', use: { type: 'program', mode: 'x', command: cmd, env: 'E' } }), /mutar|mode/);
+  assert.throws(() => normalizeSecret('X', { kind: 'generic', value: 'v', use: { type: 'program', mode: 'exec', command: 'relativo', env: 'E' } }), /assoluto/);
+  assert.throws(() => normalizeSecret('X', { kind: 'generic', value: 'v', use: { type: 'program', mode: 'exec', command: cmd, env: 'minuscolo' } }), /use\.env/);
+});
+
+test('secretValues include la credenziale di ogni tipo', () => {
+  const pairs = [
+    ['api', normalizeSecret('A', { kind: 'api', origin: 'https://a.test', auth: { type: 'header', name: 'X' }, key: 'k-api-1234' }), 'k-api-1234'],
+    ['db', normalizeSecret('D', { kind: 'db', engine: 'postgres', host: 'h', database: 'd', user: 'u', password: 'pw-db-1234' }), 'pw-db-1234'],
+    ['generic', normalizeSecret('G', { kind: 'generic', value: 'v-generic-1234' }), 'v-generic-1234'],
+  ];
+  for (const [name, secret, value] of pairs) {
+    const found = secretValues(name, secret).map(([, v]) => v);
+    assert.deepEqual(found, [value]);
+    const redact = makeRedactor(secretValues(name, secret));
+    assert.equal(redact(`valore ${value} fine`), `valore [REDACTED:${name}] fine`);
+  }
+});
+
+test('generic: il comando dichiarato non deve essere scrivibile dagli altri utenti', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ysecret-cmd-'));
+  const open = join(dir, 'aperto');
+  writeFileSync(open, '#!/bin/sh\n');
+  chmodSync(open, 0o777);
+  const ok = join(dir, 'chiuso');
+  writeFileSync(ok, '#!/bin/sh\n');
+  chmodSync(ok, 0o755);
+  assert.throws(
+    () => normalizeSecret('X', { kind: 'generic', value: 'v', use: { type: 'program', mode: 'exec', command: open, env: 'ENV_X' } }),
+    /scrivibile/,
+  );
+  assert.equal(normalizeSecret('X', { kind: 'generic', value: 'v', use: { type: 'program', mode: 'exec', command: ok, env: 'ENV_X' } }).use.command, ok);
 });

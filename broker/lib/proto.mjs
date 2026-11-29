@@ -23,12 +23,12 @@ export function bearer(req) {
   return m ? m[1].trim() : '';
 }
 
-export async function readJson(req) {
+export async function readJson(req, limit = MAX_BODY) {
   const chunks = [];
   let size = 0;
   for await (const c of req) {
     size += c.length;
-    if (size > MAX_BODY) throw new YError('BAD_REQUEST', 'body troppo grande');
+    if (size > limit) throw new YError('BAD_REQUEST', 'body troppo grande');
     chunks.push(c);
   }
   if (!chunks.length) return {};

@@ -1,13 +1,15 @@
 // Glue fra yano e il broker dei segreti: file di controllo, token dei container, avvio e stop.
 // I valori dei segreti non passano mai da qui: li legge solo il broker, sul Mac.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { HOME, ROOT, readJson, writeJson } from "./config.mjs";
+import { HOME, ROOT, listTeams, readJson, writeJson } from "./config.mjs";
+import * as envFile from "./env.mjs";
 import { get as envGet } from "./env.mjs";
 import { emptyVault, loadVault, vaultFile, writeVault } from "../broker/lib/vault.mjs";
 import { normalizeSecret } from "../broker/lib/model.mjs";
+import { assertAllowedTarget } from "../broker/lib/broker/net.mjs";
 import { readAudit } from "../broker/lib/audit.mjs";
 import {
   addHostToken, addTeamToken, agentToken, authenticate, grant, loadPolicy, removeTeamToken, revoke, savePolicy, setWeb,
@@ -53,16 +55,56 @@ export function init({ secret } = {}) {
 }
 
 
-/** Nomi, destinazioni e team autorizzati: mai i valori. */
+/** Nomi, destinazioni, modo d'uso e team autorizzati: mai i valori. */
 export function list() {
   const data = load(passphrase());
   const policy = loadPolicy(dir);
   return Object.entries(data.secrets).map(([name, s]) => ({
     name,
     kind: s.kind,
-    target: s.kind === 'ssh' ? `${s.user}@${s.host}:${s.port}` : s.origin,
+    target: targetOf(s),
+    // un generic custodito senza modo d'uso non è usabile dagli agenti
+    agents: s.kind !== 'generic' || !!s.use,
+    use: s.use ? { mode: s.use.mode, env: s.use.env, command: s.use.command } : null,
     teams: Object.entries(policy.teams).filter(([, r]) => r.secrets.includes('*') || r.secrets.includes(name)).map(([t]) => t),
   }));
+}
+
+export function targetOf(s) {
+  if (s.kind === 'ssh') return `${s.user}@${s.host}:${s.port}`;
+  if (s.kind === 'web' || s.kind === 'api') return s.origin;
+  if (s.kind === 'db') return `${s.engine}://${s.host}:${s.port}/${s.database}`;
+  return '(custodito)';
+}
+
+// Fonde il patch con il segreto custodito (anche i campi annidati): è l'unico merge, usato sia
+// per la validazione del candidato sia per il salvataggio.
+function mergeSecret(old, patch) {
+  if (old.kind === 'ssh') return { ...old, ...patch, auth: { ...old.auth, ...(patch.auth ?? {}) } };
+  if (old.kind === 'web') return { ...old, ...patch, fields: { ...old.fields, ...(patch.fields ?? {}) } };
+  if (old.kind === 'api') {
+    return { ...old, ...patch, auth: { ...old.auth, ...(patch.auth ?? {}) }, allow: { ...old.allow, ...(patch.allow ?? {}) }, rate: { ...old.rate, ...(patch.rate ?? {}) } };
+  }
+  return { ...old, ...patch };
+}
+
+/**
+ * L'origine di un segreto api deve essere contattabile: si controlla prima di salvarlo.
+ * In modifica si valida il candidato completo, mai il solo patch.
+ */
+export async function checkApiTarget(name, def, existing) {
+  const merged = existing ? mergeSecret(existing, def) : def;
+  if (merged.kind !== 'api' || !merged.origin) return;
+  const s = normalizeSecret(name, merged);
+  await assertAllowedTarget(s.origin, { allowPrivate: s.allowPrivate });
+}
+
+/** Solo per i generic: dichiara come il programma usa il valore (resta dov'è). */
+export function useSecret(name, use) {
+  const s = secret(name);
+  if (!s) throw new Error(`segreto "${name}" non registrato`);
+  if (s.kind !== 'generic') throw new Error(`solo un segreto generic ha un modo d'uso: ${name} è ${s.kind}`);
+  return editSecret(name, { use });
 }
 
 const sameSecret = (name, data) => {
@@ -140,10 +182,7 @@ export function editSecret(name, patch) {
   const data = load(pass);
   const old = data.secrets[name];
   if (!old) throw new Error(`segreto "${name}" non registrato`);
-  const merged = old.kind === 'ssh'
-    ? { ...old, ...patch, auth: { ...old.auth, ...(patch.auth ?? {}) } }
-    : { ...old, ...patch, fields: { ...old.fields, ...(patch.fields ?? {}) } };
-  data.secrets[name] = normalizeSecret(name, merged);
+  data.secrets[name] = normalizeSecret(name, mergeSecret(old, patch));
   writeVault(home, pass, data);
   return name;
 }
@@ -244,4 +283,89 @@ export async function stop() {
   for (let i = 0; i < 20 && pid(); i++) await new Promise((r) => setTimeout(r, 100));
   fs.rmSync(pidFile, { force: true });
   return { stopped: true };
+}
+
+// --- Import da .env: il valore passa in cassaforte e solo dopo .env lo perde ---
+
+const sameValue = (a, b) => {
+  const ha = createHash('sha256').update(String(a)).digest();
+  const hb = createHash('sha256').update(String(b)).digest();
+  return timingSafeEqual(ha, hb);
+};
+
+// "npx" nei team.json non è un percorso assoluto: lo si cerca nel PATH, così l'MCP resta quello.
+function resolveCommand(command) {
+  if (path.isAbsolute(command) || command.includes('/')) return command;
+  for (const dir of String(process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    const full = path.join(dir, command);
+    if (fs.existsSync(full)) return full;
+  }
+  return command;
+}
+
+/** L'MCP che cita ${NOME} in una sola forma diventa il modo d'uso del segreto. */
+function inferUse(name, teams) {
+  const forms = new Map();
+  for (const team of teams) {
+    // MCP accesi dagli agenti e MCP solo disponibili (mcpAvailable): entrambi citano la variabile
+    const mcps = [];
+    for (const agent of Object.values(team.agents ?? {})) mcps.push(...Object.values(agent?.mcp ?? {}));
+    for (const entry of Object.values(team.mcpAvailable ?? {})) {
+      if (entry?.config) mcps.push({ ...entry.config, requires: [...(entry.config.requires ?? []), ...(entry.needs ?? [])] });
+    }
+    for (const mcp of mcps) {
+      const mentions = (mcp?.requires ?? []).includes(name) || JSON.stringify(mcp ?? {}).includes(`\${${name}}`);
+      if (!mentions || !mcp?.command) continue;
+      const args = Array.isArray(mcp.args) ? mcp.args : [];
+      const command = resolveCommand(String(mcp.command));
+      forms.set(JSON.stringify([command, args]), { command, args });
+    }
+  }
+  if (forms.size > 1) throw new Error(`più MCP usano ${name}: indica il programma con --use-program/--use-env`);
+  const only = [...forms.values()][0];
+  return only ? { type: 'program', mode: 'mcp', command: only.command, args: only.args, env: name } : null;
+}
+
+/**
+ * Sposta una variabile da .env alla cassaforte senza mostrarla.
+ * Su qualunque errore .env resta intatto; la rimozione avviene solo dopo la verifica.
+ */
+export function importEnv(name, { use, teams = listTeams() } = {}) {
+  envFile.checkName(name);
+  const value = envFile.read()[name];
+  if (!value) throw new Error(`${name} non è impostata in ${envFile.file}`);
+  const pass = passphrase();
+  const before = load(pass);
+  if (before.secrets[name]) throw new Error(`segreto "${name}" già in cassaforte: usa yano vault edit ${name}`);
+
+  // il modo d'uso si deduce prima di scrivere: se è ambiguo, .env resta intatto
+  const mode = use ?? inferUse(name, teams);
+  const data = load(pass);
+  data.secrets[name] = normalizeSecret(name, { kind: 'generic', value, use: mode ?? null });
+  writeVault(home, pass, data);
+
+  const back = load(pass).secrets[name]?.value;
+  if (back === undefined || !sameValue(back, value)) {
+    // la cassaforte non ha ciò che serve: si toglie il segreto e .env resta com'era
+    const undo = load(pass);
+    delete undo.secrets[name];
+    writeVault(home, pass, undo);
+    throw new Error(`verifica fallita: ${name} non è stata spostata (.env intatto)`);
+  }
+
+  envFile.remove(name);
+  return { name, mode: mode?.mode ?? null };
+}
+
+/** Ciò che serve a usableMcp per instradare gli MCP al broker: url, token e segreti del team. */
+export function agentVault(team, base = urlForContainer()) {
+  try {
+    if (!initialized()) return null;
+    const e = vaultEnv(team, base);
+    if (!e.YANO_VAULT_TOKEN) return null;
+    return { url: e.YANO_VAULT_URL, token: e.YANO_VAULT_TOKEN, secrets: list().filter((s) => s.teams.includes(team)) };
+  } catch {
+    return null;
+  }
 }
