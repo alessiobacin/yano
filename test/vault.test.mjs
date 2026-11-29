@@ -8,11 +8,17 @@ import path from 'node:path';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yano-vault-'));
 process.env.YANO_HOME = path.join(tmp, 'home');
+process.env.YANO_WORK = path.join(tmp, 'work');
 process.env.YANO_VAULT_PORT = '3210'; // porta riservata a questo task
 
 const vault = await import('../src/vault.mjs');
 const box = await import('../src/box.mjs');
+const teams = await import('../src/teams.mjs');
+const { teamDir } = await import('../src/config.mjs');
 const { startFakeSsh } = await import('../broker/test/helpers/fakessh.mjs');
+
+// Un team di prova, generico, installato fuori dalla repo: niente nomi di team nel motore.
+teams.importTeam(teams.readSource(new URL('./fixtures/team-ops', import.meta.url).pathname)[0], { outside: true });
 
 const SSH_PW = 'Ssh-Pw-Segreta-999';
 const sshd = await startFakeSsh({ password: SSH_PW });
@@ -26,9 +32,9 @@ vault.addSecret('bank', {
   fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'me@example.com', password: 'Web-Pw-123',
 });
 vault.addHostKey('127.0.0.1', sshd.knownHostsLine());
-vault.grant(vault.dir, 'remediation', ['a-server', 'bank']);
+vault.grant(vault.dir, 'ops', ['a-server', 'bank']);
 vault.grant(vault.dir, 'devops', ['b-server']);
-const tokenA = vault.addTeamToken(vault.dir, 'remediation').token;
+const tokenA = vault.addTeamToken(vault.dir, 'ops').token;
 const tokenB = vault.addTeamToken(vault.dir, 'devops').token;
 await vault.start();
 
@@ -76,10 +82,10 @@ test('il login web resta solo ai team con il permesso', async () => {
   const denied = await call('/v1/login', { token: tokenA, body: { secret: 'bank' } });
   assert.equal(denied.status, 403);
   assert.equal(denied.json.error.code, 'WEB_NOT_ALLOWED');
-  vault.setWeb(vault.dir, 'remediation', true);
+  vault.setWeb(vault.dir, 'ops', true);
   const allowed = await call('/v1/login', { token: tokenA, body: { secret: 'bank' } });
   assert.notEqual(allowed.status, 403, 'col permesso non si ferma sulla policy');
-  vault.setWeb(vault.dir, 'remediation', false);
+  vault.setWeb(vault.dir, 'ops', false);
 });
 
 test('un comando pericoloso non parte senza approvazione, anche chiamando il broker direttamente', async () => {
@@ -129,12 +135,12 @@ test('i valori non compaiono in output, registro, file del container né ambient
     assert.ok(!text.includes(SSH_PW), `${file} contiene il valore`);
   }
   // l'ambiente del container: token sì (serve a parlare col broker), valori no
-  const env = box.boxEnv('remediation', { mqtt: { remediation: 'mqtt-pw' }, gateway: { remediation: 'gw-token' } });
+  const env = box.boxEnv('ops', { mqtt: { ops: 'mqtt-pw' }, gateway: { ops: 'gw-token' } });
   assert.equal(env.YANO_VAULT_URL, vault.urlForContainer());
   assert.equal(env.YANO_VAULT_TOKEN, tokenA);
   assert.ok(!JSON.stringify(env).includes(SSH_PW));
   // un team senza permessi non riceve nemmeno il collegamento
-  const none = box.boxEnv('team-builder', { mqtt: {}, gateway: {} });
+  const none = box.boxEnv('team-and-agent-builder', { mqtt: {}, gateway: {} });
   assert.equal('YANO_VAULT_URL' in none, false);
   assert.equal('YANO_VAULT_TOKEN' in none, false);
   // l'agente vede il comando nel diario, non il valore
@@ -144,23 +150,25 @@ test('i valori non compaiono in output, registro, file del container né ambient
 
 test('ogni uso finisce nel registro del broker', async () => {
   const audit = fs.readFileSync(path.join(vault.home, 'audit.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  const mine = audit.filter((e) => e.team === 'remediation');
+  const mine = audit.filter((e) => e.team === 'ops');
   assert.ok(mine.some((e) => e.action === 'exec' && e.result === 'ok'));
   assert.ok(mine.some((e) => e.result === 'approval_required'));
   assert.ok(mine.some((e) => e.result === 'denied'));
   assert.equal(mine.find((e) => e.result === 'ok' && e.action === 'exec').secret, 'a-server');
-  assert.ok(mine.every((e) => e.client === 'team:remediation'));
+  assert.ok(mine.every((e) => e.client === 'team:ops'));
 });
 
-test('remediation gira in container e non dichiara CLI che l\'immagine non ha', async () => {
-  const team = JSON.parse(fs.readFileSync(new URL('../teams/remediation/team.json', import.meta.url), 'utf8'));
-  assert.ok(team.container, 'remediation deve girare in container');
+test('il team di prova gira in container, fuori dalla repo, e non dichiara CLI che l\'immagine non ha', async () => {
+  const dir = teamDir('ops');
+  assert.ok(dir.startsWith(path.join(tmp, 'work')), 'il team sta fuori dalla repo');
+  const team = JSON.parse(fs.readFileSync(path.join(dir, 'team.json'), 'utf8'));
+  assert.ok(team.container, 'il team deve girare in container');
   assert.equal('remote' in team, false, 'niente più remote: true sull\'host');
   // dentro il container non ci sono ssh né tailscale: i server si raggiungono solo dal broker,
   // e una CLI dichiarata ma assente fermerebbe la creazione del task.
   const declared = Object.values(team.agents).flatMap((a) => Object.keys(a.cli ?? {}));
   for (const tool of ['ssh', 'tailscale']) assert.equal(declared.includes(tool), false, `CLI ${tool} dichiarata e non presente nell'immagine`);
-  assert.ok(fs.existsSync(new URL('../teams/remediation/Dockerfile', import.meta.url)), 'serve un Dockerfile per il container');
+  assert.ok(fs.existsSync(path.join(dir, 'Dockerfile')), 'serve un Dockerfile per il container');
 });
 
 test.after(async () => {

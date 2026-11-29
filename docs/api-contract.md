@@ -3248,6 +3248,7 @@ ripresa al posto del fermo). Nessun segreto nel messaggio.
 
 Porta riservata a questo task: **3370** (broker MQTT finto dei test del motore).
 
+
 # Contratto v16 — cassaforte per qualunque segreto: usati senza leggerli (task t28)
 
 Versione: **16** (task t28, fase piano). Le v1–v15 restano **vincolanti e invariate** dove non
@@ -3646,9 +3647,213 @@ porte effimere (`listen(0)`).
 
 ---
 
-# Contratto v17 — task in parallelo quando i file non si sovrappongono (task t30)
+# Contratto v17 — riordino dei team: repo minima, agenti importabili, team fuori dalla repo (task t29)
 
-Versione: **17** (task t30, fase piano). Le v2–v16 restano **vincolanti e invariate** dove non
+Versione: **17** (task t29, fase piano). Vincolante per `src/config.mjs`, `src/teams.mjs`,
+`src/pack.mjs`, `src/box.mjs`, `bin/yano.mjs`, `teams/team-and-agent-builder/*`, `test/*` e README.
+Sostituisce, per le parti toccate, la v1 del formato `yano-team/v1` (che resta valido per tutto il
+resto). Nessuna implementazione in questo passo.
+
+## A. Cosa resta nel motore e cosa esce dalla repo
+
+Resta in `teams/`: `dev/`, `team-and-agent-builder/` (ex `team-builder/`), `advisor.md`,
+`orchestrator.json`, `orchestrator.md`, `base.Dockerfile`, `yano-base.Dockerfile` (immagini base,
+advisor e orchestratore sono parte del motore). Guardia, broker e conferme restano nel motore.
+
+Esce dalla repo, senza toccare il motore: `teams/remediation/` → pacchetto importabile
+`consegne/remediation.yano-team.json` (formato `yano-team/v1`, nessun Dockerfile, nessun segreto,
+nessun contesto aziendale). Chi esegue il task lo installa fuori dalla repo con
+`yano team import consegne/remediation.yano-team.json --outside --yes`, che scrive in
+`~/yano-work/teams/remediation/`. La vecchia cartella non viene più riletta: `yano team` non deve
+elencare `remediation` finché non è importato fuori.
+
+## B. Dove stanno i team (repo + fuori dalla repo)
+
+Nuovo modulo di risoluzione in `src/config.mjs`, unica fonte per tutti i chiamanti
+(`loadTeam`, `teamDir`, `listTeams`, `box`, `health`, `daemon`, `teams.mjs`):
+
+```
+REPO_TEAMS    = <ROOT>/teams
+OUTSIDE_TEAMS = (YANO_WORK || ~/yano-work)/teams      # ~ e YANO_WORK come in src/daemon.mjs:764
+teamDirs()    = [REPO_TEAMS, OUTSIDE_TEAMS]
+teamDir(name) = prima cartella che contiene team.json fra teamDirs(), con alias applicato;
+                se non esiste, <ROOT>/teams/<name> (destinazione di default di una scrittura)
+```
+
+Regole:
+
+1. **Precedenza repo**: se il nome esiste in entrambe le cartelle vince `<ROOT>/teams` (un team
+   della repo non viene mai ombreggiato da uno esterno).
+2. **`listTeams()`** restituisce l'unione, senza doppioni (per nome), ordine: repo poi esterni.
+3. **Letture** (prompt, skill, playbook, team.json) usano `teamDir(name)`: un team esterno si carica,
+   si avvia, si controlla e si costruisce esattamente come uno della repo.
+4. **Scritture delle CLI** esistenti (`yano model set`, `yano cli add`) vanno nella cartella del team
+   risolto: su un team esterno modificano il file esterno, mai la repo.
+5. **Alias del vecchio nome**: `team-builder` → `team-and-agent-builder`, applicato in `teamDir`,
+   `loadTeam`, `installed`/`importTeam`/`removeTeam` e nella validazione `team` di
+   `yano task`/`yano queue add`. `listTeams()` espone solo il nome nuovo.
+6. **Cartella esterna assente**: non è un errore; `~/yano-work/teams` viene creata solo quando serve
+   scrivere (`--outside`). Nessun test scrive in `~/.yano`, `~/yano-work` o `~/.ssh` reali: `YANO_HOME`
+   e `YANO_WORK` puntano a cartelle temporanee.
+7. `yano team` stampa la provenienza: `dev (repo)`, `remediation (~/yano-work/teams)`.
+
+## C. Nuovo formato `yano-agent/v1` (un agente da aggiungere a un team)
+
+Stesso stile di `yano-team/v1`: metadati in chiaro, contenuto dei file in `files` (percorso → testo).
+
+```json
+{
+  "format": "yano-agent/v1",
+  "role": "seo-auditor",
+  "description": "Controlla la SEO tecnica di un sito e scrive un rapporto",
+  "agent": {
+    "model": "opencode-go:deepseek-v4.1-flash",
+    "prompt": "seo-auditor.md",
+    "skills": ["seo-audit"],
+    "cli": { "curl": "leggere pagine pubbliche" },
+    "mcp": { "serp": { "command": "npx", "args": ["-y", "serp-mcp@1.2.3"],
+                       "env": { "SERP_API_KEY": "${SERP_API_KEY}" }, "exposure": "deferred" } }
+  },
+  "variables": [{ "name": "SERP_API_KEY", "description": "a cosa serve e dove si ottiene", "secret": true }],
+  "dependencies": { "apt": [], "npm": [] },
+  "extensions": ["caveman"],
+  "files": {
+    "prompts/seo-auditor.md": "…",
+    "skills/seo-audit/SKILL.md": "---\nname: seo-audit\n…"
+  }
+}
+```
+
+Vincoli (controllati *prima* di scrivere qualsiasi cosa):
+
+| Controllo | Errore |
+|---|---|
+| `format === "yano-agent/v1"` | `formato non riconosciuto (serve yano-team/v1 o yano-agent/v1)` |
+| `role` con `/^[a-z0-9][a-z0-9-]{0,60}$/` | `ruolo non valido: <role>` |
+| `agent.prompt` e ogni `skills[].SKILL.md` presenti in `files` | `<role>: manca prompts/<prompt>` · `<role>: manca skills/<s>/SKILL.md` |
+| ogni `files` è `README.md` o `(prompts|skills)/…`, niente `..`, ≤ 400 KB, non binario | `file non ammesso nel pacchetto: <f>` · `file troppo grande o binario: <f>` |
+| MCP con `command` o `url` | `<role>: l'MCP <nome> non ha command né url` |
+| env/header con `KEY\|TOKEN\|SECRET\|PASS\|AUTH\|CRED` richiamano `${NOME}` | `<role>/<mcp>: <k> deve richiamare una variabile con ${NOME}` |
+| `variables[]` senza `value`/`default` | `<nome>: nel file non vanno valori, solo nome e descrizione` |
+| `agent.model` esplicito (non `llmproxy`) | `<role>: serve un modello esplicito (con "llmproxy" non si sa chi risponde)` |
+
+`agent.json` nella cartella sorgente di `yano agent pack` ha **la stessa forma** del pacchetto ma
+senza `format` e senza `files`: `role`, `description`, `agent`, `variables`, `dependencies`,
+`extensions`; i file si leggono dalla cartella (`prompts/`, `skills/`, `README.md` opzionale).
+
+## D. Import di un agente: solo aggiunte, mai sovrascritture
+
+`yano team import <sorgente> --into <team> [--check] [--yes] [--no-build]`
+
+Se la sorgente è `yano-agent/v1`:
+
+1. Risolve il team di destinazione con `teamDir(into)` (repo o esterno); assente →
+   `team sconosciuto: <into>`.
+2. Legge `team.json` e **valida tutto** l'agente (tabella C). Se un solo controllo fallisce, non
+   scrive **niente**: nessuna cartella parziale.
+3. Rifiuta il doppio ruolo: se `team.agents[role]` esiste →
+   `il team <into> ha già il ruolo <role> (nessun file scritto)`.
+4. Rifiuta un file già presente: `esiste già <file> nel team <into> (nessun file scritto)`. Vale per
+   prompt, skill, README. Le skill esistenti non vengono mai mergiate né riscritte.
+5. Aggiunge **solo** la voce `agents[role]` a `team.json`. Non tocca gli altri agenti, né `variables`
+   esistenti (i nomi già dichiarati restano com'erano; si aggiungono solo i nomi nuovi), né
+   `mcpAvailable`, `design`, `playbook`/`playbooks`, `container`, `workspace`, `onDemand`.
+6. `dependencies.apt`/`dependencies.npm` e `extensions`: **unione** (aggiunge i valori mancanti,
+   conserva ordine e valori esistenti).
+7. Su un team importato (`origin` presente) il `team.json` modificato compare in
+   `yano team diff` come `tuo`: l'origine non si aggiorna da sola, `yano team update` resta invariato.
+8. `--check` esegue i passi 1–2 e 6 in memoria e stampa il piano, senza scrivere nulla:
+   `piano: +ruolo <role>, +<n> file, +variabili <A,B> (niente scritto)`.
+9. Dopo la scrittura, salvo `--no-build`, si ricostruisce l'immagine del team di destinazione (nuovi
+   prompt e skill devono entrare nell'immagine): `box.buildImage(<into>)`. Il container in corso si
+   aggiorna al prossimo `ensureBox`, come per ogni import.
+10. Permessi e segreti del team (policy del gestore segreti, `.env`, token) **non** vengono letti né
+    scritti dall'import: un agente non allarga da solo i permessi del team.
+
+## E. CLI
+
+| Comando | Input | Output | Errori |
+|---|---|---|---|
+| `yano agent pack <cartella> [file]` | cartella con `agent.json`, `prompts/`, `skills/` | percorso del file `yano-agent/v1` creato (default `<cartella>.yano-agent.json`) | `manca agent.json` · `pacchetto non valido:\n- …` |
+| `yano team import <sorgente> --into <team> [--check] [--yes] [--no-build]` | un pacchetto `yano-agent/v1` | `aggiunto <role> a <team> (<n> file)` + eventuali note | `per un agente serve --into <team>` · gli errori di D |
+| `yano team import <sorgente> […] --outside` | pacchetto `yano-team/v1` | installa in `~/yano-work/teams/<nome>` | `il team <nome> c'è già (… --as)` |
+| `yano team list <sorgente>` | cartella o pacchetto, `yano-team/v1` o `yano-agent/v1` | righe `✓/␣ <nome> …` (un agente: `1 agente`) | `nessun team in <dir> (…)` |
+| `yano team rm <team>` | nome anche esterno | `team <nome> eliminato (…)` | `team sconosciuto: <n>` · `il team ha task aperti (…)` |
+| `yano team` | — | `<nome> <n> agenti[, su richiesta][, importato] — <repo\|~/yano-work/teams>` | — |
+
+Le opzioni `--as`, `--all`, `--yes`, `--no-build` restano valide per i pacchetti `yano-team/v1`.
+`--into` e `--outside` si escludono a vicenda: `--into` per un agente, `--outside` per un team.
+`--check` su un pacchetto `yano-team/v1` non installa niente e stampa
+`piano: team <nome> (<n> agenti) (niente scritto)` (è il controllo di G.1).
+L'import di un agente mostra **prima** cosa porterebbe nel team (modello, server MCP con comando/url,
+pacchetti apt/npm, variabili, estensioni) e chiede conferma come per i team: senza un terminale serve
+`--yes`, altrimenti `conferma necessaria: aggiungi --yes` e nessuna scrittura. `--check` stampa la
+stessa descrizione e il piano, e non chiede nulla.
+
+## F. Immagine di un team esterno (`src/box.mjs`)
+
+I team della repo non cambiano: contesto di build `<ROOT>`, tag come oggi.
+Per un team con `teamDir()` fuori da `<ROOT>`:
+
+1. Contesto di build temporaneo con: `package.json`, `package-lock.json`, `bin/`, `src/`,
+   `extension/`, `playbooks/`, `teams/advisor.md` copiati da `<ROOT>` e `teams/<nome>/` copiato dalla
+   cartella esterna (il `Dockerfile` generico fa `COPY teams/${TEAM} …`).
+2. Dockerfile: quello del team esterno se c'è, altrimenti `dockerfileFor(team.dependencies)` scritto
+   nel contesto temporaneo. Il contesto si cancella dopo la build.
+3. `imageInputs(team)`/`imageTag(team)` leggono `teamDir(team)`: cambiare un prompt esterno cambia il
+   tag come per la repo.
+
+## G. Criteri di accettazione (verificabili)
+
+1. `teams/` contiene solo `dev/`, `team-and-agent-builder/`, `advisor.md`, `orchestrator.json`,
+   `orchestrator.md`, `base.Dockerfile`, `yano-base.Dockerfile`; `remediation` non c'è più e
+   `consegne/remediation.yano-team.json` esiste ed è importabile (`yano team import … --check`).
+2. `yano team import consegne/remediation.yano-team.json --outside --yes` crea
+   `$YANO_WORK/teams/remediation/` e non scrive in `<ROOT>/teams`; `listTeams()` e `loadTeam()`
+   vedono il team; con `YANO_WORK` temporaneo `~/yano-work` reale non viene toccata.
+3. Un team esterno si carica e si usa come uno della repo (prompt, skill, playbook, `yano build`,
+   `health`); se lo stesso nome esiste in repo vince la repo.
+4. `team-builder` risolve ancora a `team-and-agent-builder` in CLI e `loadTeam`; `listTeams()` mostra
+   solo il nome nuovo; playbook del team rinominato in `build`, con un ramo team e un ramo agente.
+5. `yano agent pack` di una cartella valida produce `yano-agent/v1`; `yano team import … --into <team>`
+   aggiunge il ruolo e i file e lascia **identici** gli altri agenti, `variables`, `mcpAvailable`,
+   `design`, `playbook(s)`, `container`.
+6. Un ruolo già presente o un file già presente → errore e **nessun** file scritto (confronto hash
+   dell'intera cartella del team prima/dopo).
+7. Pacchetto agente non valido (prompt mancante, valore scritto in un env MCP, ruolo non valido,
+   percorso `..`) → errore con elenco, nessuna scrittura; `--check` non scrive mai.
+8. Nessun segreto né contesto aziendale nella repo (pacchetto `remediation` compreso); i test non
+   toccano `~/.yano`, `~/yano-work`, `~/.ssh` reali e non aprono porte oltre la **3390** riservata.
+9. `npm test` resta verde: il motore non conosce nomi di team; i test che citavano `remediation`
+   usano un team di prova (fixture) e i team importati.
+
+## H. Test che saranno scritti (prima rossi)
+
+| File | Copre |
+|---|---|
+| `test/teams-external.test.mjs` (nuovo) | 2, 3, 4: `YANO_WORK` temporaneo con un team; `listTeams`/`loadTeam`/`teamDir` lo vedono; precedenza repo; alias `team-builder`; `importTeam({outside:true})` scrive fuori dalla repo; `removeTeam` su team esterno; nessun accesso a `~/.yano`/`~/.ssh` |
+| `test/agent-import.test.mjs` (nuovo) | 5, 6, 7: `packAgent`/`importAgent` — aggiunta additiva (deepEqual su agenti/variables/design/mcpAvailable restanti), doppio ruolo, file esistente, pacchetto invalido, `--check` senza scritture, unione `dependencies`/`extensions` |
+| `test/box-context.test.mjs` (nuovo) | F: `teamDir` in repo → contesto `<ROOT>` invariato; team esterno → contesto temporaneo con `teams/<nome>` + `bin/src/extension/playbooks`, ripulito dopo |
+| `test/teams.test.mjs` (aggiornato) | `--outside`: import nella cartella esterna indicata da `root`/`YANO_WORK`; `team pack` invariato; `agent pack` di una cartella agente |
+| `test/approve.test.mjs` (aggiornato) | 9: team di prova (fixture) al posto di `remediation`, importato in `YANO_WORK` temporaneo; stesso flusso di approvazione (`triage`/`fixer`, passo `diagnose`) |
+| `test/vault.test.mjs` (aggiornato) | 9: niente `teams/remediation`: fixture generica per container e CLI dichiarate; `boxEnv` con il nome nuovo |
+| `test/engine.test.mjs` (aggiornato) | 4: `loadPlaybook("build", "team-and-agent-builder")`, passo `verify` con `keep: ["consegne"]` |
+
+## I. Cosa NON cambia
+
+- Formato `yano-team/v1`, `pack`/`unpack`/`validateTeam`, Paperclip, `yano team diff/update/enable`,
+  `yano team import --as/--all/--yes/--no-build`: invariati.
+- Playbook `feature` e gli altri della repo; `src/engine.mjs`; rotte HTTP e gateway; broker, guardia,
+  approvazioni, gestore segreti: invariati.
+- Nessuna variabile d'ambiente nuova (`YANO_WORK` esiste già), nessun messaggio MQTT nuovo.
+
+Porta riservata a questo task: **3390**.
+
+---
+
+# Contratto v18 — task in parallelo quando i file non si sovrappongono (task t30)
+
+Versione: **18** (task t30, fase piano). Le v2–v17 restano **vincolanti e invariate** dove non
 toccate qui. Questo contratto estende la v12/v15 (coda) e il merge della v14: due task sullo **stesso
 progetto** possono girare insieme **solo se** gli insiemi di file che toccano sono disgiunti, e la
 decisione la prende il motore in modo deterministico, senza LLM. Nessuna implementazione in questo

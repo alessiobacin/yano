@@ -12,11 +12,24 @@ export const writeJson = (f, v) => {
   fs.writeFileSync(`${f}.tmp`, JSON.stringify(v, null, 2) + "\n");
   fs.renameSync(`${f}.tmp`, f);
 };
-export const teamDir = (name) => path.join(ROOT, "teams", name);
-export const listTeams = () =>
-  fs.readdirSync(path.join(ROOT, "teams"), { withFileTypes: true })
-    .filter((e) => e.isDirectory() && fs.existsSync(path.join(teamDir(e.name), "team.json")))
-    .map((e) => readJson(path.join(teamDir(e.name), "team.json")));
+// I team stanno nella repo o fuori (~/yano-work/teams, o $YANO_WORK/teams): la repo vince.
+export const REPO_TEAMS = path.join(ROOT, "teams");
+export const OUTSIDE_TEAMS = path.join(process.env.YANO_WORK || path.join(os.homedir(), "yano-work"), "teams");
+const TEAM_ALIASES = { "team-builder": "team-and-agent-builder" };
+export const canonicalTeam = (name) => TEAM_ALIASES[name] ?? name;
+export const teamDirs = () => [REPO_TEAMS, OUTSIDE_TEAMS];
+export const teamDir = (name) => {
+  const dirs = teamDirs().map((dir) => path.join(dir, canonicalTeam(name)));
+  return dirs.find((dir) => fs.existsSync(path.join(dir, "team.json"))) ?? dirs[0];
+};
+export const existsTeam = (name) => !!name && fs.existsSync(path.join(teamDir(name), "team.json"));
+export const listTeams = () => {
+  const seen = new Set();
+  return teamDirs().flatMap((dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : [])
+    .filter((e) => e.isDirectory() && fs.existsSync(path.join(dir, e.name, "team.json")))
+    .map((e) => readJson(path.join(dir, e.name, "team.json"))).map((t) => ({ ...t, name: canonicalTeam(t.name) })))
+    .filter((t) => !seen.has(t.name) && seen.add(t.name));
+};
 export const loadTeam = (name) => {
   if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`nome team non valido: ${name}`);
   return readJson(path.join(teamDir(name), "team.json"));

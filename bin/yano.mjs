@@ -3,7 +3,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, HOME, BROKER, AUTO_MODEL, listTeams, loadPlaybook, loadTeam, modelRuleErrors, teamRuleErrors, orchestratorFile, teamDir, writeJson, readJson } from "../src/config.mjs";
+import { ROOT, HOME, BROKER, AUTO_MODEL, OUTSIDE_TEAMS, existsTeam, listTeams, loadPlaybook, loadTeam, modelRuleErrors, teamRuleErrors, orchestratorFile, teamDir, writeJson, readJson } from "../src/config.mjs";
 import * as health from "../src/health.mjs";
 import { compactTokens, compactionFor, effectiveThreshold, readModels } from "../src/context.mjs";
 import { connect, request } from "../src/bus.mjs";
@@ -63,9 +63,12 @@ yano cron rm <id>            elimina
 yano cron run <id>           la esegue subito
 yano telegram setup|status|test|off|after <minuti>   avvisi e risposte via Telegram
 yano team                    team installati
-yano team list [sorgente]    team disponibili in una cartella o pacchetto
+yano team list [sorgente]    team o agenti disponibili in una cartella o pacchetto
 yano team import <file|sorgente> [nome…] [--all] [--as <nome>] [--no-build] [--yes]
+yano team import <agente> --into <team> [--check]   aggiunge un agente a un team
+yano team import <team> --outside                   installa in ~/yano-work/teams
 yano team pack <cartella> [file]     controlla un team e ne fa un file unico
+yano agent pack <cartella> [file]    controlla un agente e ne fa un file da importare con --into
 yano team diff <team>        differenze con l'origine
 yano team update <team> <file…>      riprende dall'origine i file indicati
 yano team enable <team> <mcp>        accende un MCP importato
@@ -387,8 +390,9 @@ async function askVariables(name) {
 
 async function teamCommand(sub, ...rest) {
   const lastSource = fs.existsSync(sourcesFile) ? readJson(sourcesFile).last : undefined;
+  const where = (name) => (teamDir(name).startsWith(OUTSIDE_TEAMS + path.sep) ? "~/yano-work/teams" : "repo");
   if (!sub) {
-    for (const t of listTeams()) console.log(`${t.name.padEnd(32)} ${Object.keys(t.agents).length} agenti${t.onDemand ? ", su richiesta" : ""}${t.origin ? ", importato" : ""}\n    playbook: ${(t.playbooks ?? [t.playbook]).join(", ")}`);
+    for (const t of listTeams()) console.log(`${t.name.padEnd(32)} ${Object.keys(t.agents).length} agenti${t.onDemand ? ", su richiesta" : ""}${t.origin ? ", importato" : ""} — ${where(t.name)}\n    playbook: ${(t.playbooks ?? [t.playbook]).join(", ")}`);
     return;
   }
   if (sub === "pack") {
@@ -398,25 +402,65 @@ async function teamCommand(sub, ...rest) {
     const source = rest[0] ?? lastSource;
     if (!source) throw new Error("uso: yano team list <cartella o pacchetto>");
     const have = new Set(listTeams().map((t) => t.origin?.pack ?? t.name));
-    for (const p of teams.readSource(source)) console.log(`${have.has(p.name) ? "✓" : " "} ${p.name.padEnd(32)} ${String(p.agents).padStart(2)} agenti  ${p.description.slice(0, 90)}`);
+    for (const p of teams.readSource(source)) console.log(`${have.has(p.name) ? "✓" : " "} ${p.name.padEnd(32)} ${p.kind === "yano-agent" ? " 1 agente" : `${String(p.agents).padStart(2)} agenti`}  ${p.description.slice(0, 90)}`);
     writeJson(sourcesFile, { last: path.resolve(source) });
   } else if (sub === "import") {
     const names = [];
     let all = false;
     let as;
+    let into;
     let build = true;
     let yes = false;
+    let check = false;
+    let outside = false;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === "--all") all = true;
       else if (rest[i] === "--as" && rest[i + 1]) as = rest[++i];
+      else if (rest[i] === "--into" && rest[i + 1]) into = rest[++i];
       else if (rest[i] === "--no-build") build = false;
       else if (rest[i] === "--yes") yes = true;
+      else if (rest[i] === "--check") check = true;
+      else if (rest[i] === "--outside") outside = true;
       else names.push(rest[i]);
     }
     const source = names[0] && fs.existsSync(names[0]) ? names.shift() : lastSource;
     if (!source) throw new Error("uso: yano team import <sorgente> [nome…] [--all]");
+    if (into && outside) throw new Error("--into e --outside si escludono: --into aggiunge un agente a un team, --outside installa un team fuori dalla repo");
     const found = teams.readSource(source);
     writeJson(sourcesFile, { last: path.resolve(source) });
+    if (found.length === 1 && found[0].kind === "yano-agent") {
+      if (outside) throw new Error("per un agente serve --into <team>");
+      const pkg = readJson(found[0].dir);
+      // Prima si valida e si mostra cosa porterebbe nel team: MCP, pacchetti, variabili, estensioni.
+      const plan = teams.importAgent(pkg, { into, check: true });
+      console.log(teams.describeAgent(pkg));
+      if (check) {
+        console.log(plan.plan);
+        return;
+      }
+      if (!yes) {
+        if (!process.stdin.isTTY) throw new Error("conferma necessaria: aggiungi --yes");
+        if (!/^s/i.test(await ask("Installo? [s/N] "))) throw new Error("annullato");
+      }
+      const r = teams.importAgent(pkg, { into });
+      console.log(`aggiunto ${r.role} a ${into} (${r.files.length} file)`);
+      for (const v of r.variables) console.log(`    nuova variabile: yano env set ${v}`);
+      await askVariables(into);
+      if (build) {
+        try {
+          box.buildImage(into);
+        } catch (err) {
+          console.log(`    ${err.message} (riprova con: yano build ${into})`);
+          process.exitCode = 1;
+        }
+      }
+      return;
+    }
+    if (into) throw new Error("--into vale per un agente: per un team usa yano team import <file>");
+    if (check) {
+      for (const p of found) console.log(`piano: team ${p.name} (${p.agents} agenti) (niente scritto)`);
+      return;
+    }
     let wanted = found;
     if (names.length) {
       wanted = names.map((n) => {
@@ -440,7 +484,7 @@ async function teamCommand(sub, ...rest) {
           if (!process.stdin.isTTY) throw new Error("conferma necessaria: aggiungi --yes");
           if (!/^s/i.test(await ask("Installo? [s/N] "))) throw new Error("annullato");
         }
-        const r = teams.importTeam(p, { as });
+        const r = teams.importTeam(p, { as, outside });
         console.log(`${r.name}: importato (${r.agents.length} agenti, ${r.playbooks.length} playbook)`);
         for (const n of r.notes) console.log(`    ${n}`);
         if (p.kind !== "paperclip") await askVariables(r.name);
@@ -474,10 +518,16 @@ async function teamCommand(sub, ...rest) {
     if (!rest[1]) throw new Error("uso: yano team enable <team> <mcp>");
     console.log(`${rest[1]} acceso per: ${teams.enableMcp(rest[0], rest[1], env.envFor).join(", ")}`);
   } else if (sub === "rm") {
+    const was = existsTeam(rest[0]) ? teamDir(rest[0]) : "";
     teams.removeTeam(rest[0]);
     spawnSync("docker", ["rm", "-f", box.boxName(rest[0])], { stdio: "ignore" });
-    console.log(`team ${rest[0]} eliminato (i volumi Docker con il suo lavoro restano)`);
+    console.log(`team ${rest[0]} eliminato (${was.startsWith(OUTSIDE_TEAMS + path.sep) ? "fuori dalla repo" : "repo"}; i volumi Docker con il suo lavoro restano)`);
   } else throw new Error("uso: yano team [list|import|diff|update|enable|rm]");
+}
+
+function agentCommand(sub, ...rest) {
+  if (sub !== "pack" || !rest[0]) throw new Error("uso: yano agent pack <cartella> [file]");
+  console.log(`creato: ${packFile.packAgent(rest[0], rest[1])}`);
 }
 
 function flags(list) {
@@ -635,7 +685,7 @@ async function envCommand(sub = "list", name, ...rest) {
     if (rest[i] === "--team" && rest[i + 1]) team = rest[++i];
     else throw new Error("il valore non va scritto nel comando: te lo chiede yano (opzione: --team <team>)");
   }
-  if (team && team !== "orchestrator" && !listTeams().some((t) => t.name === team)) throw new Error(`team sconosciuto: ${team}`);
+  if (team && team !== "orchestrator" && !existsTeam(team)) throw new Error(`team sconosciuto: ${team}`);
   if (sub === "list") {
     const values = env.read();
     for (const v of env.catalog(sourceTeams())) console.log(`${values[v.name] ? "✓" : " "} ${v.name.padEnd(28)} ${(v.teams.slice(0, 4).join(", ") + (v.teams.length > 4 ? ", …" : "")).padEnd(28)} ${v.description ?? ""}`);
@@ -770,7 +820,7 @@ async function secretDef(f, { partial = false, kind: fallbackKind } = {}) {
 }
 
 const teamOrThrow = (team) => {
-  if (!team || (team !== "orchestrator" && !listTeams().some((t) => t.name === team))) throw new Error(`team sconosciuto: ${team ?? "(nessuno)"}`);
+  if (!team || (team !== "orchestrator" && !existsTeam(team))) throw new Error(`team sconosciuto: ${team ?? "(nessuno)"}`);
   return team;
 };
 
@@ -1051,6 +1101,7 @@ try {
   } else if (cmd === "cron") cron(...args);
   else if (cmd === "telegram") await telegramCommand(a, b);
   else if (cmd === "team" || cmd === "teams") await teamCommand(...args);
+  else if (cmd === "agent") agentCommand(...args);
   else if (cmd === "env" || cmd === "secret" || cmd === "secrets") {
     if (cmd !== "env") console.error("nota: yano secret è un alias di yano env (variabili). Il gestore dei segreti è yano vault.");
     await envCommand(...args);

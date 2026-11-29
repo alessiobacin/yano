@@ -3,16 +3,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as engine from "./engine.mjs";
-import { ROOT, readJson, writeJson, modelRuleErrors } from "./config.mjs";
+import { ROOT, AUTO_MODEL, readJson, writeJson, modelRuleErrors } from "./config.mjs";
 import { checkName } from "./env.mjs";
 import { EXTENSIONS } from "./herdr.mjs";
 
 export const FORMAT = "yano-team/v1";
+// Un agente da aggiungere a un team esistente: stessi vincoli, un ruolo solo.
+export const AGENT_FORMAT = "yano-agent/v1";
 const NAME = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const ALLOWED = /^(team\.json|README\.md|(prompts|skills|playbooks)\/[\w.-]+(\/[\w.-]+)*)$/;
+const AGENT_ALLOWED = /^(README\.md|(prompts|skills)\/[\w.-]+(\/[\w.-]+)*)$/;
 const APT = /^[a-z0-9][a-z0-9.+-]{1,80}$/;
 const NPM = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(@[\w.^~-]+)?$/;
 const safePath = (f) => ALLOWED.test(f) && !f.split("/").includes("..");
+const safeAgentPath = (f) => AGENT_ALLOWED.test(f) && !f.split("/").includes("..");
 
 function walk(dir, base = dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -167,6 +171,62 @@ export const isPackFile = (file) => {
     return false;
   }
 };
+
+export const isAgentFile = (file) => {
+  if (!file.endsWith(".json")) return false;
+  try {
+    return readJson(file).format === AGENT_FORMAT;
+  } catch {
+    return false;
+  }
+};
+
+// Tutto l'agente si controlla prima di scrivere: un errore e non si tocca il team.
+export function validateAgent(pkg) {
+  const errors = [];
+  const fail = (text) => errors.push(text);
+  const role = String(pkg?.role ?? "");
+  if (pkg?.format !== AGENT_FORMAT) fail(`formato non riconosciuto (serve ${FORMAT} o ${AGENT_FORMAT})`);
+  if (!NAME.test(role)) fail(`ruolo non valido: ${role}`);
+  const files = pkg?.files ?? {};
+  for (const [f, content] of Object.entries(files)) {
+    if (!safeAgentPath(f)) fail(`file non ammesso nel pacchetto: ${f}`);
+    else if (typeof content !== "string" || Buffer.byteLength(content) > 400_000 || content.includes("\0")) fail(`file troppo grande o binario: ${f}`);
+  }
+  const agent = pkg?.agent ?? {};
+  if (!agent.prompt || !Object.hasOwn(files, `prompts/${agent.prompt}`)) fail(`${role}: manca prompts/${agent.prompt}`);
+  for (const s of agent.skills ?? []) if (!Object.hasOwn(files, `skills/${s}/SKILL.md`)) fail(`${role}: manca skills/${s}/SKILL.md`);
+  if (!agent.model || agent.model === AUTO_MODEL) fail(`${role}: serve un modello esplicito (con "${AUTO_MODEL}" non si sa chi risponde)`);
+  for (const [name, m] of Object.entries(agent.mcp ?? {})) {
+    if (!m.command && !m.url) fail(`${role}: l'MCP ${name} non ha command né url`);
+    for (const [k, v] of Object.entries({ ...m.env, ...m.headers })) if (/KEY|TOKEN|SECRET|PASS|AUTH|CRED/i.test(k) && !/\$\{\w+\}/.test(String(v))) fail(`${role}/${name}: ${k} deve richiamare una variabile con \${NOME}`);
+  }
+  for (const v of pkg?.variables ?? []) {
+    try {
+      checkName(v.name);
+    } catch (err) {
+      fail(err.message);
+    }
+    if (v.value || v.default) fail(`${v.name}: nel file non vanno valori, solo nome e descrizione`);
+  }
+  for (const e of pkg?.extensions ?? []) if (!EXTENSIONS[e]) fail(`estensione sconosciuta: ${e} (${Object.keys(EXTENSIONS).join(", ")})`);
+  for (const p of pkg?.dependencies?.apt ?? []) if (!APT.test(p)) fail(`pacchetto apt non valido: ${p}`);
+  for (const p of pkg?.dependencies?.npm ?? []) if (!NPM.test(p)) fail(`pacchetto npm non valido: ${p}`);
+  return errors;
+}
+
+// La sorgente è una cartella con agent.json e i file accanto: si impacchetta come un team.
+export function packAgent(dir, out) {
+  if (!fs.existsSync(path.join(dir, "agent.json"))) throw new Error("manca agent.json");
+  const meta = readJson(path.join(dir, "agent.json"));
+  const files = walk(dir).filter((f) => f !== "agent.json");
+  const bundle = { format: AGENT_FORMAT, ...meta, files: Object.fromEntries(files.map((f) => [f, fs.readFileSync(path.join(dir, f), "utf8")])) };
+  const errors = validateAgent(bundle);
+  if (errors.length) throw new Error(`pacchetto non valido:\n- ${errors.join("\n- ")}`);
+  const target = path.resolve(out ?? `${path.resolve(dir)}.yano-agent.json`);
+  writeJson(target, bundle);
+  return target;
+}
 
 export function unpack(file, dir) {
   const bundle = readJson(file);

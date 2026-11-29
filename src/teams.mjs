@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { HOME, ROOT, readJson, writeJson, modelRuleErrors } from "./config.mjs";
-import { dockerfileFor, isPackFile, unpack } from "./pack.mjs";
+import { HOME, OUTSIDE_TEAMS, ROOT, canonicalTeam, readJson, writeJson, modelRuleErrors } from "./config.mjs";
+import { dockerfileFor, isAgentFile, isPackFile, unpack, validateAgent } from "./pack.mjs";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
@@ -29,6 +29,10 @@ function inspect(entry, work) {
     const dir = unpack(entry, fs.mkdtempSync(path.join(work, "file-")));
     const team = readJson(path.join(dir, "team.json"));
     return { name: team.name, kind: "yano-file", dir, description: team.description, agents: Object.keys(team.agents).length };
+  }
+  if (stat.isFile() && isAgentFile(entry)) {
+    const pkg = readJson(entry);
+    return { name: pkg.role, kind: "yano-agent", dir: entry, description: pkg.description ?? "", agents: 1 };
   }
   if (stat.isFile()) {
     if (!entry.endsWith(".zip")) return null;
@@ -282,12 +286,27 @@ export function describe(pkg) {
   ].join("\n");
 }
 
+// Un agente: cosa porterebbe nel team, da mostrare e confermare prima di scrivere.
+export function describeAgent(pkg) {
+  const mcp = new Map();
+  for (const [n, m] of Object.entries(pkg.agent?.mcp ?? {})) mcp.set(n, m.url ?? [m.command, ...(m.args ?? [])].join(" "));
+  return [
+    `${pkg.role}: ${pkg.description ?? ""}`,
+    `  modello: ${pkg.agent?.model}`,
+    `  pacchetti nel container: ${[...(pkg.dependencies?.apt ?? []).map((p) => `apt ${p}`), ...(pkg.dependencies?.npm ?? []).map((p) => `npm ${p}`)].join(", ") || "nessuno oltre alla base"}`,
+    `  server MCP: ${[...mcp].map(([n, c]) => `${n} → ${c}`).join("; ") || "nessuno"}`,
+    `  variabili: ${(pkg.variables ?? []).map((v) => v.name).join(", ") || "nessuna"}`,
+    `  estensioni: ${(pkg.extensions ?? []).join(", ") || "nessuna"}`,
+  ].join("\n");
+}
+
 // --- Installazione, confronto, rimozione ---
 const teamsDir = (root) => path.join(root, "teams");
-const installed = (name, root) => {
+// Un team sta nella repo o fuori: si cerca in tutte e due, con l'alias del vecchio nome.
+export const installed = (name, root = ROOT) => {
   if (!NAME.test(name ?? "")) throw new Error(`nome team non valido: ${name}`);
-  const dir = path.join(teamsDir(root), name);
-  if (!fs.existsSync(path.join(dir, "team.json"))) throw new Error(`team sconosciuto: ${name}`);
+  const dir = [teamsDir(root), OUTSIDE_TEAMS].map((d) => path.join(d, canonicalTeam(name))).find((d) => fs.existsSync(path.join(d, "team.json")));
+  if (!dir) throw new Error(`team sconosciuto: ${name}`);
   return dir;
 };
 
@@ -337,23 +356,53 @@ function exclude(name, root) {
   if (!read(file).split("\n").includes(line)) fs.appendFileSync(file, `\n${line}\n`);
 }
 
-export function importTeam(pkg, { as, root = ROOT } = {}) {
-  const name = as ?? pkg.name;
+export function importTeam(pkg, { as, root = ROOT, outside = false } = {}) {
+  const name = canonicalTeam(as ?? pkg.name);
   if (!NAME.test(name)) throw new Error(`nome team non valido: ${name}`);
-  const dir = path.join(teamsDir(root), name);
-  if (fs.existsSync(dir)) throw new Error(`il team ${name} c'è già (yano team diff ${name}, oppure importalo con un altro nome: --as)`);
+  if ([teamsDir(root), OUTSIDE_TEAMS].some((d) => fs.existsSync(path.join(d, name)))) throw new Error(`il team ${name} c'è già (yano team diff ${name}, oppure importalo con un altro nome: --as)`);
+  // Fuori dalla repo: niente git di yano da aggiornare.
+  const dir = path.join(outside ? OUTSIDE_TEAMS : teamsDir(root), name);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-team-"));
   try {
     const notes = build(pkg, tmp, name, root);
     const team = readJson(path.join(tmp, "team.json"));
     team.origin = { source: pkg.source, kind: pkg.kind, pack: pkg.name, importedAt: new Date().toISOString(), files: Object.fromEntries(files(tmp).map((f) => [f, digest(tmp, f)])) };
     writeJson(path.join(tmp, "team.json"), team);
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
     fs.cpSync(tmp, dir, { recursive: true });
-    exclude(name, root);
+    if (!outside) exclude(name, root);
     return { name, agents: Object.keys(team.agents), playbooks: team.playbooks ?? [team.playbook], notes };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+// Un agente si aggiunge a un team esistente: solo la sua voce e i suoi file, mai sovrascritture.
+export function importAgent(pkg, { into, check = false, root = ROOT } = {}) {
+  if (!into) throw new Error("per un agente serve --into <team>");
+  const errors = validateAgent(pkg);
+  if (errors.length) throw new Error(`pacchetto non valido:\n- ${errors.join("\n- ")}`);
+  const dir = installed(into, root);
+  const team = readJson(path.join(dir, "team.json"));
+  if (team.agents?.[pkg.role]) throw new Error(`il team ${into} ha già il ruolo ${pkg.role} (nessun file scritto)`);
+  const written = Object.keys(pkg.files ?? {});
+  for (const f of written) if (fs.existsSync(path.join(dir, f))) throw new Error(`esiste già ${f} nel team ${into} (nessun file scritto)`);
+  const union = (a = [], b = []) => [...new Set([...a, ...b])];
+  const variables = (pkg.variables ?? []).filter((v) => !(team.variables ?? []).some((x) => x.name === v.name));
+  const plan = `piano: +ruolo ${pkg.role}, +${written.length} file${variables.length ? `, +variabili ${variables.map((v) => v.name).join(",")}` : ""} (niente scritto)`;
+  if (check) return { role: pkg.role, files: written, variables: variables.map((v) => v.name), plan };
+  for (const [f, content] of Object.entries(pkg.files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), content);
+  }
+  writeJson(path.join(dir, "team.json"), {
+    ...team,
+    agents: { ...team.agents, [pkg.role]: pkg.agent },
+    ...(variables.length ? { variables: [...(team.variables ?? []), ...variables] } : {}),
+    ...(pkg.dependencies ? { dependencies: { ...team.dependencies, apt: union(team.dependencies?.apt, pkg.dependencies.apt), npm: union(team.dependencies?.npm, pkg.dependencies.npm) } } : {}),
+    ...(pkg.extensions?.length ? { extensions: union(team.extensions, pkg.extensions) } : {}),
+  });
+  return { role: pkg.role, files: written, variables: variables.map((v) => v.name), plan };
 }
 
 function origin(name, root) {

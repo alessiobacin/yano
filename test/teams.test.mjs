@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-teams-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+process.env.YANO_WORK = path.join(tmp, "work");
 const { ROOT, modelRuleErrors, readJson } = await import("../src/config.mjs");
 const teams = await import("../src/teams.mjs");
 const engine = await import("../src/engine.mjs");
@@ -137,6 +138,20 @@ test("un solo ruolo: arriva un revisore; troppi vincoli: errore chiaro", () => {
   assert.throws(() => teams.assignModels(["a", "b", "c", "d"], [clique]), /servono più di 3 modelli/);
   write(path.join(single, "pack.json"), JSON.stringify({ format: "agents-workflows-pack/v1", name: "x", agents: [{ key: "uno", dir: "../.." }] }));
   assert.throws(() => teams.importTeam(teams.readSource(single)[0], { as: "cattivo", root }), /fuori dal pacchetto/);
+});
+
+test("import --outside: il team va fuori dalla repo, non dentro", () => {
+  const pkg = path.join(tmp, "fuori-src");
+  write(path.join(pkg, "team.json"), JSON.stringify({ name: "remediation-fixture", description: "fuori", playbook: "feature", agents: { a: { model: "m1", prompt: "a.md", skills: [] } } }));
+  write(path.join(pkg, "prompts", "a.md"), "Sei a.\n");
+  const outside = path.join(process.env.YANO_WORK, "teams");
+  const r = teams.importTeam(teams.readSource(pkg)[0], { outside: true });
+  assert.equal(r.name, "remediation-fixture");
+  assert.ok(fs.existsSync(path.join(outside, r.name, "team.json")));
+  assert.ok(!fs.existsSync(path.join(root, "teams", r.name)), "la repo non viene toccata");
+  assert.ok(!fs.existsSync(path.join(ROOT, "teams", r.name)), "la repo vera non viene toccata");
+  teams.removeTeam(r.name, { root, home: path.join(tmp, "h4") });
+  assert.ok(!fs.existsSync(path.join(outside, r.name)));
 });
 
 test("le immagini rendono leggibile il codice all'utente del container", () => {

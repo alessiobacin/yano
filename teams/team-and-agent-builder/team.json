@@ -1,8 +1,8 @@
 {
-  "name": "team-builder",
-  "label": "team builder",
-  "description": "Fa ricerca e crea un nuovo agente o team su richiesta: consegna un file unico che si installa con yano team import.",
-  "playbook": "new-team",
+  "name": "team-and-agent-builder",
+  "label": "team e agent builder",
+  "description": "Fa ricerca e crea un team intero oppure un singolo agente da aggiungere a un team esistente: consegna un file unico che si installa con yano team import.",
+  "playbook": "build",
   "workspace": "documents",
   "onDemand": true,
   "container": {
@@ -117,6 +117,28 @@
         "node": "yano team pack"
       },
       "mcp": {}
+    },
+    "agent-builder": {
+      "model": "opencode-go:deepseek-v4.1-flash",
+      "prompt": "agent-builder.md",
+      "skills": [
+        "yano-team-format"
+      ],
+      "cli": {
+        "curl": "leggere pagine e API pubbliche",
+        "npm": "cercare pacchetti (npm view, npm search)",
+        "node": "validare con yano agent pack"
+      },
+      "mcp": {
+        "context7": {
+          "command": "npx",
+          "args": [
+            "-y",
+            "@upstash/context7-mcp"
+          ],
+          "exposure": "deferred"
+        }
+      }
     }
   },
   "extensions": [
