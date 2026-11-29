@@ -2168,12 +2168,15 @@ export function ensureReport({ root, dir }) → { report, file, cached };  // ra
 - `counts` è `null` quando l'uscita non si legge con certezza (TAP/`node --test`, jest,
   `pytest`): non si inventano numeri.
 - `status: "passed"` **solo** con `exitCode === 0`. Script assente, comando mancante, esecuzione non
-  avviata → `not_run`; oltre il limite di tempo → `timeout` (processo ucciso). `failed`, `timeout`,
-  `not_run` non sono mai "superati" e il brief lo dice con queste parole.
+  avviata → `not_run`; oltre il limite di tempo → `timeout` (processo ucciso dal limite,
+  `ETIMEDOUT`). Un segnale arrivato da fuori è `failed` con `exitCode: null`, non un timeout:
+  `timeout` vuol dire solo «ha superato il nostro limite». `failed`, `timeout`, `not_run` non sono
+  mai "superati" e il brief lo dice con queste parole.
 - `errors` è l'uscita **completa** (tetto tecnico 64 KiB): gli errori non si accorciano.
 - Il rapporto è fuori da git: `.yano/` è già in `info/exclude` dei worktree (`src/git.mjs`).
 - Dentro un container (task con `box`) gira lo stesso modulo come CLI — `node src/tests.mjs <cartella>
-  --json` stampa il rapporto — esattamente come `src/scan.mjs`; il Mac scrive il file.
+  --json` stampa il rapporto, `node src/tests.mjs <cartella> <base> --pack` stampa `{commit, files,
+  diff}` per il pacchetto — esattamente come `src/scan.mjs`; il Mac scrive i file.
 - Non tocca `~/.yano` né `~/.ssh`: legge solo la cartella del progetto.
 
 ## B. Quando la esegue il motore
@@ -2192,17 +2195,24 @@ export function ensureReport({ root, dir }) → { report, file, cached };  // ra
 ## C. Pacchetto di revisione nel brief
 
 `engine.brief(task, a, pkg)` — `pkg` (facoltativo, solo I/O misurato dal daemon) è
-`{ files, diff, diffFile, tests }`. Il motore resta puro: nessun accesso al disco.
+`{ commit, files, diff, diffFile, tests }`; `tests` è `task.tests` più `errors` letto dal rapporto.
+`commit` è la HEAD corrente, per riconoscere un rapporto vecchio. Il motore resta puro: nessun
+accesso al disco.
+
+Il lavoro in revisione **non è ancora committato** (yano committa all'approvazione), quindi il
+pacchetto confronta la base con il **worktree**, file non tracciati compresi: `git diff --name-status
+<base>` più `?? <file>` da `git ls-files --others --exclude-standard`, e lo stesso diff (`git diff
+<base>` più un diff per ogni file non tracciato).
 
 Solo per `review`, `gate`, `judgment` il brief stampa, in quest'ordine:
 
-1. `File toccati (`git diff --name-status <base>..HEAD`)`, uno per riga.
+1. `File toccati (git diff --name-status <base> e file non tracciati)`, uno per riga.
 2. `Diff:` intero se ≤ **20000** caratteri; se più lungo, i primi 20000 e la riga
    `Diff troncato: il diff completo è in <percorso assoluto>` (`.yano/review/<step>.diff` nella
    radice del progetto, fuori da git).
 3. `Test:` esito (`passed|failed|timeout|non eseguiti`), comando, durata, `counts` se noto, commit.
    Se il rapporto non è del commit corrente: `Test: NON eseguiti per il commit corrente: nessun test
-   conta come superato.` Poi il campo `errors` **completo**.
+   conta come superato.` Poi il campo `errors` **completo** (solo quando l'esito non è `passed`).
 4. `Scansione:` riepilogo della scansione fra le dipendenze del passo (o `non eseguita`).
 5. `Non rilanciare la suite: il rapporto qui sopra vale per il commit corrente.`
 
@@ -2213,10 +2223,10 @@ criteri di accettazione con script, comandi o chiamate API, senza browser né sc
 ## D. Playbook `feature` — solo gli obiettivi (nessun passo nuovo, nessun passo tolto)
 
 - `backend`, `frontend`: «Esegui solo i test dei file che tocchi: la suite intera la esegue il motore.»
-- `qa`: «Non rilanciare la suite: il rapporto del motore vale per il commit corrente.» + «Se il task
+- `qa`: «Il rapporto del motore vale per il commit corrente: non rilanciare la suite.» + «Se il task
   non ha interfaccia (frontend saltato e nessuna pagina toccata), prova i criteri di accettazione con
   script, comandi o chiamate API, senza browser né screenshot.»
-- `security`: «Non rilanciare la suite: vale il rapporto del motore sul commit corrente.»
+- `security`: «Vale il rapporto del motore sul commit corrente: non rilanciare la suite.»
 - Passi `plan`, `scan`, `visual`, `merge` e l'ordine dei passi: invariati. Nessun controllo tolto.
 
 ## E. Variabili d'ambiente (nessun file nuovo)

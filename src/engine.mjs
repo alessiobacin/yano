@@ -623,8 +623,41 @@ function designLines(task, a) {
   return lines;
 }
 
+// Chi controlla riceve il pacchetto pronto: la suite la esegue il motore, una volta per commit.
+const CONTROL_KINDS = new Set(["review", "gate", "judgment"]);
+export const DIFF_LIMIT = 20000;
+const shortSha = (sha) => String(sha ?? "").slice(0, 7);
+
+// Righe del pacchetto in ordine fisso. Nessun I/O: pkg lo prepara il daemon.
+function packageLines(task, a, pkg) {
+  if (!CONTROL_KINDS.has(a.kind) || !pkg) return [];
+  const t = pkg.tests ?? {};
+  const lines = [`File toccati (git diff --name-status ${task.base ?? "HEAD"} e file non tracciati):`, pkg.files || "nessun file"];
+  lines.push("Diff:");
+  const diff = pkg.diff ?? "";
+  if (diff.length > DIFF_LIMIT) {
+    lines.push(diff.slice(0, DIFF_LIMIT), `Diff troncato: il diff completo è in ${pkg.diffFile}`);
+  } else lines.push(diff.trim() ? diff : "nessun cambiamento");
+  // Un test non eseguito, fallito o di un altro commit non è mai contato come superato.
+  // Senza il commit da controllare non si può dire che il rapporto valga per questo commit.
+  if (!t.commit || t.commit !== pkg.commit) {
+    lines.push("Test: NON eseguiti per il commit corrente: nessun test conta come superato.");
+  } else if (t.status === "not_run") {
+    lines.push(`Test: non eseguiti (${t.command ?? "script assente"}), commit ${shortSha(t.commit)}: nessun test conta come superato.`);
+  } else {
+    const counts = t.counts ? `${t.counts.pass} pass / ${t.counts.fail} fail` : "conteggio non disponibile";
+    lines.push(`Test: ${t.status} — comando ${t.command}, ${t.durationMs} ms, ${counts}, commit ${shortSha(t.commit)}`);
+  }
+  // Gli errori non si accorciano: si mostrano tutti, ma solo quando c'è qualcosa da correggere.
+  if (t.status !== "passed" && t.errors?.trim()) lines.push("Errori della suite:", t.errors);
+  const scan = (def(task, a.step)?.needs ?? []).filter((n) => def(task, n)?.type === "scan");
+  lines.push(`Scansione: ${scan.map((n) => task.steps[n].summary || "rapporto non disponibile").join("; ") || "non eseguita"}`);
+  lines.push("Non rilanciare la suite: il rapporto qui sopra vale per il commit corrente.");
+  return lines;
+}
+
 // Testo dell'incarico: tutto ciò che serve sta qui, l'agente non deve cercarlo.
-export function brief(task, a) {
+export function brief(task, a, pkg) {
   const d = def(task, a.step);
   const step = task.steps[a.step];
   const lines = [
@@ -666,6 +699,11 @@ export function brief(task, a) {
     if (findings.length) lines.push(`Per ogni rilievo rispondi in visual: [{id, verdict: "true"|"false", reason}]: un rilievo vero è un difetto da indicare anche in defects, con lo step da correggere. Rilievi: ${findings.map((f) => f.id).join(", ")}`);
     if (task.steps[n].visualStatus === "unavailable") lines.push(`La QA visuale NON è stata eseguita (${task.steps[n].summary}): dillo in summary e prova tu i criteri nel browser, non dichiararla superata.`);
   }
+  // In sviluppo solo i test dei file toccati; il pacchetto lo riceve chi controlla.
+  if (a.kind === "work") lines.push(`Esegui solo i test dei file che tocchi: la suite intera la esegue il motore.`);
+  // Un task senza interfaccia non si prova col browser: la QA usa script, comandi o API.
+  if (a.kind === "gate" && !visualApplicable(task)) lines.push(`Questo task non ha interfaccia: prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.`);
+  lines.push(...packageLines(task, a, pkg));
   if (d.role !== a.role && a.kind !== "review") lines.push(`Ruolo originale: ${d.role}.`);
   if (step.feedback.length) lines.push(``, `Da correggere (più recente in fondo):`, ...step.feedback.slice(-3).map((f) => `- ${f}`));
   if (task.images?.length) lines.push(``, `Immagini allegate dall'utente: aprile con read per vederle.`, ...task.images.map((f) => `- ${f}`));
