@@ -112,3 +112,23 @@ test("estrattore: argomenti fissi, nessun flag di export e niente --stealth", as
   assert.match(seen[0], /dembrandt \"\$2\" --design-md/);
   await assert.rejects(extractStyle({ team: "dev", url: "https://example.com/", box: { running: () => false } }), /il team dev non è avviato: yano build dev/);
 });
+
+test("DESIGN.md che è un collegamento: rifiutato, niente file fuori dal progetto", async () => {
+  const dir = fresh();
+  const outside = path.join(fresh(), "vittima.txt");
+  // Collegamento pendente: senza il controllo, scriverci dentro crea il file fuori dal progetto.
+  fs.symlinkSync(outside, path.join(dir, "DESIGN.md"));
+  const lookup = async () => [{ address: "93.184.216.34", family: 4 }];
+  await assert.rejects(brand({ name: "apple", project: dir, fetchText: async () => DESIGN }), /DESIGN\.md in .* è un collegamento/);
+  await assert.rejects(ref({ url: "https://example.com/app", project: dir, lookup, extract: async () => DESIGN }), /DESIGN\.md in .* è un collegamento/);
+  assert.equal(fs.existsSync(outside), false, "nessun file creato fuori dal progetto");
+  assert.equal(fs.existsSync(path.join(dir, "DESIGN.md")), false, "il collegamento non diventa un file");
+  // Anche un collegamento verso un file esistente non va sovrascritto.
+  const vero = path.join(fresh(), "esistente.md");
+  fs.writeFileSync(vero, "mio");
+  const dir2 = fresh();
+  fs.rmSync(path.join(dir2, "DESIGN.md"), { force: true });
+  fs.symlinkSync(vero, path.join(dir2, "DESIGN.md"));
+  await assert.rejects(brand({ name: "apple", project: dir2, fetchText: async () => DESIGN }), /DESIGN\.md in .* è un collegamento/);
+  assert.equal(fs.readFileSync(vero, "utf8"), "mio");
+});

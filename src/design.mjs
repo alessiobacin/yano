@@ -95,9 +95,28 @@ function requireDesign(team, part) {
   return cfg;
 }
 
+// lstat, non existsSync: un collegamento non si segue mai, nemmeno se è pendente.
 function target(dir) {
   const to = path.join(dir, "DESIGN.md");
-  if (fs.existsSync(to)) throw new Error(`DESIGN.md esiste già in ${dir}: non lo sovrascrivo`);
+  let st = null;
+  try {
+    st = fs.lstatSync(to);
+  } catch {
+    st = null;
+  }
+  if (st?.isSymbolicLink()) throw new Error(`DESIGN.md in ${dir} è un collegamento: non lo seguo`);
+  if (st) throw new Error(`DESIGN.md esiste già in ${dir}: non lo sovrascrivo`);
+  return to;
+}
+
+// "wx": se qualcosa compare nel frattempo al posto di DESIGN.md, si fallisce invece di seguirlo.
+function writeNew(to, dir, text) {
+  try {
+    fs.writeFileSync(to, text, { flag: "wx" });
+  } catch (err) {
+    if (err.code === "EEXIST") throw new Error(`DESIGN.md in ${dir} è un collegamento o esiste già: non lo scrivo`);
+    throw err;
+  }
   return to;
 }
 
@@ -124,8 +143,7 @@ export async function brand({ team = "dev", name, project, base = process.env.YA
   const url = `${base.replace(/\/+$/, "")}/${cfg.brands.repository}/${cfg.brands.commit}/${cfg.brands.path.replace("{marchio}", name)}`;
   const text = await fetchText(url, cfg.brands.maxBytes);
   if (!text.startsWith("---")) throw new Error("DESIGN.md del marchio non valido");
-  fs.writeFileSync(to, text);
-  return to;
+  return writeNew(to, dir, text);
 }
 
 // Estrae solo lo stile con dembrandt, nella cartella temporanea del container: da lì esce solo DESIGN.md.
@@ -153,8 +171,7 @@ export async function ref({ team = "dev", url, project, extract = extractStyle, 
   if (!text) throw new Error("pagina di accesso o pagamento: niente DESIGN.md");
   const size = Buffer.byteLength(text);
   if (size > cfg.brands?.maxBytes) throw tooBig(size, cfg.brands.maxBytes);
-  fs.writeFileSync(to, text);
-  return to;
+  return writeNew(to, dir, text);
 }
 
 export function list(team = "dev") {
