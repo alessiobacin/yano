@@ -82,8 +82,10 @@ yano log [progetto] | yano log <task>   diario di cosa è successo
 yano scan <cartella> [--json] [--tools <file>]   scansione deterministica: segreti, dipendenze, statica
 yano vault                   gestore segreti: stato, segreti e permessi (mai i valori)
 yano vault init              crea la cassaforte e il token del Mac
-yano vault add <nome> [--kind ssh|web …]      aggiunge un segreto (valore chiesto di nascosto)
-yano vault list              nomi, destinazioni e team autorizzati
+yano vault add <nome> [--kind ssh|web|api|db|generic …]  aggiunge un segreto (valore chiesto di nascosto)
+yano vault use <nome> --program … --env VAR   come un generic usa il valore (mcp|exec)
+yano vault import-env <NOME>  sposta una variabile da .env alla cassaforte, senza mostrarla
+yano vault list              nomi, destinazioni, usabilità e team autorizzati
 yano vault edit <nome> [opzioni] [--password-stdin]   modifica destinazione o credenziale
 yano vault rm <nome>         elimina
 yano vault allow <team> <segreto…|*>         concede (crea il token del container se manca)
@@ -682,6 +684,7 @@ async function envCommand(sub = "list", name, ...rest) {
     for (const v of env.catalog(sourceTeams())) console.log(`${values[v.name] ? "✓" : " "} ${v.name.padEnd(28)} ${(v.teams.slice(0, 4).join(", ") + (v.teams.length > 4 ? ", …" : "")).padEnd(28)} ${v.description ?? ""}`);
     const known = new Set(env.catalog(sourceTeams()).map((v) => v.name));
     for (const k of Object.keys(values).filter((k) => !known.has(k))) console.log(`✓ ${k.padEnd(28)} aggiunta da te`);
+    for (const name of Object.keys(values).filter(env.looksSecret)) console.log(`${name}: sembra un segreto — yano vault import-env ${name}`);
     console.log(`\nFile: ${env.file}   (✓ = impostata; i valori non vengono mai mostrati)`);
   } else if (sub === "init") {
     const known = env.writeTemplate(sourceTeams());
@@ -705,8 +708,13 @@ const SECRET_FLAGS = {
   "--kind": "kind", "--host": "host", "--port": "port", "--user": "user", "--auth": "auth", "--key-file": "keyFile",
   "--origin": "origin", "--login-url": "loginUrl", "--user-selector": "userSelector", "--pass-selector": "passSelector",
   "--submit-selector": "submitSelector", "--username": "username",
+  "--header": "header", "--scheme": "scheme", "--query": "query", "--methods": "methods", "--paths": "paths", "--rate": "rate",
+  "--engine": "engine", "--database": "database",
+  "--use-program": "useProgram", "--use-env": "useEnv", "--use-mode": "useMode", "--use-args": "useArgs", "--use-cwd": "useCwd", "--allow-args": "allowArgs",
+  // yano vault use: gli stessi campi con i nomi brevi del contratto
+  "--program": "useProgram", "--env": "useEnv", "--mode": "useMode", "--args": "useArgs", "--cwd": "useCwd",
 };
-const BOOL_FLAGS = new Set(["--password-stdin", "--rotate", "--host-token"]);
+const BOOL_FLAGS = new Set(["--password-stdin", "--rotate", "--host-token", "--allow-private", "--tls", "--no-tls", "--read-only", "--writable"]);
 
 function secretFlags(argv) {
   const out = {};
@@ -728,9 +736,20 @@ async function secretValueFromStdin() {
 
 const readValue = (f, label) => (f["password-stdin"] ? secretValueFromStdin() : readSecret(label));
 
+const splitList = (v) => String(v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+
+// Il modo d'uso di un generic: comando dichiarato, variabile che pretende, argomenti ammessi.
+function useFromFlags(f) {
+  if (!f.useProgram) return undefined;
+  if (!f.useEnv) throw new Error("manca --use-env <NOME>: la variabile che il programma pretende");
+  const use = { type: "program", mode: f.useMode ?? "mcp", command: f.useProgram, env: f.useEnv, args: splitList(f.useArgs), allowArgs: splitList(f.allowArgs) };
+  if (f.useCwd) use.cwd = f.useCwd;
+  return use;
+}
+
 // Il segreto, come lo descrive il broker: solo i campi indicati (per edit si manda solo ciò che cambia).
-async function secretDef(f, { partial = false } = {}) {
-  const kind = f.kind ?? (f.origin || f.loginUrl ? "web" : "ssh");
+async function secretDef(f, { partial = false, kind: fallbackKind } = {}) {
+  const kind = f.kind ?? fallbackKind ?? (f.origin || f.loginUrl ? "web" : "ssh");
   if (kind === "ssh") {
     const def = { kind, auth: {} };
     if (f.keyFile) {
@@ -744,11 +763,53 @@ async function secretDef(f, { partial = false } = {}) {
     if (f.port !== undefined) def.port = Number(f.port);
     return def;
   }
-  const def = { kind, fields: {} };
-  for (const key of ["origin", "loginUrl", "username"]) if (f[key] !== undefined) def[key] = f[key];
-  for (const [key, value] of [["user", f.userSelector], ["pass", f.passSelector], ["submit", f.submitSelector]]) if (value !== undefined) def.fields[key] = value;
-  if (f["password-stdin"] || !partial) def.password = await readValue(f, "password del sito");
-  return def;
+  if (kind === "web") {
+    const def = { kind, fields: {} };
+    for (const key of ["origin", "loginUrl", "username"]) if (f[key] !== undefined) def[key] = f[key];
+    for (const [key, value] of [["user", f.userSelector], ["pass", f.passSelector], ["submit", f.submitSelector]]) if (value !== undefined) def.fields[key] = value;
+    if (f["password-stdin"] || !partial) def.password = await readValue(f, "password del sito");
+    return def;
+  }
+  if (kind === "api") {
+    if (f.header && f.query) throw new Error("--header e --query insieme non si possono usare: scegline uno");
+    if (!partial && !f.origin) throw new Error("uso: yano vault add <nome> --kind api --origin https://api.example.com");
+    const def = { kind };
+    if (f.origin !== undefined) def.origin = f.origin;
+    if (f.header || f.query) def.auth = f.query ? { type: "query", name: f.query } : { type: "header", name: f.header, scheme: f.scheme ?? "" };
+    // parziale: si tocca solo lo schema, nome e tipo restano quelli già custoditi
+    else if (f.scheme !== undefined) def.auth = partial ? { scheme: f.scheme } : { type: "header", name: "Authorization", scheme: f.scheme };
+    if (f["password-stdin"] || !partial) def.key = await readValue(f, "chiave api");
+    if (f.methods !== undefined || f.paths !== undefined) {
+      def.allow = {};
+      if (f.methods !== undefined) def.allow.methods = splitList(f.methods).map((m) => m.toUpperCase());
+      if (f.paths !== undefined) def.allow.paths = splitList(f.paths);
+    }
+    if (f.rate !== undefined) {
+      const [max, windowSec] = String(f.rate).split("/").map(Number);
+      def.rate = { max, windowSec };
+    }
+    if (f["allow-private"]) def.allowPrivate = true;
+    return def;
+  }
+  if (kind === "db") {
+    const def = { kind };
+    for (const key of ["engine", "host", "database", "user"]) if (f[key] !== undefined) def[key] = f[key];
+    if (f.port !== undefined) def.port = Number(f.port);
+    if (f.tls) def.tls = true;
+    if (f["no-tls"]) def.tls = false;
+    if (f["read-only"]) def.readOnly = true;
+    if (f.writable) def.readOnly = false;
+    if (f["password-stdin"] || !partial) def.password = await readValue(f, "password del database");
+    return def;
+  }
+  if (kind === "generic") {
+    const def = { kind };
+    if (f["password-stdin"] || !partial) def.value = await readValue(f, "valore del segreto");
+    const use = useFromFlags(f);
+    if (use) def.use = use;
+    return def;
+  }
+  throw new Error(`kind sconosciuto: ${kind}`);
 }
 
 const teamOrThrow = (team) => {
@@ -774,16 +835,35 @@ async function vaultCommand(sub, ...rest) {
   }
   if (sub === "add") {
     const [name, ...args] = rest;
-    if (!name) throw new Error("uso: yano vault add <nome> [--kind ssh|web …]");
+    if (!name) throw new Error("uso: yano vault add <nome> [--kind ssh|web|api|db|generic …]");
     const f = secretFlags(args);
-    vault.addSecret(name, await secretDef(f));
+    const def = await secretDef(f);
+    await vault.checkApiTarget(name, def);
+    vault.addSecret(name, def);
     console.log(`${name} salvato. Concedilo a un team: yano vault allow <team> ${name}`);
+    return;
+  }
+  if (sub === "use") {
+    const [name, ...args] = rest;
+    if (!name) throw new Error("uso: yano vault use <nome> --program <percorso> --env <VARIABILE> [--mode mcp|exec]");
+    const use = useFromFlags(secretFlags(args));
+    if (!use) throw new Error("uso: yano vault use <nome> --program <percorso> --env <VARIABILE> [--mode mcp|exec]");
+    vault.useSecret(name, use);
+    console.log(`${name}: uso dichiarato (${use.mode}); gli agenti lo usano tramite il broker, mai il valore.`);
+    return;
+  }
+  if (sub === "import-env") {
+    const [name, ...args] = rest;
+    if (!name) throw new Error("uso: yano vault import-env <NOME>");
+    const use = useFromFlags(secretFlags(args));
+    const r = vault.importEnv(name, use ? { use } : {});
+    console.log(`${name} spostata in cassaforte (generic). Agenti: ${r.mode ?? "no"}`);
     return;
   }
   if (sub === "list") {
     const items = vault.list();
     if (!items.length) return console.log("nessun segreto: yano vault add <nome>");
-    for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(4)} ${s.target.padEnd(40)} team: ${s.teams.join(", ") || "-"}`);
+    for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(7)} ${s.target.padEnd(38)} agents: ${s.agents ? "sì" : "no"}   team: ${s.teams.join(", ") || "-"}`);
     console.log(`\nCassaforte: ${vault.home} (i valori non vengono mai mostrati)`);
     return;
   }
@@ -791,7 +871,11 @@ async function vaultCommand(sub, ...rest) {
     const [name, ...args] = rest;
     if (!name) throw new Error("uso: yano vault edit <nome> [--host …] [--user …] [--password-stdin]");
     const f = secretFlags(args);
-    vault.editSecret(name, await secretDef(f, { partial: true }));
+    const existing = vault.secret(name);
+    const def = await secretDef(f, { partial: true, kind: existing?.kind });
+    // valida il candidato completo: il patch da solo non ha i campi già custoditi
+    await vault.checkApiTarget(name, def, existing);
+    vault.editSecret(name, def);
     console.log(`${name} aggiornato`);
     return;
   }
@@ -855,7 +939,7 @@ async function vaultCommand(sub, ...rest) {
     console.log(entries.length ? entries.map((e) => JSON.stringify(e)).join("\n") : "registro vuoto");
     return;
   }
-  throw new Error("uso: yano vault [init|status|add|list|edit|rm|allow|deny|web|token|hostkey|audit]");
+  throw new Error("uso: yano vault [init|status|add|use|import-env|list|edit|rm|allow|deny|web|token|hostkey|audit]");
 }
 
 // Prima configurazione: si incollano le variabili di base, Invio salta o tiene il valore.

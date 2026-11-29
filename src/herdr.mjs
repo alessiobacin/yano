@@ -49,11 +49,25 @@ export function prepareAgentDirs() {
 }
 
 // Gli MCP che richiedono variabili non impostate si lasciano spenti; negli indirizzi le ${VAR} si
-// sostituiscono qui, perché pi le espande solo in env e headers.
-export function usableMcp(mcp = {}, values = {}) {
+// sostituiscono qui, perché pi le espande solo in env e headers. Se la variabile è in cassaforte,
+// l'MCP passa dal broker: il programma lo avvia lui col segreto nel suo ambiente.
+export function usableMcp(mcp = {}, values = {}, { vault } = {}) {
+  const routed = new Map();
+  for (const s of vault?.secrets ?? []) if (s.use?.mode === "mcp" && s.use.env) routed.set(s.use.env, s);
   const out = {};
   for (const [name, { requires, ...config }] of Object.entries(mcp)) {
-    if ((requires ?? []).some((k) => !values[k])) continue;
+    const needed = requires ?? [];
+    if (needed.some((k) => !values[k] && !routed.has(k))) continue;
+    // Il programma del broker riceve solo PATH e la variabile del suo segreto: un MCP che vuole
+    // anche variabili di .env, o due segreti diversi, non può funzionare in nessuno dei due modi.
+    const fromEnv = needed.filter((k) => values[k]);
+    const fromVault = needed.filter((k) => !values[k] && routed.has(k)).map((k) => routed.get(k));
+    if ((fromEnv.length && fromVault.length) || new Set(fromVault.map((s) => s.name)).size > 1) continue;
+    const secret = fromVault[0];
+    if (secret) {
+      out[name] = { url: `${vault.url}/v1/mcp/${encodeURIComponent(secret.name)}`, headers: { authorization: `Bearer ${vault.token}` }, exposure: "deferred" };
+      continue;
+    }
     if (config.url) config.url = config.url.replace(/\$\{(\w+)\}/g, (m, k) => values[k] ?? m);
     out[name] = config;
   }
