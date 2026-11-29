@@ -43,10 +43,8 @@ export function reviewPack(task, a, pack) {
     fs.mkdirSync(path.dirname(diffFile), { recursive: true });
     fs.writeFileSync(diffFile, diff + "\n");
   }
-  let report = null;
-  try {
-    report = JSON.parse(fs.readFileSync(task.tests.file, "utf8"));
-  } catch {}
+  // readReport ripulisce i valori sensibili noti: un rapporto vecchio non può riportarli nel brief.
+  const report = task.tests.commit ? readReport(task.root, task.tests.commit) : null;
   return { commit: pack?.commit ?? null, files: pack?.files ?? "", diff, diffFile, tests: { ...task.tests, errors: report?.errors ?? "" } };
 }
 

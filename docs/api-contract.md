@@ -2173,6 +2173,15 @@ export function ensureReport({ root, dir }) → { report, file, cached };  // ra
   `timeout` vuol dire solo «ha superato il nostro limite». `failed`, `timeout`, `not_run` non sono
   mai "superati" e il brief lo dice con queste parole.
 - `errors` è l'uscita **completa** (tetto tecnico 64 KiB): gli errori non si accorciano.
+- **Ambiente minimo**: la suite è codice del progetto, non del motore, quindi eredita solo `PATH`,
+  `HOME`, `TMPDIR`/`TMP`/`TEMP`, `LANG`/`LC_ALL`/`LC_CTYPE`, `TZ`, `CI`, `NO_COLOR`, `FORCE_COLOR` e
+  le `YANO_TESTS_*`. Mai variabili con `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`
+  né `YANO_MQTT_*`, nemmeno se arrivano dal parametro `env`: il filtro si applica all'ambiente
+  risultante.
+- **Redazione**: ogni valore non vuoto delle variabili sensibili note del motore (e del parametro
+  `env`) è sostituito con `[REDACTED]` nell'uscita, prima del tetto dei 64 KiB, prima di
+  `writeReport` e anche sui rapporti riusati da `readReport`. Così un segreto non arriva né al
+  rapporto né al pacchetto di revisione, nemmeno se una suite o una dipendenza lo stampa.
 - Il rapporto è fuori da git: `.yano/` è già in `info/exclude` dei worktree (`src/git.mjs`).
 - Dentro un container (task con `box`) gira lo stesso modulo come CLI — `node src/tests.mjs <cartella>
   --json` stampa il rapporto, `node src/tests.mjs <cartella> <base> --pack` stampa `{commit, files,

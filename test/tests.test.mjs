@@ -181,3 +181,69 @@ test("ucciso da un segnale (non dal limite) è failed, non timeout", () => {
     assert.equal(report.exitCode, null);
   });
 });
+
+// La suite del progetto è codice non fidato: non deve poter leggere i segreti del motore.
+const withEnv = (vars, fn) => {
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, vars);
+  try {
+    return fn();
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+};
+
+test("la suite non eredita l'ambiente del motore, ma ha PATH/HOME e le YANO_TESTS_*", () => {
+  const dir = project("env", "node suite.mjs env");
+  fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log(JSON.stringify(process.env));\n`);
+  withEnv({ LLMPROXY_API_KEY: "chiave-finta-123", YANO_MQTT_PASSWORD: "password-finta-123", YANO_TEAM_TOKEN: "token-finto-123", POC_SECRET_MARKER: "segreto-motore-123", YANO_TESTS_PROVA: "passa" }, () => {
+    withCmd("node suite.mjs env", () => {
+      const report = runSuite(dir);
+      assert.equal(report.status, "passed");
+      const seen = JSON.parse(report.errors.trim());
+      for (const name of ["LLMPROXY_API_KEY", "YANO_MQTT_PASSWORD", "YANO_TEAM_TOKEN", "POC_SECRET_MARKER"]) {
+        assert.equal(seen[name], undefined, `${name} non deve arrivare alla suite`);
+      }
+      for (const text of ["chiave-finta-123", "password-finta-123", "token-finto-123", "segreto-motore-123"]) {
+        assert.equal(report.errors.includes(text), false, `il valore ${text} non deve finire nel rapporto`);
+      }
+      assert.ok(seen.PATH, "PATH resta disponibile");
+      assert.ok(seen.HOME, "HOME resta disponibile");
+      assert.equal(seen.YANO_TESTS_PROVA, "passa");
+    });
+  });
+});
+
+test("un valore sensibile noto viene redatto anche se la suite lo stampa", () => {
+  const dir = project("redact", "node suite.mjs stampa");
+  // Il valore è scritto nel codice, non letto dall'ambiente: prova la seconda barriera.
+  fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log("prima segreto-motore-123 dopo");\nprocess.exit(1);\n`);
+  withEnv({ POC_SECRET_MARKER: "segreto-motore-123" }, () => {
+    withCmd("node suite.mjs stampa", () => {
+      const { report, file } = ensureReport({ root: dir, dir });
+      assert.equal(report.status, "failed");
+      assert.equal(report.errors.includes("segreto-motore-123"), false);
+      assert.match(report.errors, /prima \[REDACTED\] dopo/);
+      assert.equal(fs.readFileSync(file, "utf8").includes("segreto-motore-123"), false);
+    });
+  });
+});
+
+test("anche un rapporto vecchio in cache viene ripulito prima di riusarlo", () => {
+  const dir = project("cache-redact", "node suite.mjs ok");
+  suite(dir);
+  withCmd("node suite.mjs ok", () => {
+    const file = reportPath(dir, head(dir));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ version: 1, commit: head(dir), command: "node suite.mjs ok", status: "failed", exitCode: 1, durationMs: 1, counts: null, errors: "vecchio segreto-motore-123", truncated: false }));
+    withEnv({ POC_SECRET_MARKER: "segreto-motore-123" }, () => {
+      const r = ensureReport({ root: dir, dir });
+      assert.equal(r.cached, true);
+      assert.equal(r.report.errors.includes("segreto-motore-123"), false);
+      assert.match(r.report.errors, /\[REDACTED\]/);
+    });
+  });
+});

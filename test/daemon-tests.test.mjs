@@ -219,9 +219,18 @@ test("pacchetto: committa il commit corrente, non quello del rapporto; su contai
   const old = "d".repeat(40);
   const root = fs.mkdtempSync(path.join(tmp, "pack-"));
   const task = createTask(loadPlaybook("feature"), { id: "t9", title: "x", description: "y", worktree: "/lavoro", root, base: "main", port: 3330 }).task;
-  task.tests = { commit: old, status: "passed", command: "npm test --silent", durationMs: 10, counts: null, file: path.join(tmp, "vecchio.json") };
+  task.tests = { commit: old, status: "passed", command: "npm test --silent", durationMs: 10, counts: null, file: path.join(root, ".yano", "tests", `${old}.json`) };
   const a = { id: "t9-1", role: "reviewer", step: "backend", kind: "review" };
+  // Anche un rapporto vecchio non ripulito non porta i segreti del motore nel brief.
+  const oldMarker = process.env.POC_SECRET_MARKER;
+  process.env.POC_SECRET_MARKER = "segreto-motore-123";
+  fs.mkdirSync(path.dirname(task.tests.file), { recursive: true });
+  fs.writeFileSync(task.tests.file, JSON.stringify({ ...task.tests, errors: "uscita vecchia segreto-motore-123" }));
   const pack = reviewPack(task, a, { commit: now, files: "M\tsrc/a.js", diff: "+export const a = 1;" });
+  assert.equal(pack.tests.errors.includes("segreto-motore-123"), false);
+  assert.match(pack.tests.errors, /\[REDACTED\]/);
+  if (oldMarker === undefined) delete process.env.POC_SECRET_MARKER;
+  else process.env.POC_SECRET_MARKER = oldMarker;
   assert.equal(pack.commit, now, "il commit è quello del controllo, non quello del rapporto");
   assert.equal(pack.tests.commit, old);
   assert.equal(pack.files, "M\tsrc/a.js");

@@ -9,6 +9,34 @@ import { head, changedFiles, diffRange } from "./git.mjs";
 // Tetto tecnico dell'uscita: gli errori non si accorciano, ma un processo impazzito non riempie il disco.
 const MAX_OUTPUT = 64 * 1024;
 
+// La suite è codice del progetto, non codice del motore: non deve poter leggere le credenziali.
+const SAFE_ENV = ["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "CI", "NO_COLOR", "FORCE_COLOR"];
+const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)/i;
+const isSecretName = (name) => SECRET_NAME.test(name) || name.startsWith("YANO_MQTT_");
+
+// Ambiente minimo per eseguire comandi: niente segreti, nemmeno passandoli nel parametro env.
+function suiteEnv(extra = {}) {
+  const env = {};
+  for (const name of SAFE_ENV) if (process.env[name] !== undefined) env[name] = process.env[name];
+  for (const [name, value] of Object.entries(process.env)) if (name.startsWith("YANO_TESTS_") && !isSecretName(name)) env[name] = value;
+  for (const [name, value] of Object.entries(extra)) if (value !== undefined && !isSecretName(name)) env[name] = value;
+  return env;
+}
+
+const secretValues = (extra = {}) =>
+  [...Object.entries(process.env), ...Object.entries(extra)]
+    .filter(([name, value]) => isSecretName(name) && typeof value === "string" && value.length >= 4)
+    .map(([, value]) => value)
+    .sort((a, b) => b.length - a.length)
+    .filter((v, i, all) => all.indexOf(v) === i);
+
+// Seconda barriera: se un valore noto compare nell'uscita, non entra nel rapporto.
+export function redact(text, secrets = secretValues()) {
+  let out = String(text ?? "");
+  for (const value of secrets) if (out.includes(value)) out = out.split(value).join("[REDACTED]");
+  return out;
+}
+
 export const timeoutMs = () => Number(process.env.YANO_TESTS_TIMEOUT_MS ?? 600_000);
 
 // Quale comando esegue la suite: YANO_TESTS_CMD vince, altrimenti lo script test del progetto.
@@ -65,12 +93,13 @@ export function runSuite(dir, { timeoutMs: limit = timeoutMs(), env } = {}) {
     timeout: limit,
     killSignal: "SIGTERM",
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, ...env },
+    env: suiteEnv(env),
   });
   const durationMs = Date.now() - started;
   const raw = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   const truncated = raw.length > MAX_OUTPUT;
-  const errors = truncated ? raw.slice(0, MAX_OUTPUT) : raw;
+  // Prima si lavano i valori noti, poi il tetto: gli errori restano completi.
+  const errors = redact(raw, secretValues(env)).slice(0, MAX_OUTPUT);
   // passed solo con exit 0: un test non eseguito o ucciso non è mai superato. `timeout` solo quando
   // il limite è nostro (ETIMEDOUT): un segnale arrivato da fuori è failed.
   const timedOut = r.error?.code === "ETIMEDOUT";
@@ -81,9 +110,11 @@ export function runSuite(dir, { timeoutMs: limit = timeoutMs(), env } = {}) {
 
 export const reportPath = (root, sha) => path.join(root, ".yano", "tests", `${sha}.json`);
 
+// Anche un rapporto vecchio o scritto prima passa dal filtro quando si riusa.
 export function readReport(root, sha) {
   try {
-    return JSON.parse(fs.readFileSync(reportPath(root, sha), "utf8"));
+    const report = JSON.parse(fs.readFileSync(reportPath(root, sha), "utf8"));
+    return { ...report, errors: redact(report.errors) };
   } catch {
     return null;
   }
@@ -92,7 +123,7 @@ export function readReport(root, sha) {
 export function writeReport(root, report) {
   const file = reportPath(root, report.commit);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(report, null, 2) + "\n");
+  fs.writeFileSync(file, JSON.stringify({ ...report, errors: redact(report.errors) }, null, 2) + "\n");
   return file;
 }
 

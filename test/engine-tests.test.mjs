@@ -3,7 +3,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as engine from "../src/engine.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { loadPlaybook } from "../src/config.mjs";
+import { runSuite, reportPath } from "../src/tests.mjs";
+import { head } from "../src/git.mjs";
 
 const make = () => engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", root: "/p", base: "main", port: 3330 }).task;
 const assign = (t, role, step, kind) => ({ id: `${t.id}-9`, role, step, kind });
@@ -104,4 +110,34 @@ test("rapporto senza commit verificabile: non si può dire che valga per il comm
   const brief = engine.brief(t, a, pkg({ commit: null }));
   assert.match(brief, /Test: NON eseguiti per il commit corrente: nessun test conta come superato\./);
   assert.equal(brief.includes("Test: passed"), false);
+});
+
+test("un segreto del motore non arriva al controllore nemmeno passando dal rapporto", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-brief-segreti-"));
+  const git = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" });
+  git("init", "-b", "main");
+  git("config", "user.email", "t@t");
+  git("config", "user.name", "t");
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "x", version: "0.0.0" }));
+  // La suite stampa sia il valore dell'ambiente sia una stringa fissa uguale al segreto.
+  fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log(JSON.stringify(process.env));\nconsole.log("piantina segreto-motore-123");\nprocess.exit(1);\n`);
+  git("add", "-A");
+  git("commit", "-m", "init");
+  const old = process.env.POC_SECRET_MARKER;
+  const oldCmd = process.env.YANO_TESTS_CMD;
+  process.env.POC_SECRET_MARKER = "segreto-motore-123";
+  process.env.YANO_TESTS_CMD = "node suite.mjs";
+  try {
+    const report = runSuite(dir);
+    assert.equal(report.status, "failed");
+    const t = make();
+    const pkg = { commit: head(dir), files: "", diff: "", diffFile: "/p/.yano/review/backend.diff", tests: { ...report, command: "node suite.mjs", file: reportPath(dir, report.commit) } };
+    const brief = engine.brief(t, assign(t, "reviewer", "backend", "review"), pkg);
+    assert.equal(brief.includes("segreto-motore-123"), false, "il pacchetto al controllore non porta segreti del motore");
+  } finally {
+    if (old === undefined) delete process.env.POC_SECRET_MARKER;
+    else process.env.POC_SECRET_MARKER = old;
+    if (oldCmd === undefined) delete process.env.YANO_TESTS_CMD;
+    else process.env.YANO_TESTS_CMD = oldCmd;
+  }
 });
