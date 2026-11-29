@@ -2354,14 +2354,20 @@ la coda. Passa dalla stessa catena seriale (`queued`) delle altre operazioni.
 
 | Richiesta | Risposta `data` | Errori |
 |---|---|---|
-| `{ op:"queue", action:"add", project, title, description, team, playbook, design, images, after, needsUser, parallel }` | `{ item }` (voce come in A) | `serve il percorso assoluto del progetto`, `la coda vuole il percorso del progetto (non "-")`, `serve un titolo`, `team sconosciuto: …`, `il team X non ha il playbook P (…)`, `dopo sconosciuto: q9`, `una voce non può dipendere da sé stessa`, `immagine non trovata o di tipo non supportato: …` |
+| `{ op:"queue", action:"add", project, title, description, team, playbook, design, images, after, needsUser, parallel }` | `{ item }` (voce come in A) | `serve il percorso assoluto del progetto`, `la coda vuole il percorso del progetto (non "-")`, `progetto non trovato: <percorso>`, `serve un titolo`, `team sconosciuto: …`, `il team X non ha il playbook P (…)`, `dopo sconosciuto: q9`, `immagine non trovata o di tipo non supportato: …` |
 | `{ op:"queue", action:"list" }` | `{ max, items }` | — |
 | `{ op:"queue", action:"remove", id }` | `{ removed: id, items }` | `voce sconosciuta: q9`, `la voce q3 ha già un task (t5): chiudilo con "yano close t5"` |
 | `{ op:"queue", action:"start", id }` | `{ item }` (stato ricalcolato: `pending`) | `voce sconosciuta: q9`, `la voce q2 non aspetta l'utente` |
 | `{ op:"queue", action:"max", value }` | `{ max }` (`value` assente = solo lettura) | `massimo non valido: serve un intero tra 1 e 8` |
 
 `add` valida subito (percorso assoluto ed esistente, titolo non vuoto, team e playbook, `after`
-esistenti, immagini esistenti con estensione ammessa): un errore non scrive niente.
+esistenti, immagini esistenti con estensione ammessa): un errore non scrive niente. Una voce non può
+dipendere da sé stessa per costruzione: l'`id` nuovo è sempre più alto di quelli esistenti e `after`
+deve esistere già, quindi non c'è nessun errore da dare.
+
+`remove` rifiuta solo una voce con un **task vivo** (`starting`/`started`): il messaggio dice di
+chiudere quel task, e dopo `yano close` (o a task unito) la voce si toglie davvero. Una voce
+`stopped`, `done` o ancora in attesa si toglie sempre.
 
 `ops.create` accetta due campi nuovi, **solo interni** (usati dal motore quando avvia una voce):
 `id` (id del task imposto; se un task con quell'id esiste già → errore, mai doppioni) e `queueId`

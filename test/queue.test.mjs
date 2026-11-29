@@ -1,0 +1,255 @@
+// La coda dei task, senza motore: dati, regole di scelta, riconciliazione.
+// Ogni test usa un YANO_HOME temporaneo: mai ~/.yano vero.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-queue-"));
+process.env.YANO_HOME = path.join(tmp, "home");
+
+const queue = await import("../src/queue.mjs");
+const { occupying } = await import("../src/engine.mjs");
+
+const dir = (name) => {
+  const p = path.join(tmp, name);
+  fs.mkdirSync(p, { recursive: true });
+  return p;
+};
+const app = dir("app");
+const web = dir("web");
+const other = dir("other");
+const base = { project: app, title: "le note non si salvano", description: "correggi e aggiungi la spunta" };
+
+test("add scrive la voce completa, con id progressivi mai riusati", () => {
+  const state = queue.empty();
+  const item = queue.add(state, base);
+  assert.deepEqual(
+    { id: item.id, project: item.project, title: item.title, brief: item.brief, team: item.team, playbook: item.playbook, status: item.status, taskId: item.taskId },
+    { id: "q1", project: app, title: base.title, brief: base.description, team: "dev", playbook: "feature", status: "pending", taskId: null },
+  );
+  assert.deepEqual({ design: item.design, images: item.images, after: item.after, needsUser: item.needsUser, parallel: item.parallel }, { design: null, images: [], after: [], needsUser: false, parallel: false });
+  assert.ok(Date.parse(item.createdAt), "createdAt è una data");
+  assert.equal(queue.add(state, { ...base, title: "seconda" }).id, "q2");
+  queue.remove(state, "q1");
+  assert.equal(queue.add(state, { ...base, title: "terza" }).id, "q3", "un id tolto non si riusa");
+});
+
+test("add: gli input invalidi non scrivono niente", () => {
+  const state = queue.empty();
+  const err = (extra, re) => {
+    const before = JSON.stringify(state);
+    assert.throws(() => queue.add(state, { ...base, ...extra }), re);
+    assert.equal(JSON.stringify(state), before, "una voce non valida non tocca lo stato");
+  };
+  err({ project: undefined }, /serve il percorso assoluto del progetto/);
+  err({ project: "-" }, /la coda vuole il percorso del progetto \(non "-"\)/);
+  err({ project: "app" }, /serve il percorso assoluto del progetto/);
+  err({ project: path.join(tmp, "non-esiste") }, /progetto non trovato/);
+  err({ title: "  " }, /serve un titolo/);
+  err({ team: "nope" }, /team sconosciuto: nope/);
+  err({ playbook: "nope" }, /il team dev non ha il playbook nope \(feature\)/);
+  err({ playbook: "design" }, /il team dev non ha il playbook design/);
+  err({ title: "x", after: ["q9"] }, /dopo sconosciuto: q9/);
+  err({ title: "x", images: [path.join(tmp, "manca.png")] }, /immagine non trovata o di tipo non supportato/);
+  const txt = path.join(tmp, "nota.txt");
+  fs.writeFileSync(txt, "x");
+  err({ title: "x", images: [txt] }, /immagine non trovata o di tipo non supportato/);
+  assert.equal(state.items.length, 0);
+});
+
+test("add accetta design, immagini, after, needsUser, parallel", () => {
+  const state = queue.empty();
+  const first = queue.add(state, base);
+  const img = path.join(tmp, "schermo.png");
+  fs.writeFileSync(img, "x");
+  const item = queue.add(state, { project: web, title: "la spunta", description: "brief", after: [first.id], needsUser: true, parallel: true, images: [img], design: { type: "brand", brand: "acme" } });
+  assert.deepEqual(item.after, ["q1"]);
+  assert.equal(item.needsUser, true);
+  assert.equal(item.parallel, true);
+  assert.deepEqual(item.images, [img]);
+  assert.deepEqual(item.design, { type: "brand", brand: "acme" });
+});
+
+test("save scrive atomico in 0600 e la rilettura è identica", () => {
+  const state = queue.empty();
+  queue.add(state, base);
+  queue.setMax(state, 3);
+  queue.save(state);
+  assert.deepEqual(queue.load(), state);
+  const mode = fs.statSync(queue.QUEUE_FILE).mode & 0o777;
+  assert.equal(mode, 0o600, "queue.json è leggibile solo da te");
+  assert.equal(fs.existsSync(`${queue.QUEUE_FILE}.tmp`), false, "nessun file temporaneo rimasto");
+  fs.rmSync(queue.QUEUE_FILE);
+  assert.deepEqual(queue.load(), { version: 1, max: 2, items: [] }, "senza file la coda è vuota, con il massimo di default");
+});
+
+test("remove toglie le voci senza task vivo", () => {
+  const state = queue.empty();
+  queue.add(state, base); // q1
+  queue.add(state, { ...base, title: "avviata" }); // q2
+  queue.add(state, { ...base, title: "unita" }); // q3
+  Object.assign(state.items[1], { status: "started", taskId: "t5" });
+  Object.assign(state.items[2], { status: "done", taskId: "t6" });
+  assert.throws(() => queue.remove(state, "q9"), /voce sconosciuta: q9/);
+  assert.throws(() => queue.remove(state, "q2"), /la voce q2 ha già un task \(t5\): chiudilo con "yano close t5"/);
+  // Chiuso il task, la voce si toglie: il messaggio d'errore dice una cosa che funziona davvero.
+  Object.assign(state.items[1], { status: "stopped", reason: "task t5 annullato" });
+  assert.equal(queue.remove(state, "q2"), "q2");
+  // Un task unito non tiene la voce in ostaggio.
+  assert.equal(queue.remove(state, "q3"), "q3");
+  assert.equal(queue.remove(state, "q1"), "q1");
+  assert.deepEqual(state.items, []);
+});
+
+test("start rilascia solo una voce che aspetta l'utente", () => {
+  const state = queue.empty();
+  queue.add(state, base);
+  queue.add(state, { ...base, title: "aspetta te", needsUser: true });
+  assert.throws(() => queue.release(state, "q9"), /voce sconosciuta: q9/);
+  assert.throws(() => queue.release(state, "q1"), /la voce q1 non aspetta l'utente/);
+  queue.refresh(state);
+  assert.equal(state.items[1].status, "waiting_user");
+  const item = queue.release(state, "q2");
+  assert.equal(item.status, "pending");
+  assert.equal(item.needsUser, false);
+  // Appena aggiunta è ancora `pending`, ma il flag dice che aspetta l'utente: si rilascia lo stesso.
+  const fresh = queue.add(state, { ...base, title: "appena messa", needsUser: true });
+  assert.equal(fresh.status, "pending");
+  assert.equal(queue.release(state, fresh.id).status, "pending");
+});
+
+test("max fra 1 e 8, e si legge senza valore", () => {
+  const state = queue.empty();
+  assert.equal(queue.setMax(state), 2, "default 2");
+  assert.equal(queue.setMax(state, 3), 3);
+  assert.equal(queue.setMax(state), 3);
+  for (const v of [0, 9, "abc", 2.5]) assert.throws(() => queue.setMax(state, v), /massimo non valido: serve un intero tra 1 e 8/);
+  assert.equal(state.max, 3);
+});
+
+test("refresh: after e needsUser cambiano stato da soli", () => {
+  const state = queue.empty();
+  queue.add(state, base); // q1
+  queue.add(state, { ...base, title: "dopo" , after: ["q1"] }); // q2
+  queue.add(state, { ...base, title: "aspetta te", needsUser: true }); // q3
+  queue.refresh(state);
+  assert.equal(state.items[1].status, "waiting_after");
+  assert.match(state.items[1].reason, /q1/);
+  assert.equal(state.items[2].status, "waiting_user");
+  state.items[0].status = "done";
+  queue.refresh(state);
+  assert.equal(state.items[1].status, "pending", "con la dipendenza fatta la voce torna candidabile");
+  assert.equal(state.items[1].reason, null);
+});
+
+test("refresh: una dipendenza ferma o sparita ferma la voce", () => {
+  const state = queue.empty();
+  queue.add(state, base); // q1
+  queue.add(state, { ...base, title: "dopo" , after: ["q1"] }); // q2
+  queue.add(state, { ...base, title: "dopo q2", after: ["q2"] }); // q3
+  state.items[0].status = "stopped";
+  state.items[0].reason = "task annullato";
+  queue.refresh(state);
+  assert.equal(state.items[1].status, "stopped");
+  assert.match(state.items[1].reason, /q1/);
+  assert.equal(state.items[2].status, "stopped", "la catena si ferma a valle");
+  queue.remove(state, "q1");
+  state.items[0].status = "pending"; // q2 rimessa a mano
+  state.items[0].reason = null;
+  queue.refresh(state);
+  assert.equal(state.items[0].status, "stopped");
+  assert.match(state.items[0].reason, /q1/, "dipendenza rimossa = voce ferma");
+});
+
+test("pick: massimo, un task per progetto, parallel, ordine di id", () => {
+  const state = queue.empty();
+  queue.setMax(state, 2);
+  queue.add(state, { ...base, title: "uno", project: app }); // q1
+  queue.add(state, { ...base, title: "due", project: web }); // q2
+  queue.add(state, { ...base, title: "tre", project: other }); // q3
+  queue.add(state, { ...base, title: "stesso progetto", project: app, parallel: true }); // q4
+  assert.deepEqual(queue.pick(state, []).map((i) => i.id), ["q1", "q2"], "due posti: partono le prime due");
+
+  // Un task già in corsa sullo stesso progetto tiene il posto del suo progetto.
+  const rest = { ...state, items: state.items.slice(1) }; // q2 web, q3 other, q4 app
+  assert.deepEqual(queue.pick(rest, [{ taskId: "t1", root: web }]).map((i) => i.id), ["q3"], "q2 aspetta: stesso progetto di chi occupa, q4 arriva dopo il massimo");
+
+  // Due voci dello stesso progetto, senza parallel: ne parte una sola.
+  const same = { ...state, items: state.items.filter((i) => i.id === "q1") };
+  same.items.push({ ...state.items[0], id: "q4", title: "stesso progetto", parallel: false });
+  assert.deepEqual(queue.pick(same, []).map((i) => i.id), ["q1"]);
+
+  // parallel convive con un altro task dello stesso progetto.
+  const parallel = queue.pick({ ...state, items: state.items.filter((i) => ["q1", "q4"].includes(i.id)) }, []);
+  assert.deepEqual(parallel.map((i) => i.id), ["q1", "q4"]);
+
+  // Ordine numerico, non alfabetico: q10 viene dopo q2.
+  const many = queue.empty();
+  many.max = 8;
+  for (let n = 0; n < 11; n++) queue.add(many, { ...base, title: `voce ${n}`, project: dir(`p${n}`) });
+  assert.deepEqual(queue.pick(many, []).slice(0, 3).map((i) => i.id), ["q1", "q2", "q3"]);
+  assert.equal(queue.pick(many, []).length, 8);
+});
+
+test("pick: non parte quello che aspetta l'utente o le dipendenze", () => {
+  const state = queue.empty();
+  queue.add(state, { ...base, title: "aspetta te", needsUser: true });
+  queue.add(state, { ...base, title: "dopo", after: ["q1"] });
+  queue.refresh(state);
+  assert.deepEqual(queue.pick(state, []), []);
+});
+
+test("occupying: un task bloccato o con domanda aperta non tiene il posto", () => {
+  const task = (steps, extra = {}) => ({ status: "running", steps: Object.fromEntries(steps.map((s, i) => [`s${i}`, { status: s }])), ...extra });
+  assert.equal(occupying(task(["done", "working"])), true, "task in corso");
+  assert.equal(occupying(task(["done", "blocked"])), false, "task bloccato");
+  assert.equal(occupying(task(["done", "done"])), false, "passi finiti: il posto è libero");
+  assert.equal(occupying(task(["working"], { pending: { label: "rm -rf" } })), false, "domanda aperta");
+  assert.equal(occupying(task(["working"], { status: "cancelled" })), false);
+  assert.equal(occupying(task(["working"], { status: "done" })), false);
+});
+
+test("reconcile: riavvio senza perdere voci né avviarne due", () => {
+  const state = queue.empty();
+  for (const title of ["a", "b", "c", "d", "e", "f"]) queue.add(state, { ...base, title });
+  const at = (id, status, taskId) => Object.assign(state.items.find((i) => i.id === id), { status, taskId });
+
+  at("q1", "starting", "t1");
+  at("q2", "starting", "t2");
+  at("q3", "starting", "t3");
+  at("q4", "started", "t4");
+  at("q5", "started", "t5");
+  at("q6", "started", "t6");
+  const disk = {
+    t1: { id: "t1", status: "running", steps: { plan: { status: "working" } } }, // creazione finita prima del riavvio
+    t4: { id: "t4", status: "done", steps: { merge: { status: "done" } } },
+    t5: { id: "t5", status: "cancelled", steps: { plan: { status: "blocked", blockReason: "serve il tuo ok" } } },
+    t6: { id: "t6", status: "running", steps: { plan: { status: "blocked", blockReason: "serve il tuo ok" } } },
+  };
+  const changed = queue.reconcile(state, { taskOf: (id) => disk[id], branchOf: (item) => item.taskId === "t3" });
+  assert.equal(changed, true);
+  const item = (id) => state.items.find((i) => i.id === id);
+  assert.equal(item("q1").status, "started", "task su disco: la creazione era finita");
+  assert.equal(item("q2").status, "starting", "senza task e senza branch si ritenta con lo stesso id");
+  assert.equal(item("q2").taskId, "t2");
+  assert.equal(item("q3").status, "stopped");
+  assert.match(item("q3").reason, /branch yano\/t3 resta nel progetto/);
+  assert.equal(item("q4").status, "done");
+  assert.equal(item("q5").status, "stopped");
+  assert.match(item("q5").reason, /annullato/);
+  assert.equal(item("q6").status, "stopped", "task bloccato: non si rilancia");
+  assert.match(item("q6").reason, /bloccato/);
+  assert.equal(queue.reconcile(state, { taskOf: (id) => disk[id], branchOf: () => false }), false, "niente da cambiare la seconda volta");
+  assert.equal(state.items.length, 6, "nessuna voce cancellata");
+});
+
+test("reconcile: un task sparito ferma la voce", () => {
+  const state = queue.empty();
+  queue.add(state, base);
+  Object.assign(state.items[0], { status: "started", taskId: "t7" });
+  queue.reconcile(state, { taskOf: () => undefined, branchOf: () => false });
+  assert.equal(state.items[0].status, "stopped");
+  assert.match(state.items[0].reason, /task t7 non trovato/);
+});
