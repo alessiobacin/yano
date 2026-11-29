@@ -3,10 +3,11 @@ import { addUsage } from "./usage.mjs";
 // Motore del playbook: funzioni pure, nessun LLM e nessun I/O.
 // Ogni operazione muta il task e restituisce gli effetti da eseguire.
 // Stati di un passo: pending, queued, working, review_queued, reviewing,
-// escalate_queued, escalating, merging, fix_queued, fixing, done, blocked.
+// escalate_queued, escalating, merging, fix_queued, fixing, judgment_queued, judging,
+// approval, done, blocked.
 // Nessuna conferma a metà strada: l'accordo con l'utente avviene prima di creare il task.
 
-const BUSY = new Set(["working", "reviewing", "escalating", "fixing"]);
+const BUSY = new Set(["working", "reviewing", "escalating", "fixing", "judging"]);
 
 export function createTask(playbook, meta) {
   const steps = {};
@@ -37,8 +38,12 @@ export function designSkill(task) {
 // La storia strutturata alimenta il diario del progetto.
 export const record = (task, entry) => (task.history ??= []).push({ at: new Date().toISOString(), ...entry });
 
+// Il giudizio sulla scansione lo dà il gate che da essa dipende (security in feature).
+const judgmentRole = (task, id) => task.playbook.steps.find((s) => s.kind === "gate" && (s.needs ?? []).includes(id))?.role ?? "security";
+
 function roleFor(task, id) {
   const step = task.steps[id];
+  if (step.status === "judgment_queued" || step.status === "judging") return judgmentRole(task, id);
   if (step.status.startsWith("escalat") || step.status.startsWith("fix")) return task.playbook.escalateTo;
   if (step.status === "review_queued" || step.status === "reviewing") return def(task, id).review;
   return def(task, id).role;
@@ -66,9 +71,9 @@ function schedule(task) {
     } else step.status = "queued";
   }
   const busy = new Set(Object.entries(task.steps).filter(([, s]) => BUSY.has(s.status)).map(([id]) => roleFor(task, id)));
-  const next = { queued: "working", review_queued: "reviewing", escalate_queued: "escalating", fix_queued: "fixing" };
+  const next = { queued: "working", review_queued: "reviewing", escalate_queued: "escalating", fix_queued: "fixing", judgment_queued: "judging" };
   // Prima le review in coda: sbloccano lavoro già fatto.
-  for (const wanted of ["fix_queued", "escalate_queued", "review_queued", "queued"]) {
+  for (const wanted of ["fix_queued", "escalate_queued", "review_queued", "judgment_queued", "queued"]) {
     for (const d of task.playbook.steps) {
       const step = task.steps[d.id];
       if (step.status !== wanted) continue;
@@ -76,7 +81,7 @@ function schedule(task) {
       if (busy.has(role)) continue;
       busy.add(role);
       step.status = next[wanted];
-      const kind = wanted === "fix_queued" ? step.fix.kind : wanted === "review_queued" ? "review" : wanted === "escalate_queued" ? "escalation" : d.kind ?? "work";
+      const kind = wanted === "fix_queued" ? step.fix.kind : wanted === "review_queued" ? "review" : wanted === "escalate_queued" ? "escalation" : wanted === "judgment_queued" ? "judgment" : d.kind ?? "work";
       const assignment = { id: `${task.id}-${++task.seq}`, role, step: d.id, kind };
       task.assignments[role] = assignment;
       log(task, `${role} <- ${d.id} (${kind})`);
@@ -94,6 +99,7 @@ const VERDICTS = {
   escalation: ["done"],
   cleanup: ["done"],
   conflict: ["done"],
+  judgment: ["done"],
 };
 
 // Riporta a pending tutto ciò che dipende (anche indirettamente) da `ids`.
@@ -164,7 +170,7 @@ export function visualApplicable(task) {
   return files.some((f) => UI_FILE.some((re) => re.test(f)));
 }
 
-export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], frontend, visual = [], usage, tools, actions, errors }) {
+export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], frontend, visual = [], suppressions, usage, tools, actions, errors }) {
   const a = task.assignments[role];
   if (task.status !== "running" || !a || a.id !== assignmentId) return { ok: false, error: "incarico non attivo", effects: [] };
   const id = a.step;
@@ -193,6 +199,15 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   }
   if (!VERDICTS[a.kind].includes(verdict)) {
     return { ok: false, error: `verdetto non valido: per ${a.kind} usa ${VERDICTS[a.kind].join(" o ")}`, effects: [] };
+  }
+  // Le eccezioni alla scansione le propone solo chi giudica, e mai una che non corrisponda a un rilievo.
+  if (suppressions !== undefined && (a.kind !== "judgment" || !Array.isArray(suppressions))) {
+    return { ok: false, error: a.kind !== "judgment" ? "suppressions vale solo quando giudichi la scansione" : "suppressione 1 incompleta: servono tool, rule, file e un motivo", effects: [] };
+  }
+  const proposed = suppressions ?? [];
+  if (a.kind === "judgment") {
+    const bad = suppressionsError(step, proposed);
+    if (bad) return { ok: false, error: bad, effects: [] };
   }
   if (verdict === "changes_requested" && !summary.trim()) return { ok: false, error: "elenca i difetti in summary", effects: [] };
   if (verdict === "failed") {
@@ -306,6 +321,26 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     step.summary = summary;
     step.status = "review_queued";
     if (files.length) effects.push({ type: "commit", step: id, files });
+  } else if (a.kind === "judgment") {
+    // Un solo giudizio per gruppo di chiavi: da qui in poi lo stesso gruppo non si rigiudica.
+    const joined = (step.graveKeys ?? []).join("\n");
+    step.judged = [...new Set([...(step.judged ?? []), joined])];
+    if (!proposed.length) {
+      record(task, { type: "judgment", role, step: id, verdict: "real", text: "le segnalazioni sono difetti veri" });
+      effects.push(...scanBack(task, id, scanText(step.graveKeys ?? [])));
+    } else {
+      // Un'eccezione copre l'identità esatta del rilievo: una riga o un commit nuovi restano gravi.
+      const graves = (step.graveKeys ?? []).map(splitKey);
+      const entries = proposed.map((s) => {
+        const g = graves.find((x) => x.tool === s.tool && x.rule === s.rule && x.file === s.file && (s.line == null || s.line === x.line) && (s.commit == null || s.commit === x.commit));
+        return { tool: s.tool, rule: s.rule, file: s.file, line: s.line ?? g?.line ?? null, commit: s.commit ?? g?.commit ?? null, reason: String(s.reason).trim() };
+      });
+      const where = (e) => `${e.tool} ${e.rule} ${e.file}:${e.line ?? "?"}`;
+      task.pending = { kind: "scan", step: id, label: `eccezioni alla scansione: ${entries.length} segnalazioni (${entries.map(where).join("; ")})`, entries };
+      step.status = "approval";
+      record(task, { type: "judgment", role, step: id, verdict: "proposed", text: entries.map((e) => `- ${where(e)} — ${e.reason}`).join("\n") });
+      effects.push({ type: "notify", event: "approval", step: id, reason: "eccezioni alla scansione da approvare" });
+    }
   } else {
     step.escalations += 1;
     step.round = 0;
@@ -313,6 +348,49 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     step.status = "queued";
   }
   return { ok: true, effects: [...effects, ...schedule(task)] };
+}
+
+// Identità di una segnalazione grave: tool|rule|file|line|commit. Mai il valore del segreto.
+const scanKeys = (findings) => [...new Set(findings.filter((f) => f.grave).map((f) => [f.tool, f.rule, f.file, f.line ?? "", f.commit ?? ""].join("|")))].sort();
+const splitKey = (k) => {
+  const [tool, rule, file, line, commit] = k.split("|");
+  return { tool, rule, file, line: line ? Number(line) : null, commit: commit || null };
+};
+// Testo senza valori: per il giudizio si porta anche lo strumento, che nel feedback v6 resta fuori.
+const scanText = (keys) => `Scan: ${keys.map((k) => { const f = splitKey(k); return `${f.tool} ${f.rule} ${f.file}:${f.line ?? "?"}`; }).join("; ")}`;
+
+// Le eccezioni proposte devono corrispondere a un rilievo grave del giro: niente invenzioni.
+function suppressionsError(step, list) {
+  const graves = (step.graveKeys ?? []).map(splitKey);
+  const seen = new Set();
+  for (const [i, s] of list.entries()) {
+    const n = i + 1;
+    const line = s?.line ?? null;
+    const commit = s?.commit ?? null;
+    const where = `${s?.tool} ${s?.rule} ${s?.file}:${line ?? "?"}`;
+    if (!String(s?.tool ?? "").trim() || !String(s?.rule ?? "").trim() || !String(s?.file ?? "").trim() || !String(s?.reason ?? "").trim()) {
+      return `suppressione ${n} incompleta: servono tool, rule, file e un motivo`;
+    }
+    const hit = graves.some((g) => g.tool === s.tool && g.rule === s.rule && g.file === s.file && (line == null || line === g.line) && (commit == null || commit === g.commit));
+    if (!hit) return `suppressione ${n} non corrisponde a una segnalazione grave: ${where}`;
+    const key = [s.tool, s.rule, s.file, line ?? "", commit ?? ""].join("|");
+    if (seen.has(key)) return `suppressione ${n} ripetuta: ${where}`;
+    seen.add(key);
+  }
+  return null;
+}
+
+// Esito grave della v6: torna a chi sviluppa con il testo senza valori.
+function scanBack(task, stepId, text) {
+  const d = def(task, stepId);
+  const step = task.steps[stepId];
+  step.round += 1;
+  step.feedback.push(text);
+  step.status = "pending";
+  record(task, { type: "deliver", step: stepId, kind: "scan", verdict: "failed", summary: text });
+  const effects = resetDownstream(task, d.fixes ?? []);
+  for (const id of d.fixes ?? []) effects.push(...sendBack(task, id, text));
+  return effects;
 }
 
 // Esito della scansione fatta dal motore. Gli strumenti assenti non passano mai per pulito.
@@ -327,16 +405,29 @@ export function scanResult(task, stepId, { status = "ok", findings = [], summary
     return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: summary }, ...schedule(task)] };
   }
   if (grave) {
+    const keys = scanKeys(findings);
+    const joined = keys.join("\n");
     // Solo posizione e regola: i valori dei segreti non entrano nel motore né nel diario.
     const texts = findings.filter((f) => f.grave).slice(0, 5).map((f) => `${f.file || "?"}:${f.line ?? "?"} ${f.rule}`);
     const text = `Scan: ${texts.join("; ")}`;
-    step.round += 1;
-    step.feedback.push(text);
-    step.status = "pending";
     log(task, `scansione grave su ${stepId}: ${text} (${clean ? "" : "non pulita"})`);
-    record(task, { type: "deliver", step: stepId, kind: "scan", verdict: "failed", summary: text });
-    const effects = resetDownstream(task, d.fixes ?? []);
-    for (const id of d.fixes ?? []) effects.push(...sendBack(task, id, text));
+    // Gruppo già giudicato: correggere non serve, e riproporlo farebbe un ciclo.
+    if ((step.judged ?? []).includes(joined)) {
+      step.status = "blocked";
+      step.blockReason = "le stesse segnalazioni sono già state giudicate: serve una correzione vera";
+      log(task, step.blockReason);
+      record(task, { type: "blocked", step: stepId, kind: "scan", text: step.blockReason });
+      return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: step.blockReason }, ...schedule(task)] };
+    }
+    // Stesse segnalazioni del giro prima: correggerle non le ha tolte, decide security.
+    if (step.graveKeys && step.graveKeys.join("\n") === joined) {
+      step.status = "judgment_queued";
+      log(task, `stesse segnalazioni su ${stepId}: giudizio a ${judgmentRole(task, stepId)}`);
+      record(task, { type: "deliver", step: stepId, kind: "scan", verdict: "repeated", summary: text });
+      return { ok: true, effects: schedule(task) };
+    }
+    const effects = scanBack(task, stepId, text);
+    step.graveKeys = keys;
     return { ok: true, effects: [...effects, ...schedule(task)] };
   }
   step.summary = summary;
@@ -347,6 +438,26 @@ export function scanResult(task, stepId, { status = "ok", findings = [], summary
 }
 
 const MAX_MERGE_FIXES = 2;
+
+// Decisione dell'utente sulle eccezioni proposte: senza ok nessuna eccezione esiste.
+export function decisionScan(task, { ok, by = "utente" }) {
+  const pending = task.pending;
+  if (!pending || pending.kind !== "scan") return { ok: false, error: "nessuna eccezione alla scansione in attesa", effects: [] };
+  const step = task.steps[pending.step];
+  const where = (e) => `${e.tool} ${e.rule} ${e.file}:${e.line ?? "?"}`;
+  delete task.pending;
+  if (ok) {
+    step.status = "pending";
+    log(task, `eccezioni alla scansione approvate da ${by}: ${pending.entries.map(where).join("; ")}`);
+    record(task, { type: "judgment", step: pending.step, verdict: "approved", text: `approvate da ${by}: ${pending.entries.map(where).join("; ")}` });
+    return { ok: true, effects: [{ type: "scan-ignore", step: pending.step, entries: pending.entries, by }, ...schedule(task)] };
+  }
+  step.status = "blocked";
+  step.blockReason = `eccezioni alla scansione negate da ${by}`;
+  log(task, step.blockReason);
+  record(task, { type: "judgment", step: pending.step, verdict: "denied", text: `negate da ${by}: ${pending.entries.map(where).join("; ")}` });
+  return { ok: true, effects: [{ type: "notify", event: "blocked", step: pending.step, reason: step.blockReason }] };
+}
 
 // Esito della QA visuale fatta dal motore. Solo "ok" senza rilievi si può dire superata; senza
 // modello risponde "NON ESEGUITA" e la QA prosegue col brief, mai "superata".
@@ -533,8 +644,20 @@ export function brief(task, a) {
   }
   // Ciò che gli scanner non possono decidere: falsi positivi, autorizzazioni, logica, dati altrui.
   for (const n of (d.needs ?? []).filter((id) => def(task, id)?.type === "scan")) {
-    lines.push(``, `La scansione "${n}" è deterministica e non conosce falsi positivi: decidi tu, con un motivo, cosa è vero e cosa no. Aggiungi le eccezioni in .yano-scan-ignore.json solo per i falsi positivi dimostrati (è compito tuo, non di chi ha scritto il codice). Cerca ciò che gli scanner non vedono: autorizzazioni, logica, dati di altri utenti. Per ogni difetto indica la correzione e il test che la dimostra: la correzione la fa il team dev in TDD.`);
+    lines.push(``, `La scansione "${n}" è deterministica e non conosce falsi positivi: decidi tu, con un motivo, cosa è vero e cosa no. Proponi le eccezioni in suppressions di yano_submit (le salva yano solo dopo l'ok dell'utente) solo per i falsi positivi dimostrati (è compito tuo, non di chi ha scritto il codice). Cerca ciò che gli scanner non vedono: autorizzazioni, logica, dati di altri utenti. Per ogni difetto indica la correzione e il test che la dimostra: la correzione la fa il team dev in TDD.`);
     lines.push(`Rapporto completo della scansione: .yano/scan/${n}.json`);
+  }
+  // Il giudizio arriva dopo un giro di correzioni che non ha tolto le stesse segnalazioni.
+  if (a.kind === "judgment") {
+    lines.push(
+      ``,
+      `La scansione ha già bocciato una volta gli stessi rilievi: correggerli non li ha tolti.`,
+      `Rilievi gravi (senza valori):`,
+      ...(step.graveKeys ?? []).map((k) => { const f = splitKey(k); return `- ${f.tool} ${f.rule} ${f.file}:${f.line ?? "?"} ${f.commit ?? ""}`.trim(); }),
+      `Se sono falsi positivi proponi le eccezioni in suppressions: [{tool, rule, file, line, commit, reason}], una per rilievo, con un motivo concreto e verificabile. Non scrivere .yano-scan-ignore.json: le eccezioni le salva yano solo dopo l'ok dell'utente (yano approve), e senza ok non valgono.`,
+      `Se sono difetti veri non proporre eccezioni: scrivi in summary il difetto con la correzione e il test.`,
+      `Consegna con yano_submit verdict "done".`,
+    );
   }
   // La QA visuale la giudica il gate: ogni rilievo ha bisogno di un verdetto vero/falso motivato.
   for (const n of (d.needs ?? []).filter((id) => def(task, id)?.type === "visual")) {

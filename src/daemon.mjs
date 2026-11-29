@@ -117,10 +117,22 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         await merge(task, e.step);
       } else if (e.type === "scan") {
         save(task);
-        await scanStep(task, e.step);
+        // Se le eccezioni non si sono salvate il passo è già bloccato: nessuna riscansione.
+        if (task.steps[e.step]?.status === "scanning") await scanStep(task, e.step);
       } else if (e.type === "visual") {
         save(task);
         await visualStep(task, e.step);
+      } else if (e.type === "scan-ignore") {
+        // Le eccezioni le scrive solo yano, e solo dopo l'ok dell'utente: mai nel worktree.
+        const r = addScanIgnores(task, e.entries, e.by);
+        if (!r.ok) {
+          const step = task.steps[e.step];
+          step.status = "blocked";
+          step.blockReason = `eccezioni non salvate: ${r.error}`;
+          engine.record(task, { type: "blocked", step: e.step, kind: "scan", text: step.blockReason });
+          log(`[${task.id}] ${step.blockReason}`);
+          await notify(task, { event: "blocked", step: e.step, reason: step.blockReason });
+        }
       } else if (e.type === "notify") {
         await notify(task, e);
         if (e.event === "task_done") await release(task);
@@ -146,21 +158,54 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     await run(task, engine.scanResult(task, step, result).effects);
   }
 
-  // Le eccezioni valgono dalla radice del progetto e da quelle appena aggiunte nel worktree.
+  // Le eccezioni valgono solo dalla radice del progetto: yano le scrive lì dopo l'ok dell'utente.
+  // Un file nel worktree lo scriverebbe un agente senza approvazione, quindi non si legge.
   function ignoreFiles(task, dir) {
-    return [...new Set([path.join(task.root, ".yano-scan-ignore.json"), path.join(dir, ".yano-scan-ignore.json")])];
+    noteStrayIgnore(task, dir);
+    return [path.join(task.root, ".yano-scan-ignore.json")];
+  }
+  function noteStrayIgnore(task, dir) {
+    // Senza worktree la cartella di lavoro è la radice: quel file è quello approvato, non un intruso.
+    if (dir === task.root || !fs.existsSync(path.join(dir, ".yano-scan-ignore.json"))) return;
+    const text = "Eccezioni alla scansione trovate nel worktree: ignorate (valgono solo quelle approvate nella radice del progetto).";
+    log(`[${task.id}] ${text}`);
+    engine.record(task, { type: "watchdog", text });
+  }
+
+  // Unico punto in cui yano scrive le eccezioni: radice del progetto, atomico, mai sovrascrivere
+  // un file illeggibile (le eccezioni già approvate non si perdono).
+  function addScanIgnores(task, entries, by) {
+    const file = path.join(task.root, ".yano-scan-ignore.json");
+    let json = { version: 1, ignore: [] };
+    if (fs.existsSync(file)) {
+      try {
+        json = JSON.parse(fs.readFileSync(file, "utf8"));
+      } catch {
+        return { ok: false, error: ".yano-scan-ignore.json non leggibile" };
+      }
+    }
+    const list = (json.ignore ??= []);
+    const same = (a, b) => ["tool", "rule", "file"].every((k) => a[k] === b[k]) && (a.line ?? null) === (b.line ?? null) && (a.commit ?? null) === (b.commit ?? null);
+    const at = new Date().toISOString();
+    for (const e of entries) {
+      if (list.some((x) => same(x, e))) continue;
+      list.push({ tool: e.tool, rule: e.rule, file: e.file, line: e.line ?? null, commit: e.commit ?? null, reason: e.reason, by, at });
+    }
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(json, null, 2) + "\n", { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    log(`[${task.id}] eccezioni alla scansione salvate in ${file}`);
+    return { ok: true, file };
   }
 
   // Nel container gli strumenti stanno nell'immagine: si scansiona là e si riporta indietro il JSON.
   function scanInBox(task, dir) {
     const projectIgnore = path.join(task.root, ".yano-scan-ignore.json");
     const insideIgnore = path.join(dir, ".yano", "ignore-project.json");
-    const ignoreFile = [path.join(dir, ".yano-scan-ignore.json")];
-    if (fs.existsSync(projectIgnore)) {
-      boxes.writeFile(task.team, insideIgnore, fs.readFileSync(projectIgnore, "utf8"));
-      ignoreFile.unshift(insideIgnore);
-    }
-    return JSON.parse(boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "scan.mjs"), dir, ...ignoreFile]));
+    noteStrayIgnore(task, dir);
+    // Solo le eccezioni della radice entrano nel container: il file del worktree non si passa mai.
+    boxes.writeFile(task.team, insideIgnore, fs.existsSync(projectIgnore) ? fs.readFileSync(projectIgnore, "utf8") : JSON.stringify({ version: 1, ignore: [] }));
+    return JSON.parse(boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "scan.mjs"), dir, insideIgnore]));
   }
 
   // QA visuale: la esegue il motore come la scansione. Il rapporto resta fuori da git, sul Mac.
@@ -609,6 +654,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     async approve({ taskId, ok = true, by = "utente" }) {
       const task = need(taskId);
       if (!task.pending) throw new Error(`il task ${taskId} non ha nulla da autorizzare`);
+      // Le eccezioni alla scansione passano dalla stessa decisione, senza toccare il broker.
+      if (task.pending.kind === "scan") {
+        const entries = task.pending.entries.length;
+        const r = engine.decisionScan(task, { ok, by });
+        if (!r.ok) throw new Error(r.error);
+        await run(task, r.effects);
+        return { suppressions: entries, approved: !!ok };
+      }
       const { label, server, command } = task.pending;
       (task.approvals ??= []).push({ command: label, server, raw: command, ok: !!ok, by, at: new Date().toISOString() });
       delete task.pending;

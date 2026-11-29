@@ -273,7 +273,7 @@ export default async function (pi: ExtensionAPI) {
           : m.event === "still_blocked"
           ? "È ancora fermo: leggi yano_status, capisci perché e sbloccalo ora con yano_retry e indicazioni nuove. Se serve una sua decisione, chiedigliela."
           : "Occupatene tu (yano_status, controlli da shell, yano_retry con indicazioni). Interpella " + owner + " solo se serve davvero una sua decisione.";
-        const extra = `${m.diary && m.event === "task_done" ? `\nDiario: ${m.diary}` : ""}${m.pending ? `\nComando in attesa di autorizzazione: ${m.pending}\nChiedi a chi ha richiesto il lavoro (spiegando cosa si perderebbe) e registra la sua risposta con yano_approve. Non decidere tu.` : ""}`;
+        const extra = `${m.diary && m.event === "task_done" ? `\nDiario: ${m.diary}` : ""}${m.pending ? `\nIn attesa di autorizzazione: ${m.pending}\nChiedi a chi ha richiesto il lavoro (spiegando cosa si perderebbe) e registra la sua risposta con yano_approve. Non decidere tu.` : ""}`;
         say(`[avviso yano] task ${m.taskId} "${m.title}": ${m.event}${m.step ? ` (${m.step})` : ""}${m.reason ? `. ${m.reason}` : ""}\n${todo}${extra}`);
       }
     });
@@ -311,7 +311,7 @@ export default async function (pi: ExtensionAPI) {
     tool("yano_health", "Controlla davvero tutti i servizi: herdr, mqtt, llmproxy, modello, MCP, CLI, skill", Type.Object({}), () => call({ op: "health" }));
     tool("yano_status", "Stato di tutti i task, o dettaglio di uno", Type.Object({ taskId: Type.Optional(Type.String()) }), (p) => call({ op: "status", ...p }));
     tool("yano_retry", "Riprende un task bloccato, passando un'indicazione o la decisione dell'utente", Type.Object({ taskId: Type.String(), note: Type.String() }), (p) => call({ op: "retry", ...p }));
-    tool("yano_approve", "Registra la risposta di chi ha chiesto il lavoro su un comando che può perdere dati (mai di tua iniziativa)", Type.Object({ taskId: Type.String(), ok: Type.Boolean(), by: Type.String({ description: "chi ha deciso e da dove, es. nome via chat o Telegram" }) }), (p) => call({ op: "approve", ...p }));
+    tool("yano_approve", "Registra la risposta di chi ha chiesto il lavoro su un comando rischioso o sulle eccezioni alla scansione (mai di tua iniziativa)", Type.Object({ taskId: Type.String(), ok: Type.Boolean(), by: Type.String({ description: "chi ha deciso e da dove, es. nome via chat o Telegram" }) }), (p) => call({ op: "approve", ...p }));
     tool("yano_close", "Annulla un task e chiude i suoi agenti", Type.Object({ taskId: Type.String() }), (p) => call({ op: "close", ...p }));
     tool("yano_recurring", "Richieste ricorrenti (quando l'utente chiede di fare qualcosa a cadenza fissa): list, add, edit, remove. `when`: \"HH:MM\" (ogni giorno) o cron a 5 campi in ora locale, es. \"0 9 * * 1\" = lunedì alle 9", Type.Object({ action: Type.String({ description: "list | add | edit | remove" }), id: Type.Optional(Type.String()), when: Type.Optional(Type.String()), text: Type.Optional(Type.String({ description: "la richiesta completa, comprensibile senza questa conversazione" })), enabled: Type.Optional(Type.Boolean()) }), (p) => call({ op: "recurring", ...p }));
     return;
@@ -334,6 +334,10 @@ export default async function (pi: ExtensionAPI) {
     };
     // Il bash locale non deve diventare una scorciatoia: niente ssh diretto, niente gestore segreti.
     pi.on("tool_call", async (event: any) => {
+      // Le eccezioni alla scansione le approva l'utente: nessuno strumento le scrive, a nessun percorso.
+      if (["write", "edit"].includes(event.toolName) && String(event.input?.path ?? "").includes(".yano-scan-ignore.json")) {
+        return { block: true, reason: "le eccezioni alla scansione le approva l'utente: proponile in yano_submit" };
+      }
       if (event.toolName !== "bash") return;
       const command = String(event.input?.command ?? "");
       const blocked = guard.localBlock(command);
@@ -449,6 +453,7 @@ export default async function (pi: ExtensionAPI) {
       frontend: Type.Optional(Type.String({ description: "solo nel piano: tipo del lavoro frontend — app | vetrina | rifacimento | nessuna (altra libreria o non React)" })),
       defects: Type.Optional(Type.Array(Type.Object({ step: Type.String(), text: Type.String() }))),
       visual: Type.Optional(Type.Array(Type.Object({ id: Type.String({ description: "id del rilievo della QA visuale" }), verdict: Type.String({ description: "true | false" }), reason: Type.String({ description: "perché è vero o falso, mai vuoto" }) }))),
+      suppressions: Type.Optional(Type.Array(Type.Object({ tool: Type.String(), rule: Type.String(), file: Type.String(), line: Type.Optional(Type.Union([Type.Number(), Type.Null()])), commit: Type.Optional(Type.Union([Type.String(), Type.Null()])), reason: Type.String({ description: "un motivo concreto, senza valori" }) }, { description: "solo nel giudizio della scansione: le eccezioni che proponi, mai scritte da te" }))),
     }),
     async execute(_id, p) {
       await call({ op: "submit", taskId, role, result: { ...p, models: [...served], usage, tools: used.tools, actions: used.actions, errors: used.errors } });

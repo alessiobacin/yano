@@ -122,8 +122,8 @@ test("Telegram: solo la tua chat, niente messaggi vecchi", async () => {
 });
 
 test("motore: dopo un messaggio da Telegram le risposte tornano lì finché scrivi al Mac", { timeout: 30_000 }, async () => {
-  const { default: Aedes } = await import("aedes");
-  const aedes = new Aedes();
+  const { Aedes } = await import("aedes");
+  const aedes = await Aedes.createBroker();
   server.on("connection", aedes.handle);
   const { startDaemon } = await import("../src/daemon.mjs");
   const { connect, request, T } = await import("../src/bus.mjs");

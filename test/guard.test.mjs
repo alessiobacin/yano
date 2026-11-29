@@ -36,8 +36,8 @@ test('la classificazione è una cosa sola: la stessa che applica il broker', () 
 });
 
 test('terminale locale: niente ssh diretto, niente gestore segreti, nessuna autorizzazione da soli', () => {
-  for (const c of ["ssh root@host uptime", "cd x; scp a b:/c", "rsync -a dist/ web:/var/www", "yano approve t3", "node bin/yano.mjs approve t3", "cat ~/.yano/.env", "ls -la ~/.ssh/", "ssh-add -l", "yano vault list", "yano vault allow dev prod-web", "cat ~/.yano/broker/agent-tokens.json", "ISECRET=1 yano vault add x", "yano secret", "yano secrets"]) assert.ok(localBlock(c), c);
-  for (const c of ["npm test", "git log", "curl https://example.com", "grep -r ssh_config .", "yano health", "yano status t3"]) assert.equal(localBlock(c), null, c);
+  for (const c of ["ssh root@host uptime", "cd x; scp a b:/c", "rsync -a dist/ web:/var/www", "yano approve t3", "node bin/yano.mjs approve t3", "cat ~/.yano/.env", "ls -la ~/.ssh/", "ssh-add -l", "yano vault list", "yano vault allow dev prod-web", "cat ~/.yano/broker/agent-tokens.json", "ISECRET=1 yano vault add x", "yano secret", "yano secrets", "echo x >> .yano-scan-ignore.json", "cat .yano-scan-ignore.json", "python3 -c 'open(\".yano-scan-ignore.json\",\"w\")'"]) assert.ok(localBlock(c), c);
+  for (const c of ["npm test", "git log", "curl https://example.com", "grep -r ssh_config .", "yano health", "yano status t3", "git log --oneline .yano-scan-ignore", "ls .yano/scan"]) assert.equal(localBlock(c), null, c);
 });
 
 test('diario: i segreti vengono oscurati', () => {

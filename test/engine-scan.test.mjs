@@ -70,7 +70,7 @@ test("esito pulito: la scansione è fatta e security riceve il riassunto nel bri
   const brief = engine.brief(t, t.assignments.security);
   assert.match(brief, /Risultato di "scan":/);
   assert.match(brief, /Scansione pulita/);
-  assert.match(brief, /\.yano-scan-ignore\.json/);
+  assert.match(brief, /suppressions di yano_submit/);
   assert.match(brief, /autorizzazioni/);
   assert.match(brief, /il test che la dimostra/);
   assert.match(brief, /\.yano\/scan\/scan\.json/);
@@ -102,4 +102,165 @@ test("il playbook con la scansione passa il controllo dei modelli; un gate non p
   const noFixes = JSON.parse(JSON.stringify(loadPlaybook("feature")));
   delete noFixes.steps.find((s) => s.id === "scan").fixes;
   assert.ok(modelRuleErrors(team, noFixes).some((e) => /fixes/.test(e)), modelRuleErrors(team, noFixes).join("\n"));
+});
+
+// --- v10 (t22): falsi positivi, giudizio di security, eccezioni approvate dall'utente -----------
+
+const SUPP = { tool: "gitleaks", rule: "generic-api-key", file: "src/config.js", line: 3, commit: "abc1234", reason: "chiave finta del fixture" };
+const other = (patch) => ({ ...grave, findings: grave.findings.map((f) => ({ ...f, ...patch })) });
+
+// Dopo un esito grave: chi sviluppa corregge, la QA rifà, la scansione riparte.
+const afterFixes = (t) => {
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "frontend", "done");
+  send(t, "reviewer", "approved");
+  visualDone(t);
+  send(t, "qa", "passed");
+  assert.equal(t.steps.scan.status, "scanning");
+};
+// Fino al giudizio: prima scansione grave, correzione, stesse segnalazioni.
+const toJudgment = () => {
+  const { t } = toScan();
+  assert.ok(engine.scanResult(t, "scan", grave).ok);
+  afterFixes(t);
+  assert.ok(engine.scanResult(t, "scan", grave).ok);
+  assert.equal(t.steps.scan.status, "judging");
+  return t;
+};
+const judge = (t, extra = {}) =>
+  engine.submit(t, "security", { assignmentId: t.assignments.security?.id, verdict: "done", summary: "giudizio", models: ["security"], ...extra });
+
+test("stesse segnalazioni gravi due volte: giudizio a security, nessun ritorno agli sviluppatori", () => {
+  const { t } = toScan();
+  assert.ok(engine.scanResult(t, "scan", grave).ok);
+  assert.equal(t.steps.scan.round, 1);
+  afterFixes(t);
+  const r = engine.scanResult(t, "scan", grave);
+  assert.ok(r.ok, r.error);
+  assert.equal(t.steps.scan.status, "judging");
+  assert.equal(t.steps.scan.round, 1, "il giudizio non è un giro di correzione");
+  assert.deepEqual(Object.keys(t.assignments), ["security"]);
+  const d = r.effects.find((e) => e.type === "dispatch");
+  assert.deepEqual([d.role, d.assignment.step, d.assignment.kind], ["security", "scan", "judgment"]);
+  assert.equal(r.effects.some((e) => e.type === "cancel"), false);
+});
+
+test("segnalazioni diverse al secondo giro tornano agli sviluppatori", () => {
+  const { t } = toScan();
+  assert.ok(engine.scanResult(t, "scan", grave).ok);
+  afterFixes(t);
+  // Una riga in più: non è la stessa segnalazione, nessuna eccezione la copre.
+  const r = engine.scanResult(t, "scan", other({ line: 9 }));
+  assert.ok(r.ok, r.error);
+  assert.equal(t.steps.scan.status, "pending");
+  assert.equal(t.assignments.security, undefined);
+  assert.deepEqual(Object.keys(t.assignments).sort(), ["backend", "frontend"]);
+});
+
+test("brief del giudizio: elenco dei rilievi senza valori", () => {
+  const t = toJudgment();
+  const brief = engine.brief(t, t.assignments.security);
+  assert.match(brief, /già bocciato una volta gli stessi rilievi/);
+  assert.match(brief, /- gitleaks generic-api-key src\/config\.js:3 abc1234/);
+  assert.match(brief, /suppressions/);
+  assert.match(brief, /Non scrivere \.yano-scan-ignore\.json/);
+  assert.equal(brief.includes(grave.findings[0].secret), false);
+});
+
+test("suppressions valide: passo in attesa dell'utente, nessuna eccezione ancora attiva", () => {
+  const t = toJudgment();
+  const r = judge(t, { suppressions: [SUPP] });
+  assert.ok(r.ok, r.error);
+  assert.equal(t.steps.scan.status, "approval");
+  assert.equal(t.pending.kind, "scan");
+  assert.equal(t.pending.step, "scan");
+  assert.deepEqual(t.pending.entries.map((e) => e.tool), ["gitleaks"]);
+  assert.match(t.pending.label, /eccezioni alla scansione: 1 segnalazioni \(gitleaks generic-api-key src\/config\.js:3\)/);
+  const note = r.effects.find((e) => e.type === "notify" && e.event === "approval");
+  assert.ok(note, JSON.stringify(r.effects));
+  assert.equal(t.steps.scan.judged.length, 1);
+  assert.equal(JSON.stringify(t).includes(grave.findings[0].secret), false);
+});
+
+test("approvazione: effetto scan-ignore, riscansione e passo superato", () => {
+  const t = toJudgment();
+  assert.ok(judge(t, { suppressions: [SUPP] }).ok);
+  const r = engine.decisionScan(t, { ok: true, by: "Alessio" });
+  assert.ok(r.ok, r.error);
+  const ignore = r.effects.find((e) => e.type === "scan-ignore");
+  assert.equal(ignore.step, "scan");
+  assert.equal(ignore.by, "Alessio");
+  assert.deepEqual(ignore.entries.map((e) => e.reason), [SUPP.reason]);
+  assert.equal(t.pending, undefined);
+  assert.equal(t.steps.scan.status, "scanning");
+  ok(t);
+  assert.equal(t.steps.scan.status, "done");
+  assert.equal(t.assignments.security.step, "security");
+});
+
+test("approvazione negata: passo bloccato, nessuna riscansione", () => {
+  const t = toJudgment();
+  assert.ok(judge(t, { suppressions: [SUPP] }).ok);
+  const r = engine.decisionScan(t, { ok: false, by: "Alessio" });
+  assert.ok(r.ok, r.error);
+  assert.equal(t.steps.scan.status, "blocked");
+  assert.equal(t.steps.scan.blockReason, "eccezioni alla scansione negate da Alessio");
+  assert.equal(r.effects.some((e) => e.type === "scan" || e.type === "scan-ignore"), false);
+  assert.equal(t.pending, undefined);
+});
+
+test("suppressions fuori dal giudizio: consegna rifiutata", () => {
+  const t = make();
+  const a = t.assignments.backend;
+  const r = engine.submit(t, "backend", { assignmentId: a.id, verdict: "done", summary: "s", models: ["a"], suppressions: [SUPP] });
+  assert.equal(r.ok, false);
+  assert.equal(r.error, "suppressions vale solo quando giudichi la scansione");
+  assert.equal(t.assignments.backend, a);
+});
+
+test("suppressione incompleta, non corrispondente o ripetuta: consegna rifiutata", () => {
+  const t = toJudgment();
+  const { reason, ...noReason } = SUPP;
+  let r = judge(t, { suppressions: [noReason] });
+  assert.equal(r.error, "suppressione 1 incompleta: servono tool, rule, file e un motivo");
+  r = judge(t, { suppressions: [{ ...SUPP, rule: "altra-regola" }] });
+  assert.equal(r.error, "suppressione 1 non corrisponde a una segnalazione grave: gitleaks altra-regola src/config.js:3");
+  r = judge(t, { suppressions: [SUPP, SUPP] });
+  assert.equal(r.error, "suppressione 2 ripetuta: gitleaks generic-api-key src/config.js:3");
+  assert.equal(t.steps.scan.status, "judging", "lo stato non cambia quando la consegna è rifiutata");
+  assert.equal(t.pending, undefined);
+});
+
+test("difetti veri dichiarati: torna agli sviluppatori, e lo stesso gruppo non si giudica due volte", () => {
+  const t = toJudgment();
+  const r = judge(t, { suppressions: [] });
+  assert.ok(r.ok, r.error);
+  assert.equal(t.steps.scan.status, "pending");
+  assert.deepEqual(Object.keys(t.assignments).sort(), ["backend", "frontend"]);
+  assert.match(t.steps.backend.feedback.at(-1), /Scan: gitleaks generic-api-key src\/config\.js:3/);
+  assert.equal(t.pending, undefined);
+  afterFixes(t);
+  const again = engine.scanResult(t, "scan", grave);
+  assert.ok(again.ok, again.error);
+  assert.equal(t.steps.scan.status, "blocked");
+  assert.equal(t.steps.scan.blockReason, "le stesse segnalazioni sono già state giudicate: serve una correzione vera");
+  assert.equal(t.assignments.security, undefined);
+});
+
+test("l'eccezione copre l'identità esatta del rilievo, mai una riga qualsiasi", () => {
+  const t = toJudgment();
+  assert.ok(judge(t, { suppressions: [{ ...SUPP, line: null, commit: null }] }).ok);
+  assert.deepEqual([t.pending.entries[0].line, t.pending.entries[0].commit], [3, "abc1234"]);
+});
+
+test("una segnalazione nuova dopo un giudizio torna agli sviluppatori", () => {
+  const t = toJudgment();
+  assert.ok(judge(t, { suppressions: [SUPP] }).ok);
+  assert.ok(engine.decisionScan(t, { ok: true, by: "Alessio" }).ok);
+  assert.equal(t.steps.scan.status, "scanning");
+  // Un'altra riga è una segnalazione nuova: nessuna eccezione la copre.
+  assert.ok(engine.scanResult(t, "scan", other({ line: 9 })).ok);
+  assert.equal(t.steps.scan.status, "pending");
+  assert.deepEqual(Object.keys(t.assignments).sort(), ["backend", "frontend"]);
 });
