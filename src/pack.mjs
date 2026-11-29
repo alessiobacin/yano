@@ -65,6 +65,45 @@ export function validateTeam(dir) {
     for (const s of a.skills ?? []) if (!files.includes(`skills/${s}/SKILL.md`)) fail(`${role}: manca skills/${s}/SKILL.md`);
     for (const [name, m] of Object.entries(a.mcp ?? {})) if (!m.command && !m.url) fail(`${role}: l'MCP ${name} non ha command né url`);
   }
+  // Mappa del design (§A del contratto v8): nomi di skill del team, mai percorsi arbitrari.
+  if (team.design !== undefined) {
+    const d = team.design && typeof team.design === "object" && !Array.isArray(team.design) ? team.design : null;
+    const owned = new Set(roles.flatMap(([, a]) => a.skills ?? []));
+    const slug = (v) => typeof v === "string" && /^[a-z0-9][a-z0-9-]*$/.test(v);
+    if (!d) fail("design: deve essere un oggetto");
+    else {
+      const types = d.types ?? {};
+      if (!Object.keys(types).length || typeof types !== "object") fail("design.types: serve almeno un tipo");
+      for (const [kind, skill] of Object.entries(types)) {
+        if (!slug(kind)) fail(`design.types: tipo non valido: ${kind}`);
+        if (!slug(skill)) fail(`design.types.${kind}: nome di skill non valido: ${skill}`);
+        else if (!owned.has(skill)) fail(`design.types.${kind}: il team non ha la skill ${skill}`);
+      }
+      if (d.reserve !== undefined) {
+        if (!slug(d.reserve)) fail(`design.reserve: nome di skill non valido: ${d.reserve}`);
+        else if (!owned.has(d.reserve)) fail(`design.reserve: il team non ha la skill ${d.reserve}`);
+      }
+      if (d.brands !== undefined) {
+        const b = d.brands ?? {};
+        if (!/^[\w.-]+\/[\w.-]+$/.test(String(b.repository ?? ""))) fail("design.brands.repository non valido");
+        if (!/^[0-9a-f]{40}$/.test(String(b.commit ?? ""))) fail("design.brands.commit: serve un commit di 40 caratteri esadecimali");
+        const tpl = String(b.path ?? "");
+        if (tpl.split("{marchio}").length !== 2 || tpl.includes("..")) fail("design.brands.path: serve {marchio} una volta, senza ..");
+        if (!Number.isInteger(b.maxBytes) || b.maxBytes < 1 || b.maxBytes > 1048576) fail("design.brands.maxBytes: intero fra 1 e 1048576");
+        const names = b.names;
+        if (!Array.isArray(names) || !names.length) fail("design.brands.names: serve almeno un marchio");
+        else {
+          if (new Set(names).size !== names.length) fail("design.brands.names: niente doppioni");
+          for (const n of names) if (!/^[a-z0-9][a-z0-9.]*$/.test(String(n)) || String(n).includes("..")) fail(`design.brands.names: marchio non valido: ${n}`);
+        }
+      }
+      if (d.reference !== undefined) {
+        const r = d.reference ?? {};
+        if (!slug(String(r.tool ?? ""))) fail("design.reference.tool: serve uno slug");
+        if (!/^[0-9a-z][0-9a-z.+-]*$/.test(String(r.version ?? ""))) fail("design.reference.version: serve una versione fissata");
+      }
+    }
+  }
   for (const e of team.extensions ?? []) if (!EXTENSIONS[e]) fail(`estensione sconosciuta: ${e} (${Object.keys(EXTENSIONS).join(", ")})`);
   for (const p of team.dependencies?.apt ?? []) if (!APT.test(p)) fail(`pacchetto apt non valido: ${p}`);
   for (const p of team.dependencies?.npm ?? []) if (!NPM.test(p)) fail(`pacchetto npm non valido: ${p}`);

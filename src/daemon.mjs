@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import * as engine from "./engine.mjs";
 import { connect, T, teamTopics } from "./bus.mjs";
 import * as boxApi from "./box.mjs";
+import * as designApi from "./design.mjs";
 import { ensureSecrets } from "./secrets.mjs";
 import * as recurring from "./recurring.mjs";
 import { createNotifier, isQuestion, send as sendTelegram } from "./notify.mjs";
@@ -500,12 +501,21 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   const ops = {
-    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], requestedBy = "orchestratore" }) {
+    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore" }) {
       if (!project && loadTeam(teamName).workspace === "documents") project = documentsProject(teamName);
       if (!project || !path.isAbsolute(project)) throw new Error("serve il percorso assoluto del progetto");
       if (!title?.trim()) throw new Error("serve un titolo");
       for (const f of images) if (!/\.(png|jpe?g|gif|webp)$/i.test(f) || !fs.existsSync(f)) throw new Error(`immagine non trovata o di tipo non supportato: ${f}`);
       const team = loadTeam(teamName);
+      // La scelta del design si congela nel task: cambiare team.json non tocca i task in corso.
+      const chosen = design !== undefined || team.design?.types ? designApi.taskDesign(teamName, team.design, design ?? {}) : undefined;
+      if (chosen?.choice?.url) {
+        try {
+          await designApi.publicUrl(chosen.choice.url);
+        } catch {
+          throw new Error("design.url non valida: serve un indirizzo https pubblico");
+        }
+      }
       const available = team.playbooks ?? [team.playbook];
       if (wanted && !available.includes(wanted)) throw new Error(`il team ${teamName} non ha il playbook ${wanted} (${available.join(", ")})`);
       const playbook = loadPlaybook(wanted ?? team.playbook, teamName);
@@ -535,7 +545,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       });
       const attached = inBox && copies.length ? boxes.copyIn(teamName, copies, `/work/attachments/${id}`) : copies;
       const advisor = team.advisor?.model ? { maxPerStep: 2, maxPerTask: 5, ...team.advisor } : null;
-      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port: 3100 + n * 10, box: inBox, onDemand: !!team.onDemand, ...wt });
+      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port: 3100 + n * 10, box: inBox, onDemand: !!team.onDemand, ...(chosen ? { design: chosen } : {}), ...wt });
       tasks.set(id, task);
       save(task);
       if (!team.onDemand) for (const role of Object.keys(team.agents)) spawnAgent(task, role);

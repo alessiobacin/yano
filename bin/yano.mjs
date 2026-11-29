@@ -21,6 +21,7 @@ import * as teams from "../src/teams.mjs";
 import * as diary from "../src/diary.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
+import * as design from "../src/design.mjs";
 import readline from "node:readline";
 
 const [cmd, ...args] = process.argv.slice(2);
@@ -33,7 +34,10 @@ yano health                  controlla davvero tutti i servizi
 yano context [--probe]       soglia di compattazione, sessioni per passo, prova della cache
 yano logs                    ultime righe del motore
 yano status [task]           stato dei task
-yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook]
+yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design '<json>']
+yano design list             marchi ammessi, commit fissato, versione dell'estrattore
+yano design brand <marchio> [--project <cartella>] [--team dev]
+yano design ref <url>       [--project <cartella>] [--team dev]
 yano retry <task> ["nota"]   riprende i passi bloccati
 yano close <task>            chiude gli agenti del task
 yano model                   modelli assegnati e disponibili
@@ -779,6 +783,32 @@ function demo(target) {
   console.log(`App di prova pronta in ${dir}`);
 }
 
+function designCommand(action, ...rest) {
+  const at = (flag) => (rest.indexOf(flag) >= 0 ? rest[rest.indexOf(flag) + 1] : undefined);
+  const team = at("--team") ?? "dev";
+  if (action === "list") {
+    const l = design.list(team);
+    console.log(`marchi (commit ${l.commit}): ${l.brands.join(", ")}`);
+    console.log(`tipi: ${Object.entries(l.types).map(([k, v]) => `${k}=${v}`).join(", ")}${l.reserve ? `; riserva ${l.reserve}` : ""}`);
+    if (l.reference) console.log(`estrattore: ${l.reference.tool} ${l.reference.version}`);
+    return;
+  }
+  if (action !== "brand" && action !== "ref") throw new Error("uso: yano design list | brand <marchio> | ref <url>");
+  const flags = new Set(["--team", "--project"]);
+  const positionals = [];
+  for (let i = 0; i < rest.length; i++) if (flags.has(rest[i])) i += 1; else positionals.push(rest[i]);
+  const value = positionals[0];
+  const project = at("--project");
+  const run = action === "brand" ? design.brand({ team, name: value, project }) : design.ref({ team, url: value, project });
+  return run.then(
+    (file) => console.log(`${file}: scritto`),
+    (err) => {
+      console.error(`yano: ${err.message}`);
+      process.exitCode = 1;
+    },
+  );
+}
+
 function scanCommand(target, ...rest) {
   if (!target) throw new Error("uso: yano scan <cartella> [--json] [--tools <file>]");
   const dir = path.resolve(target);
@@ -819,6 +849,7 @@ try {
   else if (cmd === "setup") await setup(a);
   else if (cmd === "log") logCommand(a, b);
   else if (cmd === "scan") scanCommand(a, ...args.slice(1));
+  else if (cmd === "design") await designCommand(a, ...args.slice(1));
   else if (cmd === "approve") await engine({ op: "approve", taskId: a, ok: b !== "--no", by: `${env.owner()} da terminale` });
   else if (cmd === "mcp") mcpCommand(...args);
   else if (cmd === "down") await down();
@@ -832,8 +863,11 @@ try {
   else if (cmd === "context") await contextCommand(args);
   else if (cmd === "task") {
     if (!a || !b) throw new Error("uso: yano task <progetto|-> \"titolo\" [\"descrizione\"] [team] [playbook]");
-    const [team = "dev", playbook] = args.slice(3);
-    await engine({ op: "create", project: a === "-" ? undefined : path.resolve(a), title: b, description: c ?? "", team, playbook, requestedBy: `${env.owner()} da terminale` });
+    const rest = args.slice(3);
+    const dj = rest.indexOf("--design");
+    const choice = dj >= 0 ? JSON.parse(rest[dj + 1]) : undefined;
+    const [team = "dev", playbook] = rest.filter((x, i) => !x.startsWith("--") && i !== dj && i !== dj + 1);
+    await engine({ op: "create", project: a === "-" ? undefined : path.resolve(a), title: b, description: c ?? "", team, playbook, ...(choice ? { design: choice } : {}), requestedBy: `${env.owner()} da terminale` });
   } else if (cmd === "retry") await engine({ op: "retry", taskId: a, note: b });
   else if (cmd === "close") await engine({ op: "close", taskId: a });
   else console.log(USAGE);
