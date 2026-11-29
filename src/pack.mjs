@@ -65,7 +65,7 @@ export function validateTeam(dir) {
     for (const s of a.skills ?? []) if (!files.includes(`skills/${s}/SKILL.md`)) fail(`${role}: manca skills/${s}/SKILL.md`);
     for (const [name, m] of Object.entries(a.mcp ?? {})) if (!m.command && !m.url) fail(`${role}: l'MCP ${name} non ha command né url`);
   }
-  // Mappa del design (§A del contratto v8): nomi di skill del team, mai percorsi arbitrari.
+  // Mappa del design (§A del contratto v9): nomi di skill del team, mai percorsi arbitrari.
   if (team.design !== undefined) {
     const d = team.design && typeof team.design === "object" && !Array.isArray(team.design) ? team.design : null;
     const owned = new Set(roles.flatMap(([, a]) => a.skills ?? []));
