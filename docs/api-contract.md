@@ -2130,3 +2130,137 @@ Regola: la correzione si applica **solo** se esiste e se i test restano verdi.
 - Broker, cassaforte, `/v1/*`, redazione, approvazioni dei comandi remoti: invariati.
 - Merge, revisione, QA visuale, design: invariati.
 - Nessun frontend e nessuna pagina: in questo task il passo `frontend` si salta (`frontend: "nessuna"`).
+
+# Contratto v11 — la suite la esegue il motore e i controllori ricevono un pacchetto pronto (task t23)
+
+Nessuna rotta HTTP nuova, nessun messaggio MQTT nuovo, nessun comando `yano` nuovo, nessun tipo di
+passo nuovo: cambiano il motore (`src/engine.mjs`), il daemon (`src/daemon.mjs`), due moduli, gli
+obiettivi del playbook `feature` e il testo del brief. Contratto **vincolante** per chi implementa.
+
+## A. `src/tests.mjs` — esecuzione della suite (nuovo modulo)
+
+```js
+export const timeoutMs = () => Number(process.env.YANO_TESTS_TIMEOUT_MS ?? 600_000);
+export const suiteCommand = (dir) => string[] | null;   // YANO_TESTS_CMD, altrimenti package.json → ["npm","test","--silent"]
+export function runSuite(dir, { timeoutMs = timeoutMs(), env } = {}) → report
+export const reportPath = (root, sha) => path;          // <root>/.yano/tests/<sha>.json
+export const readReport = (root, sha) => report | null;
+export function writeReport(root, report) → file;
+export function ensureReport({ root, dir }) → { report, file, cached };  // rapporto del commit corrente o nuova esecuzione
+```
+
+`report` (deterministico, stesso commit + stesso comando = stessi campi):
+
+```json
+{
+  "version": 1,
+  "commit": "sha40",
+  "command": "npm test --silent",
+  "status": "passed | failed | timeout | not_run",
+  "exitCode": 0,
+  "durationMs": 1234,
+  "counts": { "pass": 12, "fail": 0 },
+  "errors": "uscita completa dell'esecuzione (stdout+stderr, tetto 64 KiB)",
+  "truncated": false
+}
+```
+
+- `counts` è `null` quando l'uscita non si legge con certezza (TAP/`node --test`, jest,
+  `pytest`): non si inventano numeri.
+- `status: "passed"` **solo** con `exitCode === 0`. Script assente, comando mancante, esecuzione non
+  avviata → `not_run`; oltre il limite di tempo → `timeout` (processo ucciso). `failed`, `timeout`,
+  `not_run` non sono mai "superati" e il brief lo dice con queste parole.
+- `errors` è l'uscita **completa** (tetto tecnico 64 KiB): gli errori non si accorciano.
+- Il rapporto è fuori da git: `.yano/` è già in `info/exclude` dei worktree (`src/git.mjs`).
+- Dentro un container (task con `box`) gira lo stesso modulo come CLI — `node src/tests.mjs <cartella>
+  --json` stampa il rapporto — esattamente come `src/scan.mjs`; il Mac scrive il file.
+- Non tocca `~/.yano` né `~/.ssh`: legge solo la cartella del progetto.
+
+## B. Quando la esegue il motore
+
+- Prima di ogni incarico di controllo — `kind` di `assign` in `{ "review", "gate", "judgment" }` — il
+  daemon garantisce il rapporto del **commit corrente** (`git rev-parse HEAD` del worktree): se
+  esiste già lo riusa, altrimenti esegue la suite una volta e lo scrive.
+- Stesso commit = stesso rapporto, nessun secondo avvio, anche dopo un riavvio del motore
+  (`task.tests` sta in `task.json`).
+- Il passo di lavoro nuovo (commit nuovo) produce un rapporto nuovo al primo controllo successivo.
+- `task.tests = { commit, status, file, durationMs, command, counts? }`; nessuna uscita della suite in
+  `task.json`. `status( )`/diario mostrano solo esito e commit.
+- L'esecuzione della suite è lunga: tiene la coda del motore ferma come già fanno scansione e QA
+  visuale (`shortcut:` con commento nel codice; se serve, si sposta in un effetto asincrono).
+
+## C. Pacchetto di revisione nel brief
+
+`engine.brief(task, a, pkg)` — `pkg` (facoltativo, solo I/O misurato dal daemon) è
+`{ files, diff, diffFile, tests }`. Il motore resta puro: nessun accesso al disco.
+
+Solo per `review`, `gate`, `judgment` il brief stampa, in quest'ordine:
+
+1. `File toccati (`git diff --name-status <base>..HEAD`)`, uno per riga.
+2. `Diff:` intero se ≤ **20000** caratteri; se più lungo, i primi 20000 e la riga
+   `Diff troncato: il diff completo è in <percorso assoluto>` (`.yano/review/<step>.diff` nella
+   radice del progetto, fuori da git).
+3. `Test:` esito (`passed|failed|timeout|non eseguiti`), comando, durata, `counts` se noto, commit.
+   Se il rapporto non è del commit corrente: `Test: NON eseguiti per il commit corrente: nessun test
+   conta come superato.` Poi il campo `errors` **completo**.
+4. `Scansione:` riepilogo della scansione fra le dipendenze del passo (o `non eseguita`).
+5. `Non rilanciare la suite: il rapporto qui sopra vale per il commit corrente.`
+
+Per `kind: "work"`: `In sviluppo esegui solo i test dei file che tocchi: la suite intera la esegue il motore.`
+Per un passo `gate` quando `visualApplicable(task)` è falso: `Questo task non ha interfaccia: prova i
+criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.`
+
+## D. Playbook `feature` — solo gli obiettivi (nessun passo nuovo, nessun passo tolto)
+
+- `backend`, `frontend`: «Esegui solo i test dei file che tocchi: la suite intera la esegue il motore.»
+- `qa`: «Non rilanciare la suite: il rapporto del motore vale per il commit corrente.» + «Se il task
+  non ha interfaccia (frontend saltato e nessuna pagina toccata), prova i criteri di accettazione con
+  script, comandi o chiamate API, senza browser né screenshot.»
+- `security`: «Non rilanciare la suite: vale il rapporto del motore sul commit corrente.»
+- Passi `plan`, `scan`, `visual`, `merge` e l'ordine dei passi: invariati. Nessun controllo tolto.
+
+## E. Variabili d'ambiente (nessun file nuovo)
+
+| Variabile | Default | Uso |
+|---|---|---|
+| `YANO_TESTS_TIMEOUT_MS` | `600000` | tetto dell'esecuzione della suite fatta dal motore |
+| `YANO_TESTS_CMD` | assente | comando della suite (spazio-separato) al posto di `npm test --silent` |
+
+## F. Criteri di accettazione (verificabili)
+
+1. Avviato il task, al primo incarico `review` esiste `.yano/tests/<sha>.json` con
+   `commit === git rev-parse HEAD` e la suite è stata avviata una volta.
+2. Secondo incarico di controllo sullo stesso commit (QA, sicurezza, giudizio): nessuna nuova
+   esecuzione (contatore delle esecuzioni nella fixture resta 1), stesso rapporto.
+3. Un nuovo commit di lavoro (correzione dei difetti) → nuovo avvio (contatore 2) e rapporto nuovo.
+4. Suite verde (`exit 0`) → `status: "passed"`; suite rossa (`exit 1`) → `failed` con `errors`
+   completo e `counts.fail > 0`; script assente → `not_run`; comando più lento del limite →
+   `timeout`. In nessuno dei tre ultimi casi il brief dice "superata".
+5. Il brief di `review`, `gate` e `judgment` contiene: elenco file toccati, diff, riga del
+   troncamento con il percorso del file completo quando il diff supera 20000 caratteri, esito test,
+   errori completi, riepilogo della scansione, la riga «Non rilanciare la suite».
+6. Il brief di un passo di lavoro contiene «Esegui solo i test dei file che tocchi».
+7. Brief del `gate` con `frontend` saltato e nessun file di interfaccia → riga QA senza browser né
+   screenshot; con un file di interfaccia → riga assente.
+8. Il motore non legge né scrive fuori da `<progetto>/.yano/` e dal worktree; nessun test tocca
+   `~/.yano` o `~/.ssh` reali (cartelle temporanee).
+9. `npm test` del repository resta verde; `test/pack.test.mjs` (playbook simulato fino al merge)
+   resta verde: nessun passo nuovo che possa bloccare il flusso.
+10. Nessuna rotta, nessun messaggio MQTT e nessun comando `yano` nuovo.
+
+## G. Test che saranno scritti (prima rossi)
+
+| File | Copre |
+|---|---|
+| `test/tests.test.mjs` (nuovo) | 1, 2, 3, 4, 8: comando da `package.json` e da `YANO_TESTS_CMD`; `passed`/`failed`/`not_run`/`timeout`; `counts` o `null`; cache per commit (contatore in una cartella temporanea); file del rapporto |
+| `test/engine-tests.test.mjs` (nuovo) | 5, 6, 7: righe del pacchetto ordinate e deterministiche, troncamento con percorso del file, errori completi, esito mai "superato" quando non eseguito, righe per il lavoro e per la QA senza interfaccia |
+| `test/daemon-tests.test.mjs` (nuovo) | 1, 2, 3: motore + MQTT veri su `127.0.0.1:3330` (porta riservata al task) con progetto e suite finti — un avvio al primo controllo, riuso su QA/sicurezza, nuovo avvio dopo la correzione |
+| `test/pack.test.mjs`, `test/engine.test.mjs`, `test/engine-scan.test.mjs`, `test/engine-visual.test.mjs` | invariati: si verifica che restino verdi (nessun passo rimosso, brief invariato per chi non controlla) |
+
+## H. Cosa NON cambia
+
+- Nessun passo rimosso o riordinato nel playbook `feature`; `security` resta obbligatorio.
+- `src/scan.mjs`, `src/visual.mjs`, `src/merge`, gate e giudizio: invariati nella forma.
+- Nessun frontend, nessuna pagina, nessuna API HTTP: in questo task il passo `frontend` si salta.
+- La suite la esegue **solo** il motore: gli agenti non ricevono l'ordine di rilanciarla, e nessun
+  test non eseguito o fallito viene contato come superato.
