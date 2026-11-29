@@ -2482,3 +2482,346 @@ non li duplica.
 - `ops.create` fuori dalla coda, `submit`, `retry`, `close`, `approve`, `status`: stessa forma.
 - Nessuna rotta HTTP, nessun messaggio MQTT nuovo **verso gli agenti**, nessun passo `frontend`.
 - Nessuna variabile d'ambiente nuova; nessun file nuovo oltre `~/.yano/queue.json`.
+
+---
+
+# Contratto v13 — credenziali prima del task, `yano server add/check`, utente deploy (task t25)
+
+Versione: **13** (task t25, fase piano). Le v2 (broker, permessi per team, conferme), v3, v4, v5,
+v6, v9, v10, v11 e v12 restano **vincolanti e invariate**. Nessuna implementazione in questo passo.
+Perimetro: **niente frontend** (passo saltato).
+
+Invariante invariato e non negoziabile: **nessun endpoint, campo, messaggio d'errore, riga di registro
+o riga di terminale restituisce il valore di una credenziale** (password ssh/sudo, chiave privata,
+password web). Cambia *chi* usa le credenziali e *come*: gli agenti lavorano come `deploy`, il
+broker detiene e usa le credenziali di amministratore.
+
+## A. Modello del segreto `ssh` (estensione, retro compatibile)
+
+`broker/lib/model.mjs` accetta, per `kind: "ssh"`, due blocchi facoltativi:
+
+```json
+{
+  "kind": "ssh", "host": "10.0.0.5", "port": 22, "user": "ubuntu",
+  "auth": { "type": "key", "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----…" },
+  "sudo": { "mode": "password", "password": "…" },
+  "deploy": { "user": "deploy", "appDir": "/var/www", "docker": false,
+              "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----…", "createdBy": "yano" }
+}
+```
+
+| Campo | Significato |
+|---|---|
+| `user` + `auth` | **amministratore**: può `sudo` e modificare il server. Lo usa solo il broker (e la CLI locale). |
+| `sudo` | come l'amministratore ottiene root: `{mode:"password", password}` oppure `{mode:"nopasswd"}`. Assente = sudo non configurato. |
+| `deploy` | identità con cui lavorano **gli agenti**: `user` (default `deploy`), `appDir` (assoluto, default `/var/www`), `docker` (bool, default `false`), `privateKey` (chiave ed25519 generata e custodita dal broker), `createdBy` (`"yano"`). |
+
+Regole:
+
+- `deploy` presente → **agenti e `yano_ssh` usano `deploy.user` + `deploy.privateKey`**; `/v1/check`
+  testa l'accesso con quelli. L'amministratore resta raggiungibile solo dal broker, per i comandi
+  con `sudo` e per le operazioni amministrative.
+- `deploy` assente → l'identità degli agenti resta `user`+`auth` (comportamento v2, nessuna rotta
+  cambiata per i segreti già registrati).
+- Validazione: `deploy.user` `^[a-z_][a-z0-9_-]{0,31}$`; `appDir` assoluto, senza spazi, senza `..`;
+  `docker` booleano; `privateKey` non vuota e leggibile da `ssh2.utils.parseKey`; `sudo.mode` in
+  `password|nopasswd`; `password` obbligatoria con `mode: "password"`. Ogni violazione →
+  `400 BAD_REQUEST` come oggi.
+- Redazione: `secretValues()` include anche `sudo.password` e `deploy.privateKey`. Nessun valore
+  nuovo esce dal broker (né nel registro, né nei frame, né nei messaggi d'errore).
+- `GET /v1/secrets` non cambia forma: `target.user` è l'identità che gli agenti useranno (`deploy.user`
+  quando c'è, altrimenti `user`). Nomi e capacità, mai valori.
+
+## B. `POST /v1/check` *(nuova: capacità di un server, in sola lettura)*
+
+Il broker verifica **davvero** che un server registrato abbia ciò che serve, senza modificarlo. È la
+rotta che l'orchestratore può chiamare per sapere, prima di creare un task, se il server va preparato.
+
+Richiesta:
+
+```json
+{ "secret": "COMMON" }
+```
+
+| Campo | Tipo | Obbligo | Note |
+|---|---|---|---|
+| `secret` | string | sì | nome registrato, `kind: "ssh"` o `"web"` |
+
+Risposta `200` (ssh):
+
+```json
+{ "name": "COMMON", "kind": "ssh",
+  "target": { "host": "10.0.0.5", "port": 22, "user": "deploy" },
+  "ok": true,
+  "ssh": "ok",
+  "sudo": "password",
+  "deploy": { "state": "ready", "user": "deploy", "appDir": "/var/www", "docker": false,
+              "sudo": ["/usr/bin/systemctl restart yano-*.service", "…"] },
+  "reason": null,
+  "checkedAt": "2026-11-29T09:00:00.000Z" }
+```
+
+| Campo | Valori | Significato |
+|---|---|---|
+| `ssh` | `ok` \| `denied` \| `unknown` | connessione riuscita con l'identità degli agenti |
+| `sudo` | `password` \| `nopasswd` \| `no` \| `unknown` | l'amministratore ottiene root (prova: `sudo -S -p '' true` / `sudo -n true`) |
+| `deploy.state` | `ready` \| `missing` \| `differs` \| `unmanaged` \| `absent` \| `unknown` | stato dell'utente deploy letto dal server, senza modificarlo |
+| `deploy.sudo` | string[] | l'elenco esatto dei comandi concessi (solo nomi/percorsi, nessun valore) |
+| `ok` | bool | `ssh === "ok"` **e** `sudo` in `password|nopasswd` **e** `deploy.state === "ready"` |
+| `reason` | string \| null | perché `ok` è falso, con il comando da lanciare (mai valori) |
+
+`absent` = segreto registrato senza blocco `deploy` (v2): gli agenti possono ancora usarlo, ma `ok`
+è falso finché non si esegue `yano server check <nome>`. Per un segreto `kind: "web"` la risposta è
+`{ "name", "kind": "web", "target": { "origin" }, "ok": true, "reason": null, "checkedAt" }`:
+l'esistenza è l'unica capacità verificabile senza digitare la password.
+
+La rotta **non scrive nulla sul server**: solo comandi di lettura (`id`, `getent`, `stat`, `cat` di
+`/etc/sudoers.d/…`, `sudo -S true`). Nessuna installazione, nessun utente creato, nessun file
+scritto. Ciò che modifica il server sta solo nella CLI locale (sezione E).
+
+Autorizzazione: chiunque abbia un token valido (team, host) e il segreto in `allow`; un team non vede
+server che non gli sono concessi. Registro: una riga con `action: "check"` e l'esito.
+
+Errori (JSON, prima di qualunque output):
+
+| Status | `error.code` | Quando |
+|---|---|---|
+| 400 | `BAD_REQUEST` | `secret` mancante o `kind` non ssh/web |
+| 401 | `UNAUTHORIZED` | token assente, ignoto, team fuori policy |
+| 403 | `FORBIDDEN` | segreto non concesso |
+| 404 | `NOT_FOUND` | segreto concesso ma non registrato |
+| 424 | `UNKNOWN_HOST_KEY` / `HOST_KEY_MISMATCH` | host key assente/diversa: nessuna accettazione automatica |
+| 424 | `SUDO_UNAVAILABLE` | comando `sudo` richiesto senza `sudo` configurato |
+| 502 | `SSH_AUTH_FAILED` / `SSH_FAILED` | credenziali rifiutate / connessione fallita |
+| 504 | `TIMEOUT` | `timeoutMs` (default 30000, max 120000) superato |
+
+## C. `sudo` eseguito dal broker (`POST /v1/exec`)
+
+Il broker passa la password a `sudo` **senza mostrarla**, e sa usare un utente con sudo senza
+password. La classificazione e l'approvazione della v2 non cambiano: si classificano e si approvano i
+byte esatti ricevuti, `sudo` compreso.
+
+Regola, applicata prima di aprire il canale:
+
+```
+cmd = comando ricevuto, senza spazi iniziali
+se cmd inizia con "sudo " e il segreto ha sudo configurato:
+   mode nopasswd → esegue  "sudo -n <resto>"
+   mode password → esegue  "sudo -S -p '' <resto>"  e scrive "<password>\n" sullo stdin del canale
+altrimenti se cmd inizia con "sudo " e sudo NON è configurato → 424 SUDO_UNAVAILABLE (nessun comando)
+altrimenti esegue il comando così com'è
+```
+
+- Lo stdin della sessione ssh viene chiuso dopo la scrittura; la password non compare in `argv`, nei
+  frame, nel registro né nei messaggi.
+- `sudo` è riconosciuto **solo all'inizio** del comando. Un `sudo` dentro una pipe o dopo `&&` non
+  viene riscritto: fallisce sul server (nessun TTY) e l'errore arriva all'agente. Limite dichiarato.
+- Vale per `/v1/exec` e `/v1/ssh` (in `argv` la forma è `["sudo", …]`).
+- Un comando con `sudo` che la classificazione v2 considera pericoloso o non analizzabile continua a
+  rispondere `428 APPROVAL_REQUIRED` / `403 APPROVAL_DENIED`: **nessuna scorciatoia per sudo**.
+- `SUDO_UNAVAILABLE` è il segnale di credenziale mancante lato agente (sezione D).
+
+## D. Credenziali prima del task (motore, non solo prompt)
+
+### D1. `create` — nuovo campo facoltativo `credentials`
+
+`op: "create"` (CLI `yano task`, MQTT, `yano_create_task` dell'estensione, MCP `create_task`) accetta:
+
+```json
+{ "project": "/work/app", "title": "…", "description": "…", "team": "dev",
+  "credentials": ["COMMON", "APP_DB_URL"] }
+```
+
+- `credentials`: elenco di **nomi** (1..20), non valori. Ogni nome è o un segreto della cassaforte
+  (regex dei nomi dei segreti) o una variabile d'ambiente (`^[A-Z][A-Z0-9_]{0,63}$`).
+- Il controllo è **prima** della creazione del worktree, nel motore (`src/daemon.mjs`), e non è
+  aggirabile da un prompt:
+
+```
+per ogni nome:
+  segreto registrato  → POST /v1/check (token host): deve rispondere ok: true
+  segreto non registrato, ma env presente in ~/.yano/.env o process.env → ok
+  altrimenti          → errore
+```
+
+- Se un controllo fallisce il task **non nasce**: nessun worktree, nessun agente, nessun branch.
+  L'errore elenca, per ogni nome, il comando esatto da lanciare:
+
+| Situazione | Messaggio (una riga per nome) |
+|---|---|
+| segreto ssh non registrato | `COMMON: server non registrato — yano server add COMMON` |
+| segreto registrato ma non pronto | `COMMON: controllo fallito (deploy missing) — yano server check COMMON` |
+| segreto web non registrato | `bank: credenziale non registrata — yano vault add bank …` |
+| variabile assente | `APP_DB_URL: variabile assente — yano env set APP_DB_URL` |
+
+- `credentials` assente o `[]` → nessun controllo (comportamento v12 identico).
+- I nomi entrano nel task (`task.credentials`) e nel brief come
+  `Credenziali richieste e verificate: COMMON, APP_DB_URL`. **Mai valori.**
+
+### D2. Metà task: pausa e ripresa automatica
+
+Nuovo messaggio agente → motore, sulla stessa inbox (op già ammessa per i team):
+
+```json
+{ "op": "guard", "taskId": "t25", "role": "backend", "server": "COMMON",
+  "command": "systemctl restart app", "missing": "COMMON",
+  "why": "server non registrato / sudo non configurato" }
+```
+
+Con `missing` presente il motore non chiede un'approvazione: mette il task **in pausa**.
+
+- `engine.mjs` (nuova funzione pura `credentialsMissing(task, { step, names, why, commands })`):
+  - `task.pending = { kind: "credentials", step, names, why, label, commands, at }` dove `commands`
+    sono le righe esatte da lanciare (`yano server check COMMON`, `yano env set APP_DB_URL`, …);
+  - il passo va in `blocked` (quindi le altre voci della coda possono partire, v12 C);
+  - effetto `{ type: "notify", event: "credentials", step, reason }`; diario e registro con i soli nomi.
+- L'estensione chiama `guard` con `missing` quando `/v1/exec` risponde `404 NOT_FOUND` o
+  `424 SUDO_UNAVAILABLE`; per gli altri errori il comportamento resta quello della v2.
+- Avviso all'utente (chat, Telegram, `yano status`): il motivo e **il comando esatto** da lanciare nel
+  terminale. Password e chiavi non si scrivono mai in chat: le chiede `yano server add/check` di
+  nascosto. Nessun comando di questo tipo viene eseguito dall'agente.
+- `yano approve` su un pending `credentials` → errore esplicito
+  `manca una credenziale: yano server check COMMON (non c'è nulla da autorizzare)`.
+- **Ripresa automatica** (nessuna azione dell'utente oltre al comando): il giro del motore
+  (`src/daemon.mjs`) ricontrolla ogni `YANO_CREDENTIALS_RECHECK_MS` (default **60000**, min 5000) i
+  task `running` con `pending.kind === "credentials"`; appena tutti i nomi passano:
+  `delete task.pending`, `engine.retry(task, "credenziali pronte: …")`, il passo riparte con la nota.
+  Un controllo ancora fallito non cambia nulla (nessuno spam: l'avviso si manda una volta sola).
+- Un `yano server check` riuscito invia al motore l'op `recheck` (solo host, `TEAM_OPS` invariato) che
+  fa lo stesso giro subito, senza aspettare il timer.
+
+### D3. Brief, orchestratore e prompt
+
+`src/engine.mjs` aggiunge al brief: le credenziali richieste (nomi) e, quando presenti, le righe della
+pausa (`Manca una credenziale: …`). `teams/orchestrator.md` riceve la regola del flusso:
+
+1. nell'intervista chiarisci **dove va fatto il deploy**; se è un server, chiedi il nome e verifica con
+   `yano_servers` / il controllo del broker che sia registrato e abbia accesso ssh, sudo e utente
+   deploy (vedi solo nomi e capacità);
+2. se manca qualcosa, **non creare il task**: dai all'utente il comando esatto da lanciare
+   (`yano server add COMMON`, `yano server check COMMON`) e crea il task solo dopo che il controllo
+   passa, elencando i nomi in `credentials`;
+3. password e chiavi non si chiedono e non si scrivono mai in chat o su Telegram.
+
+## E. CLI `yano server add|check` (non è API)
+
+Solo **terminale del Mac**, con la chiave della cassaforte (`yano vault init`). Mai avviata da un
+agente: `src/guard.mjs` blocca `yano server` nel bash degli agenti, come `yano vault`.
+
+```
+yano server add <nome> [--host …] [--port 22] [--user …] [--auth password|key] [--key-file …]
+                       [--sudo password|nopasswd] [--app-dir /var/www] [--docker] [--yes]
+yano server check <nome> [--yes]
+```
+
+- `add` è **guidato**: host, porta, utente amministratore, chiave (`--key-file`, oppure incollata di
+  nascosto) o password (chiesta di nascosto / `--password-stdin`), password sudo se serve, impronta
+  host da confermare. Alla fine **prova davvero**: connessione, `sudo`, preparazione di `deploy`,
+  verifica dell'accesso di `deploy`. Rifiuta un nome già registrato (`yano server check <nome>`).
+- `check` è riutilizzabile e **ripetibile senza effetti collaterali**: connessione, prova di sudo,
+  lettura dello stato di `deploy`, calcolo del piano, elenco esatto di ciò che farà e conferma nel
+  terminale, applicazione, verifica del nuovo accesso. Seconda esecuzione: `niente da fare`.
+- Conferma: solo nel terminale, mai da un agente. `--yes` salta la domanda (automazione e test);
+  senza TTY e senza `--yes` il comando si ferma con errore. Una risposta diversa da `s`/`si`/`y`
+  annulla **senza modificare nulla** (uscita 1).
+- Impronta host: se la host key è nota deve combaciare (altrimenti `HOST_KEY_MISMATCH`, nessuna
+  scrittura); se è ignota si mostra `SHA256:<impronta> <tipo>` e si chiede conferma prima di
+  aggiungerla. Nessuna accettazione automatica, nemmeno con `--yes` (lì serve `yano vault hostkey add`
+  oppure la conferma interattiva).
+- Output: nomi e capacità. `ok: false` → uscita **1**; errore di uso/ambiente → uscita 1 con messaggio
+  su stderr.
+- `yano server list` **non** viene aggiunto: `yano vault list` già elenca nomi, destinazioni e team.
+
+### Profilo `deploy` (definito in codice, `broker/lib/broker/deploy.mjs`)
+
+| Voce | Valore |
+|---|---|
+| utente | `deploy` (o `deploy.user` del segreto), shell `/bin/bash`, password bloccata (`!`), nessun gruppo privilegiato |
+| chiave | ed25519 generata dal broker con `ssh-keygen -t ed25519 -N '' -C yano-deploy`; privata nella cassaforte (`deploy.privateKey`), pubblica in `~deploy/.ssh/authorized_keys` (dir `0700`, file `0600`, proprietario `deploy`), **aggiunta** se manca, mai riscritta |
+| directory app | `appDir` (default `/var/www`), proprietario `deploy:deploy`, modo `0755`; nessun altro percorso viene toccato |
+| sudo | `/etc/sudoers.d/yano-deploy` (`0440`, `root:root`), prima riga `# gestito da yano: non modificare a mano`, poi **una riga per comando** dell'elenco in codice. Validato con `visudo -cf <file temporaneo>` **prima** di installarlo e con `visudo -c` dopo; se la validazione fallisce non si installa nulla (uscita 1) |
+| elenco sudo | esplicito e chiuso: `systemctl start|stop|restart|reload|status` e `journalctl -u` **solo** per unità `yano-*.service`; niente `ALL`, niente shell (`sh`, `bash`), editor (`vi`, `nano`, `ed`, `sed`, `tee`), `cp`/`mv`/`rm`/`chmod`/`chown`/`dd`, `env`, `su`, `sudo`, e nessun argomento libero che dia root. Aggiungere un comando è una **modifica al codice** |
+| docker | gruppo `docker` **spento per default**; `--docker` lo attiva dopo aver mostrato l'avviso «il gruppo docker equivale a root». Attivarlo/disattivarlo è una differenza da confermare |
+| marker | `~deploy/.yano-deploy` (JSON `{managedBy:"yano", user, createdAt}`). Utente esistente **senza** marker → stato `unmanaged`: si mostrano le differenze e si chiede conferma, non si sovrascrive mai in silenzio |
+| sshd | **mai** toccato: nessuna modifica a `sshd_config`, `root` o altri utenti |
+
+Stati e piano (funzioni pure, testabili senza server):
+
+```
+observeDeploy(run)  → { marker, user, shell, locked, groups, appDir: {exists, owner, mode},
+                        authorizedKeys, sudoers: {exists, content, valid}, docker }
+planDeploy(observed, profile) → { actions: [{ id, describe, command }], state, differs: [ … ] }
+applyDeploy(run, actions)     → { applied: [id…] }
+```
+
+`state`: `ready` (niente da fare), `missing` (da creare), `differs` (esiste e differisce),
+`unmanaged` (esiste senza marker), `unknown` (lettura fallita).
+
+## F. Criteri di accettazione (verificabili)
+
+1. `normalizeSecret` accetta `sudo`/`deploy` validi e rifiuta (`BAD_REQUEST`) `sudo.mode` sconosciuto,
+   `password` mancante con `mode: "password"`, `deploy.user` non valido, `appDir` relativo o con `..`,
+   `privateKey` illeggibile; `secretValues` include `sudo.password` e `deploy.privateKey`.
+2. `GET /v1/secrets` con `deploy` presente mostra `target.user = "deploy"`; nessun valore in nessun
+   campo; un segreto senza `deploy` resta com'era.
+3. `POST /v1/check` su un finto server pronto → `{ok:true, ssh:"ok", sudo:"password"|"nopasswd",
+   deploy.state:"ready"}`; su un server senza utente deploy → `ok:false, deploy.state:"missing"` con
+   `reason` che contiene `yano server check`; su un segreto non concesso → `403`; su uno assente →
+   `404`; il server finto non riceve **nessun** comando di scrittura; il registro riporta
+   `action:"check"`.
+4. `POST /v1/exec` con `command:"sudo systemctl restart yano-app.service"` e `sudo.mode:"password"`:
+   il finto server riceve `sudo -S -p '' systemctl restart yano-app.service` e la password **sullo
+   stdin**, non in `argv`; i frame e il registro non contengono la password. Con `nopasswd` riceve
+   `sudo -n …` e nessuno stdin. Senza `sudo` configurato → `424 SUDO_UNAVAILABLE` e nessuna
+   connessione. Lo stesso comando pericoloso senza approvazione resta `428`.
+5. `create` con `credentials: ["COMMON"]` e un server pronto crea il task e mette i nomi nel brief;
+   con un server non pronto **non** crea task né worktree e l'errore contiene
+   `yano server check COMMON`; con `credentials: ["APP_DB_URL"]` e la variabile assente contiene
+   `yano env set APP_DB_URL`; `credentials: []`/assente non cambia il comportamento v12.
+6. Metà task: `guard` con `missing` → `task.pending.kind === "credentials"`, passo `blocked`, effetto
+   `notify` con `event:"credentials"`; `yano approve` su quel pending risponde con l'errore «manca una
+   credenziale»; il giro del motore, quando il controllo passa, cancella `pending`, riprende il passo
+   (`engine.retry`) e il diario dice quali credenziali sono state sbloccate.
+7. `YANO_CREDENTIALS_RECHECK_MS` assente/0/negativo/non numerico → 60000, minimo 5000; `recheck`
+   dell'host fa il giro subito; un team non può inviare `recheck` (`TEAM_OPS` invariato).
+8. `yano server add` su un finto server: crea il segreto, crea `deploy`, installa la chiave,
+   `authorized_keys` contiene **solo** la nuova riga, `sudoers` è valido e non contiene `ALL`, shell o
+   editor; l'accesso di `deploy` è provato; l'output non contiene password né chiavi; impronta host
+   mostrata e confermata.
+9. `yano server check` due volte: la seconda non modifica nulla (`niente da fare`), stato `ready`;
+   con un utente `deploy` diverso (gruppo in più, `appDir` di un altro proprietario) mostra le
+   differenze e chiede conferma; rispondendo `n` non cambia nulla (uscita 1).
+10. Un `sudoers` proposto non valido (`visudo -cf` fallisce) viene **rifiutato**: nessun file
+    installato, uscita 1, server invariato. Un utente `deploy` esistente senza marker →
+    `unmanaged`, serve conferma.
+11. `yano server` e `yano vault` bloccati nel bash degli agenti (`guard.localBlock`); nessun agente può
+    approvare (`TEAM_OPS` invariato); nessun test scrive in `~/.yano` o `~/.ssh` reali.
+12. `broker/test/helpers/fakessh.mjs` non usa più `getPublicSSH` per il blob di known_hosts (lo ricava
+    dal campo `public` e verifica `parseKey(...).type`), supporta auth per chiave, cattura lo stdin e
+    accetta un gestore di comandi; 50 generazioni di fila non falliscono.
+
+## G. Test che saranno scritti (prima rossi)
+
+| File | Copre |
+|---|---|
+| `broker/test/model.test.mjs` | 1 (campi nuovi, errori, redazione) |
+| `broker/test/deploy.test.mjs` (nuovo) | 8-10 senza server: `planDeploy` su stati fissi (missing/ready/differs/unmanaged), `renderSudoers` (nessun `ALL`/shell/editor), validazione che rifiuta un sudoers non valido, marker |
+| `broker/test/ssh.test.mjs`, `broker/test/exec.test.mjs` | 4: stdin, `-S` vs `-n`, nessun valore in frame/registro, `SUDO_UNAVAILABLE`, approvazione invariata |
+| `broker/test/check.test.mjs` (nuovo) | 3, 4: `/v1/check` con token host e di team, 403/404, sola lettura, registro, `deploy.state` |
+| `test/server.test.mjs` (nuovo) | 8-11: CLI `yano server add|check` con server finto su `127.0.0.1:3350`, ripetizione, differenze, sudoers rifiutato, utente senza marker, `guard.localBlock`, nessun valore in output |
+| `test/engine.test.mjs` | 6: `credentialsMissing`, pending, retry, `approve` che rifiuta, brief con i nomi |
+| `test/daemon-credentials.test.mjs` (nuovo) | 5-7: `create` bloccato dalle credenziali, ripresa automatica al giro, `recheck` solo host, `YANO_CREDENTIALS_RECHECK_MS` |
+| `broker/test/helpers/fakessh.mjs` | 12: stabilità delle chiavi, auth per chiave, stdin, comandi scriptati |
+
+Porta riservata a questo task: **3350**. Tutto il resto usa porte effimere (`listen(0)`).
+
+## H. Cosa NON cambia
+
+- Nessuna rotta amministrativa; `/v1/check` è **sola lettura**. `/v1/secrets`, `/v1/login`,
+  `/v1/ssh`, `/v1/health`, trasporti, token, policy, approvazioni e registro restano quelli della v2.
+- Nessun passo nuovo nei playbook, nessun campo nuovo in `task.json` oltre `credentials` e
+  `pending.kind: "credentials"`.
+- Nessun frontend, nessuna interfaccia.
+- llmProxy, MQTT verso i container, sessioni, compattazione, `queue.json`: invariati.
+- `yano vault` resta il comando per i segreti generici; `yano server` è il percorso comodo per un
+  server SSH con utente `deploy`.
