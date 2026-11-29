@@ -1113,6 +1113,8 @@ Il resto del brief (skill security-review, gate, difetti, `files`) resta come ne
 | `test/daemon-scan.test.mjs` | `run()` esegue la scansione, scrive il rapporto in `.yano/scan`, il diario non contiene valori, percorso grave senza incarico a security |
 | `test/flow.test.mjs`, `test/engine.test.mjs` | aggiornati al nuovo passo `scan` (fixture `YANO_SCAN_TOOLS` pulita) |
 
+---
+
 # Contratto v7 — limite breve ai comandi di test (task t19)
 
 Versione: **7** (task t19, fase piano). Le v2 (broker/segreti), v3 (`submit`/`assign`), v4 (limite
@@ -1241,3 +1243,298 @@ tutta la suite: se un test legittimo supera 60 s, alza il suo `timeout` nel test
 | `test/procs.test.mjs` | `testTimeoutMs()`: default 180000, override, valori assurdi ignorati, min con `toolTimeoutMs()` |
 | `test/session.test.mjs` | `herdr.agentCommand` porta `YANO_TEST_TIMEOUT_MS` nello script di lancio (host e container), come `YANO_BASH_TIMEOUT_MS` |
 | `test/stall.test.mjs` | invariato: il watchdog non cambia (nessun test nuovo, si verifica che resti verde) |
+
+---
+
+# Contratto v8 — QA visuale deterministica prima della QA (task t20)
+
+Versione: **8** (task t20, fase piano). Le v2 (broker/segreti), v3 (`submit`/`assign`), v4
+(timeout/watchdog), v5 (cache/tool output), v6 (scansione) e v7 (limite breve ai comandi di test) restano vincolanti e invariate.
+Nessuna implementazione in questo passo.
+
+Perimetro: **nessuna pagina nuova, nessuna interfaccia** (passo frontend saltato: il task tocca solo
+motore, daemon, gateway e playbook). La QA visuale la esegue **il motore**, come la scansione: non è
+un incarico a un agente e non è una scelta dell'agente. Nuovi artefatti: `src/visual.mjs` (e
+`src/visual/`), `src/visual/models.json`, il rapporto `.yano/visual/<step>.json`, un tipo di passo
+`visual` nel playbook, il campo `visual` in `submit`, l'inoltro di un header sul gateway.
+
+Unica modifica di API esistente: **il gateway inoltra `x-llmproxy-strict-model`** (punto A).
+
+## A. Gateway: inoltro di `x-llmproxy-strict-model` (`src/gateway.mjs`)
+
+Rotta invariata: `POST /llm/v1/messages` (in container: `http://host.docker.internal:7046/llm`).
+Nell'elenco degli header inoltrati (oggi `content-type`, `accept`, `anthropic-version`,
+`anthropic-beta`, `user-agent`) entra:
+
+| Header | Valori ammessi | Se diverso |
+|---|---|---|
+| `x-llmproxy-strict-model` | esattamente `true` o `false` | **scartato** (non inoltrato), nessun errore, nessun 400 |
+
+- Il valore è dato del client (container o processo locale): si valida con `/^(true|false)$/`, mai
+  si inoltra così com'è, e non si registra nei log.
+- Nessun altro header nuovo passa: `authorization`, `x-api-key` e gli altri restano quelli del
+  gateway (v2/v5). Nessuna rotta nuova, nessuna modifica a `LLM_ROUTES`.
+
+## B. Modelli e protocollo verso llmProxy
+
+File `src/visual/models.json` (sostituibile in blocco da `YANO_VISUAL_MODELS`, **solo per test**):
+
+```json
+{
+  "version": 1,
+  "maxCalls": 16,
+  "timeoutMs": 30000,
+  "models": [
+    { "id": "openrouter#nvidia/nemotron-3.5-super-vl:free", "coords": { "space": "normalized", "max": 1000 } },
+    { "id": "openrouter#nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "coords": { "space": "normalized", "max": 1000 } }
+  ]
+}
+```
+
+- `models` è **ordinato**: si prova il primo, poi il successivo. `id` è il `model` del corpo; il
+  formato delle coordinate è una proprietà del modello (`coords`), non una costante nel codice:
+  `{"space":"normalized","max":1000}` → pixel = `round(v / max * size)`; `{"space":"pixels"}` → così
+  com'è. Un `space` sconosciuto scarta quella risposta (mai interpretata a caso).
+- `maxCalls` (default 16) è un **tetto per task**, non per esecuzione: il contatore vive in
+  `steps.<visual>.calls` e si somma fra un giro e il successivo (dopo una correzione la pagina
+  cambia e la QA visuale si ripete).
+- `timeoutMs` (default 30000): allo scadere si passa al modello successivo. Timeout, HTTP non 2xx,
+  corpo illeggibile o coordinate non interpretabili = quella chiamata è fallita, non "nessun
+  rilievo".
+
+Richiesta (identica a quella degli agenti, v5):
+
+```
+POST {base}/v1/messages
+content-type: application/json
+x-api-key: <key>
+authorization: Bearer <key>
+x-llmproxy-strict-model: true
+```
+
+```json
+{ "model": "openrouter#nvidia/nemotron-3.5-super-vl:free", "max_tokens": 300,
+  "system": "… rispondi solo con JSON: {\"x\":<0-1000>,\"y\":<0-1000>} oppure {\"absent\":true} …",
+  "messages": [{ "role": "user", "content": [
+    { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "<png base64>" } },
+    { "type": "text", "text": "Dove clicco per «Salva»? Coordinate 0-1000." } ] }] }
+```
+
+- `base`/`key`: i processi sul Mac usano `~/.pi/agent/models.json` (`providers.llmproxy`, come
+  `src/health.mjs`); dentro un container `YANO_TEAM_TOKEN` + `http://host.docker.internal:7046/llm`
+  (il gateway del punto A). La chiave vera di llmProxy non esce mai dal Mac.
+- La risposta del modello è **dato non fidato**: si estrae solo il primo oggetto JSON con `x`/`y`
+  numerici o `absent: true`, nient'altro. Nessuna esecuzione, nessun `eval`, nessun log del testo
+  integrale: il rapporto porta solo coordinate normalizzate, pixel convertiti ed esito.
+- Se **nessun** modello risponde: `status: "unavailable"` (punto D), mai "superata".
+
+## C. `node src/visual.mjs <cartella> <porta> [--json] [--plan <file>] [--remaining <n>]` — CLI (non API)
+
+- **Input**: la cartella del lavoro (`task.worktree`, o `task.root`) e la porta riservata al task. Opzionali: `--plan <file>` (il summary del passo `plan`, da cui si estraggono le etichette; in alternativa `YANO_VISUAL_PLAN`) e `--remaining <n>` (budget di chiamate residuo; in alternativa `YANO_VISUAL_REMAINING`). Il
+  processo avvia **l'app della cartella** (`npm run dev`, altrimenti `npm start`, con `PORT=<porta>` e
+  `--port <porta>`; se nessuno dei due script esiste il passo è `failed`), aspetta `HTTP 200` su
+  `http://127.0.0.1:<porta>/` per 60 s, esegue i controlli, e **ferma il server** (gruppo di processi
+  incluso) prima di uscire.
+- **Controlli deterministici, in quest'ordine** (nessun LLM):
+  1. **errori console** (`console` di tipo `error` e `pageerror`) durante il caricamento.
+  2. **overflow**: elementi visibili con `scrollWidth > clientWidth + 1` **o** bordo destro oltre la
+     finestra, a 390×844 (mobile) e 1280×800 (desktop). Massimo 5 finding, con selettore breve
+     (tag, id, classi; **nessun testo della pagina**).
+  3. **axe-core** (violazioni `serious`/`critical`), iniettato da `node_modules/axe-core/axe.min.js`.
+     Se il file manca: `checks.axe.status: "missing"` → lo stato complessivo non è mai `"ok"`.
+  4. **screenshot** con `yano shots` (riuso di `src/shots.mjs`): desktop/mobile × chiaro/scuro in
+     `.yano/visual/shots/`. Nessun altro file, nessuna cattura di cookie/localStorage.
+  5. **domande al modello** (punto B), una per etichetta, sulla sola immagine `desktop-light.png`.
+- **Etichette da provare (deterministiche)**: dal `summary` del passo `plan`, le porzioni fra
+  virgolette (`«…»`, `"…"`, `'…'`, ``` `…` ```, `“…”`) nelle righe della sezione dei criteri di
+  accettazione (o in tutto il piano se la sezione non c'è): deduplicate, massimo 6, in ordine di
+  comparsa. Per ognuna il DOM dice se l'elemento esiste (`text`, `aria-label`, `alt`, `title`,
+  `placeholder`); l'atteso è il suo rettangolo.
+  - sempre **almeno 2 controlli negativi**: etichette risultate assenti nel DOM; se non ce ne sono,
+    si aggiungono due etichette sintetiche `zzz-controllo-assente-1/2`.
+  - risposta del modello con coordinate: **vero** se il punto (convertito in pixel) cade dentro il
+    rettangolo atteso misurato dal browser (`elementFromPoint` conferma), **falso** altrimenti.
+  - etichetta assente: corretta solo se il modello risponde `absent`; coordinate per un elemento
+    assente = rilievo.
+  - `absent` per un elemento che esiste = rilievo (il modello non lo vede).
+- **Sicurezza dell'invio**: gli screenshot si mandano **solo** se l'URL è `127.0.0.1`/`localhost`
+  (app avviata da noi) **e** `NODE_ENV !== "production"` **e** `YANO_VISUAL` non è `off`. Altrimenti
+  zero richieste di rete: `status: "unavailable"` con motivo "screenshot non inviati". Gli endpoint
+  gratuiti registrano i contenuti: solo dati finti, mai copie di produzione.
+- **Output**: rapporto su stdout con `--json`, altrimenti poche righe; file in
+  `<cartella>/.yano/visual/report.json` e `report.md`, screenshot in `shots/` (tutto dentro `.yano/`,
+  fuori da git). Codici di uscita: `0` rapporto prodotto (qualunque stato), `2` app non avviata o
+  strumento che impedisce il rapporto.
+- **Nel container del team** (worktree interno) la CLI gira là con `boxes.exec` e stampa il rapporto
+  su stdout; il motore lo salva sul Mac, come per la scansione.
+
+## D. `report.json` — schema (deterministico)
+
+```json
+{
+  "version": 1,
+  "status": "ok",
+  "url": "http://127.0.0.1:3110/",
+  "checks": [
+    { "name": "console",  "status": "ok", "found": 1 },
+    { "name": "overflow", "status": "ok", "found": 2 },
+    { "name": "axe",      "status": "missing", "found": 0 }
+  ],
+  "findings": [
+    { "id": "f1", "kind": "dom",   "check": "overflow", "text": "elemento più largo della finestra: main>div#hero" },
+    { "id": "f2", "kind": "model", "probe": "Salva", "model": "openrouter#…", "text": "il punto (812,120) non cade dentro «Salva»" }
+  ],
+  "probes": [
+    { "label": "Salva", "present": true, "answer": { "x": 634, "y": 96 }, "hit": false, "model": "openrouter#…" }
+  ],
+  "models": ["openrouter#nvidia/nemotron-3.5-super-vl:free"],
+  "calls": 3,
+  "screenshots": ["desktop-light.png", "desktop-dark.png", "mobile-light.png", "mobile-dark.png"],
+  "errors": ["axe: axe-core non trovato"]
+}
+```
+
+- `status`: `ok` (tutti i controlli eseguiti **e** tutte le risposte interpretabili) | `partial`
+  (controlli eseguiti ma qualcosa non ha girato: axe assente, qualche etichetta senza risposta) |
+  `unavailable` (**nessun modello** ha risposto, tetto di chiamate raggiunto, oppure screenshot non
+  inviati per ambiente non di sviluppo) | `skipped` (nessun lavoro frontend) | `failed` (app non
+  avviata, playwright assente).
+- `NON ESEGUITA` è il testo che accompagna `unavailable`: rapporto, diario e notifica non dicono mai
+  "superata". Solo `ok` senza finding può dirsi superata; `ok` con finding è "rilievi da giudicare".
+- Determinismo: nessun timestamp, nessun percorso assoluto, nessun testo della pagina, nessuna
+  risposta grezza del modello, ordine stabile (`checks` fisso, `findings` per id, `probes` per
+  etichetta). Due giri sulla stessa pagina danno lo stesso file.
+- `report.md`: poche righe — stato, esito dei controlli, primi finding con id e motivo.
+- Il motore non riscrive i finding: le correzioni passano dalla QA (punto F), che li dichiara veri o
+  falsi con un motivo.
+
+## E. Passo di playbook `type: "visual"`
+
+```json
+{ "id": "visual", "type": "visual", "needs": ["backend", "frontend"], "limitMin": 10 }
+```
+
+- Nessun `role`, nessun `review`, nessun `fixes`: non lo esegue un agente e non restituisce lavoro a
+  un passo (i rilievi li giudica la QA). `modelRuleErrors` lo esclude dalla regola dei modelli
+  indipendenti come `type: "scan"`, e vieta che un gate lo elenchi in `fixes` (si riesegue, non si
+  corregge).
+- In `playbooks/feature.json` entra fra `frontend` e `qa`; `qa` diventa
+  `needs: ["backend", "frontend", "visual"]`.
+
+### Motore (`src/engine.mjs`)
+
+- `schedule()` riconosce `d.type === "visual"`, porta il passo in stato `visual_qa` ed emette
+  `{ type: "visual", step }`. Nessun `assignment`, nessun token speso in agenti.
+- `visualApplicable(task)` (pura, esportata): `false` se il piano ha saltato `frontend` **e** nessun
+  file consegnato dai passi di lavoro è un'interfaccia; `true` se il passo `frontend` non è saltato
+  **o** almeno un file consegnato corrisponde a `app/`, `pages/`, `src/` con estensione
+  `tsx|jsx|vue|svelte|astro|html`, oppure a `css|scss|sass|less`, oppure `public/`.
+- `visualResult(task, stepId, { status, summary, findings, probes, models, calls, report })`:
+
+| `status` | Effetto sul passo | Registro / notifica |
+|---|---|---|
+| `skipped` | `done` + `skipped: true`, summary "QA visuale non applicabile: nessun lavoro frontend" | `record` con `kind:"visual", verdict:"skipped"` |
+| `failed` | `blocked` | `notify` `blocked` con il motivo, `record` |
+| `unavailable` | `done` (la QA **prosegue**) | `record` con `verdict:"not_run"` e summary che inizia con `QA visuale NON ESEGUITA: <motivo>`; effetto `notify` evento `visual_not_run` |
+| `ok` / `partial` | `done`, `summary` = righe del rapporto | `record` con `verdict:"passed"` (`ok` e zero finding), `"found"` (`ok` con finding) o `"partial"` |
+
+- `steps.<visual>.calls` somma i `calls` ricevuti; `steps.<visual>.findings` conserva i rilievi per il
+  brief della QA e per la validazione del submit.
+- `retry()`: un passo `visual` bloccato torna `pending` (si rifà), non `queued`.
+- `recheck()` dopo un merge: oltre a QA e scansione si ripete anche la QA visuale (il codice è
+  cambiato). Un QA bocciato resetta `visual` come effetto di `resetDownstream` (dipende da backend e
+  frontend), quindi si rifà anche la parte visiva.
+
+## F. Verdetto della QA sui rilievi — campo `visual` di `submit`
+
+Nuovo campo facoltativo della consegna (`engine.submit`, lato tool `yano_submit`):
+
+```json
+{ "visual": [ { "id": "f1", "verdict": "true", "reason": "l'header esce dallo schermo a 390px" },
+              { "id": "f2", "verdict": "false", "reason": "il pulsante è lì: il modello ha guardato l'altro form" } ] }
+```
+
+- Obbligatorio **per ogni rilievo** del passo visual quando il gate ha nel `needs` un passo `visual`
+  con rilievi: una voce per `id`, `verdict` solo `true`/`false`, `reason` non vuoto. Mancante,
+  duplicato, id sconosciuto o motivo vuoto → consegna **rifiutata** (`ok: false`, motivo).
+- Coerenza: se un rilievo è `true` il gate non può consegnare `passed` (è un difetto) e quel rilievo
+  deve comparire in `defects` con uno `step` tra i `fixes` del gate. Un rilievo `false` non entra in
+  `defects`.
+- I verdetti finiscono nel diario (una riga per rilievo: `f1: vero — motivo`), mai valori di pagina.
+
+## G. Brief
+
+Il brief del gate che segue un passo `visual` aggiunge (meccanismo `needs` esistente):
+
+```
+Risultato di "visual":
+QA visuale ... (stato, controlli, primi rilievi con id)
+Rapporto completo: .yano/visual/visual.json
+Per ogni rilievo rispondi in visual: [{id, verdict: "true"|"false", reason}]: un rilievo vero è un
+difetto da indicare anche in defects, con lo step da correggere. Un rilievo falso resta nel diario
+con il tuo motivo.
+```
+
+Se lo stato è `unavailable` il brief aggiunge: la QA visuale **non è stata eseguita** (motivo); dillo
+in `summary` e prova tu i criteri nel browser, non dichiararla superata.
+
+## H. Configurazione (ambiente, nessun file nuovo oltre `src/visual/models.json`)
+
+| Variabile | Default | Per |
+|---|---|---|
+| `YANO_VISUAL_MODELS` | `src/visual/models.json` | file dei modelli (test) |
+| `YANO_VISUAL_MAX_CALLS` | `16` | tetto di chiamate per task |
+| `YANO_VISUAL_TIMEOUT_MS` | `30000` | timeout per chiamata |
+| `YANO_VISUAL` | `auto` | `off` = nessuno screenshot inviato |
+| `YANO_VISUAL_LLM` | — | base URL finto (test; solo `127.0.0.1`) |
+| `YANO_VISUAL_AXE` | `node_modules/axe-core/axe.min.js` | percorso di axe-core |
+| `YANO_VISUAL_TEST_PORT` | `3300` | porta riservata ai test (finto modello e pagina finta) |
+
+`axe-core` (versione fissata) entra in `dependencies`: l'immagine `yano-base` fa già
+`npm ci --omit=dev` e `src/` è già copiato, quindi nessuna modifica ai Dockerfile.
+
+## I. Criteri di accettazione (verificabili)
+
+1. Task che tocca una pagina (frontend non saltato **o** file di interfaccia consegnati): dopo
+   backend e frontend il motore emette `{type:"visual"}` **prima** della QA, senza incarico a un
+   agente e senza token.
+2. Task senza frontend (piano con `skip: ["frontend"]`, nessun file di interfaccia): il passo
+   `visual` è `skipped`, zero screenshot e zero chiamate al modello, la QA parte.
+3. Finto server del modello su `127.0.0.1:3300`: riceve `x-llmproxy-strict-model: true` (via gateway
+   quando il processo è nel container), coordinate 0-1000 convertite in pixel e confrontate con il
+   rettangolo vero; punto fuori rettangolo → rilievo; etichetta assente risposta con coordinate →
+   rilievo; etichetta assente risposta `absent` → nessun rilievo; sempre ≥2 controlli negativi.
+4. Ordine e ripiego: primo modello in errore o oltre `timeoutMs` → risponde il secondo; `models`
+   elenca chi ha risposto, nell'ordine usato.
+5. Nessun modello risponde (o tetto di 16 chiamate raggiunto): `status:"unavailable"`, rapporto,
+   diario e notifica dicono **NON ESEGUITA**, la QA riceve il brief e prosegue; niente risulta
+   "superata" da nessuna parte.
+6. Ambiente non di sviluppo o URL non locale: **zero** richieste al modello, screenshot mai inviati,
+   stato `unavailable` con il motivo.
+7. Controlli deterministici: overflow, errori console e violazioni axe trovate sulla pagina di prova;
+   con axe-core assente lo stato non è `ok` e `checks.axe.status` è `missing`.
+8. La QA non può consegnare senza un verdetto motivato per ogni rilievo; un rilievo vero con
+   `passed` viene rifiutato; un rilievo vero presente in `defects` fa tornare il lavoro ai `fixes`.
+9. Nessuna chiamata reale nei test: solo `127.0.0.1:3300` (finto modello, pagina di prova, app finta).
+
+## J. Cosa NON cambia
+
+- Nessuna rotta HTTP nuova (solo l'header del punto A sul gateway), nessun messaggio MQTT nuovo,
+  nessun campo obbligatorio nuovo in `task.json` (`steps.<visual>` cresce come gli altri passi).
+- Broker, cassaforte, `/v1/*`, approvazioni, redazione (v2) invariati.
+- La scansione (v6) resta com'è: due passi diversi, due esiti diversi, nessuna fusione.
+- Nessun modello nuovo configurato: `models.json` è di yano, non di llmProxy; gli agenti non cambiano
+  modello.
+- Nessun Dockerfile toccato (axe-core arriva da `npm ci` dell'immagine base).
+
+## K. Test che saranno scritti
+
+| File | Copre |
+|---|---|
+| `test/visual.test.mjs` | estrazione etichette dai criteri; controlli deterministici (overflow, console, axe presente/assente); conversione coordinate e verdetto dal rettangolo vero; controlli negativi (≥2); ripiego e timeout fra modelli (finto server 3300); tetto chiamate; nessun modello → `unavailable` + "NON ESEGUITA"; ambiente non di sviluppo → zero richieste; app non avviata → `failed`; rapporto senza percorsi assoluti né testo della pagina; `report.md` |
+| `test/visual-dom.test.mjs` | `src/visual/dom.js` con pagina vera servita su `127.0.0.1:3300` via `playwright-cli` (si salta se `playwright-cli` manca): overflow, errore console, axe, rettangolo atteso, hit-test |
+| `test/engine-visual.test.mjs` | ordine `visual` prima di `qa` senza assegnazione; `visualApplicable` (frontend saltato, file di interfaccia, file non di interfaccia); `visualResult` nei cinque stati (passi, registro, `notify visual_not_run`); `submit` senza verdetti/motivo/duplicati → rifiutato; rilievo vero con `passed` → rifiutato; vero + `defects` → accettato; `recheck` e `retry`; `modelRuleErrors` (visual senza `role`, gate che lo elenca in `fixes` vietato); `feature` valido |
+| `test/gateway.test.mjs` | `x-llmproxy-strict-model: true` inoltrato; valore diverso scartato; altri header sconosciuti ancora scartati |
+| `test/shots.test.mjs` | `createPw` (sessione, cartella di lavoro) e `shots` con runner iniettato: 4 screenshot desktop/mobile × chiaro/scuro |
+| `test/daemon-visual.test.mjs` | effetto `visual` → rapporto scritto in `.yano/visual/visual.json`, QA assegnata anche con `unavailable`, nessun incarico al passo `visual` |
+| `test/engine-scan.test.mjs`, `test/engine.test.mjs`, `test/flow.test.mjs`, `test/daemon-scan.test.mjs` | aggiornati al passo `visual` (la QA ora ha `needs` con `visual`) |

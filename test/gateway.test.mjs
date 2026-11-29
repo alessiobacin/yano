@@ -81,3 +81,34 @@ test("il gateway inoltra solo un x-opencode-session valido, e nessun altro heade
   assert.equal(seen.at(-1)["x-opencode-session"], undefined);
   assert.equal(seen.at(-1)["x-api-key"], "VERA");
 });
+
+test("il gateway inoltra x-llmproxy-strict-model solo se vale true o false", { timeout: 10_000 }, async (t) => {
+  const seen = [];
+  const up = http.createServer((req, res) => {
+    seen.push({ ...req.headers });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end("{}");
+  });
+  await new Promise((r) => up.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${up.address().port}`;
+  const gw = await startGateway({ port: 0, llm: () => ({ base, key: "VERA" }), tokens: () => ({ dev: "pw-dev" }) });
+  t.after(() => { gw.closeAllConnections(); gw.close(); up.closeAllConnections(); up.close(); });
+  const call = (strict) =>
+    fetch(`http://127.0.0.1:${gw.address().port}/llm/v1/messages`, {
+      method: "POST",
+      headers: { "x-api-key": "pw-dev", "content-type": "application/json", ...(strict === undefined ? {} : { "x-llmproxy-strict-model": strict }) },
+      body: "{}",
+    });
+
+  assert.equal((await call("true")).status, 200);
+  assert.equal(seen.at(-1)["x-llmproxy-strict-model"], "true");
+  assert.equal((await call("false")).status, 200);
+  assert.equal(seen.at(-1)["x-llmproxy-strict-model"], "false");
+  // Valore diverso: header scartato, richiesta comunque servita.
+  for (const bad of ["1", "TRUE", "yes", "0"]) {
+    assert.equal((await call(bad)).status, 200);
+    assert.equal(seen.at(-1)["x-llmproxy-strict-model"], undefined, bad);
+  }
+  assert.equal((await call(undefined)).status, 200);
+  assert.equal(seen.at(-1)["x-llmproxy-strict-model"], undefined);
+});

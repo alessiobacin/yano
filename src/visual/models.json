@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "maxCalls": 16,
+  "timeoutMs": 30000,
+  "models": [
+    { "id": "openrouter#nvidia/nemotron-3.5-super-vl:free", "coords": { "space": "normalized", "max": 1000 } },
+    { "id": "openrouter#nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "coords": { "space": "normalized", "max": 1000 } }
+  ]
+}

@@ -18,6 +18,9 @@ const scanned = (t) => {
   const r = engine.scanResult(t, "scan", { status: "ok", clean: true, grave: false, summary: "Scansione pulita: 0 segnalazioni" });
   assert.ok(r.ok, r.error);
 };
+const visualDone = (t) => {
+  if (t.steps.visual?.status === "visual_qa") assert.ok(engine.visualResult(t, "visual", { status: "ok", summary: "QA visuale superata", findings: [] }).ok);
+};
 const planned = (t) => {
   send(t, "backend", "done");
   send(t, "cto", "approved");
@@ -56,13 +59,16 @@ test("il QA parte solo a review superate e riapre solo il responsabile", () => {
   send(t, "reviewer", "approved");
   send(t, "frontend", "done");
   send(t, "reviewer", "approved");
+  visualDone(t);
   assert.equal(t.assignments.qa.step, "qa");
+  visualDone(t);
   send(t, "qa", "failed", { defects: [{ step: "backend", text: "delete rotto" }] });
   assert.equal(t.steps.backend.status, "working");
   assert.equal(t.steps.frontend.status, "done");
   assert.equal(t.steps.qa.status, "pending");
   send(t, "backend", "done");
   send(t, "reviewer", "approved");
+  visualDone(t);
   send(t, "qa", "passed");
   scanned(t);
   send(t, "security", "passed");
@@ -99,6 +105,7 @@ const toMerge = () => {
   send(t, "reviewer", "approved");
   send(t, "frontend", "done");
   send(t, "reviewer", "approved");
+  visualDone(t);
   send(t, "qa", "passed");
   scanned(t);
   send(t, "security", "passed");
@@ -115,11 +122,14 @@ test("al merge: pulizia e conflitti al CTO e poi controllati; progetto avanzato 
   engine.merged(t, "merge", { ok: false, kind: "conflict", detail: "c" });
   send(t, "cto", "done");
   send(t, "backend", "approved");
+  visualDone(t);
   assert.equal(t.assignments.qa.step, "qa");
+  visualDone(t);
   send(t, "qa", "passed");
   scanned(t);
   send(t, "security", "passed");
   engine.merged(t, "merge", { ok: false, kind: "updated" });
+  visualDone(t);
   send(t, "qa", "passed");
   scanned(t);
   send(t, "security", "passed");
@@ -148,6 +158,7 @@ test("nessuno si controlla da solo: stesso modello, o modello ignoto, blocca il 
   send(t, "reviewer", "approved");
   send(t, "frontend", "done");
   send(t, "reviewer", "approved");
+  visualDone(t);
   send(t, "qa", "passed", { models: ["autore"] });
   assert.equal(t.steps.qa.status, "blocked");
 });
@@ -174,6 +185,7 @@ test("chi pianifica può saltare i passi inutili, ma solo dopo l'approvazione de
   assert.deepEqual([t.steps.backend.status, t.steps.frontend.status], ["done", "working"]);
   send(t, "frontend", "done");
   send(t, "reviewer", "approved");
+  visualDone(t);
   send(t, "qa", "passed");
   scanned(t);
   send(t, "security", "passed");
@@ -235,6 +247,7 @@ test("keep: ciò che il gate produce in consegne/ viene salvato anche se non lo 
 test("prima del merge c'è la revisione di sicurezza; se trova falle si rifanno correzione e QA", () => {
   const t = toBuild();
   for (const r of ["backend", "frontend"]) { send(t, r, "done"); send(t, "reviewer", "approved"); }
+  visualDone(t);
   send(t, "qa", "passed");
   scanned(t);
   assert.equal(t.assignments.security.step, "security");
@@ -255,6 +268,7 @@ test("un passo saltato non sblocca il merge: il caso t17", () => {
   send(t, "backend", "done");
   send(t, "reviewer", "approved");
   assert.equal(t.steps.merge.status, "pending");
+  visualDone(t);
   send(t, "qa", "passed");
   // Il merge aspetta anche la scansione, che è a monte di security.
   assert.equal(t.steps.merge.status, "pending");
@@ -303,12 +317,14 @@ test("se il QA torna indietro il passo saltato non riceve incarico e il merge as
   send(t, "reviewer", "approved");
   send(t, "frontend", "done");
   send(t, "reviewer", "approved");
+  visualDone(t);
   send(t, "qa", "failed", { defects: [{ step: "backend", text: "delete rotto" }] });
   assert.deepEqual([t.steps.security.status, t.steps.security.skipped], ["done", true]);
   assert.equal(t.assignments.security, undefined);
   assert.equal(t.steps.merge.status, "pending");
   send(t, "backend", "done");
   send(t, "reviewer", "approved");
+  visualDone(t);
   send(t, "qa", "passed");
   assert.equal(t.steps.merge.status, "pending");
   scanned(t);

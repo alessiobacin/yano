@@ -11,6 +11,9 @@ const send = (t, role, verdict, extra = {}) => {
   assert.ok(r.ok, r.error);
   return r;
 };
+const visualDone = (t) => {
+  if (t.steps.visual?.status === "visual_qa") assert.ok(engine.visualResult(t, "visual", { status: "ok", summary: "QA visuale superata", findings: [] }).ok);
+};
 // Fino al passo scan: piano, lavoro, review, QA superato.
 const toScan = () => {
   const t = make();
@@ -20,6 +23,7 @@ const toScan = () => {
   send(t, "reviewer", "approved");
   send(t, "frontend", "done");
   send(t, "reviewer", "approved");
+  visualDone(t);
   const r = send(t, "qa", "passed");
   return { t, r };
 };

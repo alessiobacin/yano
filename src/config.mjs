@@ -48,10 +48,10 @@ export function modelRuleErrors(team, playbook) {
   const gates = playbook.steps.filter((s) => s.kind === "gate");
   for (const s of playbook.steps) {
     if (s.type === "merge") pair(playbook.escalateTo, s.review, s.id);
-    else if (s.type === "scan") {
-      // La scansione non la fa un agente: nessun modello da confrontare, e nessun gate la corregge.
-      if (!s.fixes?.length) errors.push(`passo ${s.id}: la scansione deve dire in fixes a chi torna un esito grave`);
-      for (const g of gates) if (g.fixes?.includes(s.id)) errors.push(`passo ${g.id}: la scansione ${s.id} non si corregge, va rieseguita`);
+    else if (s.type === "scan" || s.type === "visual") {
+      // Scansione e QA visuale non le fa un agente: nessun modello da confrontare, e nessun gate le corregge.
+      if (s.type === "scan" && !s.fixes?.length) errors.push(`passo ${s.id}: la scansione deve dire in fixes a chi torna un esito grave`);
+      for (const g of gates) if (g.fixes?.includes(s.id)) errors.push(`passo ${g.id}: il passo ${s.id} non si corregge, va rieseguito`);
     } else if (s.kind !== "gate") {
       pair(s.role, s.review, s.id);
       for (const g of gates) if (g.fixes?.includes(s.id)) pair(s.role, g.role, g.id);
