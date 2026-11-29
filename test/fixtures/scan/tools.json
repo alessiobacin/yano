@@ -1,0 +1,6 @@
+{
+  "gitleaks": { "bin": "./bin/gitleaks.mjs", "version": "9.9.9", "verify": false, "args": ["detect", "--no-banner", "--redact", "--report-format", "json", "--report-path", "{report}"] },
+  "semgrep": { "bin": "./bin/semgrep.mjs", "version": "9.9.9", "verify": false, "args": ["--config", "{rules}", "--json", "--quiet", "{dir}"] },
+  "npm": { "bin": "./bin/npm.mjs", "version": "9.9.9", "verify": false, "args": ["audit", "--json"] },
+  "osv-scanner": { "bin": "./bin/osv-scanner.mjs", "version": "9.9.9", "verify": false, "args": ["--lockfile", "{lockfile}", "--format", "json"] }
+}

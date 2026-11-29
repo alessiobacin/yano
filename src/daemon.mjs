@@ -13,6 +13,7 @@ import * as env from "./env.mjs";
 import * as vault from "./vault.mjs";
 import * as diary from "./diary.mjs";
 import { startMcp } from "./mcp.mjs";
+import { scan, writeScan } from "./scan.mjs";
 import { spawn } from "node:child_process";
 import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, orchestratorFile, teamPlaybooks } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree } from "./git.mjs";
@@ -101,12 +102,49 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } else if (e.type === "merge") {
         save(task);
         await merge(task, e.step);
+      } else if (e.type === "scan") {
+        save(task);
+        await scanStep(task, e.step);
       } else if (e.type === "notify") {
         await notify(task, e);
         if (e.event === "task_done") await release(task);
       }
     }
     save(task);
+  }
+
+  // Scansione deterministica: la esegue il motore, non un agente. Rapporto fuori da git.
+  async function scanStep(task, step) {
+    const dir = task.worktree ?? task.root;
+    const outDir = path.join(task.root, ".yano", "scan");
+    let result;
+    try {
+      const { report, summary } = task.box ? scanInBox(task, dir) : scan(dir, { ignoreFile: ignoreFiles(task, dir), outDir });
+      writeScan(outDir, { report, summary }, step);
+      const broken = report.errors.length > 0 || report.tools.some((t) => t.status === "missing" || t.status === "failed");
+      result = { status: broken ? "failed" : "ok", clean: report.clean, grave: report.grave, summary, findings: report.findings };
+    } catch (err) {
+      // Anche un errore della scansione non è mai "pulito".
+      result = { status: "failed", clean: false, grave: false, summary: `scansione non eseguita: ${err.message}`, findings: [] };
+    }
+    await run(task, engine.scanResult(task, step, result).effects);
+  }
+
+  // Le eccezioni valgono dalla radice del progetto e da quelle appena aggiunte nel worktree.
+  function ignoreFiles(task, dir) {
+    return [...new Set([path.join(task.root, ".yano-scan-ignore.json"), path.join(dir, ".yano-scan-ignore.json")])];
+  }
+
+  // Nel container gli strumenti stanno nell'immagine: si scansiona là e si riporta indietro il JSON.
+  function scanInBox(task, dir) {
+    const projectIgnore = path.join(task.root, ".yano-scan-ignore.json");
+    const insideIgnore = path.join(dir, ".yano", "ignore-project.json");
+    const ignoreFile = [path.join(dir, ".yano-scan-ignore.json")];
+    if (fs.existsSync(projectIgnore)) {
+      boxes.writeFile(task.team, insideIgnore, fs.readFileSync(projectIgnore, "utf8"));
+      ignoreFile.unshift(insideIgnore);
+    }
+    return JSON.parse(boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "scan.mjs"), dir, ...ignoreFile]));
   }
 
   async function merge(task, step) {
