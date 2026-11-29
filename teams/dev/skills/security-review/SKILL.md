@@ -7,9 +7,10 @@ description: Revisione di sicurezza di quanto un task consegna, prima del merge
 2. Parti dal rapporto della scansione (`Risultato di "scan"` nel brief; finding completi in
    `.yano/scan/scan.json`). È ripetibile e non conosce falsi positivi: per ogni finding scrivi nel
    summary se è vero o falso positivo e **perché**.
-   - Falso positivo dimostrato (fixture, chiave finta, esempio nella documentazione): aggiungi la riga in
-     `.yano-scan-ignore.json` con `reason` e `by: "security"`. La tua eccezione vale subito per la
-     ri-esecuzione. Senza motivo la scansione la rifiuta: non è un'eccezione.
+   - Falso positivo dimostrato (fixture, chiave finta, esempio nella documentazione): proponi la riga
+     in `suppressions` di `yano_submit` con `reason`. Le eccezioni le salva yano solo dopo l'ok
+     dell'utente: non scriverle tu, e senza ok non valgono. Senza motivo la scansione la rifiuta: non
+     è un'eccezione.
    - Vero difetto: va in `defects`, con file, riga e come riprodurlo.
 3. Cerca ciò che gli scanner non vedono, perché non è un pattern:
    - autenticazione e autorizzazione su ogni operazione, anche sui dati di altri utenti o clienti

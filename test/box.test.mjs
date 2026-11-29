@@ -10,8 +10,8 @@ import { pbkdf2Sync } from "node:crypto";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-box-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 // L'indirizzo del broker si legge al primo import: va deciso subito.
-const { default: Aedes } = await import("aedes");
-const aedes = new Aedes();
+const { Aedes } = await import("aedes");
+const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;

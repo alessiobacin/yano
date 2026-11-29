@@ -145,8 +145,8 @@ test("MCP: chiave obbligatoria, ambiti separati, niente browser", async () => {
 });
 
 test("motore: la richiesta ricorrente arriva all'orchestratore e le domande diventano avvisi", { timeout: 30_000 }, async () => {
-  const { default: Aedes } = await import("aedes");
-  const aedes = new Aedes();
+  const { Aedes } = await import("aedes");
+  const aedes = await Aedes.createBroker();
   mqttServer.on("connection", aedes.handle);
   const { startDaemon } = await import("../src/daemon.mjs");
   const { connect, request, T } = await import("../src/bus.mjs");

@@ -167,8 +167,8 @@ function ownChecks(root) {
   return found;
 }
 
-// Le eccezioni le scrive l'agente security, non chi scrive il codice. Senza motivo non valgono.
-// Si leggono dal progetto (valgono per tutti i task) e dal worktree (quelle appena aggiunte).
+// Le eccezioni le scrive yano, solo dopo l'ok dell'utente (contratto v10). Senza motivo non valgono.
+// Chi chiama decide quali file leggere: per i task solo quello della radice del progetto.
 function loadIgnore(files, errors) {
   const list = [];
   for (const file of [files].flat().filter(Boolean)) list.push(...loadOne(file, errors));

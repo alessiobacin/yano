@@ -9,8 +9,8 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async () => {
-  const { default: Aedes } = await import("aedes");
-  const aedes = new Aedes();
+  const { Aedes } = await import("aedes");
+  const aedes = await Aedes.createBroker();
   const server = createServer(aedes.handle);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-"));

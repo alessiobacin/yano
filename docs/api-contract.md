@@ -986,8 +986,8 @@ mai gravi da sole: richiedono la decisione dell'agente (falso positivo o difetto
 
 ## E. Eccezioni ai falsi positivi — `.yano-scan-ignore.json`
 
-Nella radice del progetto (vale per tutti i task) **e** nel worktree del task (quelle appena
-aggiunte dall'agente security, che girano nel worktree): si leggono entrambi.
+Nella radice del progetto (vale per tutti i task). ~~E nel worktree del task~~: **dalla v10 il worktree non
+si legge più** (vedi sotto), perché quel file lo potrebbe scrivere un agente senza approvazione.
 
 ```json
 {
@@ -1001,6 +1001,9 @@ aggiunte dall'agente security, che girano nel worktree): si leggono entrambi.
 
 - `reason` obbligatoria: senza motivo la riga è rifiutata all'avvio della scansione (compare in
   `errors`, non ignorata in silenzio).
+- Dalla v10 (t22) il motore passa alla scansione **solo** il file della radice del progetto: un
+  `.yano-scan-ignore.json` nel worktree non vale, viene saltato e annotato nel diario. `src/scan.mjs`
+  sa ancora leggere più file (lo usa la CLI), ma per i task il perimetro è quello approvato.
 - La corrispondenza è su `tool`+`rule`+`file`, più `line`/`commit` se presenti.
 - `by`/`at` sono facoltativi e non entrano nel rapporto (determinismo).
 - **Solo l'agente security** giudica le segnalazioni; chi scrive il codice no. Lo scanner le legge e
@@ -1958,6 +1961,10 @@ Validazione in `engine.submit`, in quest'ordine (errori esatti, `{ok:false,error
 I verdetti e le eccezioni proposte finiscono nel diario (`record`, tipo `judgment`: righe
 `- <tool> <rule> <file>:<line> — <motivo>`), mai valori.
 
+Quando `line`/`commit` di una proposta sono `null` (o assenti), l'eccezione che yano scrive prende
+l'identità **esatta** del rilievo grave trovato: copre quel rilievo, non una riga qualsiasi. Così un
+segreto vero su un'altra riga o in un altro commit resta bloccante anche dopo un'eccezione approvata.
+
 ## E. `task.pending` con lo scope delle eccezioni e `approve`
 
 Stesso meccanismo dell'approvazione dei comandi (v2 §`approvals.json`): una richiesta pendente per
@@ -1995,13 +2002,22 @@ scheduling assegna `security` (gate) come sempre.
 ## F. Effetto `scan-ignore` (daemon)
 
 ```json
-{ "type": "scan-ignore", "step": "scan",
+{ "type": "scan-ignore", "step": "scan", "by": "<chi ha approvato>",
   "entries": [ { "tool": "…", "rule": "…", "file": "…", "line": 3, "commit": null, "reason": "…" } ] }
 ```
+
+(`by` viaggia sull'effetto perché è il daemon a scrivere il file: `engine.decisionScan` lo riceve da
+`approve` e lo passa avanti. Il resto dello schema dell'effetto è quello del piano.)
 
 - Scrive **`<task.root>/.yano-scan-ignore.json`** (la radice del progetto, non il worktree): è il file
   che v6 §E legge per tutti i task, e `scanInBox` lo copia già nel container. Il worktree non si tocca
   e non si committa niente.
+- **La scansione legge solo quel file.** Il `.yano-scan-ignore.json` dentro il worktree non si passa
+  più (né sul Mac né nel container, dove si passa solo `<worktree>/.yano/ignore-project.json` copiato
+  dalla radice): se c'è, resta inerte e il motore scrive nel diario che è stato ignorato. Prima della
+  correzione era il buco: un agente poteva scriverlo (write/edit non passano da `localBlock`) e la
+  scansione lo onorava senza nessuna approvazione. Il caso è coperto da
+  `test/daemon-scan.test.mjs` («un'eccezione scritta nel worktree non vale»).
 - Legge il file esistente e **aggiunge** le voci come
   `{ tool, rule, file, line, commit, reason, by: <chi ha approvato>, at: <ISO> }`, saltando le
   identità già presenti (`tool`+`rule`+`file`+`line`+`commit`).
@@ -2024,6 +2040,13 @@ Nuova riga nera, accanto a quelle dei segreti:
 Vale per il bash di tutti gli agenti (estensione, stesso punto di v2). `yano approve` resta bloccato
 per gli agenti come prima: la decisione la registra solo chi ha chiesto il lavoro.
 
+Questa riga copre il **bash**. Gli strumenti `write`/`edit` hanno lo stesso blocco, con lo stesso
+motivo, dove la guardia dell'estensione è attiva (team in container): un `path` che contiene
+`.yano-scan-ignore.json` viene fermato. La difesa che vale **sempre** è comunque quella del punto F: il
+file del worktree non si legge, quindi scriverlo non produce nessuna eccezione. Resta scoperto un
+agente che scriva un percorso non riconoscibile o usi un altro strumento per toccare la radice del
+progetto: `localBlock` è una rete, non una sandbox.
+
 ## H. Aggiornamento delle dipendenze vulnerabili
 
 `npm audit` sul repository segnala:
@@ -2039,6 +2062,10 @@ Regola: la correzione si applica **solo** se esiste e se i test restano verdi.
 - `devDependencies.aedes`: `^0.51.3` → `^1.2.0`, `package-lock.json` rigenerato (`npm install`).
 - I test usano solo `new Aedes()` e `aedes.handle` / `aedes.close()`: se l'API 1.x li mantiene,
   nessuna modifica ai test. Se cambia, si adatta il test (non si torna indietro sulla versione).
+  **Com'è andata (fatto):** `aedes` 1.x ha tolto l'export di default (`new Aedes()` lancia un errore che
+  rimanda alla migrazione). `aedes.handle` e `aedes.close(cb)` restano; cambia solo la costruzione:
+  `const { Aedes } = await import("aedes")` + `await Aedes.createBroker()`. Adattati i dieci test che
+  usavano il broker finto.
 - Verifica: `npm test` verde (suite intera, che usa aedes come broker MQTT finto) e `npm audit` senza
   vulnerabilità `high`/`critical`. Se i test non restano verdi, la dipendenza resta alla versione
   precedente e il motivo va scritto nel diario: nessuna forzatura.
@@ -2076,7 +2103,9 @@ Regola: la correzione si applica **solo** se esiste e se i test restano verdi.
 7. `suppressions: []` → nessuna eccezione, difetto rimandato agli sviluppatori; due giudizi sullo
    stesso gruppo di chiavi non si ripetono: il secondo esito è `blocked`.
 8. `guard.localBlock("echo x >> .yano-scan-ignore.json")` → motivo; `yano approve t22` resta bloccato
-   per gli agenti; il file `.yano-scan-ignore.json` illeggibile non viene sovrascritto.
+   per gli agenti; il file `.yano-scan-ignore.json` illeggibile non viene sovrascritto; un
+   `.yano-scan-ignore.json` scritto **nel worktree** (write/edit o comando non canonico) non sopprime
+   niente: resta inerte e il diario lo annota.
 9. `npm audit` senza `high`/`critical` e `npm test` verde dopo l'aggiornamento di `aedes`;
    `package.json` chiede `^1.2.0`.
 10. Nessun test scrive in `~/.yano` né `~/.ssh` (`YANO_HOME` in cartella temporanea), nessun test parla
@@ -2087,7 +2116,7 @@ Regola: la correzione si applica **solo** se esiste e se i test restano verdi.
 | File | Copre |
 |---|---|
 | `test/engine-scan.test.mjs` (aggiornato) | criteri 1, 2, 3, 6, 7: ripetizione → `judgment` senza `sendBack`; segnalazioni diverse → `sendBack`; `decisionScan` ok/negato; `suppressions` valide/incomplete/non corrispondenti/ripetute; `suppressions` fuori dal giudizio; `[]` → `sendBack`; secondo giudizio → `blocked`; brief del giudizio con l'elenco e senza valori |
-| `test/daemon-scan.test.mjs` (aggiornato) | criteri 4, 5: flusso completo con broker finto su `127.0.0.1:3320` — due scansioni gravi, security consegna `suppressions`, `approve` ok scrive il file della radice, la seconda scansione passa e `security` è assegnato; `--no` blocca e non scrive; `JSON` rotto → `blocked`, file invariato |
+| `test/daemon-scan.test.mjs` (aggiornato) | criteri 4, 5, 8: flusso completo con broker finto su `127.0.0.1:3320` — due scansioni gravi, security consegna `suppressions`, `approve` ok scrive il file della radice, la seconda scansione passa e `security` è assegnato; `--no` blocca e non scrive; `JSON` rotto → `blocked`, file invariato; un file di eccezioni nel worktree non sopprime niente |
 | `test/guard.test.mjs` (aggiornato) | criterio 8: `.yano-scan-ignore.json` bloccato nel bash degli agenti; nessun falso positivo sulle stringhe che non sono quel file |
 | `test/approve.test.mjs` (aggiornato) | il percorso `task.pending.kind === "scan"` passa da `approve` senza toccare il broker dei segreti |
 | `test/scan.test.mjs` | invariato: l'eccezione vale per identità esatta, `suppressed` riporta il motivo (già verde, si verifica che resti verde) |
