@@ -3247,3 +3247,387 @@ ripresa al posto del fermo). Nessun segreto nel messaggio.
   nuovo oltre `src/queue.mjs`/`src/daemon.mjs` (modificati), i due test e la documentazione.
 
 Porta riservata a questo task: **3370** (broker MQTT finto dei test del motore).
+
+# Contratto v16 — cassaforte per qualunque segreto: usati senza leggerli (task t28)
+
+Versione: **16** (task t28, fase piano). Le v1–v15 restano **vincolanti e invariate** dove non
+toccate qui. Nessuna implementazione in questo passo. Perimetro: **nessun frontend** (passo
+saltato: il lavoro è CLI, broker, estensione ed è tutto lato server/host).
+
+Oggi la cassaforte conosce solo `ssh` e `web`; le API key stanno in `~/.yano/.env` e gli agenti le
+leggono nell'ambiente. Questo contratto aggiunge tre tipi di segreto (`api`, `db`, `generic`) e le
+rotte del broker che li **usano** al posto dell'agente, senza mai consegnare il valore. Il valore
+resta sempre e solo nel processo del broker (sul Mac); il container vede solo esito e risposta
+redatta.
+
+## A. Modello dei segreti (`broker/lib/model.mjs`)
+
+`normalizeSecret(name, def)` accetta i kind esistenti `ssh` e `web` (invariati) più:
+
+```jsonc
+// kind: "api" — il broker fa la richiesta HTTP e inserisce lui la chiave
+{
+  "kind": "api",
+  "origin": "https://api.example.com",          // obbligatoria, normalizzata con parseOrigin
+  "auth": { "type": "header", "name": "Authorization", "scheme": "Bearer" }
+        /* oppure: { "type": "query", "name": "api_key" } */,
+  "key": "<valore segreto>",                    // 1..8192 byte, mai restituito
+  "allow": { "methods": ["GET", "HEAD"], "paths": ["/*"] },
+  "rate": { "max": 60, "windowSec": 60 },
+  "allowPrivate": false                          // scelta esplicita dell'utente (add)
+}
+
+// kind: "db" — proxy che si autentica lui
+{
+  "kind": "db",
+  "engine": "postgres" | "mongodb",
+  "host": "db.example.com", "port": 5432,
+  "database": "app", "user": "app_ro",
+  "password": "<valore segreto>",
+  "tls": true,
+  "readOnly": true                               // default: le scritture sono rifiutate
+}
+
+// kind: "generic" — custodito, non usabile dagli agenti finché non ha un modo di uso
+{
+  "kind": "generic",
+  "value": "<valore segreto>",
+  "use": null
+  // dopo "yano vault use":
+  // "use": { "type": "program", "mode": "mcp" | "exec",
+  //          "command": "/percorso/assoluto", "args": ["..."], "env": "NOME",
+  //          "cwd": "/percorso/assoluto", "allowArgs": ["--flag"] }
+}
+```
+
+Regole di validazione (errore `BAD_REQUEST` con messaggio in italiano, mai il valore):
+
+- `api.origin`: `parseOrigin` (solo http/https, niente credenziali, niente wildcard, niente
+  percorso/query/fragment). `auth.name`: `^[A-Za-z0-9-]{1,64}$`. `auth.scheme`: `^[A-Za-z]*$`
+  (stringa vuota = valore nudo). `allow.methods`: sottoinsieme di
+  `GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS`, maiuscolo, non vuoto. `allow.paths`: 1..20 voci,
+  ognuna `^\/[A-Za-z0-9._~\-/*]*$`, deve iniziare con `/`, niente `..`; l'ultima `*` è un prefisso.
+  `rate.max` 1..10000, `rate.windowSec` 1..86400.
+- `db.engine`: uno dei due; `port` 1..65535 (5432/27017 se assente); `host`, `database`, `user`,
+  `password` obbligatori; `tls`, `readOnly` booleani.
+- `generic.value`: 1..65536 byte. `use` solo `null` o l'oggetto sopra: `command` deve essere un
+  percorso assoluto esistente e non scrivibile dagli agenti, `env` un nome valido
+  (`^[A-Z][A-Z0-9_]{1,80}$`), `mode` `mcp` o `exec`, `cwd` (se c'è) assoluto, `args`/`allowArgs`
+  stringhe senza CR/LF.
+- `secretValues(name, s)` include **sempre** `key`/`password`/`value`: sono i valori che il
+  redattore deve oscurare in ogni risposta, errore e riga di registro.
+
+## B. Rotte del broker (127.0.0.1:3200 e socket Unix, invariate)
+
+Autenticazione invariata: `Authorization: Bearer <token del team>`; `scopedSecret` applica
+`policy.json` (`teams[team].secrets`). Valgono le stesse regole di redazione, registro e trasporti
+di v1/v2. `MAX_BODY` (64 KiB) resta per le rotte esistenti; le rotte nuove leggono con un limite
+proprio indicato sotto.
+
+### `POST /v1/http` — richiesta HTTP con la chiave inserita dal broker
+
+Input (JSON, limite 320 KiB):
+
+```jsonc
+{ "secret": "STRIPE", "taskId": "t7",
+  "method": "POST",                 // default GET, maiuscolo
+  "path": "/v1/charges",            // obbligatorio, relativo all'origine fissa
+  "query": { "limit": "10" },       // opzionale: string -> string
+  "headers": { "idempotency-key": "..." }, // opzionale, solo nomi permessi
+  "body": "{\"amount\":100}",       // opzionale, stringa (o bodyBase64)
+  "timeoutMs": 30000 }              // opzionale, 1000..60000
+```
+
+Il broker compone **solo** `origin + path + query`, imposta lui l'autenticazione
+(`auth.type:header` → `auth.name: [scheme ]key`; `auth.type:query` → parametro `auth.name=key`),
+e non segue alcun redirect.
+
+Output 200 (lo stato dell'upstream sta **dentro** il body, non nell'HTTP del broker):
+
+```jsonc
+{ "status": 200,
+  "headers": { "content-type": "application/json" },   // redatti
+  "body": "{\"id\":\"ch_1\",\"api_key\":\"[REDACTED:STRIPE]\"}", // redatto
+  "truncated": false,
+  "rateRemaining": 59 }
+```
+
+`content-type` testuale (`text/*`, `application/json`, `application/xml`,
+`application/x-www-form-urlencoded`) → `body` stringa; altrimenti `bodyBase64` + `bodyBytes`.
+Risposta oltre 1 MiB → troncata con `truncated: true`.
+
+Errori (JSON `{error:{code,message,...}}` come v1):
+
+| Codice | HTTP | Quando |
+|---|---|---|
+| `BAD_REQUEST` | 400 | path/method/query/headers/body non validi; body troppo grande |
+| `UNAUTHORIZED` | 401 | token assente o ignoto |
+| `FORBIDDEN` | 403 | segreto non concesso al team |
+| `PATH_NOT_ALLOWED` | 403 | path fuori da `allow.paths` |
+| `METHOD_NOT_ALLOWED` | 405 | method fuori da `allow.methods` |
+| `SSRF_BLOCKED` | 403 | host risolve a indirizzo non permesso (vedi C) |
+| `NOT_FOUND` | 404 | segreto assente |
+| `USAGE_UNDECLARED` | 409 | generic senza `use`, o api senza `origin` |
+| `APPROVAL_REQUIRED` | 428 | operazione rischiosa: `{digest, secret, reason}` |
+| `APPROVAL_DENIED` | 403 | l'utente ha negato |
+| `RATE_LIMITED` | 429 | oltre `rate`, con `retryAfterSec` e header `retry-after` |
+| `UPSTREAM_ERROR` | 502 | connessione/DNS/TLS falliti o risposta illeggibile |
+| `TIMEOUT` | 504 | oltre `timeoutMs` |
+
+Non si segue nessun redirect: una risposta 3xx dell'upstream torna come `status` 3xx con
+`location` in `headers`. Un `location` assoluto verso un'altra origine è solo informativo: l'agente
+non può richiederlo, perché ogni chiamata successiva parte dall'origine fissa.
+
+### `POST /v1/db` — proxy di database che si autentica lui
+
+Input (JSON, limite 128 KiB):
+
+```jsonc
+// postgres
+{ "secret": "DB_RO", "op": "query", "sql": "select id from users where id=$1", "params": [7] }
+// mongodb
+{ "secret": "MONGO", "op": "find", "collection": "users",
+  "filter": { "active": true }, "projection": { "email": 1 }, "limit": 100 }
+{ "secret": "MONGO", "op": "command", "command": { "ping": 1 } }
+```
+
+- `postgres` accetta solo `op: "query"` (SQL con parametri posizionali, mai concatenazione lato
+  broker). `mongodb` accetta `find` (`limit` 1..1000, default 100) e `command`.
+- `readOnly: true` (default): qualsiasi istruzione/Comando di scrittura è rifiutato con
+  `READ_ONLY` (403). Con `readOnly: false` una scrittura è un'operazione rischiosa: `428` finché
+  l'utente non autorizza (vedi D).
+- Output 200: postgres `{engine, command, rowCount, columns:[...], rows:[[...]], truncated}`;
+  mongo `find` `{engine, count, documents:[...]}`; mongo `command` `{engine, result:{...}}`.
+  Tutto passa dal redattore.
+- Errori: `BAD_REQUEST` 400, `UNAUTHORIZED` 401, `FORBIDDEN` 403, `NOT_FOUND` 404, `READ_ONLY` 403,
+  `UNSUPPORTED` 400 (engine diverso da postgres/mongodb), `APPROVAL_REQUIRED` 428,
+  `APPROVAL_DENIED` 403, `RATE_LIMITED` 429, `UPSTREAM_ERROR` 502, `TIMEOUT` 504.
+- I driver (`pg`, `mongodb`) si importano **pigramente** solo quando serve un segreto di quel
+  tipo. `startBroker({ connect })` accetta driver finti per i test: nessun database vero.
+
+**Cosa non è coperto (dichiarato nel README).** Niente tunnel TCP grezzo né connessioni con
+driver lato agente; niente MySQL/Redis/SQLite; niente transazioni distribuite su più chiamate;
+niente accesso binario ai campi. Chi ha bisogno di un client che parla il protocollo del database
+usa il modo "program" (punto F) o resta fuori.
+
+### `POST /v1/program` — esegue un programma dichiarato con il segreto (modo `exec`)
+
+Input: `{ "secret": "GH", "args": ["--json"], "timeoutMs": 120000 }`.
+Il broker esegue **solo** `use.command` + `use.args` (+ gli `args` dell'agente solo se ogni voce è
+in `use.allowArgs`), `spawn` **senza shell**, `cwd = use.cwd ?? home`, ambiente minimo
+`{ PATH, [use.env]: value }`, timeout 1000..900000 (default 120000).
+
+Risposta: stream NDJSON come `/v1/ssh` — `{type:"stdout",data}`, `{type:"stderr",data}`,
+`{type:"exit",code}`, `{type:"error",code,message}`; tutto redatto. Errori prima dello stream:
+JSON con `USAGE_UNDECLARED` 409, `FORBIDDEN_ARG` 403, `BAD_REQUEST` 400, `TIMEOUT` 504,
+`UPSTREAM_ERROR` 502.
+
+### `POST /v1/mcp/<secret>` — proxy MCP (modo `mcp`)
+
+Per server MCP (o qualunque programma stdio) che **pretende la variabile nell'ambiente**. Il broker
+avvia una volta `use.command` + `use.args` con `{ PATH, [use.env]: value }` e fa da ponte
+JSON-RPC.
+
+- Body: un messaggio MCP JSON-RPC (limite 1 MiB). `Authorization: Bearer <token del team>`.
+- Il team deve avere il segreto in policy e il segreto deve avere `use.mode === "mcp"`.
+- Con `id` nella richiesta: il broker scrive il messaggio su stdin del figlio (una riga) e attende
+  la risposta con lo stesso `id` su stdout, poi la restituisce `application/json` (redatta), entro
+  60 s (`504 TIMEOUT`). Senza `id` (notifica): `202` senza body.
+- Figlio terminato: un riavvio automatico; se ricade → `502 UPSTREAM_ERROR`. Un processo per
+  segreto, richieste serializzate. Le righe di stdout non JSON finiscono nel registro (redatte).
+- Errori: `UNAUTHORIZED` 401, `FORBIDDEN` 403, `NOT_FOUND` 404, `USAGE_UNDECLARED` 409,
+  `BAD_REQUEST` 400, `TIMEOUT` 504, `UPSTREAM_ERROR` 502.
+- **Non** è `/mcp` di yano (porta 7047, `src/mcp.mjs`): processo e porta diversi.
+
+### `GET /v1/secrets` — campi aggiunti (forma compatibile)
+
+Ogni voce mantiene `name`, `kind`, `target`, `lastUsedAt` e aggiunge `usable` (bool) e `use`
+(`{mode}` o `null` per i generic). `target` per i nuovi tipi: `api` → `{origin}`; `db` →
+`{engine,host,port,database}`; `generic` → `{}`. Mai valori.
+
+## C. Permessi, limiti di frequenza, protezione SSRF
+
+- **Team**: invariato, `policy.json` `teams[team].secrets` (e `web`). Concedere un nome concede
+  tutti i suoi modi d'uso; non esiste un permesso per metodo/path per team in v1 (dichiarato nel
+  README). Metodi, percorsi e limite stanno sul segreto, decisi dall'utente al `yano vault add`.
+- **Limite di frequenza**: `rate.max` chiamate per `rate.windowSec` per coppia (segreto, client),
+  finestra scorrevole in memoria del broker (si azzera al riavvio del broker: dichiarato). Vale per
+  `/v1/http`, `/v1/db`, `/v1/program`, `/v1/mcp`. Oltre il limite `429 RATE_LIMITED`.
+- **SSRF**: l'origine è fissa e normalizzata, l'agente non sceglie mai l'host.
+  `assertAllowedTarget(origin, { allowPrivate })` risolve il nome (`dns.lookup`, tutti gli
+  indirizzi) e rifiuta loopback, RFC1918, link-local, ULA e i metadata cloud
+  (`169.254.169.254`, `fd00:ec2::254`) **salvo** `allowPrivate: true` per loopback/RFC1918/ULA; i
+  metadata restano sempre rifiutati. Il controllo si fa **due volte**: al `yano vault add` (senza,
+  l'aggiunta fallisce) e a ogni richiesta (DNS rebinding). Nessun redirect seguito (punto B).
+- **Contenuto**: `headers` dell'agente circoscritti a `accept`, `content-type`, `user-agent`,
+  `x-request-id`, `idempotency-key` e `x-*` diversi dall'intestazione di autenticazione del
+  segreto; niente CR/LF; `query` non può contenere il nome del parametro di autenticazione.
+  `path` senza `//`, `@`, `\`, schema, segmenti `..`.
+
+## D. Conferme dell'utente
+
+Riusa `approvals.json` e `yano approve` di v13. La chiave è `digest(seed, comando)`; il broker è
+l'unico che consuma l'autorizzazione (una volta).
+
+Classificazione condivisa in `src/classify.mjs` (importata da broker ed estensione, così il
+comando canonico è identico):
+
+- `classifyHttp(method, path)` → `dangerous` se il metodo è `DELETE` o se `POST/PUT/PATCH` e il
+  path contiene una parola rischiosa (`pay|charge|refund|transfer|withdraw|purchase|order|delete|
+  remove|destroy|revoke|reset|rotate|close|cancel|disable|drop|truncate|admin|password|token|key|
+  secret|member|invite|permission|role`); altrimenti `safe`. Comando canonico:
+  `HTTP <METHOD> <PATH>`.
+- `classifyDb(op, text)` → `dangerous` per `insert|update|delete|drop|truncate|alter|create|
+  replace|dropDatabase|deleteMany|updateMany|...`; altrimenti `safe`. Comandi canonici:
+  `DB query <sql>`, `DB find <collection> <json filter>`, `DB command <json command>`.
+- Programmi e MCP: nessuna classificazione (il programma è dichiarato dall'utente; le sue azioni
+  sono quelle del programma, non un comando libero dell'agente).
+
+Limite dichiarato: l'elenco delle parole è una rete contro gli errori, non una sandbox; la difesa
+vera è `allow.paths`/`allow.methods` e `readOnly`, decisi dall'utente.
+
+## E. Registro
+
+`appendAudit` (invariato) con `action: "http" | "db" | "program" | "mcp"`, più `method`, `path`
+(senza valori di query), `status`/`exitCode`, `result`, `errorCode`, `digest`, `team`, `client`,
+`task`, `ms`. Mai valori; tutto passa dal redattore.
+
+## F. Programmi che pretendono la variabile: integrazione lato yano
+
+Il programma si esegue **sul Mac, nel broker**, con il segreto nel suo ambiente; l'agente parla
+con il broker. Mai un comando libero dell'agente con il segreto nell'ambiente.
+
+- `generic.use.mode === "mcp"` → il team riceve, al posto del comando, un MCP con
+  `{ url: "<YANO_VAULT_URL>/v1/mcp/<segreto>",
+  headers: { authorization: "Bearer <token del team>" }, exposure: "deferred" }`.
+  Il token del team è già nel container (`YANO_VAULT_TOKEN`, invariato): scriverlo nell'header non
+  espone nulla di nuovo.
+- `src/herdr.mjs` `usableMcp(mcp, values, { vault })` — nuova opzione: un MCP le cui `requires`
+  sono soddisfatte da un segreto della cassaforte non viene più **spento** ma instradato al broker;
+  se il segreto è `generic` senza `use`, resta spento e il motivo si vede in `yano vault list`
+  (`agents: no`).
+- `src/daemon.mjs` passa a `usableMcp` i nomi dei segreti concessi al team (da `vault.list()`)
+  oltre alle variabili di `envFor`. Gli MCP che usano variabili ancora in `.env` restano come oggi.
+
+## G. CLI (non è API; `bin/yano.mjs` + `src/vault.mjs`)
+
+```bash
+yano vault add <nome> --kind api --origin https://api.example.com \
+    [--header X-Api-Key] [--scheme Bearer] [--query api_key] \
+    [--methods GET,HEAD] [--paths /v1/*] [--rate 60/60] [--allow-private]
+yano vault add <nome> --kind db --engine postgres|mongodb --host H [--port P] \
+    [--database DB] [--user U] [--tls|--no-tls] [--read-only|--writable]
+yano vault add <nome> --kind generic [--use-program CMD --use-env VAR --use-mode mcp|exec \
+    --use-args a,b --use-cwd DIR --allow-args a,b]
+yano vault use <nome> --program CMD --env VAR [--mode mcp|exec] [--args a,b] [--cwd DIR] [--allow-args a,b]
+yano vault import-env <NOME>
+```
+
+- Valore: prompt nascosto oppure `--password-stdin`; **mai** in `argv` e **mai** stampato.
+- `yano vault add` valida con `normalizeSecret` (punto A). `api` accetta `--header` **oppure**
+  `--query`, non entrambi. `--allow-private` è richiesto per un'origine loopback/RFC1918 e lo dice.
+- `yano vault use` vale solo per `generic` (e per cambiare il modo di uso); scrive `use` e lascia
+  il valore dov'è.
+- `yano vault list` aggiunge le colonne destinazione e `agents: sì|no` (un `generic` senza `use` è
+  `no`); continua a non mostrare valori.
+- `yano vault edit` accetta gli stessi flag non segreti e `--password-stdin`; `yano vault rm`
+  invariato (toglie anche i permessi, come oggi).
+- Il valore non compare in nessun comando, output, errore, registro o file oltre `vault.enc`.
+
+## H. `yano vault import-env <NOME>`
+
+Sposta una variabile da `~/.yano/.env` alla cassaforte senza mostrarla.
+
+1. `NOME` è un nome valido (`env.checkName`), presente in `.env` con valore non vuoto, non già in
+   cassaforte; altrimenti errore, e `.env` resta intatto.
+2. Crea il segreto `generic` con `value` = valore (in memoria, mai stampato).
+3. Rilegge la cassaforte e confronta i due valori in tempo costante; se non coincidono **aborta**
+   e `.env` resta intatto.
+4. Cerca in `teams/*/team.json` gli MCP che citano `${NOME}`. Se esiste **una sola** forma
+   (`command`+`args`), dichiara `use = {type:"program", mode:"mcp", command, args, env:NOME}`.
+   Se le forme sono più d'una o discordi, serve `--use-program/--use-env` (o `yano vault use`):
+   senza, aborta e lascia `.env` intatto (l'MCP non resterebbe in piedi).
+5. Solo dopo 3 (+4) rimuove la riga da `.env` (`env.remove`) e stampa
+   `NOME spostata in cassaforte (generic). Agenti: <modo>` — mai il valore.
+
+Gli MCP già importati continuano a funzionare perché al punto F sono instradati al broker. Se il
+segreto non è usabile da nessun MCP, resta `generic` (`agents: no`) come chiede il punto 5 del
+brief.
+
+## I. Avviso in `yano env`
+
+`looksSecret(name)` in `src/env.mjs` (nome che finisce o contiene `KEY|TOKEN|SECRET|PASSWORD|
+PASSWD|PWD|AUTH|CREDENTIAL|PRIVATE|DSN|URI|URL`, più i `secret: true` di `CORE`). `yano env` (e
+`yano env list`) dopo l'elenco stampa, per ogni variabile **presente** che sembra un segreto:
+
+```
+NOME: sembra un segreto — yano vault import-env NOME
+```
+
+Nessun valore, nessuna modifica automatica.
+
+## J. Criteri di accettazione (verificabili)
+
+1. `yano vault add STRIPE --kind api --origin https://api.test --header X-Api-Key --password-stdin`
+   salva; `yano vault add --kind api` senza `--origin` fallisce; `--header` e `--query` insieme
+   falliscono. `yano vault list`, `edit`, `use`, `import-env`, `audit`, `status`, `yano env` e ogni
+   risposta/errore del broker non contengono mai il valore finto (grep su tutto l'output).
+2. Con token del team: `POST /v1/http` verso origine e path permessi → il servizio finto riceve
+   `X-Api-Key: <segreto>` inserito dal broker; il body torna con le occorrenze del segreto
+   sostituite da `[REDACTED:STRIPE]`.
+3. Path fuori `allow.paths` → `403 PATH_NOT_ALLOWED`; metodo fuori `allow.methods` →
+   `405 METHOD_NOT_ALLOWED`; origine diversa non è proprio esprimibile (il path è relativo).
+4. Origine che risolve a loopback/RFC1918 senza `--allow-private` → il `yano vault add` fallisce;
+   con `--allow-private` funziona; un redirect 302 verso un'altra origine non viene seguito (il
+   finto upstream conta una sola richiesta) e torna `status: 302`.
+5. `POST /v1/http` su un path rischioso (es. `/v1/charges`) senza autorizzazione → `428` con
+   `digest`; dopo `yano approve t7` la stessa richiesta passa **una volta**; una seconda identica
+   richiede una nuova autorizzazione. Un `DELETE` è sempre rischioso.
+6. `--rate 2/60`: la terza chiamata → `429 RATE_LIMITED` con `retryAfterSec`; il registro ha una
+   riga `action:"http"` per ogni chiamata (nessun valore).
+7. `db postgres` con driver finto: il driver riceve SQL e `password` dal segreto; le righe tornano
+   redatte; `insert` con `readOnly:true` → `403 READ_ONLY`; con `readOnly:false` → `428` e poi,
+   autorizzato, eseguito. `engine:"mysql"` → `400 UNSUPPORTED`.
+8. `generic` senza `use`: `/v1/http`, `/v1/db`, `/v1/program`, `/v1/mcp/<nome>` →
+   `409 USAGE_UNDECLARED`; `/v1/secrets` lo elenca con `usable:false`.
+9. `generic` con `use.mode:"exec"`: un programma finto stampa la variabile; l'output torna redatto;
+   un argomento non in `allowArgs` → `403 FORBIDDEN_ARG`; il programma non parte con una shell.
+10. `generic` con `use.mode:"mcp"`: un server MCP finto (stdio JSON-RPC) riceve il segreto nel suo
+    ambiente e risponde a `initialize`/`tools/list`/`tools/call` via `POST /v1/mcp/<nome>`; il
+    risultato torna redatto; l'agente non può scegliere comando né ambiente.
+11. Un team a cui il segreto non è concesso → `403 FORBIDDEN` su tutte le rotte nuove.
+12. `yano vault import-env FAKE_TOKEN`: il valore passa in cassaforte, `.env` lo perde **solo**
+    dopo la verifica; se la verifica fallisce `.env` resta intatto; un MCP che cita
+    `${FAKE_TOKEN}` continua a funzionare (MCP instradato al broker); un segreto già in cassaforte
+    o un nome assente da `.env` danno errore senza toccare `.env`.
+13. `yano env` stampa l'avviso per `STRIPE_API_KEY` presente e non per `NOME_ORDINARIO`.
+14. `README.md` ha la tabella "cosa è nascosto agli agenti e cosa no" con i limiti dichiarati.
+15. Tutti i test usano servizi/programmi finti e `YANO_HOME`/`YSECRET_HOME` temporanei; nessun test
+    tocca `~/.yano`, `~/.ssh`, database o API reali. `npm test` (root) e `(cd broker && npm test)`
+    restano verdi.
+
+## K. Test che saranno scritti (prima rossi)
+
+| File | Copre |
+|---|---|
+| `broker/test/model.test.mjs` (aggiornato) | 1, 8: `normalizeSecret` per api/db/generic (validazioni, default), `secretValues` include key/password/value |
+| `broker/test/http.test.mjs` (nuovo) | 2, 3, 4, 5, 6, 11: origine finta `node:http`, iniezione header/query, path/metodo, SSRF e `--allow-private`, redirect non seguito, redazione, rate limit, approvazione, registro |
+| `broker/test/db.test.mjs` (nuovo) | 7, 11: driver finti iniettati, query/find/command, `readOnly`, approvazione scritture, `UNSUPPORTED`, redazione |
+| `broker/test/program.test.mjs` (nuovo) | 9, 10, 11: programmi finti in una cartella temporanea (`exec` e MCP stdio), iniezione ambiente, `FORBIDDEN_ARG`, proxy MCP, redazione, `USAGE_UNDECLARED` |
+| `test/vault-secrets.test.mjs` (nuovo) | 1, 8, 12, 13: CLI `yano vault add/list/edit/use/import-env` e `yano env` con `YANO_HOME` temporaneo; nessun valore in output; import-env con verifica e rollback |
+| `test/secrets.test.mjs` (aggiornato) | 10, 12: `usableMcp` instrada al broker gli MCP con segreto in cassaforte e spegne quelli senza `use`; un MCP con variabile in `.env` resta invariato |
+
+Porta riservata a questo task: **3380** (prova manuale/QA con script). I test automatici usano
+porte effimere (`listen(0)`).
+
+## L. Cosa NON cambia
+
+- `policy.json` (stessa forma), `tokens.json`, `agent-tokens.json`, `approvals.json`, `audit.log`.
+- `/v1/health`, `/v1/ssh`, `/v1/exec`, `/v1/check`, `/v1/login` restano identici; `/v1/secrets`
+  solo campi aggiunti.
+- Segreti `ssh` e `web`: modello, rotte e comportamenti invariati. `yano vault add/list/edit/rm`,
+  `allow/deny/web/token/hostkey/audit` invariati.
+- `src/guard.mjs` continua a bloccare `yano vault|server|approve|env` dagli agenti.
+- `src/mcp.mjs` (porta 7047) non è toccato: è un'altra cosa dal proxy `/v1/mcp/<segreto>`.
+- Nessuna variabile d'ambiente nuova obbligatoria; nessun valore di segreto in `argv`, output,
+  registro, log o file oltre `vault.enc`.
