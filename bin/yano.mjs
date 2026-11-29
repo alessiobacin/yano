@@ -34,6 +34,11 @@ yano health                  controlla davvero tutti i servizi
 yano context [--probe]       soglia di compattazione, sessioni per passo, prova della cache
 yano logs                    ultime righe del motore
 yano status [task]           stato dei task
+yano queue [list]            coda dei task: cosa aspetta di partire
+yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel]
+yano queue remove <id>       toglie una voce non ancora avviata
+yano queue start <id>        rilascia una voce che aspetta l'utente
+yano queue max [n]           quanti task alla volta (1-8, default 2)
 yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design '<json>']
 yano design list             marchi ammessi, commit fissato, versione dell'estrattore
 yano design brand <marchio> [--project <cartella>] [--team dev]
@@ -203,15 +208,65 @@ async function down() {
   console.log("yano fermato. Le tab dei task in corso restano; `yano close <task>` a motore attivo le chiude.");
 }
 
-async function engine(msg) {
+async function engine(msg, { print = true } = {}) {
   const client = connect({ reconnectPeriod: 0 });
   try {
     await new Promise((res, rej) => { client.once("connect", res); client.once("error", rej); client.once("close", () => rej(new Error(`broker non raggiungibile (${BROKER})`))); });
     // Creare un task può richiedere la build dell'immagine del team.
     const r = await request(client, msg, msg.op === "create" ? 900_000 : undefined);
     if (!r.ok) throw new Error(r.error);
-    console.log(JSON.stringify(r.data, null, 2));
+    if (print) console.log(JSON.stringify(r.data, null, 2));
+    return r.data;
   } finally { client.end(true); }
+}
+
+// La coda: umile tabella, una riga per voce, nell'ordine degli id.
+async function queueCommand(...rest) {
+  const [action = "list", ...more] = rest;
+  if (action === "list") {
+    const { max, items } = await engine({ op: "queue", action: "list" }, { print: false });
+    console.log(`massimo ${max} task alla volta`);
+    if (!items.length) return console.log("la coda è vuota");
+    for (const i of items) {
+      const suffix = i.status === "waiting_after" ? ` — dopo ${i.after.join(", ")}` : i.status === "waiting_user" ? " — aspetta te" : i.reason ? ` — ${i.reason}` : "";
+      console.log(`${i.id.padEnd(4)}${String(i.status).padEnd(14)}${(i.taskId ?? "").padEnd(5)}${`${i.team}/${i.playbook}`.padEnd(15)}${i.project}   ${i.title}${suffix}`);
+    }
+    return;
+  }
+  if (action === "add") {
+    const flags = new Set(["--after", "--design"]);
+    const opts = {};
+    const positionals = [];
+    for (let i = 0; i < more.length; i++) {
+      if (flags.has(more[i])) opts[more[i]] = more[++i];
+      else if (more[i] === "--needs-user") opts.needsUser = true;
+      else if (more[i] === "--parallel") opts.parallel = true;
+      else positionals.push(more[i]);
+    }
+    const [project, title, brief, team, playbook] = positionals;
+    if (!project || !title) throw new Error('uso: yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN] [--needs-user] [--parallel]');
+    const { item } = await engine({ op: "queue", action: "add", project: project === "-" ? "-" : path.resolve(project), title, description: brief ?? "", team, playbook, after: opts["--after"]?.split(",").map((s) => s.trim()).filter(Boolean), needsUser: !!opts.needsUser, parallel: !!opts.parallel, ...(opts["--design"] ? { design: JSON.parse(opts["--design"]) } : {}) }, { print: false });
+    console.log(`${item.id}: in coda (${item.status})`);
+    return;
+  }
+  if (action === "remove") {
+    if (!more[0]) throw new Error("uso: yano queue remove <id>");
+    const { removed } = await engine({ op: "queue", action: "remove", id: more[0] }, { print: false });
+    console.log(`${removed}: tolta dalla coda`);
+    return;
+  }
+  if (action === "start") {
+    if (!more[0]) throw new Error("uso: yano queue start <id>");
+    const { item } = await engine({ op: "queue", action: "start", id: more[0] }, { print: false });
+    console.log(`${item.id}: rilasciata (${item.status})`);
+    return;
+  }
+  if (action === "max") {
+    const { max } = await engine({ op: "queue", action: "max", ...(more[0] === undefined ? {} : { value: more[0] }) }, { print: false });
+    console.log(`massimo ${max} task alla volta`);
+    return;
+  }
+  throw new Error("uso: yano queue [list] | add | remove <id> | start <id> | max [n]");
 }
 
 function cli(sub, team = "dev", role, command, note) {
@@ -860,6 +915,7 @@ try {
   else if (cmd === "model") await modelCommand(...args);
   else if (cmd === "shots") console.log(shots(...args).join("\n"));
   else if (cmd === "status") await engine({ op: "status", taskId: a });
+  else if (cmd === "queue") await queueCommand(...args);
   else if (cmd === "context") await contextCommand(args);
   else if (cmd === "task") {
     if (!a || !b) throw new Error("uso: yano task <progetto|-> \"titolo\" [\"descrizione\"] [team] [playbook]");

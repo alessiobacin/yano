@@ -380,6 +380,30 @@ yano log t7                             # un task
 
 Per i team che producono documenti il progetto è `~/yano-work/<team>`.
 
+## Coda dei task
+
+Quando un task è già in corso e ne vuoi altri, mettili in coda: partono da soli appena si libera un posto.
+
+```bash
+yano queue add ~/Development/mio-progetto "le note non si salvano" "correggi e aggiungi la spunta" dev feature
+yano queue add ~/Development/sito "restyling" "" dev feature --needs-user   # parte solo con yano queue start
+yano queue add ~/Development/sito "export csv" "" dev --after q1            # dopo che q1 è unito
+yano queue list
+yano queue max 3            # quanti task alla volta (1-8, default 2)
+yano queue remove q2
+yano queue start q3         # rilascia una voce che aspetta te
+```
+
+- Al massimo `max` task alla volta (default 2) e **uno per progetto**, salvo `--parallel` sulla voce:
+  chiederlo esplicitamente è l'unico modo per avere due task sullo stesso progetto.
+- Un task finito o bloccato libera subito il posto. Un task bloccato o con una domanda aperta **non**
+  viene rilanciato da solo e **non** ferma le altre voci: ricevi un avviso per ogni voce fermata.
+- `--needs-user` lascia la voce in attesa finché non fai `yano queue start <id>`; `--after q1` la fa
+  partire solo quando q1 è unito. Se una dipendenza si ferma o viene tolta, anche la voce si ferma.
+- Lo stato sta in `~/.yano/queue.json`, leggibile solo da te. Riavviare il motore non perde voci e non
+  ne avvia due volte: un id di task riservato senza task viene ritentato con lo stesso id.
+- La coda non è raggiungibile dai team in container: la comandi solo tu.
+
 ## Creare e importare team
 
 **Chiedilo a Yano:** «Mi serve un agente che controlli la SEO dei miei siti ogni settimana.» L'orchestratore ti intervista e passa il lavoro al `team-builder`, che fa ricerca, progetta, scrive e collauda il team e consegna **un solo file**:
@@ -510,6 +534,7 @@ Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo 
 | `yano vault …` | gestore segreti: chiavi e password dei server, permessi per team, registro |
 | `yano status [task]`, `yano log …` | stato e diario |
 | `yano task <progetto o -> "titolo" ["descrizione"] [team] [playbook]` | crea un task senza orchestratore |
+| `yano queue …` | coda dei task: aggiunge, elenca, toglie, rilascia, imposta quanti alla volta |
 | `yano retry`, `close`, `approve` | gestione di un task |
 | `yano team …`, `model …`, `cli …`, `build` | team e modelli |
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |

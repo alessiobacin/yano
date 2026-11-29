@@ -22,6 +22,7 @@ import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, tea
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, diffRange } from "./git.mjs";
 import { ensureReport, reportPath, readReport, writeReport } from "./tests.mjs";
 import * as herdrApi from "./herdr.mjs";
+import * as queueApi from "./queue.mjs";
 import * as healthApi from "./health.mjs";
 import * as procsApi from "./procs.mjs";
 import { agentStatus, createWatchdog, hurryText, nudgeText } from "./watchdog.mjs";
@@ -598,6 +599,53 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
+  // Coda automatica: riconciliazione, poi partono le voci che ci stanno (contratto v12, C e D).
+  const occupants = () => [...tasks.values()].filter(engine.occupying).map((t) => ({ taskId: t.id, root: t.root }));
+  const announceStopped = async (item) => {
+    const text = `yano: la voce ${item.id} "${item.title}" non parte. ${item.reason}`;
+    log(`coda: ${item.id} ferma (${item.reason})`);
+    notifier.raise(`queue:${item.id}`, text);
+    try { herdr.alert(`yano: coda, ${item.id} ferma`, item.reason ?? ""); } catch {}
+    if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_stopped", queueId: item.id, taskId: item.taskId, title: item.title, reason: item.reason });
+  };
+  // L'id del task si riserva su file prima di creare: un riavvio a metà creazione non fa doppioni.
+  const nextTaskId = (project) => {
+    let n = 1;
+    while (tasks.has(`t${n}`) || branchExists(project, `yano/t${n}`)) n++;
+    return `t${n}`;
+  };
+  async function launch(state, item) {
+    item.taskId ??= nextTaskId(item.project);
+    item.status = "starting";
+    item.reason = null;
+    queueApi.save(state);
+    try {
+      await ops.create({ project: item.project, title: item.title, description: item.brief, team: item.team, playbook: item.playbook, images: item.images, design: item.design ?? undefined, id: item.taskId, queueId: item.id });
+      item.status = "started";
+    } catch (err) {
+      // Un errore di creazione non si ritenta in ciclo: la voce si ferma e l'utente lo sa.
+      item.status = "stopped";
+      item.reason = String(err.message).split("\n")[0];
+    }
+    log(`coda: ${item.id} -> ${item.status} (${item.taskId})`);
+    return true;
+  }
+  async function promote() {
+    if (!client.connected) return;
+    const state = queueApi.load();
+    let changed = queueApi.reconcile(state, { taskOf: (id) => tasks.get(id), branchOf: (item) => branchExists(item.project, `yano/${item.taskId}`) });
+    changed = queueApi.refresh(state) || changed;
+    // "starting" rimaste da un riavvio: si ritenta con lo stesso taskId, mai un secondo task.
+    for (const item of state.items.filter((i) => i.status === "starting" && !tasks.has(i.taskId))) changed = (await launch(state, item)) || changed;
+    for (const item of queueApi.pick(state, occupants())) changed = (await launch(state, item)) || changed;
+    for (const item of state.items.filter((i) => i.status === "stopped" && !i.notified)) {
+      item.notified = true;
+      changed = true;
+      await announceStopped(item);
+    }
+    if (changed) queueApi.save(state);
+  }
+
   // Per i lavori che producono documenti, senza un repository indicato.
   function documentsProject(teamName) {
     const dir = path.join(process.env.YANO_WORK || path.join(os.homedir(), "yano-work"), teamName);
@@ -611,7 +659,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   const ops = {
-    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore" }) {
+    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId }) {
       if (!project && loadTeam(teamName).workspace === "documents") project = documentsProject(teamName);
       if (!project || !path.isAbsolute(project)) throw new Error("serve il percorso assoluto del progetto");
       if (!title?.trim()) throw new Error("serve un titolo");
@@ -642,9 +690,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const rule = modelRuleErrors(team, playbook);
       if (rule.length) throw new Error(`controllo incrociato non rispettato:\n${rule.join("\n")}`);
       let n = 1;
-      // Anche i branch rimasti nel progetto occupano il numero.
-      while (tasks.has(`t${n}`) || branchExists(project, `yano/t${n}`)) n++;
-      const id = `t${n}`;
+      // Id imposto dalla coda: riservato su file prima della creazione, quindi un doppione è un errore.
+      if (wantedId) {
+        n = Number(String(wantedId).replace(/^t/, ""));
+        if (!Number.isInteger(n) || n < 1) throw new Error(`id del task non valido: ${wantedId}`);
+        if (tasks.has(wantedId) || branchExists(project, `yano/${wantedId}`)) throw new Error(`esiste già un task ${wantedId}`);
+      } else {
+        // Anche i branch rimasti nel progetto occupano il numero.
+        while (tasks.has(`t${n}`) || branchExists(project, `yano/t${n}`)) n++;
+      }
+      const id = wantedId ?? `t${n}`;
       const wt = inBox ? boxes.createBoxWorktree(teamName, project, id) : createWorktree(project, id);
       // Copia: gli originali (spesso file temporanei incollati in chat) possono sparire.
       const copies = images.map((f, i) => {
@@ -655,7 +710,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       });
       const attached = inBox && copies.length ? boxes.copyIn(teamName, copies, `/work/attachments/${id}`) : copies;
       const advisor = team.advisor?.model ? { maxPerStep: 2, maxPerTask: 5, ...team.advisor } : null;
-      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port: 3100 + n * 10, box: inBox, onDemand: !!team.onDemand, ...(chosen ? { design: chosen } : {}), ...wt });
+      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port: 3100 + n * 10, box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...wt });
       tasks.set(id, task);
       save(task);
       if (!team.onDemand) for (const role of Object.keys(team.agents)) spawnAgent(task, role);
@@ -785,6 +840,37 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     async teams() {
       return listTeams().map((t) => ({ name: t.name, remote: !!t.remote, description: t.description, roles: Object.keys(t.agents), projectRequired: t.workspace !== "documents", playbooks: teamPlaybooks(t).map((p) => ({ name: p.name, title: p.title, useWhen: p.description })) }));
     },
+    // La coda: stato su file, regole in src/queue.mjs. Non è in TEAM_OPS: un container non la tocca.
+    async queue({ action = "list", ...args }) {
+      const state = queueApi.load();
+      if (action === "add") {
+        const item = queueApi.add(state, args);
+        queueApi.save(state);
+        return { item };
+      }
+      if (action === "list") {
+        // Gli stati che dipendono da altri (after, attesa dell'utente) si ricalcolano: la lista dice il vero.
+        if (queueApi.refresh(state)) queueApi.save(state);
+        return { max: queueApi.setMax(state), items: state.items };
+      }
+      if (action === "remove") {
+        const removed = queueApi.remove(state, args.id);
+        queueApi.save(state);
+        return { removed, items: state.items };
+      }
+      if (action === "start") {
+        const item = queueApi.release(state, args.id);
+        queueApi.save(state);
+        return { item };
+      }
+      if (action === "max") {
+        if (args.value === undefined) return { max: queueApi.setMax(state) };
+        const max = queueApi.setMax(state, Number(args.value));
+        queueApi.save(state);
+        return { max };
+      }
+      throw new Error(`azione sconosciuta: ${action}`);
+    },
   };
   const need = (id) => {
     const t = tasks.get(id);
@@ -898,9 +984,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }).catch((err) => log(`errore: ${err.stack}`));
   client.on("close", () => online.clear());
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(() => schedule()).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(() => schedule()).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, schedule, external, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, schedule, external, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

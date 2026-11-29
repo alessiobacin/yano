@@ -9,6 +9,13 @@ import { addUsage } from "./usage.mjs";
 
 const BUSY = new Set(["working", "reviewing", "escalating", "fixing", "judging"]);
 
+// Un task della coda occupa un posto se sta girando e non è fermo in attesa di qualcuno:
+// bloccato o con una domanda aperta lascia partire le altre voci (contratto v12, C4).
+export const occupying = (task) => {
+  const steps = Object.values(task.steps ?? {});
+  return task.status === "running" && !task.pending && !steps.some((s) => s.status === "blocked") && steps.some((s) => s.status !== "done");
+};
+
 export function createTask(playbook, meta) {
   const steps = {};
   for (const def of playbook.steps) {
