@@ -25,6 +25,11 @@ export function save(state) {
   fs.chmodSync(QUEUE_FILE, 0o600);
 }
 
+// Il root di un task è il percorso reale (git); quello di una voce è come l'ha scritto l'utente:
+// con un link simbolico (su macOS /var -> /private/var) il confronto testuale non li riconosce.
+const realOf = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+export const samePath = (a, b) => a === b || realOf(a) === realOf(b);
+
 export function add(state, { project, title, description, brief, team: teamName = "dev", playbook: wanted, design = null, images = [], after = [], needsUser = false, parallel = false }) {
   // Un errore qui non deve lasciare niente su file: si valida tutto prima di toccare lo stato.
   if (!project) throw new Error("serve il percorso assoluto del progetto");
@@ -139,7 +144,7 @@ export function pick(state, occupants = []) {
   for (const item of [...state.items].sort(byId)) {
     if (item.status !== "pending") continue;
     if (taking() >= (state.max ?? DEFAULT_MAX)) break;
-    if (!item.parallel && busy.some((o) => o.root === item.project)) continue;
+    if (!item.parallel && busy.some((o) => samePath(o.root, item.project))) continue;
     busy.push({ root: item.project });
     picked.push(item);
   }

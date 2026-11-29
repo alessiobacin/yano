@@ -1106,7 +1106,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const task = item.taskId ? tasks.get(item.taskId) : undefined;
     if (task?.paused) return task.paused;
     if (item.status !== "pending" || item.parallel) return null;
-    const other = [...tasks.values()].find((t) => t.root === item.project && engine.occupying(t));
+    const other = [...tasks.values()].find((t) => queueApi.samePath(t.root, item.project) && engine.occupying(t));
     return other ? { by: other.id, paths: [], reason: "progetto occupato" } : null;
   };
   async function apply(task, r) {
