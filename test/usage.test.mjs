@@ -36,8 +36,10 @@ test("il motore somma il consumo per passo, anche dopo una bocciatura", async ()
   const t = engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
   const give = (role, verdict, usage) => {
     const a = t.assignments[role];
-    const r = engine.submit(t, role, { assignmentId: a.id, verdict, summary: "s", models: [role === "backend" ? "a" : "b"], usage });
+    const plan = t.playbook.steps.find((s) => s.id === a.step)?.allowSkip;
+    const r = engine.submit(t, role, { assignmentId: a.id, verdict, summary: "s", models: [role === "backend" ? "a" : "b"], usage, ...(plan && a.kind === "work" ? { paths: ["src/"] } : {}) });
     assert.ok(r.ok, r.error);
+    if (plan && a.kind === "review" && verdict === "approved") engine.admit(t);
   };
   give("backend", "done", { inferences: 10, input: 50000, output: 2000, cacheRead: 0, cacheWrite: 0, maxContext: 52000, compactions: 0 });
   assert.deepEqual(t.steps.plan.usage, { inferences: 10, input: 50000, output: 2000, cacheRead: 0, cacheWrite: 0, maxContext: 52000, compactions: 0 });
@@ -56,7 +58,13 @@ test("il diario mostra per ogni passo inferenze, token, cache, contesto massimo 
   const diary = await import("../src/diary.mjs");
   const { loadPlaybook } = await import("../src/config.mjs");
   const t = engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
-  const give = (role, verdict, usage) => engine.submit(t, role, { assignmentId: t.assignments[role].id, verdict, summary: "s", models: [role === "backend" ? "a" : "b"], usage });
+  const give = (role, verdict, usage) => {
+    const a = t.assignments[role];
+    const plan = t.playbook.steps.find((s) => s.id === a.step)?.allowSkip;
+    const r = engine.submit(t, role, { assignmentId: a.id, verdict, summary: "s", models: [role === "backend" ? "a" : "b"], usage, ...(plan && a.kind === "work" ? { paths: ["src/"] } : {}) });
+    if (plan && a.kind === "review" && verdict === "approved") engine.admit(t);
+    return r;
+  };
   give("backend", "done", { inferences: 31, input: 180400, output: 12100, cacheRead: 0, cacheWrite: 0, maxContext: 96300, compactions: 0 });
   give("cto", "approved", { inferences: 4, input: 8000, output: 300, maxContext: 9000 });
   give("backend", "done", { inferences: 42, input: 310000, output: 21000, maxContext: 118400, compactions: 1 });

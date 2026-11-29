@@ -183,7 +183,7 @@ const runTask = async (project, { onlyDocs = false } = {}) => {
       const files = type === "work" ? [onlyDocs ? "README.md" : `src/${step}.txt`] : [];
       for (const f of files) fs.writeFileSync(path.join(task.worktree, f), `${step}\n`);
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, files, models: [type === "review" || type === "gate" ? "b" : "a"] };
-      if (step === "plan" && type === "work") result.frontend = "app";
+      if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"] });
       await request(agent, { op: "submit", taskId: task.id, role: name, result }, 2000).catch(() => {});
     });
     await agent.subscribeAsync(T.inbox(id), { qos: 1 });

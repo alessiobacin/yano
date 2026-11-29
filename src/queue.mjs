@@ -131,12 +131,14 @@ export function refresh(state) {
 }
 
 // Quali voci partono adesso: ordine di id, posti liberi, un task per progetto salvo `parallel`.
+// Un task fermo per sovrapposizione conta nel progetto ma non nel tetto: tiene i file, non il posto.
 export function pick(state, occupants = []) {
   const busy = [...occupants];
+  const taking = () => busy.filter((o) => !o.paused).length;
   const picked = [];
   for (const item of [...state.items].sort(byId)) {
     if (item.status !== "pending") continue;
-    if (busy.length >= (state.max ?? DEFAULT_MAX)) break;
+    if (taking() >= (state.max ?? DEFAULT_MAX)) break;
     if (!item.parallel && busy.some((o) => o.root === item.project)) continue;
     busy.push({ root: item.project });
     picked.push(item);

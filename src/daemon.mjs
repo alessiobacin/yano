@@ -19,7 +19,7 @@ import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
 import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
 import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, orchestratorFile, teamPlaybooks } from "./config.mjs";
-import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, diffRange, git, changedBetween } from "./git.mjs";
+import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween } from "./git.mjs";
 import { runSuite, ensureReport, reportPath, readReport, writeReport } from "./tests.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as herdrApi from "./herdr.mjs";
@@ -247,6 +247,51 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
     }
     save(task);
+    // Il gate dei percorsi chiude ogni giro: il piano appena approvato fa partire subito lo sviluppo.
+    if (!gating) await gate();
+  }
+
+  // Gate dei percorsi (contratto v17, C): aggiorna i file davvero toccati, confronta gli insiemi e
+  // ferma o ammette. Fermare non tocca il lavoro: niente cancel, niente reset, si riprende dal passo.
+  let gating = false;
+  async function gate() {
+    if (gating) return;
+    gating = true;
+    try {
+      const live = [...tasks.values()].filter(engine.occupying);
+      for (const task of live) refreshTouched(task);
+      const verdicts = engine.conflicts(live);
+      for (const task of live) {
+        const want = verdicts[task.id] ?? null;
+        const had = task.paused ?? null;
+        if (want) {
+          if (JSON.stringify(want) === JSON.stringify(had)) continue;
+          task.paused = want;
+          const text = `fermo: ${want.reason} con ${want.by}${want.paths.length ? ` (${want.paths.join(", ")})` : ""}`;
+          log(`[${task.id}] ${text}`);
+          engine.record(task, { type: "paused", text });
+          save(task);
+        } else if (had || (task.paths && task.admitted !== true)) {
+          // Il fermo è sparito (o il piano è appena stato approvato): si riparte dallo stesso passo.
+          await run(task, engine.admit(task).effects);
+        }
+      }
+    } finally {
+      gating = false;
+    }
+  }
+
+  // I file che il task ha davvero toccato, anche quelli non dichiarati nel piano (v17, C1).
+  function refreshTouched(task) {
+    if (!task.paths || !task.worktree || !task.base) return;
+    try {
+      const list = changedPaths(task.worktree, task.base, wtGit(task));
+      if (list.join("\n") === (task.touched ?? []).join("\n")) return;
+      task.touched = list;
+      save(task);
+    } catch (err) {
+      log(`[${task.id}] diff non leggibile: ${err.message}`);
+    }
   }
 
   // Rapporto della suite del commit corrente: la esegue il motore, una volta per commit. Stesso commit =
@@ -256,7 +301,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   async function testsStep(task) {
     const dir = task.worktree ?? task.root;
     try {
-      const r = task.box ? testsInBox(task) : ensureReport({ root: task.root, dir });
+      const r = task.box ? testsInBox(task) : ensureReport({ root: task.root, dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined });
       const { report } = r;
       task.tests = { commit: report.commit, status: report.status, file: r.file, durationMs: report.durationMs, command: report.command, counts: report.counts };
       log(`[${task.id}] test ${report.status} ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}`);
@@ -276,7 +321,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const sha = wtGit(task)("rev-parse", "HEAD");
     const cached = readReport(task.root, sha);
     if (cached) return { report: cached, file: reportPath(task.root, sha), cached: true };
-    const report = JSON.parse(boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "tests.mjs"), dir, "--json"]));
+    // Il TMPDIR del task vale là dove gira la suite: dentro il container è il suo /work/tmp/<id>.
+    const env = task.tmp === boxes.tmpDir(task.id) ? ["env", `TMPDIR=${task.tmp}`] : [];
+    const report = JSON.parse(boxes.exec(task.team, [...env, "node", path.join(boxes.APP, "src", "tests.mjs"), dir, "--json"]));
     return { report, file: writeReport(task.root, report), cached: false };
   }
 
@@ -431,7 +478,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
     const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url());
     const command = herdr.agentCommand({ id, role, step, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
-    Object.assign(command.env, { YANO_OWNER: env.owner() });
+    Object.assign(command.env, { YANO_OWNER: env.owner(), YANO_TASK_ID: task.id, YANO_TASK_PORT: String(task.port), YANO_TASK_DB: `yano_${task.id}`, ...(task.tmp ? { YANO_TASK_TMP: task.tmp } : {}) });
     if (!task.box && vaultInfo) Object.assign(command.env, { YANO_VAULT_URL: vaultInfo.url, YANO_VAULT_TOKEN: vaultInfo.token });
     const script = herdr.launchScript({ ...command, secrets });
     task.tabs ??= {};
@@ -693,7 +740,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Coda automatica: riconciliazione, poi partono le voci che ci stanno (contratto v12, C e D).
-  const occupants = () => [...tasks.values()].filter(engine.occupying).map((t) => ({ taskId: t.id, root: t.root }));
+  const occupants = () => [...tasks.values()].filter(engine.occupying).map((t) => ({ taskId: t.id, root: t.root, paused: !!t.paused }));
   const announceStopped = async (item) => {
     const text = `yano: la voce ${item.id} "${item.title}" non parte. ${item.reason}`;
     log(`coda: ${item.id} ferma (${item.reason})`);
@@ -721,7 +768,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     item.recoverable = false;
     queueApi.save(state);
     try {
-      await ops.create({ project: item.project, title: item.title, description: item.brief, team: item.team, playbook: item.playbook, images: item.images, design: item.design ?? undefined, id: item.taskId, queueId: item.id });
+      await ops.create({ project: item.project, title: item.title, description: item.brief, team: item.team, playbook: item.playbook, images: item.images, design: item.design ?? undefined, id: item.taskId, queueId: item.id, parallel: item.parallel });
       item.status = "started";
     } catch (err) {
       // Un errore di creazione non si ritenta in ciclo: la voce si ferma e l'utente lo sa.
@@ -775,7 +822,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   const ops = {
-    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared }) {
+    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false }) {
       // Le credenziali si controllano PRIMA del worktree: se manca qualcosa il task non nasce.
       const creds = normalizeCredentials(declared);
       if (creds.length) {
@@ -832,7 +879,20 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       });
       const attached = inBox && copies.length ? boxes.copyIn(teamName, copies, `/work/attachments/${id}`) : copies;
       const advisor = team.advisor?.model ? { maxPerStep: 2, maxPerTask: 5, ...team.advisor } : null;
-      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port: 3100 + n * 10, box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...wt });
+      // Risorse per task (v17, E): la più piccola 3100+10k libera fra i task vivi, e una cartella
+      // temporanea sua. In container il percorso deve valere là dentro: uno del Mac non esisterebbe.
+      const used = new Set([...tasks.values()].filter(engine.occupying).map((t) => t.port));
+      let port = 3100;
+      while (used.has(port)) port += 10;
+      let tmp;
+      if (inBox) {
+        tmp = boxes.tmpDir(id);
+        boxes.exec(teamName, ["mkdir", "-p", tmp]);
+      } else {
+        tmp = path.join(HOME, "tmp", id);
+        fs.mkdirSync(tmp, { recursive: true });
+      }
+      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port, tmp, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...wt });
       tasks.set(id, task);
       save(task);
       if (!team.onDemand) for (const role of Object.keys(team.agents)) spawnAgent(task, role);
@@ -1015,7 +1075,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         // Gli stati che dipendono da altri (after, attesa dell'utente) si ricalcolano: la lista dice il vero.
         if (queueApi.refresh(state)) queueApi.save(state);
         const up = updateState();
-        return { max: queueApi.setMax(state), items: state.items, update: up.phase === "idle" ? null : { phase: up.phase, reason: up.reason ?? null } };
+        return { max: queueApi.setMax(state), items: state.items.map((i) => (waitingOf(i) ? { ...i, waiting: waitingOf(i) } : i)), update: up.phase === "idle" ? null : { phase: up.phase, reason: up.reason ?? null } };
       }
       if (action === "remove") {
         const removed = queueApi.remove(state, args.id);
@@ -1040,6 +1100,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const t = tasks.get(id);
     if (!t) throw new Error(`task sconosciuto: ${id}`);
     return t;
+  };
+  // Perché una voce aspetta: il fermo del suo task, oppure un altro task vivo sullo stesso progetto.
+  const waitingOf = (item) => {
+    const task = item.taskId ? tasks.get(item.taskId) : undefined;
+    if (task?.paused) return task.paused;
+    if (item.status !== "pending" || item.parallel) return null;
+    const other = [...tasks.values()].find((t) => t.root === item.project && engine.occupying(t));
+    return other ? { by: other.id, paths: [], reason: "progetto occupato" } : null;
   };
   async function apply(task, r) {
     if (!r.ok) throw new Error(r.error);
@@ -1149,9 +1217,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   client.on("close", () => online.clear());
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(() => schedule()).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => schedule()).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, promote, schedule, settleUpdate, hooks, external, recheck: () => queued(() => ops.recheck()), stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, gate, schedule, settleUpdate, hooks, external, recheck: () => queued(() => ops.recheck()), stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

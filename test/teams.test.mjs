@@ -80,8 +80,10 @@ test("conversione: prompt senza Paperclip, playbook valido, modelli diversi, MCP
   const model = (role) => team.agents[role].model;
   const give = (role, extra) => {
     const a = task.assignments[role];
-    const res = engine.submit(task, role, { assignmentId: a.id, summary: "ok", models: [model(role)], ...extra });
+    const plan = playbook.steps.find((s) => s.id === a.step)?.allowSkip;
+    const res = engine.submit(task, role, { assignmentId: a.id, summary: "ok", models: [model(role)], ...(plan && a.kind === "work" ? { paths: ["src/"] } : {}), ...extra });
     assert.ok(res.ok, res.error);
+    if (plan && a.kind === "review" && extra.verdict === "approved") engine.admit(task);
     return res;
   };
   assert.match(engine.brief(task, task.assignments.lead), /s3 \(Infra, infra\)/);

@@ -3689,12 +3689,15 @@ fermati (compatibilità), ma **bloccano** quelli nuovi finché non finiscono (ve
 ## B. La coda avvia il piano in parallelo, lo sviluppo dopo il confronto
 
 - `pick` resta quello della v12 ma un task **fermo per sovrapposizione** (`paused`) **non conta** nel
-  tetto `yano queue max`: tiene i suoi file ma non il posto. Un task `parallel: true` non conta e non
-  viene mai fermato (forzatura esplicita).
+  tetto `yano queue max`: tiene i suoi file ma non il posto. Un task `parallel: true` non viene mai
+  fermato e non ferma nessuno (forzatura esplicita); nel tetto conta come nella v12.
 - Il **piano** parte sempre appena c'è posto: due piani possono girare insieme anche sullo stesso
   progetto (vivono su worktree diversi). Lo **sviluppo** (`backend`, `frontend` e tutto ciò che segue)
   parte solo dopo il confronto degli insiemi (C).
-- Un task creato fuori dalla coda segue le stesse regole: il gate non è della coda, è del motore.
+- **La coda resta una voce per progetto** (v12, invariato): due task dello stesso progetto con file
+  disgiunti si hanno creando il secondo fuori dalla coda (orchestratore, MCP, `yano task`) oppure con
+  `--parallel` sulla voce. Dentro la coda due voci dello stesso progetto restano in fila, e la seconda
+  dice `progetto occupato` (F). Il gate è del motore, quindi vale per tutti i task comunque creati.
 
 ## C. Il gate dei percorsi (deterministico, funzione pura)
 
@@ -3754,8 +3757,8 @@ Risorse di esecuzione **separate per task**, non negoziabili:
 
 | Risorsa | Come |
 |---|---|
-| porta | `task.port` assegnata dal motore come **più piccola `3100 + 10k` non usata da un task vivo** (oggi `3100 + n*10` può scontrarsi fra progetti diversi che hanno entrambi `t1`) |
-| cartella temporanea | `task.tmp = ~/.yano/tmp/<taskId>`; `TMPDIR` della suite eseguita dal motore = `task.tmp` (dentro il container `TMPDIR=/work/tmp/<taskId>`) |
+| porta | `task.port` assegnata dal motore come **più piccola `3100 + 10k` (k ≥ 0, quindi il primo task prende 3100) non usata da un task vivo**: non dipende dall'id, che può ripetersi fra progetti diversi |
+| cartella temporanea | `task.tmp` è il percorso **valido dove il task gira**: `~/.yano/tmp/<taskId>` sul Mac, `/work/tmp/<taskId>` dentro il container (creata lì, `box.tmpDir`). `TMPDIR` della suite = `task.tmp`, quindi mai un percorso del Mac dentro il container |
 | database di prova | nome deterministico `YANO_TASK_DB=yano_<taskId>` (convenzione dichiarata nel brief; il motore non crea database) |
 | worktree | già separato per task (`~/.yano/worktrees/<id>` o `/work/tasks/<id>`) |
 | ambiente dell'agente | `YANO_TASK_ID`, `YANO_TASK_PORT`, `YANO_TASK_TMP`, `YANO_TASK_DB` in `command.env` (host e container: `herdr` li passa con `-e`); nessun segreto |
@@ -3839,3 +3842,22 @@ percorsi. `yano status` aggiunge `paths` e `paused` alla fotografia del task.
   obbligatoria per l'utente (quelle `YANO_TASK_*` sono della singola esecuzione, impostate dal motore).
 - Un container per team (limite dichiarato in E).
 - Nessun segreto: i percorsi sono nomi di file del progetto, mai valori.
+
+## J. Forma dell'implementazione (backend t30, coperta dai test)
+
+- `engine.conflicts(list)` → `{ [id]: { by, paths, reason } | null }` per ogni task **vivo** passato;
+  `reason` è `"sovrapposizione"` o `"dichiarazione mancante"`. `engine.admit(task)` mette
+  `paused: null` e `admitted: true` e restituisce `{ ok, effects }` con la schedulazione ripresa.
+- `schedule(task)` non assegna un passo diverso dal piano quando `task.paused` è impostato oppure
+  `task.paths` esiste e `task.admitted !== true`: il piano (`allowSkip`) resta sempre libero.
+- `git.changedPaths(repo, base, run?)` → elenco ordinato dei file toccati dal `merge-base(base, HEAD)`
+  più i non tracciati (`run` opzionale per il worktree dentro il container).
+- `tests.mjs → ensureReport({ root, dir, env })`: `env` arriva alla suite (serve al `TMPDIR` del task).
+- In container la suite gira con `env TMPDIR=/work/tmp/<id>` davanti al comando (`box.tmpDir`), e
+  `task.tmp` è il percorso del container: `YANO_TASK_TMP` è quindi lo stesso valore valido là dentro.
+- `task.port` non dipende più dall'id del task: è la più piccola `3100+10k` libera (il primo task è 3100).
+- `yano queue list` calcola `waiting` leggendo `task.json` (niente di nuovo persistito in `queue.json`):
+  `waiting: { by, paths, reason }` con `reason` in `sovrapposizione | progetto occupato | dichiarazione mancante`.
+- `task.touched` si aggiorna a ogni gate solo per i task che hanno dichiarato `paths`: un task senza
+  dichiarazione non entra nel confronto come «insieme noto» (blocca comunque i successivi), quindi non
+  serve leggere il suo diff.
