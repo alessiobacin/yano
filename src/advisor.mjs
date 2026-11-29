@@ -73,9 +73,12 @@ export async function askAdvisor({ model, text, images = [], agentDir, command =
       fs.writeFileSync(file, Buffer.from(img.data, "base64"));
       files.push(file);
     });
-    const env = { ...process.env, PI_CODING_AGENT_DIR: agentDir };
+    // L'advisor non ha sessione: la cache dei prompt vuole comunque un id stabile (contratto v5).
+    const env = { ...process.env, PI_CODING_AGENT_DIR: agentDir, YANO_CACHE_SESSION: "yano-advisor" };
     delete env.YANO_AGENT;
     const args = ["-p", "--mode", "json", "--no-session", "--no-extensions", "--no-skills", "--no-context-files", "--no-mcp", "--no-approve", "--no-tools",
+      // "-e" carica anche con --no-extensions: una sola estensione, quella che manda l'header.
+      "-e", path.join(ROOT, "extension", "cache-session.ts"),
       "--system-prompt", fs.readFileSync(path.join(ROOT, "teams", "advisor.md"), "utf8"), "--provider", "llmproxy", "--model", model, ...files.map((f) => `@${f}`), "Dai ora la tua consulenza."];
     const r = await exec(command, args, { cwd: dir, env, timeout: timeoutMs });
     const reply = parseReply(r.stdout ?? "");

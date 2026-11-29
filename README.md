@@ -222,7 +222,18 @@ il riepilogo precedente. Nessuna inferenza in più, e passa dal redattore: nel r
 password né token. Quello che si perde è la narrazione della conversazione: i messaggi recenti
 restano, il brief resta, i file sono nel worktree.
 
-**Cache dei prompt.** Il diario dice quanti token sono stati riletti dalla cache (`Da cache`). In
+**Cache dei prompt.** Ogni richiesta di inferenza degli agenti porta l'header
+`x-opencode-session` con la sessione pi del passo (`yano-<task>-<ruolo>-<passo>`): llmProxy lo inoltra
+e il provider ritrova il prefisso in cache. Senza header llmProxy ne inventa uno per richiesta
+(`llmproxy-<requestId>`) e la cache non può funzionare — era il difetto vero, non il provider.
+L'header lo mette l'estensione di yano nell'hook `before_provider_headers`, quindi vale identico su
+host e in container, orchestratore e membri dei team. Il gateway ammette solo un valore che passa
+`cacheSessionId` (`lettere`, cifre, `.`, `_`, `-`; massimo 128 caratteri): se non è conforme lo
+omette e la richiesta prosegue; nessun altro header del client viene inoltrato. L'advisor gira con
+`--no-session --no-extensions`: carica solo `extension/cache-session.ts` (`-e`) e prende il valore da
+`YANO_CACHE_SESSION=yano-advisor`, che imposta `src/advisor.mjs`.
+
+Il diario dice quanti token sono stati riletti dalla cache (`Da cache`). In
 questo ambiente la cache **non è misurabile**: qui non ci sono né `~/.pi/agent/models.json` né
 llmProxy raggiungibile, quindi non è stato possibile verificare se il provider la usi o non la
 riporti. Per misurarla sulla tua macchina:
@@ -232,11 +243,15 @@ yano context              # soglia effettiva per ogni modello, sessioni, esito d
 yano context --probe      # due richieste minime a llmProxy: stampa solo numeri, mai chiavi
 ```
 
+La prova manda `x-opencode-session: yano-probe` su entrambe le richieste (stessa sessione: è la
+condizione perché la cache possa essere riletta) e accetta le tre forme di uso: `cache_read_input_tokens`,
+`prompt_tokens_details.cached_tokens` e `input_tokens_details.cached_tokens`.
 Se la seconda richiesta rilegge dalla cache, il `Da cache` del diario salirà e non c'è altro da fare.
-Se resta `0`, il provider (o il proxy davanti) non riporta la cache: yano non tocca la configurazione
+Se resta `0`, yano non tocca la configurazione
 di llmProxy, quindi va chiesto a monte — abilitare il prompt caching del provider e lasciar passare
 `cache_read_input_tokens` / `prompt_tokens_details.cached_tokens` nella risposta. Finché non lo fa,
 lo `0` nel diario è un dato vero, non un errore di yano.
+
 
 Limiti dichiarati: il riepilogo è più asciutto di uno scritto dal modello; un singolo risultato di
 strumento enorme può far compattare un po' prima della soglia; il riavvio della tab al cambio di
@@ -244,8 +259,10 @@ passo costa un avvio di processo per agente.
 
 Verificato davvero, in questo task: pi-bolt con un provider finto e una soglia bassa ha compattato e
 il riepilogo scritto dall'estensione è arrivato nella sessione (`fromHook: true`) con brief, difetti
-aperti e file del worktree, e con i token finti sostituiti da `***`. La cache invece, come detto, qui
-non è misurabile.
+aperti e file del worktree, e con i token finti sostituiti da `***`. Con un altro provider finto su
+`127.0.0.1:3250` si è visto che l'header `x-opencode-session` arriva con la sessione del passo sia
+dall'estensione vera sia da quella dell'advisor, e che il valore di `--session-id` arriva intatto in
+`getSessionId()`. La cache vera, con le chiavi di questo Mac, resta non misurata qui.
 
 ## Comandi appesi: timeout e watchdog
 
@@ -303,6 +320,30 @@ Verificato davvero: un albero con un server in ascolto su `127.0.0.1:3230` e un 
 del tutto mentre il processo che l'ha lanciato resta vivo; `reap` non lascia pid superstiti; con un
 incarico oltre il limite del passo **e** un comando appeso arriva `unstick` e nessuna consulenza,
 e la consulenza torna al giro dopo.
+
+## Risultati dei comandi lunghi
+
+Un `bash` che stampa mille righe di log si porta via il contesto dell'agente. Per il solo tool `bash`
+l'estensione riduce il risultato (logica in `src/toolout.mjs`, l'estensione è solo l'adattatore):
+
+```
+soglia    = 6000 caratteri oppure 150 righe     sotto: risultato intatto
+riuscito  = nessun errore e codice di uscita 0/assente  → testa (5 righe) + coda (40) + riepilogo
+fallito   = errore o codice di uscita diverso da 0      → righe d'errore (max 200) + coda (40)
+integrale = <worktree>/.yano/tool-output/<istante>-<toolCallId>.log     (0600, fuori dai commit)
+```
+
+Il testo che arriva al modello comincia con una riga di riepilogo (righe e byte totali, esito, quante
+righe sono state tenute, percorso del file); `details` del risultato non viene toccato, quindi la TUI
+continua a mostrare l'output integrale. L'esito è dato solo da `isError` e dal codice di uscita, mai
+da euristiche sul testo; le righe da tenere in caso di errore sì, sono un'euristica: se un errore ha
+una forma inusuale oltre la coda, si legge nel file indicato. Il file vive nel worktree ma è escluso
+dai commit: `.yano/` viene aggiunto a `<git rev-parse --git-path info/exclude>`, che in un worktree
+sta nel gitdir, non in `.git`. In una cartella non versionata il file non si scrive e il riepilogo lo
+dice. Il nome del file nasce dal `toolCallId` (dato non fidato): caratteri ammessi solo
+`A-Za-z0-9._-`, niente `..`, massimo 60 caratteri, percorso costruito con `path.join`, così non si
+scrive mai fuori da `.yano/tool-output/`. Gli altri strumenti (`read`, `grep`, `find`, `edit`,
+`write`, MCP) non vengono ridotti.
 
 ## Diario dei task
 

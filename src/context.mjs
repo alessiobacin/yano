@@ -40,6 +40,10 @@ export const effectiveThreshold = (window, override) => {
 // settings.json dell'agente: il resto del file resta com'è, il blocco compaction è nostro.
 export const agentSettings = (base = {}, models = [], threshold = compactTokens()) => ({ ...base, compaction: compactionFor(models, threshold) });
 
+// L'id di sessione che va a llmProxy come x-opencode-session (cache dei prompt): un solo punto di
+// validazione, condiviso da gateway, estensione e prova. Valore non conforme → nessun header.
+export const cacheSessionId = (id) => (typeof id === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(id) ? id : null);
+
 // I modelli che llmProxy ha scritto nel models.json del Mac (array di { id, contextWindow, ... }).
 export function readModels(file) {
   try {

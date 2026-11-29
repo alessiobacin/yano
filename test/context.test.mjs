@@ -118,3 +118,14 @@ test("la soglia finisce nelle impostazioni degli agenti nel container", async ()
   // Senza modelli non si inventa niente, ma la soglia c'è lo stesso.
   assert.equal(JSON.parse(box.piSettings([])).compaction.modelOverrides, undefined);
 });
+
+test("l'id di sessione verso la cache: solo caratteri ammessi, lunghezza limitata, altrimenti niente", async () => {
+  const { cacheSessionId } = await import("../src/context.mjs");
+  assert.equal(cacheSessionId("yano-t15-backend-plan"), "yano-t15-backend-plan");
+  assert.equal(cacheSessionId("yano-advisor"), "yano-advisor");
+  assert.equal(cacheSessionId("yano-probe"), "yano-probe");
+  assert.equal(cacheSessionId("a".repeat(128)), "a".repeat(128));
+  for (const bad of ["", "a b", "../x", "a".repeat(129), "yano\nx", "yano/x", undefined, null, 42, {}, "yano; rm -rf /"]) {
+    assert.equal(cacheSessionId(bad), null, String(bad));
+  }
+});

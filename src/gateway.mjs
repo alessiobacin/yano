@@ -7,6 +7,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { readSecrets } from "./secrets.mjs";
+import { cacheSessionId } from "./context.mjs";
 
 export const PORT = Number(process.env.YANO_GATEWAY_PORT || 7046);
 
@@ -62,6 +63,9 @@ export function startGateway({ port = PORT, llm = llmUpstream, memory = memoryUp
         target = up.base + route + url.search;
         headers = { "x-api-key": up.key, authorization: `Bearer ${up.key}` };
         for (const h of ["content-type", "accept", "anthropic-version", "anthropic-beta", "user-agent"]) if (req.headers[h]) headers[h] = req.headers[h];
+        // La cache dei prompt di llmProxy si ritrova solo con una sessione stabile: validata, mai com'è.
+        const session = cacheSessionId(req.headers["x-opencode-session"]);
+        if (session) headers["x-opencode-session"] = session;
       } else if (space) {
         const [, namespace, action] = space;
         const access = memoryAccess(team, namespace);

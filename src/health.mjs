@@ -251,7 +251,7 @@ export function parseCacheUsage(json) {
   return {
     input: u.input_tokens ?? u.prompt_tokens ?? 0,
     output: u.output_tokens ?? u.completion_tokens ?? 0,
-    cacheRead: u.cache_read_input_tokens ?? u.prompt_tokens_details?.cached_tokens ?? 0,
+    cacheRead: u.cache_read_input_tokens ?? u.prompt_tokens_details?.cached_tokens ?? u.input_tokens_details?.cached_tokens ?? 0,
     cacheWrite: u.cache_creation_input_tokens ?? 0,
   };
 }
@@ -270,6 +270,8 @@ export function summarizeProbe(requests = []) {
 
 // Prefisso lungo abbastanza da poter essere messo in cache (sotto i ~1024 token i provider non la usano).
 const CACHE_PREFIX = Array.from({ length: 180 }, (_v, i) => `Regola ${i}: rispondi nel modo più breve possibile.`).join("\n");
+// Valore costante: le due richieste della prova sono la stessa sessione (punto C del contratto v5).
+const CACHE_SESSION = "yano-probe";
 
 export async function checkCache({ file = path.join(os.homedir(), ".pi", "agent", "models.json"), model } = {}) {
   const name = "cache dei prompt";
@@ -280,7 +282,8 @@ export async function checkCache({ file = path.join(os.homedir(), ".pi", "agent"
   const send = async () => {
     const res = await fetch(`${cfg.baseUrl.replace(/\/$/, "")}/v1/messages`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-api-key": cfg.apiKey, authorization: `Bearer ${cfg.apiKey}` },
+      // La stessa sessione per le due richieste, come fanno gli agenti: senza, la cache non ritrova il prefisso.
+      headers: { "content-type": "application/json", "x-api-key": cfg.apiKey, authorization: `Bearer ${cfg.apiKey}`, "x-opencode-session": CACHE_SESSION },
       body: JSON.stringify({ model: chosen, max_tokens: 8, system: [{ type: "text", text: CACHE_PREFIX, cache_control: { type: "ephemeral" } }], messages: [{ role: "user", content: "Rispondi solo: ok" }] }),
       signal: AbortSignal.timeout(120_000),
     });
