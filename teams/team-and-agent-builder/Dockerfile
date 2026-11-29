@@ -1,8 +1,9 @@
-# Strumenti del team remediation sopra yano-base. Ruoli, modelli, skill e MCP stanno in team.json;
-# i server si raggiungono solo dal broker dei segreti, mai da questo container.
+# Team builder sopra yano-base: documentazione aggiornata con context7.
 ARG YANO_BASE=yano-base:latest
 FROM ${YANO_BASE}
-ARG TEAM=remediation
+ARG TEAM=team-and-agent-builder
+
+RUN npm install -g @upstash/context7-mcp && npm cache clean --force
 
 COPY bin ./bin
 COPY src ./src

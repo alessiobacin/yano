@@ -1,0 +1,14 @@
+{
+  "name": "diagnose",
+  "title": "Guasto da riparare",
+  "description": "Diagnosi, riparazione e verifica di un guasto",
+  "maxRounds": 3,
+  "escalateTo": "triage",
+  "taskLimitMin": 90,
+  "steps": [
+    { "id": "diagnose", "role": "triage", "review": "fixer", "limitMin": 20, "allowSkip": true, "goal": "Trova la causa senza modificare nulla e scrivi consegne/diagnosi.md con prove e piano di riparazione.", "reviewGoal": "Controlla che la causa sia dimostrata dalle prove e che il piano sia minimo e reversibile." },
+    { "id": "repair", "role": "fixer", "needs": ["diagnose"], "optional": true, "review": "triage", "limitMin": 25, "goal": "Applica il piano un passo per volta e annota in consegne/intervento.md ogni modifica e come annullarla.", "reviewGoal": "Controlla che le modifiche dichiarate siano reali, minime e annullabili." },
+    { "id": "verify", "role": "triage", "kind": "gate", "keep": ["consegne"], "needs": ["repair"], "fixes": ["repair"], "limitMin": 15, "goal": "Dimostra con lo stesso controllo della diagnosi che il sintomo è sparito e scrivi consegne/verifica.md." },
+    { "id": "merge", "type": "merge", "needs": ["verify"], "review": "fixer" }
+  ]
+}

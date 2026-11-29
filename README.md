@@ -22,7 +22,7 @@ Serve macOS su Apple Silicon. Lo script controlla le dipendenze, chiede prima di
 | Docker Desktop | broker MQTT e container dei team | lo installa (va aperto una volta) |
 | Herdr | le tab in cui lavorano gli agenti | lo installa |
 | pi-bolt | l'agente | lo scarica e verifica l'impronta |
-| Tailscale | solo per il team remediation e il server MCP | avvisa |
+| Tailscale | solo per il server MCP o per un team che raggiunge server (per esempio `remediation`, installato fuori dalla repo) | avvisa |
 | llmProxy | i modelli | **non lo installa**: ti servono indirizzo e chiave |
 
 Durante la configurazione incolli le variabili di base (Invio per saltare). Per installare senza domande, passale prima:
@@ -263,12 +263,25 @@ Il motore sorveglia broker, modelli, CLI, MCP, skill ed estensioni; riavvia gli 
 | Team | Cosa fa | Dove gira |
 |---|---|---|
 | `dev` | sviluppo web: piano, backend (TDD), frontend, review, QA nel browser, revisione di sicurezza | container |
-| `remediation` | ripara guasti su server, progetti e repository | container (server via broker, mai ssh dal Mac) |
-| `team-builder` | fa ricerca e crea un nuovo agente o team, in un file installabile | container |
+| `team-and-agent-builder` | fa ricerca e crea un team intero o un singolo agente da aggiungere a un team, in un file installabile | container |
 
-`remediation` e `team-builder` si accendono al primo task. Ogni team è una cartella autonoma `teams/<nome>/` (ruoli, prompt, skill, playbook).
+Nella repo restano solo i team indispensabili (`dev`, `team-and-agent-builder`) più orchestratore,
+advisor e immagini base. Gli altri si installano **fuori dalla repo**, in `~/yano-work/teams` (o
+`$YANO_WORK/teams`): si importano con `--outside` e si usano come quelli della repo. `yano team`
+stampa la provenienza (`repo` oppure `~/yano-work/teams`); a parità di nome vince la repo, e
+`team-builder` resta come alias di `team-and-agent-builder`.
+
+I team `onDemand` si accendono al primo task. Ogni team è una cartella autonoma (ruoli, prompt,
+skill, playbook), dentro o fuori dalla repo.
 
 ### Remediation
+
+Il team `remediation` non è più nella repo: il pacchetto importabile è in
+`consegne/remediation.yano-team.json`.
+
+```bash
+yano team import consegne/remediation.yano-team.json --outside --yes
+```
 
 Scrivi il problema all'orchestratore (chat o Telegram), oppure fallo mandare da un altro sistema via MCP:
 
@@ -550,10 +563,23 @@ Variabili: `YANO_UPDATE=off` disattiva tutto (nessuna marcatura, nessun riavvio)
 
 ## Creare e importare team
 
-**Chiedilo a Yano:** «Mi serve un agente che controlli la SEO dei miei siti ogni settimana.» L'orchestratore ti intervista e passa il lavoro al `team-builder`, che fa ricerca, progetta, scrive e collauda il team e consegna **un solo file**:
+**Chiedilo a Yano:** «Mi serve un agente che controlli la SEO dei miei siti ogni settimana.» L'orchestratore ti intervista e passa il lavoro al `team-and-agent-builder`, che fa ricerca, progetta, scrive e collauda **un team intero oppure un singolo agente** e consegna **un solo file**:
 
 ```bash
-yano team import ~/yano-work/team-builder/consegne/seo-italia.yano-team.json
+yano team import ~/yano-work/team-and-agent-builder/consegne/seo-italia.yano-team.json
+yano team import ~/yano-work/team-and-agent-builder/consegne/seo-auditor.yano-agent.json --into dev
+```
+
+Un agente si aggiunge a un team con `--into <team>`: scrive solo il suo ruolo e i suoi file (prompt,
+skill, README), aggiunge le variabili che il team non ha ancora e le dipendenze mancanti, e non tocca
+gli altri agenti, i permessi e i segreti del team. `--check` mostra il piano senza scrivere; un ruolo o
+un file già presente fanno fallire l'import senza scrivere niente.
+
+Per installare un team **fuori dalla repo** (`~/yano-work/teams`, dove vivono i team che non fanno
+parte del motore):
+
+```bash
+yano team import consegne/remediation.yano-team.json --outside --yes
 ```
 
 L'importazione mostra cosa installa (agenti, pacchetti, server MCP, variabili), chiede conferma, scrive il Dockerfile dalle sole dipendenze dichiarate, chiede le variabili che non hai già in `~/.yano/.env` e costruisce l'immagine. Un team arrivato da un file **gira sempre in container**. Importa solo file di cui ti fidi: prompt e server MCP verranno eseguiti.
@@ -562,7 +588,10 @@ L'importazione mostra cosa installa (agenti, pacchetti, server MCP, variabili), 
 yano team                          # installati
 yano team list <cartella>          # disponibili (file, pacchetti Paperclip .zip, cartelle di team)
 yano team import <sorgente> [nome…] [--all] [--as <nome>] [--yes] [--no-build]
+yano team import <agente> --into <team> [--check]   # agente: aggiunge solo il suo ruolo
+yano team import <team> --outside                   # installa in ~/yano-work/teams
 yano team pack <cartella> [file]   # controlla un team, ne simula il flusso e ne fa un file
+yano agent pack <cartella> [file]  # controlla un agente e ne fa un file da importare con --into
 yano team diff <team>              # cosa è cambiato rispetto all'origine
 yano team update <team> prompts/x.md
 yano team enable <team> <mcp>      # gli MCP dei pacchetti Paperclip nascono spenti

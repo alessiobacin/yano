@@ -240,8 +240,15 @@ test("chi controlla non consulta l'advisor e non può coincidere con lui", () =>
 });
 
 test("keep: ciò che il gate produce in consegne/ viene salvato anche se non lo elenca", () => {
-  const t = engine.createTask(loadPlaybook("new-team", "team-builder"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
+  const playbook = loadPlaybook("build", "team-and-agent-builder");
+  const t = engine.createTask(playbook, { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
   assert.deepEqual(t.playbook.steps.find((s) => s.id === "verify").keep, ["consegne"]);
+  // il team-and-agent-builder fa un team intero o un singolo agente: due rami, entrambi facoltativi
+  const step = (id) => playbook.steps.find((s) => s.id === id);
+  assert.ok(step("team")?.optional && step("agent")?.optional);
+  assert.notEqual(step("team").role, step("agent").role, "due rami in parallelo: due ruoli");
+  assert.deepEqual(step("verify").fixes, ["team", "agent"]);
+  assert.equal(loadPlaybook("build", "team-builder").name, "build", "il vecchio nome del team risolve ancora");
 });
 
 test("prima del merge c'è la revisione di sicurezza; se trova falle si rifanno correzione e QA", () => {

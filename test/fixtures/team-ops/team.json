@@ -1,0 +1,15 @@
+{
+  "name": "ops",
+  "label": "ops",
+  "description": "Team di prova: diagnosi, riparazione e verifica di un guasto, con i server raggiunti dal broker dei segreti",
+  "playbook": "diagnose",
+  "workspace": "documents",
+  "onDemand": true,
+  "container": { "cpus": 2, "memory": "2g" },
+  "agents": {
+    "triage": { "model": "opencode-go:muse-spark-1.3-contributor", "prompt": "triage.md", "skills": [], "cli": { "git": "storia dei repository", "curl": "provare gli indirizzi" }, "mcp": {} },
+    "fixer": { "model": "opencode-go:deepseek-v4.1-flash", "prompt": "fixer.md", "skills": [], "cli": { "git": "modifiche e storia", "curl": "provare gli indirizzi" }, "mcp": {} }
+  },
+  "extensions": ["caveman"],
+  "advisor": { "maxPerStep": 2, "maxPerTask": 5, "model": "group:kimi-k3.1-pro" }
+}
