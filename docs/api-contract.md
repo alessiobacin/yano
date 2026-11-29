@@ -1215,7 +1215,8 @@ tutta la suite: se un test legittimo supera 60 s, alza il suo `timeout` nel test
    `git log --grep="npm test"`, `cat package.json`, `npm install`, `npm run build`,
    `node script.mjs`, `npm run lint`.
 3. `guard.start(id, "bash", "npm test")` arma un timer da 180000 ms; `guard.start(id, "bash", "sleep 5")`
-   uno da 600000 ms; `cap(300, "npm test")` → 240 e `cap(300, "sleep 5")` → 660.
+   uno da 600000 ms; `cap(undefined, "npm test")` → 240 e `cap(undefined, "sleep 5")` → 660 (il timeout
+   più basso chiesto dall'agente resta rispettato: `cap(300, "sleep 5")` → 300, come v4).
 4. Comando di test oltre il limite: albero morto, `pi` vivo, risultato d'errore con «interrotto dopo
    3 min» e `YANO_TEST_TIMEOUT_MS`; il suggerimento `--test-force-exit` compare per `node --test`
    senza il flag e **non** compare con il flag.

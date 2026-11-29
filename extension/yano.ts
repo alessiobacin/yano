@@ -81,7 +81,7 @@ export default async function (pi: ExtensionAPI) {
   // pi conta i timeout in secondi e non ne ha uno: senza tetto il comando attende per sempre.
   pi.on("tool_call", async (event: any) => {
     if (event.toolName !== "bash") return;
-    event.input.timeout = toolguard.cap(event.input?.timeout);
+    event.input.timeout = toolguard.cap(event.input?.timeout, event.input?.command);
   });
   // Ciò che l'agente fa durante l'incarico: finisce nel diario del progetto.
   const used: { tools: Record<string, number>; actions: string[]; errors: string[] } = { tools: {}, actions: [], errors: [] };
@@ -94,7 +94,7 @@ export default async function (pi: ExtensionAPI) {
       const what = args.command ? `${args.server ? `[${args.server}] ` : ""}${args.command}` : ["write", "edit"].includes(event.toolName) ? `${event.toolName} ${args.path ?? ""}` : "";
       if (what) keep(used.actions, String(what).slice(0, 300), 60);
     }
-    toolguard.start(event.toolCallId, event.toolName);
+    toolguard.start(event.toolCallId, event.toolName, args.command);
     beat({ tool: `${event.toolName} ${JSON.stringify(args).slice(0, 160)}`, ...toolState() }, true);
   });
   pi.on("tool_execution_update", async () => beat());
@@ -111,7 +111,8 @@ export default async function (pi: ExtensionAPI) {
   pi.on("tool_result", async (event: any) => {
     if (toolguard.shouldTell(event.toolCallId)) {
       // Il comando è stato chiuso da noi: l'agente deve sapere perché e cosa fare.
-      return { content: [...(event.content ?? []), { type: "text" as const, text: timeoutText(toolguard.limitMs) }], isError: true };
+      const d = toolguard.detail(event.toolCallId) ?? { limitMs: toolguard.limitMs, command: "" };
+      return { content: [...(event.content ?? []), { type: "text" as const, text: timeoutText(d.limitMs, d.command) }], isError: true };
     }
     if (event.toolName === "bash") {
       // Un comando lungo non deve mangiarsi il contesto: il modello legge poco, l'integrale sta su file.

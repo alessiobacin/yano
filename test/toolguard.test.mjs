@@ -1,15 +1,19 @@
 // Il limite di tempo dei comandi: logica pura, senza pi e senza processi veri.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createToolGuard, timeoutText } from "../src/toolguard.mjs";
+import fs from "node:fs";
+import { spawn } from "node:child_process";
+import { createToolGuard, timeoutText, isTestCommand } from "../src/toolguard.mjs";
+import { killTree } from "../src/procs.mjs";
 
-const make = (limitMs = 600_000) => {
+const make = (limitMs = 600_000, extra = {}) => {
   let t = 1_000;
   const timers = [];
   const killed = [];
   let cleared = 0;
   const guard = createToolGuard({
     limitMs,
+    ...extra,
     now: () => t,
     setTimer: (fn, ms) => (timers.push({ fn, ms }), timers.length - 1),
     clearTimer: () => (cleared += 1),
@@ -99,6 +103,116 @@ test("reap chiude senza messaggio, unstick e timeout sì: l'agente deve sapere s
   third.guard.start("c3", "bash");
   third.fire();
   assert.equal(third.guard.shouldTell("c3"), true);
+});
+
+test("isTestCommand: chi lancia test", () => {
+  for (const c of [
+    "node --test test/*.test.mjs",
+    "npm test",
+    "npm run test",
+    "npm run test:unit",
+    "npm run tests",
+    "vitest run",
+    "npx vitest run",
+    "jest src",
+    "npx playwright test e2e",
+    "pytest -q",
+    "python3 -m pytest -q",
+    "cargo test",
+    "go test ./...",
+    "sleep 1 && npm test",
+    "cd app && ./node_modules/.bin/vitest run",
+    "YANO_X=1 npm test",
+  ]) assert.equal(isTestCommand(c), true, c);
+});
+
+test("isTestCommand: chi parla di test non è un test", () => {
+  for (const c of [
+    'echo "npm test"',
+    'git log --grep="npm test"',
+    "cat package.json",
+    "npm install",
+    "npm run build",
+    "node script.mjs",
+    "npm run lint",
+    "git log --oneline",
+  ]) assert.equal(isTestCommand(c), false, c);
+});
+
+test("limite per chiamata: breve per i test, lungo per il resto", () => {
+  const { guard, timers } = make();
+  guard.start("c1", "bash", "npm test");
+  guard.start("c2", "bash", "sleep 5");
+  assert.equal(timers[0].ms, 180_000, "comando di test: 3 minuti");
+  assert.equal(timers[1].ms, 600_000, "comando normale: 10 minuti");
+});
+
+test("cap: il tetto segue il limite del comando", () => {
+  const { guard } = make();
+  assert.equal(guard.cap(undefined, "npm test"), 240);
+  assert.equal(guard.cap(undefined, "sleep 5"), 660);
+  assert.equal(guard.cap(300, "npm test"), 240, "chiesto più alto del tetto: vale il tetto");
+  assert.equal(guard.cap(300, "sleep 5"), 300, "v4: un timeout più basso chiesto dall'agente si rispetta");
+  assert.equal(guard.cap(30, "npm test"), 30, "anche sui test");
+});
+
+test("detail: il limite vero della chiamata, per il messaggio", () => {
+  const { guard } = make();
+  guard.start("c1", "bash", "npm test");
+  guard.start("c2", "bash", "sleep 5");
+  assert.deepEqual(guard.detail("c1"), { limitMs: 180_000, command: "npm test" });
+  assert.deepEqual(guard.detail("c2"), { limitMs: 600_000, command: "sleep 5" });
+});
+
+test("messaggio del test: minuti, variabile giusta, suggerimento solo senza --test-force-exit", () => {
+  const said = timeoutText(180_000, "npm test");
+  assert.match(said, /interrotto dopo 3 min/);
+  assert.match(said, /YANO_TEST_TIMEOUT_MS/);
+  assert.doesNotMatch(said, /--test-force-exit/);
+
+  const stuck = timeoutText(180_000, "node --test test/*.test.mjs");
+  assert.match(stuck, /interrotto dopo 3 min/);
+  assert.match(stuck, /YANO_TEST_TIMEOUT_MS/);
+  assert.match(stuck, /--test-force-exit/);
+  assert.match(stuck, /--test-timeout=60000/);
+
+  const fine = timeoutText(180_000, "node --test --test-force-exit test/*.test.mjs");
+  assert.doesNotMatch(fine, /--test-force-exit/);
+
+  const plain = timeoutText(600_000, "sleep 5");
+  assert.match(plain, /YANO_BASH_TIMEOUT_MS/);
+  assert.doesNotMatch(plain, /--test-force-exit/);
+});
+
+test("comando di test oltre il limite: albero morto, il processo che lancia il comando resta vivo", { timeout: 30_000 }, async () => {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const alive = (pid) => {
+    try { process.kill(pid, 0); return true; } catch { return false; }
+  };
+  const guard = createToolGuard({ limitMs: 60_000, testLimitMs: 1_200, kill: () => killTree(process.pid, { graceMs: 200 }) });
+  try {
+    guard.start("c1", "bash", "npm test");
+    await new Promise((r) => setTimeout(r, 1_600));
+    assert.equal(guard.killed("c1"), true);
+    assert.equal(alive(child.pid), false, "il comando di test è stato chiuso");
+    assert.ok(alive(process.pid), "pi resta vivo: si chiude solo l'albero del comando");
+    const d = guard.detail("c1");
+    assert.match(timeoutText(d.limitMs, d.command), /YANO_TEST_TIMEOUT_MS/);
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
+test("script test dei package.json: il runner chiude da solo", () => {
+  for (const file of ["../package.json", "../broker/package.json"]) {
+    const pkg = JSON.parse(fs.readFileSync(new URL(file, import.meta.url), "utf8"));
+    const scripts = Object.entries(pkg.scripts).filter(([name]) => /^test(:|$)/.test(name));
+    assert.ok(scripts.length, `${file}: nessuno script test`);
+    for (const [name, cmd] of scripts) {
+      assert.match(cmd, /--test-force-exit/, `${file} ${name}`);
+      assert.match(cmd, /--test-timeout=60000/, `${file} ${name}`);
+    }
+  }
 });
 
 test("messaggio all'agente: minuti e variabile da cambiare", () => {
