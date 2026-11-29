@@ -127,3 +127,23 @@ test("conflitto: `kind: \"conflict\"`, il worktree non resta a metà merge", () 
   assert.equal(fs.readFileSync(path.join(task.worktree, "lavoro.txt"), "utf8"), "fatto\n", "il lavoro del task è intatto");
   assert.equal(fs.existsSync(path.join(project, ".git", "MERGE_HEAD")), false, "niente merge aperto in main");
 });
+
+test("changedPaths: modifiche non committate, in staging, committate e non tracciate", () => {
+  const project = newProject();
+  fs.writeFileSync(path.join(project, "b.txt"), "b\n");
+  git(project, "add", "-A");
+  git(project, "commit", "-m", "secondo file");
+  const wt = createWorktree(project, "t9");
+  // Quattro modi di toccare un file, tutti da vedere prima del commit.
+  fs.writeFileSync(path.join(wt.worktree, "a.txt"), "a modificato, non in staging\n");
+  fs.writeFileSync(path.join(wt.worktree, "b.txt"), "b in staging\n");
+  git(wt.worktree, "add", "b.txt");
+  fs.writeFileSync(path.join(wt.worktree, "c.txt"), "c\n");
+  git(wt.worktree, "add", "c.txt");
+  git(wt.worktree, "commit", "-m", "c del task");
+  fs.writeFileSync(path.join(wt.worktree, "d.txt"), "d\n");
+  assert.deepEqual(changedPaths(wt.worktree, wt.base), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+  // Un file tornato identico alla base non è un file toccato.
+  git(wt.worktree, "checkout", "--", "a.txt");
+  assert.deepEqual(changedPaths(wt.worktree, wt.base), ["b.txt", "c.txt", "d.txt"]);
+});

@@ -23,8 +23,7 @@ test("normalizeMany: senza dichiarazione o con voci non valide, un errore che di
   assert.throws(() => normalizeMany(["/etc/passwd"]), /paths non valido: \/etc\/passwd \(percorso assoluto\)/);
   assert.throws(() => normalizeMany(["src/../secret"]), /paths non valido: src\/\.\.\/secret \(contiene \.\.\)/);
   assert.throws(() => normalizeMany([".."]), /contiene \.\./);
-  assert.throws(() => normalizeMany(["./src/a.mjs"]), /inizia con \./);
-  assert.throws(() => normalizeMany(["."]), /inizia con \./);
+  assert.throws(() => normalizeMany(["."]), /paths non valido: \. \(percorso vuoto\)/);
   assert.throws(() => normalizeMany(["src\\a.mjs"]), /usa \/ come separatore/);
   const many = Array.from({ length: MAX_PATHS + 1 }, (_, i) => `src/f${i}.mjs`);
   assert.throws(() => normalizeMany(many), /paths non valido: 201 voci \(massimo 200\)/);
@@ -43,4 +42,31 @@ test("overlap: file con file, file con cartella, cartella con cartella", () => {
   assert.deepEqual(overlap(["src/"], ["srcx/a.mjs"]), []);
   assert.deepEqual(overlap(["package.json"], ["package-lock.json"]), [], "nomi simili non si toccano");
   assert.deepEqual(overlap(["src/", "docs/", "src/a.mjs"], ["src/a.mjs", "app/page.tsx"]), ["src/a.mjs"]);
+});
+
+test("normalizeMany: una sola forma canonica, altrimenti la stessa voce si aggira", () => {
+  // Stesso file scritto in modi diversi: uno solo, in forma canonica.
+  for (const [raw, want] of [
+    ["src//a.mjs", "src/a.mjs"],
+    ["src/./a.mjs", "src/a.mjs"],
+    ["./src/a.mjs", "src/a.mjs"],
+    ["a//b", "a/b"],
+    ["src/.", "src/"],
+    ["src//new//", "src/new/"],
+    ["src/a.mjs/", "src/a.mjs/"],
+  ]) {
+    assert.deepEqual(normalizeMany([raw]), [want], raw);
+  }
+  assert.deepEqual(normalizeMany(["src/a.mjs", "src//a.mjs", "./src/a.mjs", "src/./a.mjs"]), ["src/a.mjs"], "quattro spelling, una voce");
+  // Vietati restano assoluti e `..`: non si risolvono, si rifiutano.
+  assert.throws(() => normalizeMany(["//etc/passwd"]), /percorso assoluto/);
+  assert.throws(() => normalizeMany(["src//../secret"]), /contiene \.\./);
+});
+
+test("overlap: vede la sovrapposizione anche fra forme non canoniche (task già persistiti)", () => {
+  assert.deepEqual(overlap(["src/a.mjs"], ["src//a.mjs"]), ["src/a.mjs"]);
+  assert.deepEqual(overlap(["src/a.mjs"], ["src/./a.mjs"]), ["src/a.mjs"]);
+  assert.deepEqual(overlap(["src/"], ["src/./a.mjs"]), ["src/a.mjs"]);
+  assert.deepEqual(overlap(["./src/"], ["src//a.mjs"]), ["src/a.mjs"]);
+  assert.deepEqual(overlap(["src/./"], ["src//"]), ["src/"]);
 });

@@ -3663,8 +3663,12 @@ paths: ["src/queue.mjs", "src/daemon.mjs", "test/paths.test.mjs", "docs/api-cont
 ```
 
 - Percorsi **relativi alla radice del progetto**, separatore `/`. Un file è `src/a.mjs`; una
-  **cartella** finisce con `/` (`src/new/`) e copre tutto ciò che sta sotto. Niente percorsi assoluti,
-  niente `..`, niente `.` iniziale. Massimo **200** voci; i duplicati si tolgono e l'elenco si ordina.
+  **cartella** finisce con `/` (`src/new/`) e copre tutto ciò che sta sotto. Massimo **200** voci; i
+  duplicati si tolgono e l'elenco si ordina.
+- Esiste **una sola forma canonica** per un percorso: separatori ripetuti e segmenti `.` si
+  normalizzano, quindi `src//a.mjs`, `src/./a.mjs` e `./src/a.mjs` valgono tutti `src/a.mjs` (e
+  `src/.` vale `src/`). Il confronto del gate usa la forma canonica, anche per percorsi già persistiti.
+  Restano **vietati** i percorsi assoluti e i segmenti `..`: quelli non si risolvono, si rifiutano.
 - Vanno dichiarati **anche i file condivisi**: manifest e lockfile (`package.json`,
   `package-lock.json`), schema e migrazioni del database, contratto API (`docs/api-contract.md`),
   rotte, configurazione. Chi dichiara `package.json` confligge con chiunque altro lo dichiari: è il
@@ -3672,7 +3676,8 @@ paths: ["src/queue.mjs", "src/daemon.mjs", "test/paths.test.mjs", "docs/api-cont
 - Il campo è accettato **solo** quando si consegna il piano (`d.allowSkip`), come `skip` e `frontend`.
 - Validazione nel motore (deterministica, errore e passo non chiuso): elenco vuoto **o non
   dichiarato** → `il piano deve dichiarare in paths i file e le cartelle che il task toccherà`;
-  voce vuota, assoluta, con `..` o oltre 200 voci → `paths non valido: <voce> (<motivo>)`.
+  voce vuota, assoluta, con `..` o oltre 200 voci → `paths non valido: <voce> (<motivo>)`, e `.` da
+  solo è `percorso vuoto` dopo la canonicalizzazione.
 
 Nel task nascono tre campi:
 
@@ -3850,8 +3855,9 @@ percorsi. `yano status` aggiunge `paths` e `paused` alla fotografia del task.
   `paused: null` e `admitted: true` e restituisce `{ ok, effects }` con la schedulazione ripresa.
 - `schedule(task)` non assegna un passo diverso dal piano quando `task.paused` è impostato oppure
   `task.paths` esiste e `task.admitted !== true`: il piano (`allowSkip`) resta sempre libero.
-- `git.changedPaths(repo, base, run?)` → elenco ordinato dei file toccati dal `merge-base(base, HEAD)`
-  più i non tracciati (`run` opzionale per il worktree dentro il container).
+- `git.changedPaths(repo, base, run?)` → elenco ordinato (dedup) dei file toccati dal
+  `merge-base(base, HEAD)`: committati, **modifiche del worktree in staging o no**, più i non tracciati.
+  `run` è opzionale per il worktree dentro il container.
 - `tests.mjs → ensureReport({ root, dir, env })`: `env` arriva alla suite (serve al `TMPDIR` del task).
 - In container la suite gira con `env TMPDIR=/work/tmp/<id>` davanti al comando (`box.tmpDir`), e
   `task.tmp` è il percorso del container: `YANO_TASK_TMP` è quindi lo stesso valore valido là dentro.

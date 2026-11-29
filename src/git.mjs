@@ -56,12 +56,14 @@ export const changedFiles = (repo, from) => {
 };
 
 // I file che il task ha davvero toccato (contratto v17, C1): dal merge-base con la base, così dopo
-// un merge della base nel ramo restano solo i file del task, più quelli non tracciati.
+// un merge della base nel ramo restano solo i file del task. Contano anche le modifiche non ancora
+// committate (in staging o no): chi tocca un file lo ha toccato, il commit non c'entra.
 export function changedPaths(repo, base, run = (...a) => git(repo, ...a)) {
   const from = run("merge-base", base, "HEAD");
   const committed = run("diff", "--name-only", `${from}..HEAD`).split("\n").filter(Boolean);
+  const worktree = run("diff", "--name-only", from).split("\n").filter(Boolean);
   const untracked = run("ls-files", "--others", "--exclude-standard").split("\n").filter(Boolean);
-  return [...new Set([...committed, ...untracked])].sort();
+  return [...new Set([...committed, ...worktree, ...untracked])].sort();
 }
 
 export function diffRange(repo, from) {

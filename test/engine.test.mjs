@@ -560,3 +560,12 @@ test("summarize porta paths e paused quando ci sono", () => {
   const plain = engine.createTask(chain, { id: "t2", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
   assert.equal("paused" in engine.summarize(plain), false, "senza fermo il campo non c'è");
 });
+
+test("conflicts: la stessa voce scritta in modo diverso non è un insieme disgiunto", () => {
+  // Riproduzione QA: `src//a.mjs` e `src/./a.mjs` sono lo stesso file di `src/a.mjs`.
+  const one = alive("t1", { paths: ["src/a.mjs"] });
+  const two = alive("t2", { paths: ["src//a.mjs"] });
+  assert.deepEqual(engine.conflicts([one, two]).t2, { by: "t1", paths: ["src/a.mjs"], reason: "sovrapposizione" });
+  const three = alive("t3", { paths: ["docs/"], touched: ["src/./a.mjs"] });
+  assert.deepEqual(engine.conflicts([one, three]).t3, { by: "t1", paths: ["src/a.mjs"], reason: "sovrapposizione" }, "anche i file toccati si confrontano in forma canonica");
+});

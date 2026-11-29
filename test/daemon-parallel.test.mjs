@@ -229,3 +229,19 @@ test("la suite del task gira con TMPDIR della sua cartella temporanea", async ()
   for (const end = Date.now() + 5000; !fs.existsSync(path.join(t.worktree, "suite-tmpdir.txt")) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
   assert.equal(fs.readFileSync(path.join(t.worktree, "suite-tmpdir.txt"), "utf8").trim(), t.tmp);
 });
+
+test("una modifica non committata a un file dichiarato da un altro ferma il secondo, senza perdere niente", async () => {
+  const project = mkProject("non-committato");
+  const one = taskOf(await create(project, "prima"));
+  const two = taskOf(await create(project, "seconda"));
+  await planDone(one, ["a.txt"]);
+  await planDone(two, ["src/b/"]);
+  assert.equal(two.steps.backend.status, "working");
+  // Il secondo tocca `a.txt` senza committare: il gate lo deve vedere lo stesso.
+  const file = path.join(two.worktree, "a.txt");
+  fs.writeFileSync(file, "modifica non committata\n");
+  await daemon.gate();
+  assert.ok(two.touched.includes("a.txt"), `toccati: ${JSON.stringify(two.touched)}`);
+  assert.deepEqual(two.paused, { by: one.id, paths: ["a.txt"], reason: "sovrapposizione" });
+  assert.equal(fs.readFileSync(file, "utf8"), "modifica non committata\n", "nessun reset, nessun checkout");
+});
