@@ -242,6 +242,13 @@ export async function checkAll({ probe = false, boxes = true } = {}) {
   return [...new Map([...base, ...teams, ...advisors].map((c) => [c.name, c])).values()];
 }
 
+// I controlli senza i quali yano non deve girare: gli stessi di `yano up` e del riavvio (v14, C).
+export const vitalNames = () => ["herdr", "mqtt", "cli pi-bolt", "llmproxy", `modello ${readJson(orchestratorFile).model}`, "estensione caveman"];
+export const vitalFails = (checks = []) => {
+  const vital = new Set(vitalNames());
+  return checks.filter((c) => !c.ok && vital.has(c.name)).map((c) => `${c.name}${c.detail ? `: ${c.detail}` : ""}`);
+};
+
 export const report = (checks) => checks.map((c) => `${c.ok ? "ok    " : "GUASTO"} ${c.name}${c.detail ? `  (${c.detail})` : ""}`).join("\n");
 
 // --- Cache dei prompt: due richieste vere, e solo numeri in risposta ---

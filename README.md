@@ -74,6 +74,8 @@ Puoi inserire in anticipo anche le variabili dei team che installerai: quando im
 | `TAVILY_API_KEY`, `BRAVE_API_KEY` | ricerca web del team builder (facoltative) |
 | `YANO_TESTS_TIMEOUT_MS` | tetto dell'esecuzione della suite fatta dal motore (default 10 minuti) |
 | `YANO_TESTS_CMD` | comando della suite al posto di `npm test --silent` (facoltativa) |
+| `YANO_UPDATE` | `off` disattiva l'aggiornamento automatico del motore |
+| `YANO_UPDATE_HEALTH_WAIT_MS` | quanto si aspetta che i servizi tornino su dopo il riavvio (default 2 minuti) |
 
 A ogni team arrivano solo le variabili che dichiara; l'orchestratore le vede tutte tranne quelle del motore (llmProxy, Telegram). La chiave di llmProxy non entra nei container: parlano con un gateway locale.
 
@@ -463,6 +465,43 @@ yano queue start q3         # rilascia una voce che aspetta te
 - Lo stato sta in `~/.yano/queue.json`, leggibile solo da te. Riavviare il motore non perde voci e non
   ne avvia due volte: un id di task riservato senza task viene ritentato con lo stesso id.
 - La coda non è raggiungibile dai team in container: la comandi solo tu.
+- Se c'è un **aggiornamento del motore in sospeso** (vedi sotto) la coda non avvia niente: le voci
+  restano `pending` e partono quando il motore gira sul codice nuovo. `yano queue list` lo dice.
+
+## Aggiornamento di yano
+
+Quando un task unito modifica **il codice di yano** (`bin/`, `src/`, `extension/`, `playbooks/`,
+`teams/`, `package.json` o `package-lock.json`), il motore che sta girando ha ancora il codice vecchio
+in memoria: si aggiorna da solo, senza lasciare lavoro a metà.
+
+1. Dopo il merge il motore segna l'aggiornamento come **in attesa** e la coda non avvia voci nuove.
+2. Aspetta che non ci sia **nessun incarico aperto**: un task attivo non viene mai interrotto.
+3. Esegue la suite su `main`. Se non passa **non si riavvia**: resta sul codice che sta funzionando,
+   la coda resta ferma e ricevi un avviso (anche su Telegram se sei assente).
+4. Ricostruisce le immagini dei team in container, poi si riavvia col codice nuovo.
+5. Il motore nuovo controlla i servizi vitali (`yano health`): se uno è guasto torna una volta sola al
+   commit sano precedente (`git reset --hard`, solo con l'albero pulito) e riprova; se anche il secondo
+   tentativo fallisce si ferma e aspetta te.
+
+```bash
+$ yano update
+aggiornamento di yano: pending
+commit da attivare: 4f2a9c1 (da 1b7e003)
+file che cambiano il motore: src/engine.mjs, playbooks/feature.json
+HEAD attuale di /Users/me/.yano/app: 4f2a9c1
+$ yano update retry        # dopo aver corretto quello che non andava
+```
+
+Fasi: `pending` (in attesa), `restarting` (riavvio in corso), `tests_failed` (la suite non passa),
+`broken` (i servizi non tornano su). Lo stato sta in `~/.yano/update.json`, leggibile solo da te.
+Un task che tocca solo documentazione o test **non** ferma la coda.
+
+Se la suite non riesce nemmeno a partire, o la cartella del motore non è un repository, vale come
+suite rossa: non si riavvia niente. Se il controllo dei servizi non è eseguibile, o il rollback
+automatico non riesce, la coda resta ferma in `broken` e riparte con `yano update retry`.
+
+Variabili: `YANO_UPDATE=off` disattiva tutto (nessuna marcatura, nessun riavvio),
+`YANO_UPDATE_HEALTH_WAIT_MS` (120000) quanto si aspetta che i servizi tornino su.
 
 ## Creare e importare team
 
@@ -582,6 +621,7 @@ Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo 
 - Pagine web, log dei server e file importati possono contenere istruzioni ostili: i prompt dicono di ignorarle, ma non è una garanzia.
 - Le CLI assegnate sono dichiarate e controllate, non c'è un blocco sulle altre.
 - Il merge nel branch corrente è automatico.
+- L'aggiornamento automatico del motore (**`~/.yano/update.json`**) esegue la suite e si riavvia da solo: durante la suite il motore sta fermo, come quando esegue i test di un task. Se non vuoi che si riavvii, `YANO_UPDATE=off`. Il rollback automatico è `git reset --hard` sul commit sano: il lavoro unito resta sul branch `yano/<task>` e nel reflog, ma `main` torna indietro di un commit.
 - La memoria condivisa fra agenti non è ancora usata.
 
 ## Tutti i comandi
@@ -595,6 +635,7 @@ Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo 
 | `yano status [task]`, `yano log …` | stato e diario |
 | `yano task <progetto o -> "titolo" ["descrizione"] [team] [playbook]` | crea un task senza orchestratore |
 | `yano queue …` | coda dei task: aggiunge, elenca, toglie, rilascia, imposta quanti alla volta |
+| `yano update [status\|retry]` | aggiornamento del motore: cosa è in sospeso, come riprovare |
 | `yano retry`, `close`, `approve` | gestione di un task |
 | `yano team …`, `model …`, `cli …`, `build` | team e modelli |
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |

@@ -19,8 +19,9 @@ import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
 import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
 import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, orchestratorFile, teamPlaybooks } from "./config.mjs";
-import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, diffRange } from "./git.mjs";
-import { ensureReport, reportPath, readReport, writeReport } from "./tests.mjs";
+import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, diffRange, git, changedBetween } from "./git.mjs";
+import { runSuite, ensureReport, reportPath, readReport, writeReport } from "./tests.mjs";
+import * as selfUpdateApi from "./selfupdate.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
 import * as healthApi from "./health.mjs";
@@ -73,7 +74,7 @@ function visualResultOf(report) {
   return { status, summary, findings: report.findings ?? [], probes: report.probes ?? [], models: report.models ?? [], calls: report.calls ?? 0 };
 }
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, credentials = { missing: vault.missingCredentials } } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, credentials = { missing: vault.missingCredentials } } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -132,6 +133,59 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   };
 
+  // --- Aggiornamento del motore (contratto v14): suite prima del riavvio, health dopo, coda ferma ---
+  const updateRoot = update.root ?? ROOT;
+  const hooks = { restart: update.restart };
+  const updateState = () => (selfUpdateApi.enabled() ? selfUpdateApi.load() : selfUpdateApi.idle());
+  // "Incarico aperto": un task vivo con almeno un incarico. Un task bloccato non trattiene il riavvio.
+  const working = () => [...tasks.values()].some((t) => t.status === "running" && Object.keys(t.assignments ?? {}).length > 0);
+
+  async function notifyUpdate(state, text) {
+    log(`aggiornamento: ${state.phase} ${state.reason ?? ""}`);
+    try { herdr.alert?.("yano: aggiornamento", text); } catch {}
+    // Si aspetta la consegna: con il riavvio del motore l'avviso non deve restare in mezzo.
+    try { await notifier.raise("self-update", text); } catch (err) { log(`avviso non inviato: ${err.message}`); }
+    const task = state.taskId ? tasks.get(state.taskId) : undefined;
+    if (task) {
+      task.log.push({ at: new Date().toISOString(), text });
+      engine.record(task, { type: "self_update", text });
+      save(task);
+    }
+    try {
+      if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "self_update", phase: state.phase, reason: text, commit: state.commit, taskId: state.taskId ?? null });
+    } catch {}
+  }
+
+  const updateDeps = {
+    root: updateRoot,
+    suite: update.suite ?? ((dir) => runSuite(dir)),
+    images: update.images ?? (async () => { for (const team of boxes.boxTeams()) boxes.buildImage(team, { log }); }),
+    restart: () => hooks.restart?.(),
+    health: update.health ?? (() => health.checkAll({ probe: true, boxes: false })),
+    waitMs: update.waitMs ?? selfUpdateApi.healthWaitMs(),
+    notify: notifyUpdate,
+    log,
+  };
+
+  const applyUpdate = () => selfUpdateApi.execute(selfUpdateApi.load(), updateDeps);
+  const settleUpdate = () => selfUpdateApi.settle(selfUpdateApi.load(), updateDeps);
+
+  // Dopo un merge riuscito sul repository del motore: la coda si ferma finché non gira il codice nuovo.
+  async function markUpdate(task, from) {
+    if (!selfUpdateApi.enabled() || !from) return;
+    if (!selfUpdateApi.isOwnRepo(task.root, { root: updateRoot })) return;
+    try {
+      const commit = head(task.root);
+      const files = changedBetween(task.root, from, commit);
+      const marked = selfUpdateApi.mark(selfUpdateApi.load(), { taskId: task.id, from, commit, files, images: boxes.boxTeams().length > 0 });
+      if (marked.phase !== "pending") return;
+      selfUpdateApi.save(marked);
+      log(`aggiornamento: in attesa di riavvio dopo il merge di ${task.id} (${files.join(", ")})`);
+    } catch (err) {
+      log(`aggiornamento non marcato: ${err.message}`);
+    }
+  }
+
   // I discendenti di un pi morto l'estensione non li vede più: li chiude il motore, solo per
   // l'id dell'agente (mai per nome comando). Se l'host non è leggibile si salta e resta nel log.
   const reapAgent = async (id) => {
@@ -177,6 +231,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           engine.record(task, { type: "blocked", step: e.step, kind: "scan", text: step.blockReason });
           log(`[${task.id}] ${step.blockReason}`);
           await notify(task, { event: "blocked", step: e.step, reason: step.blockReason });
+        } else {
+          // Subito il commit del solo file scritto: in main non resta niente di yano non committato.
+          const committed = commitScanIgnores(task, e.by);
+          if (!committed.ok) {
+            const text = `commit di .yano-scan-ignore.json non riuscito: ${committed.error}. Le eccezioni restano valide: committale a mano.`;
+            engine.record(task, { type: "commit_failed", step: e.step, text });
+            log(`[${task.id}] ${text}`);
+            await notify(task, { event: "commit_failed", step: e.step, reason: text });
+          }
         }
       } else if (e.type === "notify") {
         await notify(task, e);
@@ -274,6 +337,20 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return { ok: true, file };
   }
 
+  // Un commit per scrittura del motore, del solo file scritto (mai `git add -A`), poi la verifica che
+  // sia tracciato e pulito: se non lo è l'utente lo sa e le eccezioni restano valide (v14, E).
+  function commitScanIgnores(task, by) {
+    const file = ".yano-scan-ignore.json";
+    try {
+      commitFiles(task.root, [file], `yano(scan): eccezioni approvate da ${by}`);
+      git(task.root, "ls-files", "--error-unmatch", "--", file);
+      if (git(task.root, "status", "--porcelain", "--", file)) throw new Error(`${file} resta modificato dopo il commit`);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: String(err.stdout || err.stderr || err.message).trim().split("\n")[0].slice(0, 300) };
+    }
+  }
+
   // Nel container gli strumenti stanno nell'immagine: si scansiona là e si riporta indietro il JSON.
   function scanInBox(task, dir) {
     const projectIgnore = path.join(task.root, ".yano-scan-ignore.json");
@@ -311,8 +388,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   async function merge(task, step) {
     let result;
+    const from = (() => { try { return head(task.root); } catch { return null; } })();
     try { result = mergeTask(task, task.steps[step].round, task.box ? { wt: wtGit(task), sync: () => boxes.syncBase(task), publish: () => boxes.publishBranch(task) } : {}); }
     catch (err) { result = { ok: false, kind: "user", detail: err.message }; }
+    // Prima di dichiarare il merge: la coda si ferma subito e un'attesa del test non è ambigua.
+    if (result.ok) await markUpdate(task, from);
     await run(task, engine.merged(task, step, result).effects);
   }
 
@@ -645,9 +725,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const state = queueApi.load();
     let changed = queueApi.reconcile(state, { taskOf: (id) => tasks.get(id), branchOf: (item) => branchExists(item.project, `yano/${item.taskId}`) });
     changed = queueApi.refresh(state) || changed;
-    // "starting" rimaste da un riavvio: si ritenta con lo stesso taskId, mai un secondo task.
-    for (const item of state.items.filter((i) => i.status === "starting" && !tasks.has(i.taskId))) changed = (await launch(state, item)) || changed;
-    for (const item of queueApi.pick(state, occupants())) changed = (await launch(state, item)) || changed;
+    const up = updateState();
+    if (selfUpdateApi.blocks(up)) {
+      // La coda non avvia niente mentre aspetta il riavvio; con "pending" e nessun incarico aperto
+      // l'aggiornamento parte adesso (una voce attiva non viene mai interrotta).
+      if (up.phase === "pending" && !working()) await applyUpdate();
+    } else {
+      // "starting" rimaste da un riavvio: si ritenta con lo stesso taskId, mai un secondo task.
+      for (const item of state.items.filter((i) => i.status === "starting" && !tasks.has(i.taskId))) changed = (await launch(state, item)) || changed;
+      for (const item of queueApi.pick(state, occupants())) changed = (await launch(state, item)) || changed;
+    }
     for (const item of state.items.filter((i) => i.status === "stopped" && !i.notified)) {
       item.notified = true;
       changed = true;
@@ -890,6 +977,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     async teams() {
       return listTeams().map((t) => ({ name: t.name, remote: !!t.remote, description: t.description, roles: Object.keys(t.agents), projectRequired: t.workspace !== "documents", playbooks: teamPlaybooks(t).map((p) => ({ name: p.name, title: p.title, useWhen: p.description })) }));
     },
+    // Aggiornamento del motore: non è in TEAM_OPS, un team in container non lo legge né lo comanda.
+    async selfUpdate({ action = "status" } = {}) {
+      const state = selfUpdateApi.load();
+      if (action === "status") return selfUpdateApi.status(state, { root: updateRoot });
+      if (action === "retry") return selfUpdateApi.status(selfUpdateApi.save(selfUpdateApi.retry(state)), { root: updateRoot });
+      throw new Error(`azione sconosciuta: ${action}`);
+    },
     // La coda: stato su file, regole in src/queue.mjs. Non è in TEAM_OPS: un container non la tocca.
     async queue({ action = "list", ...args }) {
       const state = queueApi.load();
@@ -901,7 +995,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (action === "list") {
         // Gli stati che dipendono da altri (after, attesa dell'utente) si ricalcolano: la lista dice il vero.
         if (queueApi.refresh(state)) queueApi.save(state);
-        return { max: queueApi.setMax(state), items: state.items };
+        const up = updateState();
+        return { max: queueApi.setMax(state), items: state.items, update: up.phase === "idle" ? null : { phase: up.phase, reason: up.reason ?? null } };
       }
       if (action === "remove") {
         const removed = queueApi.remove(state, args.id);
@@ -1037,13 +1132,22 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const recheckMs = credentialsRecheckMs();
   const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(() => schedule()).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, promote, schedule, external, recheck: () => queued(() => ops.recheck()), stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, schedule, settleUpdate, hooks, external, recheck: () => queued(() => ops.recheck()), stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const log = (m) => console.log(`${new Date().toISOString()} ${m}`);
   herdrApi.prepareAgentDirs();
   env.migrateVault();
-  writeJson(path.join(HOME, "run", "engine.json"), { pid: process.pid });
+  // Un solo motore alla volta: dopo un aggiornamento il processo nuovo aspetta che il vecchio muoia.
+  const engineFile = path.join(HOME, "run", "engine.json");
+  const alive = (pid) => {
+    try { process.kill(pid, 0); return true; } catch { return false; }
+  };
+  let previous = null;
+  try { previous = readJson(engineFile).pid; } catch {}
+  for (let i = 0; previous && previous !== process.pid && alive(previous) && i < 300; i++) await new Promise((r) => setTimeout(r, 100));
+  writeJson(engineFile, { pid: process.pid });
   const boxTeams = boxApi.boxTeams();
   let gateway;
   let stopping = false;
@@ -1055,15 +1159,28 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     };
     startGateway();
   }
-  const log = (m) => console.log(`${new Date().toISOString()} ${m}`);
   const daemon = startDaemon({ log });
   const mcp = startMcp(daemon.external, { log });
   const chat = startTelegram(daemon.external, { log });
-  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
+  const shutdown = () => {
     stopping = true;
     gateway?.kill();
     mcp.stop();
     chat.stop();
+  };
+  // Riavvio dell'aggiornamento: motore nuovo staccato, stesso log di `yano up`; il vecchio esce con 0.
+  daemon.hooks.restart = () => {
+    shutdown();
+    const out = fs.openSync(path.join(HOME, "engine.log"), "a");
+    spawn(process.execPath, [path.join(ROOT, "src", "daemon.mjs")], { cwd: ROOT, env: process.env, detached: true, stdio: ["ignore", out, out] }).unref();
+    daemon.stop();
+    setTimeout(() => process.exit(0), 100);
+    return new Promise(() => {});
+  };
+  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
+    shutdown();
     daemon.stop().finally(() => process.exit(0));
   });
+  // Dopo il riavvio: health vitale, rollback guardato o idle (v14, C).
+  daemon.settleUpdate().catch((err) => log(`aggiornamento: ${err.message}`));
 }

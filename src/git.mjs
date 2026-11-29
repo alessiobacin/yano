@@ -43,6 +43,8 @@ export const removeWorktree = (task) => git(task.root, "worktree", "remove", tas
 // Pacchetto di revisione: il diff può essere grande, il resto di git resta com'è.
 const rawGit = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 export const head = (repo) => git(repo, "rev-parse", "HEAD");
+// File cambiati fra due commit: serve a capire se un merge ha toccato il motore (v14, A).
+export const changedBetween = (repo, from, to) => git(repo, "diff", "--name-only", `${from}..${to}`).split("\n").filter(Boolean);
 
 // Il lavoro in revisione non è ancora committato: oltre al diff rispetto alla base contano i file
 // non tracciati, che `git diff` da solo non mostra. Il reviewer deve vedere ciò che sta controllando.
@@ -73,6 +75,13 @@ export function mergeTask(task, cleanups = 0, box = {}) {
   if (pending.length) return { ok: false, kind: "dirty", detail: pending.join("\n").slice(0, 1500) };
   const current = git(task.root, "branch", "--show-current");
   if (current !== task.base) return { ok: false, kind: "user", detail: `il progetto è sul branch ${current || "(detached)"} invece di ${task.base}` };
+  // yano committa subito quello che scrive in main (v14, E): una main sporca è una modifica dell'utente,
+  // e il merge si rifiuta prima di toccare git, mai annullato a metà.
+  const dirtyBase = git(task.root, "status", "--porcelain");
+  if (dirtyBase) {
+    const files = dirtyBase.split("\n").slice(0, 20).map((l) => `  ${l.slice(2).trim()}`).join("\n");
+    return { ok: false, kind: "user", detail: `il branch ${task.base} ha modifiche non committate:\n${files}\n\nyano non le tocca: committale o mettile da parte, poi \`yano retry ${task.id}\`` };
+  }
   const output = (e) => String(e.stdout || e.stderr || e.message).slice(0, 600);
   box.sync?.();
   const head = wt("rev-parse", "HEAD");
