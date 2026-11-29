@@ -9,7 +9,7 @@ import { loadVault, vaultStamp, home as defaultHome } from '../vault.mjs';
 import { bearer, json, readJson, sendError } from '../proto.mjs';
 import { requireClient, scopedSecret } from './auth.mjs';
 import { authenticate } from './policy.mjs';
-import { classify, classifyHttp, digest, httpCommand } from '../../../src/classify.mjs';
+import { classify, classifyHttp, dbReadOnly, digest, httpCommand } from '../../../src/classify.mjs';
 import { consumeApproval } from './approvals.mjs';
 import { commandFromArgv, identityOf, openSession, runSsh, sudoCommand } from './ssh.mjs';
 import { observeDeploy, planDeploy, sudoCommandsFrom } from './deploy.mjs';
@@ -347,10 +347,12 @@ export async function startBroker({
         if (secret.kind === 'generic') useOf(secret);
         if (secret.kind !== 'db') throw new YError('BAD_REQUEST', 'il segreto non è di tipo db');
         const reqDb = validateDb(body, secret);
-        const verdict = classifyDbBody(body);
-        if (verdict.level === 'dangerous' && secret.readOnly) {
-          throw new YError('READ_ONLY', 'questo segreto è in sola lettura: le scritture sono rifiutate');
+        // readOnly: allowlist delle operazioni di lettura, non una blocklist da inseguire
+        if (secret.readOnly) {
+          const allowed = dbReadOnly(body);
+          if (!allowed.ok) throw new YError('READ_ONLY', `questo segreto è in sola lettura: ${allowed.why}`);
         }
+        const verdict = classifyDbBody(body);
         gate(secret, dbCommand(body), verdict);
         const rate = limiter.take(`${secretName}\u0000${client}`, secret.rate ?? { max: 60, windowSec: 60 });
         if (!rate.ok) {

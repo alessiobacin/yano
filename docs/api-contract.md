@@ -3394,8 +3394,10 @@ Input (JSON, limite 128 KiB):
 
 - `postgres` accetta solo `op: "query"` (SQL con parametri posizionali, mai concatenazione lato
   broker). `mongodb` accetta `find` (`limit` 1..1000, default 100) e `command`.
-- `readOnly: true` (default): qualsiasi istruzione/Comando di scrittura è rifiutato con
-  `READ_ONLY` (403). Con `readOnly: false` una scrittura è un'operazione rischiosa: `428` finché
+- `readOnly: true` (default): **allowlist**, non blocklist. Postgres: solo `SELECT/SHOW/EXPLAIN/
+  VALUES/TABLE/WITH` senza parole di scrittura (`INTO` compreso) e una sola istruzione. MongoDB:
+  `find` e i comandi di lettura (`count`, `distinct`, `aggregate` senza `$out`/`$merge`, `list*`,
+  `ping`, `hello`, …); qualunque altro comando è rifiutato con `READ_ONLY` (403). Con `readOnly: false` una scrittura è un'operazione rischiosa: `428` finché
   l'utente non autorizza (vedi D).
 - Output 200: postgres `{engine, command, rowCount, columns:[...], rows:[[...]], truncated}`;
   mongo `find` `{engine, count, documents:[...]}`; mongo `command` `{engine, result:{...}}`.
@@ -3465,7 +3467,8 @@ Ogni voce mantiene `name`, `kind`, `target`, `lastUsedAt` e aggiunge `usable` (b
   `x-request-id`, `idempotency-key` e `x-*` diversi dall'intestazione di autenticazione del
   segreto; niente CR/LF; `query` non può contenere il nome del parametro di autenticazione.
   `path` senza `//`, `@`, `\`, schema, segmenti `..`, **anche percent-encoded**: si decodifica
-  (fino a tre volte) e si confronta con `allow.paths` sul percorso come lo vedra' l'upstream.
+  fino al punto fisso (max 10 decodifiche, poi rifiuto) e si confronta con `allow.paths` sul percorso
+  come lo vedra' l'upstream.
 
 ## D. Conferme dell'utente
 

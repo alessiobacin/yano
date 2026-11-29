@@ -11,10 +11,13 @@ const MAX_BODY = 320 * 1024;
 const TEXT_TYPE = [/^text\//i, /^application\/(json|xml|x-www-form-urlencoded)/i];
 const HEADER_OK = /^(accept|content-type|user-agent|x-request-id|idempotency-key|x-[a-z0-9-]+)$/i;
 
+const MAX_DECODE = 10;
+
 function decodePath(path) {
   // L'URL decodifica prima di normalizzare: si guarda il percorso come lo vedrà l'upstream.
+  // Si decodifica fino al punto fisso; oltre il limite si rifiuta (non si sa cosa arriverebbe).
   let s = path;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i <= MAX_DECODE; i++) {
     let next;
     try {
       next = decodeURIComponent(s);
@@ -24,7 +27,7 @@ function decodePath(path) {
     if (next === s) return s;
     s = next;
   }
-  return s;
+  throw new YError('PATH_NOT_ALLOWED', 'percorso non valido: codifica annidata');
 }
 
 export function validatePath(path) {

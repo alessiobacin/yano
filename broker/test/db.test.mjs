@@ -160,3 +160,47 @@ test('/v1/db: motore non supportato â†’ 400 UNSUPPORTED, segreto non concesso â†
     await broker.close();
   }
 });
+
+test('/v1/db: readOnly rifiuta ogni comando di scrittura non coperto dalla blocklist', async () => {
+  const { broker, url, seen } = await boot();
+  const writes = [
+    { op: 'command', command: { mapReduce: 'utenti', out: 'evil' } },
+    { op: 'command', command: { bulkWrite: 1 } },
+    { op: 'command', command: { findAndModify: 'utenti', remove: true } },
+    { op: 'command', command: { insert: 'utenti', documents: [{}] } },
+    { op: 'command', command: { update: 'utenti', updates: [{}] } },
+    { op: 'command', command: { delete: 'utenti', deletes: [{}] } },
+    { op: 'command', command: { dropDatabase: 1 } },
+    { op: 'command', command: { renameCollection: 'a.b' } },
+    { op: 'command', command: { create: 'evil' } },
+  ];
+  try {
+    const before = seen.length;
+    for (const body of writes) {
+      const r = await call(url, 'tok-db', { secret: 'MONGO', ...body });
+      assert.equal(r.status, 403, JSON.stringify(body));
+      assert.equal((await r.json()).error.code, 'READ_ONLY', JSON.stringify(body));
+    }
+    assert.equal(seen.length, before, 'il driver non deve essere raggiunto');
+    // le letture restano permesse
+    for (const body of [
+      { op: 'find', collection: 'utenti' },
+      { op: 'command', command: { count: 'utenti' } },
+      { op: 'command', command: { aggregate: 'utenti', pipeline: [{ $match: { a: 1 } }] } },
+    ]) {
+      const r = await call(url, 'tok-db', { secret: 'MONGO', ...body });
+      assert.equal(r.status, 200, JSON.stringify(body));
+    }
+    // postgres: solo SELECT/SHOW senza INTO e con una sola istruzione
+    for (const sql of ['select 1', 'show server_version', 'select * into t from utenti', 'select 1; select 2']) {
+      const r = await call(url, 'tok-db', { secret: 'DB_RO', op: 'query', sql });
+      if (sql === 'select 1' || sql === 'show server_version') assert.equal(r.status, 200, sql);
+      else {
+        assert.equal(r.status, 403, sql);
+        assert.equal((await r.json()).error.code, 'READ_ONLY', sql);
+      }
+    }
+  } finally {
+    await broker.close();
+  }
+});

@@ -288,3 +288,22 @@ test('/v1/http: l autorizzazione lega corpo, query e header (corpo diverso → n
     await upstream.close();
   }
 });
+
+test('/v1/http: traversal con 1..6 giri di encoding resta sempre 403 e non tocca l upstream', async () => {
+  const { broker, upstream, url } = await boot();
+  const enc = (s) => [...s].map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`).join('');
+  try {
+    let payload = '..';
+    for (let round = 1; round <= 6; round++) {
+      payload = enc(payload);
+      const encoded = `/v1/${payload}`;
+      const r = await call(url, '/v1/http', 'tok-api', { secret: 'STRIPE', path: encoded });
+      assert.equal(r.status, 403, `giro ${round}`);
+      assert.equal((await r.json()).error.code, 'PATH_NOT_ALLOWED', `giro ${round}`);
+    }
+    assert.equal(upstream.seen.length, 0, 'nessuna richiesta deve raggiungere l upstream');
+  } finally {
+    await broker.close();
+    await upstream.close();
+  }
+});

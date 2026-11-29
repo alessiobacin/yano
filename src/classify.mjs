@@ -116,6 +116,36 @@ export function httpCommand({ method = 'GET', path = '/', query = {}, headers = 
   return `HTTP ${String(method).toUpperCase()} ${path}${q ? `?${q}` : ''}${suffix}`;
 }
 
+// Comandi MongoDB di sola lettura: allowlist, così un comando nuovo non passa per errore.
+const MONGO_READ = new Set([
+  'ping', 'hello', 'ismaster', 'buildinfo', 'serverstatus', 'dbstats', 'collstats',
+  'listcollections', 'listindexes', 'listdatabases', 'count', 'distinct', 'aggregate',
+  'find', 'explain', 'getcmdlineopts', 'hostinfo', 'connectionstatus', 'whatsmyuri',
+]);
+
+/** Su un segreto readOnly si ammette solo ciò che è dichiaratamente lettura. */
+export function dbReadOnly(body = {}) {
+  if (body.op === 'find') return { ok: true, why: '' };
+  if (body.op === 'query') {
+    const sql = String(body.sql ?? '').trim();
+    if (!/^(select|show|explain|values|table|with)\b/i.test(sql)) return { ok: false, why: 'solo query di lettura' };
+    if (DB_WRITE.test(sql)) return { ok: false, why: 'la query scrive dati' };
+    if (/;\s*\S/.test(sql)) return { ok: false, why: 'una sola istruzione per richiesta' };
+    return { ok: true, why: '' };
+  }
+  if (body.op === 'command') {
+    const command = body.command ?? {};
+    const names = Object.keys(command);
+    if (!names.length) return { ok: false, why: 'comando vuoto' };
+    // il primo campo è il comando; gli altri sono le sue opzioni (pipeline, cursor, ...)
+    const name = names[0].toLowerCase();
+    if (!MONGO_READ.has(name)) return { ok: false, why: `comando non di lettura: ${names[0]}` };
+    if (name === 'aggregate' && /\$(out|merge)\b/i.test(JSON.stringify(command))) return { ok: false, why: 'aggregazione che scrive' };
+    return { ok: true, why: '' };
+  }
+  return { ok: false, why: 'operazione non riconosciuta' };
+}
+
 /** Chiave dell'approvazione: comando identico, su quel segreto. */
 export function digest(secret, command) {
   return createHash('sha256').update(`${secret}\u0000${command}`).digest('hex');
