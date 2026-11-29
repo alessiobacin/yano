@@ -154,3 +154,43 @@ test("motore: dopo un messaggio da Telegram le risposte tornano lì finché scri
   aedes.close();
   server.close();
 });
+
+test("MCP con la variabile in cassaforte: instradato al broker; generic senza uso resta spento", () => {
+  const vault = {
+    url: "http://host.docker.internal:3200",
+    token: "tok-team-finto",
+    secrets: [
+      { name: "FAKE_TOKEN", use: { mode: "mcp", env: "FAKE_TOKEN" } },
+      { name: "CUSTODITO", use: null },
+    ],
+  };
+  const mcp = { gh: { command: "fake-mcp", args: [], requires: ["FAKE_TOKEN"] }, cust: { command: "x", requires: ["CUSTODITO"] } };
+  assert.deepEqual(herdr.usableMcp(mcp, {}, { vault }), {
+    gh: {
+      url: "http://host.docker.internal:3200/v1/mcp/FAKE_TOKEN",
+      headers: { authorization: "Bearer tok-team-finto" },
+      exposure: "deferred",
+    },
+  });
+  // la variabile è ancora in .env: resta come oggi
+  assert.deepEqual(herdr.usableMcp({ a: { url: "https://x/${FAKE_TOKEN}", requires: ["FAKE_TOKEN"] } }, { FAKE_TOKEN: "v" }, { vault }), { a: { url: "https://x/v" } });
+  // un generic senza modo d'uso non ha un MCP: resta spento
+  assert.deepEqual(herdr.usableMcp({ cust: { command: "x", requires: ["CUSTODITO"] } }, {}, { vault }), {});
+  // senza cassaforte, comportamento invariato
+  assert.deepEqual(herdr.usableMcp(mcp, {}), {});
+});
+
+test("MCP con requires misto (una variabile in .env, una in cassaforte) resta spento", () => {
+  const vault = {
+    url: "http://host.docker.internal:3200",
+    token: "tok",
+    secrets: [
+      { name: "FAKE_TOKEN", use: { mode: "mcp", env: "FAKE_TOKEN" } },
+      { name: "ALTRO", use: { mode: "mcp", env: "ALTRO" } },
+    ],
+  };
+  // metà da .env, metà dalla cassaforte: né l'agente né il broker può darle tutte
+  assert.deepEqual(herdr.usableMcp({ misto: { command: "x", requires: ["ALTRA", "FAKE_TOKEN"] } }, { ALTRA: "v" }, { vault }), {});
+  // due segreti diversi: un solo programma broker non li riceve entrambi
+  assert.deepEqual(herdr.usableMcp({ due: { command: "x", requires: ["FAKE_TOKEN", "ALTRO"] } }, {}, { vault }), {});
+});

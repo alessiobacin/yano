@@ -428,8 +428,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const secrets = env.envFor(task.team, team);
     // La sessione pi è quella del passo che l'agente sta per ricevere.
     const step = task.assignments?.[role]?.step;
-    const command = herdr.agentCommand({ id, role, step, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets) }, extensions: team.extensions, ...where });
+    // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
+    const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url());
+    const command = herdr.agentCommand({ id, role, step, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
     Object.assign(command.env, { YANO_OWNER: env.owner() });
+    if (!task.box && vaultInfo) Object.assign(command.env, { YANO_VAULT_URL: vaultInfo.url, YANO_VAULT_TOKEN: vaultInfo.token });
     const script = herdr.launchScript({ ...command, secrets });
     task.tabs ??= {};
     // La tab di Herdr sta sul Mac: per un task nel container parte dal progetto.

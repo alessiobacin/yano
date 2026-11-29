@@ -25,6 +25,12 @@ export function checkName(name) {
 }
 
 const unquote = (v) => (/^(["']).*\1$/s.test(v) ? v.slice(1, -1) : v);
+
+// Un nome che sembra un segreto: lo si ricorda all'utente, senza toccare nulla.
+const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|AUTH|CREDENTIAL|PRIVATE|DSN|URI|URL/;
+export function looksSecret(name) {
+  return CORE.some((v) => v.name === name && v.secret) || SECRET_NAME.test(String(name ?? ""));
+}
 export function parse(text) {
   const out = {};
   for (const line of text.split(/\r?\n/)) {

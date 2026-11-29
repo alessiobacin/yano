@@ -73,6 +73,32 @@ export function classify(command) {
   return { level: 'safe', why: '' };
 }
 
+// Rotte HTTP che possono pagare, cancellare o togliere accessi.
+const RISKY_PATH = /pay|charge|refund|transfer|withdraw|purchase|order|delete|remove|destroy|revoke|reset|rotate|close|cancel|disable|drop|truncate|admin|password|token|key|secret|member|invite|permission|role/i;
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH']);
+
+/** Rischio di una richiesta HTTP fatta dal broker. */
+export function classifyHttp(method, path) {
+  const m = String(method ?? 'GET').toUpperCase();
+  if (m === 'DELETE') return { level: 'dangerous', why: 'cancella una risorsa' };
+  if (WRITE_METHODS.has(m) && RISKY_PATH.test(String(path ?? ''))) {
+    return { level: 'dangerous', why: 'può pagare, cancellare o togliere accessi' };
+  }
+  return { level: 'safe', why: '' };
+}
+
+const DB_WRITE = /\b(insert|update|delete|drop|truncate|alter|create|replace|dropdatabase|renamecollection|collmod|createindex|dropindex|grant|revoke|copy|vacuum|reindex|refresh)\b/i;
+
+/** Rischio di un'operazione sul database: scritture e comandi che toccano i dati. */
+export function classifyDb(op, text) {
+  const raw = typeof text === 'string' ? text : JSON.stringify(text ?? {});
+  if (op === 'find') return { level: 'safe', why: '' };
+  if (op === 'query' || op === 'command') {
+    return DB_WRITE.test(raw) ? { level: 'dangerous', why: 'scrive o cancella dati' } : { level: 'safe', why: '' };
+  }
+  return { level: 'dangerous', why: 'operazione non riconosciuta' };
+}
+
 /** Chiave dell'approvazione: comando identico, su quel segreto. */
 export function digest(secret, command) {
   return createHash('sha256').update(`${secret}\u0000${command}`).digest('hex');

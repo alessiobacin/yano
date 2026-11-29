@@ -3303,7 +3303,7 @@ redatta.
 Regole di validazione (errore `BAD_REQUEST` con messaggio in italiano, mai il valore):
 
 - `api.origin`: `parseOrigin` (solo http/https, niente credenziali, niente wildcard, niente
-  percorso/query/fragment). `auth.name`: `^[A-Za-z0-9-]{1,64}$`. `auth.scheme`: `^[A-Za-z]*$`
+  percorso/query/fragment). `auth.name`: `^[A-Za-z0-9_-]{1,64}$` (il trattino basso serve all'esempio `api_key`). `auth.scheme`: `^[A-Za-z]*$`
   (stringa vuota = valore nudo). `allow.methods`: sottoinsieme di
   `GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS`, maiuscolo, non vuoto. `allow.paths`: 1..20 voci,
   ognuna `^\/[A-Za-z0-9._~\-/*]*$`, deve iniziare con `/`, niente `..`; l'ultima `*` è un prefisso.
@@ -3403,7 +3403,8 @@ Input (JSON, limite 128 KiB):
   `UNSUPPORTED` 400 (engine diverso da postgres/mongodb), `APPROVAL_REQUIRED` 428,
   `APPROVAL_DENIED` 403, `RATE_LIMITED` 429, `UPSTREAM_ERROR` 502, `TIMEOUT` 504.
 - I driver (`pg`, `mongodb`) si importano **pigramente** solo quando serve un segreto di quel
-  tipo. `startBroker({ connect })` accetta driver finti per i test: nessun database vero.
+  tipo; si installano a parte (`cd broker && npm i pg mongodb`), senza risposta `UPSTREAM_ERROR`.
+  `startBroker({ connect })` accetta driver finti per i test: nessun database vero.
 
 **Cosa non è coperto (dichiarato nel README).** Niente tunnel TCP grezzo né connessioni con
 driver lato agente; niente MySQL/Redis/SQLite; niente transazioni distribuite su più chiamate;
@@ -3524,6 +3525,10 @@ yano vault import-env <NOME>
 ```
 
 - Valore: prompt nascosto oppure `--password-stdin`; **mai** in `argv` e **mai** stampato.
+- `yano vault use` senza `--mode` dichiara `mcp` (il caso più comune: server MCP che pretende la
+  variabile); `--mode exec` per un programma a riga di comando.
+- `yano vault use` accetta i nomi brevi del contratto (`--program`, `--env`, `--mode`, `--args`,
+  `--cwd`); `yano vault add --kind generic` accetta anche `--use-*`.
 - `yano vault add` valida con `normalizeSecret` (punto A). `api` accetta `--header` **oppure**
   `--query`, non entrambi. `--allow-private` è richiesto per un'origine loopback/RFC1918 e lo dice.
 - `yano vault use` vale solo per `generic` (e per cambiare il modo di uso); scrive `use` e lascia

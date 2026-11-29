@@ -391,17 +391,128 @@ export default async function (pi: ExtensionAPI) {
     };
     const show = (s: string) => (s.length > 20_000 ? `${s.slice(0, 5000)}\n…\n${s.slice(-15_000)}` : s);
 
+    const destination = (s: any) =>
+      s.kind === "ssh" ? `${s.target.user}@${s.target.host}:${s.target.port}`
+        : s.kind === "api" ? s.target.origin
+          : s.kind === "db" ? `${s.target.engine}://${s.target.host}:${s.target.port}/${s.target.database}`
+            : "(custodito)";
+
     pi.registerTool({
       name: "yano_servers",
       label: "yano servers",
-      description: "Elenca i server su cui questo team può operare (quelli registrati e concessi)",
+      description: "Elenca i segreti che questo team può usare (server, api, db, programmi) e la loro destinazione",
       parameters: Type.Object({}),
       async execute() {
         const { text } = await api("/v1/secrets");
         const { secrets } = JSON.parse(text);
-        const servers = secrets.filter((s: any) => s.kind === "ssh");
-        if (!servers.length) return text("Nessun server concesso a questo team.");
-        return text(servers.map((s: any) => `${s.name}  ${s.target.user}@${s.target.host}:${s.target.port}`).join("\n"));
+        const usable = secrets.filter((s: any) => s.usable);
+        if (!usable.length) return text("Nessun segreto usabile concesso a questo team.");
+        return text(usable.map((s: any) => `${s.name}  ${s.kind}  ${destination(s)}`).join("\n"));
+      },
+    });
+    // Un 428 lo decide il broker, non l'agente: si chiede l'autorizzazione e si ritenta una volta.
+    const approved = async (pathName: string, secretName: string, body: any, command: string) => {
+      try {
+        return await api(pathName, body);
+      } catch (err: any) {
+        if (err.status === 404) throw new Error(`${secretName}: segreto non in cassaforte o non concesso a questo team (vedi yano_servers).`);
+        if (err.status !== 428) throw err;
+        const reason = await refuse(secretName, command, err.error?.message ?? "operazione da confermare");
+        if (reason) throw new Error(reason);
+        try {
+          return await api(pathName, body);
+        } catch (again: any) {
+          if (again.status === 403) throw new Error(`Negato: ${again.message}`);
+          if (again.status === 428) throw new Error("L'autorizzazione non è ancora arrivata: consegna con verdict \"needs_user\".");
+          throw again;
+        }
+      }
+    };
+
+    pi.registerTool({
+      name: "yano_http",
+      label: "yano http",
+      description: "Fa una richiesta HTTP a un servizio registrato: la chiave la inserisce il broker, tu non la vedi. Solo l'origine fissata; le operazioni che possono pagare o cancellare richiedono l'autorizzazione di chi ha chiesto il lavoro",
+      parameters: Type.Object({
+        secret: Type.String({ description: "nome del segreto api, come lo elenca yano_servers" }),
+        path: Type.String({ description: "percorso relativo all'origine del segreto (es. /v1/charges)" }),
+        method: Type.Optional(Type.String({ description: "predefinito GET" })),
+        query: Type.Optional(Type.String({ description: "parametri in forma a=b&c=d" })),
+        body: Type.Optional(Type.String({ description: "corpo della richiesta, se serve" })),
+      }),
+      async execute(_id: string, p: any) {
+        const method = String(p.method ?? "GET").toUpperCase();
+        const query: Record<string, string> = {};
+        for (const [k, v] of new URLSearchParams(String(p.query ?? ""))) query[k] = v;
+        const body: any = { secret: p.secret, taskId, method, path: p.path, query };
+        if (p.body !== undefined) body.body = p.body;
+        const { text: raw } = await approved("/v1/http", p.secret, body, `HTTP ${method} ${p.path}`);
+        return text(show(raw));
+      },
+    });
+
+    pi.registerTool({
+      name: "yano_db",
+      label: "yano db",
+      description: "Interroga un database registrato: si autentica il broker, tu non vedi le credenziali. In sola lettura salvo diversa scelta dell'utente; le scritture richiedono l'autorizzazione",
+      parameters: Type.Object({
+        secret: Type.String({ description: "nome del segreto db, come lo elenca yano_servers" }),
+        op: Type.String({ description: "query (postgres) | find o command (mongodb)" }),
+        sql: Type.Optional(Type.String({ description: "SQL con parametri posizionali ($1…)" })),
+        params: Type.Optional(Type.String({ description: "parametri in JSON, es. [7]" })),
+        collection: Type.Optional(Type.String()),
+        filter: Type.Optional(Type.String({ description: "filtro MongoDB in JSON" })),
+        projection: Type.Optional(Type.String({ description: "proiezione MongoDB in JSON" })),
+        command: Type.Optional(Type.String({ description: "comando MongoDB in JSON" })),
+        limit: Type.Optional(Type.Number()),
+      }),
+      async execute(_id: string, p: any) {
+        const body: any = { secret: p.secret, taskId, op: p.op };
+        let command: string;
+        if (p.op === "query") {
+          body.sql = p.sql;
+          if (p.params) body.params = JSON.parse(p.params);
+          command = `DB query ${p.sql}`;
+        } else if (p.op === "find") {
+          body.collection = p.collection;
+          if (p.filter) body.filter = JSON.parse(p.filter);
+          if (p.projection) body.projection = JSON.parse(p.projection);
+          if (p.limit) body.limit = p.limit;
+          command = `DB find ${p.collection} ${JSON.stringify(body.filter ?? {})}`;
+        } else {
+          body.command = JSON.parse(String(p.command ?? "{}"));
+          command = `DB command ${JSON.stringify(body.command)}`;
+        }
+        const { text: raw } = await approved("/v1/db", p.secret, body, command);
+        return text(show(raw));
+      },
+    });
+
+    pi.registerTool({
+      name: "yano_run",
+      label: "yano run",
+      description: "Esegue un programma dichiarato dall'utente con il suo segreto nell'ambiente: il programma parte sul Mac, nel broker. Tu non scegli comando né ambiente e non vedi il valore",
+      parameters: Type.Object({
+        secret: Type.String({ description: "nome del segreto generic, come lo elenca yano_servers" }),
+        args: Type.Optional(Type.String({ description: "argomenti separati da spazio (solo quelli ammessi)" })),
+        timeoutSeconds: Type.Optional(Type.Number()),
+      }),
+      async execute(_id: string, p: any) {
+        const args = String(p.args ?? "").split(/\s+/).filter(Boolean);
+        const timeoutMs = Math.min(Math.max(p.timeoutSeconds ?? 120, 5), 900) * 1000;
+        const { text: raw } = await approved("/v1/program", p.secret, { secret: p.secret, taskId, args, timeoutMs }, `PROGRAM ${p.secret}`);
+        let out = "";
+        let err = "";
+        let code = 0;
+        for (const line of raw.split("\n").filter(Boolean)) {
+          const frame = JSON.parse(line);
+          if (frame.type === "stdout") out += frame.data;
+          else if (frame.type === "stderr") err += frame.data;
+          else if (frame.type === "exit") code = frame.code;
+          else if (frame.type === "error") err += `\n${frame.code}: ${frame.message}`;
+        }
+        if (code !== 0) throw new Error(`${p.secret}: uscita ${code}\n${show(`${out}${err ? `\n[stderr]\n${err}` : ""}`)}`);
+        return text(`${p.secret}: ok\n${show(out)}`);
       },
     });
     pi.registerTool({

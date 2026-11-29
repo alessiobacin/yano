@@ -38,3 +38,13 @@ export function makeRedactor(pairs = []) {
     return out;
   };
 }
+
+/** Oscura le stringhe dentro un valore JSON-like (righe e documenti del database). */
+export function redactDeep(redact, value) {
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map((v) => redactDeep(redact, v));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [redact(k), redactDeep(redact, v)]));
+  }
+  return value;
+}

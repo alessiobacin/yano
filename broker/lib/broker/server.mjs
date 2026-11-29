@@ -3,25 +3,34 @@ import { chmodSync, existsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { YError } from '../errors.mjs';
 import { appendAudit, readAudit } from '../audit.mjs';
-import { makeRedactor } from '../redact.mjs';
+import { makeRedactor, redactDeep } from '../redact.mjs';
 import { secretValues } from '../model.mjs';
 import { loadVault, vaultStamp, home as defaultHome } from '../vault.mjs';
 import { bearer, json, readJson, sendError } from '../proto.mjs';
 import { requireClient, scopedSecret } from './auth.mjs';
 import { authenticate } from './policy.mjs';
-import { classify, digest } from '../../../src/classify.mjs';
+import { classify, classifyHttp, digest } from '../../../src/classify.mjs';
 import { consumeApproval } from './approvals.mjs';
 import { commandFromArgv, identityOf, openSession, runSsh, sudoCommand } from './ssh.mjs';
 import { observeDeploy, planDeploy, sudoCommandsFrom } from './deploy.mjs';
 import { runLogin } from './web.mjs';
 import { engineKind } from './engine.mjs';
+import { callHttp } from './http.mjs';
+import { classifyDbBody, dbCommand, defaultConnect, runDb, validateDb } from './db.mjs';
+import { McpProxy, runProgram, useOf } from './program.mjs';
+import { makeRateLimiter } from './ratelimit.mjs';
 
 export const VERSION = '0.1.0';
 
 function targetOf(s) {
-  if (s.kind !== 'ssh') return { origin: s.kind === 'web' ? s.origin : undefined };
-  return { host: s.host, port: s.port, user: s.deploy?.user ?? s.user };
+  if (s.kind === 'ssh') return { host: s.host, port: s.port, user: s.deploy?.user ?? s.user };
+  if (s.kind === 'web' || s.kind === 'api') return { origin: s.origin };
+  if (s.kind === 'db') return { engine: s.engine, host: s.host, port: s.port, database: s.database };
+  return {};
 }
+
+// Un generic custodito ma senza modo d'uso non è usabile dagli agenti.
+const usable = (s) => s.kind !== 'generic' || !!s.use;
 
 function lastUsed(h, name) {
   const entries = readAudit(h, 500);
@@ -65,10 +74,13 @@ export async function startBroker({
   socketPath = join(home, 'broker.sock'),
   tcp = true,
   engine = engineKind(),
+  connect = defaultConnect(),
+  lookup,
 } = {}) {
   let vault = loadVault(home, passphrase);
   let stamp = vaultStamp(home);
   const startedAt = Date.now();
+  const limiter = makeRateLimiter();
 
   // la cassaforte può essere modificata solo dall'amministrazione locale: si ricarica su cambiamento
   const current = () => {
@@ -81,6 +93,13 @@ export async function startBroker({
     } catch {}
     return vault;
   };
+
+  // Ponte MCP: un processo per segreto, avviato dal broker col valore nel suo ambiente.
+  const mcp = new McpProxy({
+    home,
+    redact: (s) => makeRedactor(Object.entries(current().secrets).flatMap(([n, x]) => secretValues(n, x)))(s),
+    onLine: (line) => appendAudit({ ts: new Date().toISOString(), action: 'mcp', client: 'broker', result: 'output', line }, home),
+  });
 
   const handler = async (req, res) => {
     const vaultNow = current();
@@ -104,8 +123,8 @@ export async function startBroker({
     };
 
     // Classificazione e approvazione: le applica il broker, non l'agente.
-    const gate = (secret, command) => {
-      const { level, why } = classify(command);
+    const gate = (secret, command, risk = classify(command)) => {
+      const { level, why } = risk;
       if (level === 'safe') return;
       const key = digest(secretName, command);
       const verdict = consumeApproval({ home: controlDir, secret: secretName, command });
@@ -160,7 +179,7 @@ export async function startBroker({
       if (req.method === 'GET' && path === '/v1/secrets') {
         const secrets = Object.entries(vaultNow.secrets)
           .filter(([n]) => id.allow.includes('*') || id.allow.includes(n))
-          .map(([name, s]) => ({ name, kind: s.kind, target: targetOf(s), lastUsedAt: lastUsed(home, name) }));
+          .map(([name, s]) => ({ name, kind: s.kind, target: targetOf(s), lastUsedAt: lastUsed(home, name), usable: usable(s), use: s.kind === 'generic' ? (s.use ? { mode: s.use.mode } : null) : null }));
         return json(res, 200, { secrets });
       }
 
@@ -295,6 +314,91 @@ export async function startBroker({
         }
       }
 
+      // --- Segreti usati dal broker per conto dell'agente (v16) ---
+      if (req.method === 'POST' && path === '/v1/http') {
+        action = 'http';
+        const body = await readJson(req, 320 * 1024);
+        secretName = typeof body.secret === 'string' ? body.secret : undefined;
+        task = typeof body.taskId === 'string' ? body.taskId.slice(0, 40) : undefined;
+        const secret = scopedSecret(vaultNow, id, body.secret);
+        if (secret.kind === 'generic') useOf(secret);
+        if (secret.kind !== 'api') throw new YError('BAD_REQUEST', 'il segreto non è di tipo api');
+        if (!secret.origin) throw new YError('USAGE_UNDECLARED', 'il segreto non ha un origine dichiarata');
+        const method = String(body.method ?? 'GET').toUpperCase();
+        gate(secret, `HTTP ${method} ${body.path}`, classifyHttp(method, body.path));
+        const rate = limiter.take(`${secretName}\u0000${client}`, secret.rate);
+        if (!rate.ok) {
+          res.setHeader('retry-after', String(rate.retryAfterSec));
+          throw new YError('RATE_LIMITED', `troppe richieste: riprova fra ${rate.retryAfterSec} s`, { retryAfterSec: rate.retryAfterSec });
+        }
+        const out = await callHttp({ secret, body, redact, lookup });
+        audit({ secret: secretName, action, method, path: String(body.path ?? '').split('?')[0], status: out.status, result: 'ok', digest: approved });
+        return json(res, 200, { ...out, rateRemaining: rate.remaining });
+      }
+
+      if (req.method === 'POST' && path === '/v1/db') {
+        action = 'db';
+        const body = await readJson(req, 128 * 1024);
+        secretName = typeof body.secret === 'string' ? body.secret : undefined;
+        task = typeof body.taskId === 'string' ? body.taskId.slice(0, 40) : undefined;
+        const secret = scopedSecret(vaultNow, id, body.secret);
+        if (secret.kind === 'generic') useOf(secret);
+        if (secret.kind !== 'db') throw new YError('BAD_REQUEST', 'il segreto non è di tipo db');
+        const reqDb = validateDb(body, secret);
+        const verdict = classifyDbBody(body);
+        if (verdict.level === 'dangerous' && secret.readOnly) {
+          throw new YError('READ_ONLY', 'questo segreto è in sola lettura: le scritture sono rifiutate');
+        }
+        gate(secret, dbCommand(body), verdict);
+        const rate = limiter.take(`${secretName}\u0000${client}`, secret.rate ?? { max: 60, windowSec: 60 });
+        if (!rate.ok) {
+          res.setHeader('retry-after', String(rate.retryAfterSec));
+          throw new YError('RATE_LIMITED', `troppe richieste: riprova fra ${rate.retryAfterSec} s`, { retryAfterSec: rate.retryAfterSec });
+        }
+        const out = await runDb({ secret, req: reqDb, connect });
+        audit({ secret: secretName, action, method: body.op, result: 'ok', digest: approved });
+        return json(res, 200, redactDeep(redact, out));
+      }
+
+      if (req.method === 'POST' && path === '/v1/program') {
+        action = 'program';
+        const body = await readJson(req, 128 * 1024);
+        secretName = typeof body.secret === 'string' ? body.secret : undefined;
+        task = typeof body.taskId === 'string' ? body.taskId.slice(0, 40) : undefined;
+        const secret = scopedSecret(vaultNow, id, body.secret);
+        const use = useOf(secret);
+        if (use.mode !== 'exec') throw new YError('BAD_REQUEST', 'questo segreto è dichiarato per l uso mcp: usa /v1/mcp/<nome>');
+        const rate = limiter.take(`${secretName}\u0000${client}`, secret.rate ?? { max: 60, windowSec: 60 });
+        if (!rate.ok) {
+          res.setHeader('retry-after', String(rate.retryAfterSec));
+          throw new YError('RATE_LIMITED', `troppe richieste: riprova fra ${rate.retryAfterSec} s`, { retryAfterSec: rate.retryAfterSec });
+        }
+        return await runStream({ secret, target: use.command, timeoutMs: 120000, invoke: (cb) => runProgram({ secret, body, home, ...cb }) });
+      }
+
+      const mcpPath = /^\/v1\/mcp\/([^/]+)$/.exec(path);
+      if (req.method === 'POST' && mcpPath) {
+        action = 'mcp';
+        secretName = decodeURIComponent(mcpPath[1]);
+        const body = await readJson(req, 1024 * 1024);
+        const secret = scopedSecret(vaultNow, id, secretName);
+        const use = useOf(secret);
+        if (use.mode !== 'mcp') throw new YError('USAGE_UNDECLARED', 'questo segreto è dichiarato per l uso exec: usa /v1/program');
+        const rate = limiter.take(`${secretName}\u0000${client}`, secret.rate ?? { max: 60, windowSec: 60 });
+        if (!rate.ok) {
+          res.setHeader('retry-after', String(rate.retryAfterSec));
+          throw new YError('RATE_LIMITED', `troppe richieste: riprova fra ${rate.retryAfterSec} s`, { retryAfterSec: rate.retryAfterSec });
+        }
+        const out = await mcp.call(secretName, secret, body);
+        audit({ secret: secretName, action, result: 'ok' });
+        if (out.notification) {
+          res.writeHead(202, { 'cache-control': 'no-store' });
+          return res.end();
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(out.reply);
+      }
+
       throw new YError('NOT_FOUND', `rotta non disponibile: ${req.method} ${path}`);
     } catch (e) {
       const err = new YError(e?.code ?? 'INTERNAL', redact(e?.message ?? String(e)), e?.details);
@@ -332,6 +436,7 @@ export async function startBroker({
     socketPath: seenSocket,
     engine,
     close: async () => {
+      mcp.close();
       await Promise.all(servers.map((s) => new Promise((r) => s.close(r))));
       if (seenSocket && existsSync(seenSocket)) unlinkSync(seenSocket);
     },
