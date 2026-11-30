@@ -21,6 +21,7 @@ import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
 import * as serverCli from "../src/server.mjs";
 import * as teams from "../src/teams.mjs";
+import * as paperclip from "../src/paperclip.mjs";
 import * as diary from "../src/diary.mjs";
 import * as memory from "../src/memory.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
@@ -52,6 +53,7 @@ yano analyst at "06:30" | off | on | budget [n]
 yano analyst web [nome url|off]   ricerca web dell'analista (MCP)
 yano analyst report [AAAA-MM-GG] rapporto del giorno
 yano update [status|retry]   aggiornamento del motore: cosa è in sospeso, come riprovare
+yano celeris [status|report|on <uso>|off <uso>|allow <progetto>|eval <uso> <file>|clear]   decisioni veloci: stato, rapporto, valutazione
 yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design '<json>'] [--credentials A,B]
 yano design list             marchi ammessi, commit fissato, versione dell'estrattore
 yano design brand <marchio> [--project <cartella>] [--team dev]
@@ -107,6 +109,7 @@ yano vault hostkey add <host[:porta]>        host key da stdin (formato known_ho
 yano server add <nome> [--host …] [--user …] [--auth key|password] [--key-file …] [--sudo password|nopasswd]
                              prepara il server per gli agenti: utente deploy, chiave, sudo chiuso
 yano server check <nome>     riparazione e controllo ripetibili (mostra le differenze, chiede conferma)
+yano import paperclip --source <segreto-ssh> [--team <team>] [--apply] [--apply-permissions]   segreti, MCP e permessi da Paperclip nella cassaforte (solo host)
 yano vault audit [n]         ultime righe del registro del broker
 yano approve <task> [--no]   autorizza o nega un comando che può perdere dati
 yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
@@ -339,6 +342,73 @@ async function engine(msg, { print = true } = {}) {
   } finally { client.end(true); }
 }
 
+// Celeris: stato, rapporto, accensione di un uso solo sopra soglia (contratto t34, G).
+async function celerisCommand(...rest) {
+  const [sub = "status", arg] = rest;
+  const celeris = await import("../src/celeris.mjs");
+  const pct = (n) => (n == null ? "n/d" : `${(n * 100).toFixed(1)}%`);
+  if (sub === "status") {
+    const s = celeris.status();
+    console.log(`Chiave: ${s.key ? "presente" : "assente (CELERIS_API_KEY in ~/.yano/.env)"}`);
+    console.log(`Progetto: ${s.project ? "abilitato" : "spento (solo il repo di yano, o: yano celeris allow <progetto>)"}`);
+    console.log(`Modalità: ${s.shadow ? "ombra (decide il motore, Celeris registra)" : "vivo"}`);
+    for (const [use, u] of Object.entries(s.uses)) console.log(`  ${use.padEnd(8)} ${u.enabled ? "acceso" : "spento "} soglia ${u.threshold}`);
+    console.log(`Oggi: ${s.today.calls} chiamate, ${s.today.inputTokens} token, ${s.today.usd.toFixed(6)} USD (tetto ${s.caps.callsPerDay} chiamate / ${s.caps.inputTokensPerDay} token / ${s.caps.usdPerDay} USD)`);
+    if (s.fallbacks.length) console.log(`Ultimi ripieghi: ${s.fallbacks.map((f) => `${f.use}:${f.fallback}`).join(", ")}`);
+    return;
+  }
+  if (sub === "report") {
+    const at = rest.indexOf("--giorni");
+    const rep = celeris.report(at >= 0 ? { days: Number(rest[at + 1]) || 30 } : {});
+    console.log(`Ultimi ${rep.days} giorni · ${rep.price.usdPerMillionInputTokens} USD/M in ingresso (${rep.price.source})`);
+    for (const [use, u] of Object.entries(rep.uses)) {
+      const score = u.precision != null ? `precisione ${pct(u.precision)} richiamo ${pct(u.recall)}` : `accuratezza ${pct(u.accuracy)}`;
+      console.log(`${use.padEnd(8)} casi ${u.cases} · ${score} · Brier ${u.brier == null ? "n/d" : u.brier.toFixed(3)} · ECE ${u.ece == null ? "n/d" : u.ece.toFixed(3)} · p50 ${u.p50 ?? "n/d"} ms · p95 ${u.p95 ?? "n/d"} ms · ${u.inputTokens} token · ${u.costUsd.toFixed(6)} USD · risparmio netto ${u.savingsUsd.toFixed(6)} USD · costo errore ${u.errorCostUsd == null ? "n/d" : `${u.errorCostUsd.toFixed(6)} USD`} · ${u.gate.pass ? "sopra soglia" : "sotto soglia"}${u.gate.pass ? "" : ` (${u.gate.reasons.join("; ")})`}`);
+    }
+    console.log(`Nota prezzo: ${rep.price.note}`);
+    return;
+  }
+  if (sub === "on") {
+    const r = celeris.activate(arg, { force: rest.includes("--force") });
+    if (!r.ok) {
+      process.exitCode = 1;
+      console.log(`${arg} resta spento: ${r.reasons.join("; ")}`);
+      return;
+    }
+    console.log(`${arg}: acceso${r.forced ? " (forzato sotto soglia, scritto nel registro)" : ""}`);
+    return;
+  }
+  if (sub === "off") {
+    celeris.deactivate(arg);
+    console.log(`${arg}: spento`);
+    return;
+  }
+  if (sub === "allow") {
+    if (!arg) throw new Error("uso: yano celeris allow <progetto>");
+    celeris.allow(path.resolve(arg));
+    console.log(`${path.resolve(arg)}: abilitato per Celeris`);
+    return;
+  }
+  if (sub === "eval") {
+    if (!arg) throw new Error("uso: yano celeris eval <uso> <campioni.jsonl>");
+    const file = rest[2];
+    if (!file) throw new Error("uso: yano celeris eval <uso> <campioni.jsonl>");
+    const samples = fs.readFileSync(path.resolve(file), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    if (!samples.length || samples.some((s) => typeof s.state !== "string" || s.label === undefined)) throw new Error("ogni riga deve avere state (testo) e label (etichetta vera)");
+    const results = await celeris.evaluate(arg, samples, { project: process.cwd() });
+    const rep = celeris.report().uses[arg];
+    const scored = rep.precision != null ? `precisione ${pct(rep.precision)} richiamo ${pct(rep.recall)}` : `accuratezza ${pct(rep.accuracy)}`;
+    console.log(`valutati ${results.length} campioni per ${arg}: ${results.filter((r) => r.fallback === null).length} decisioni, ${results.filter((r) => r.fallback).length} ripieghi`);
+    console.log(`${arg}: casi ${rep.cases} · ${scored} · ${rep.gate.pass ? "sopra soglia" : `sotto soglia (${rep.gate.reasons.join("; ")})`}`);
+    return;
+  }
+  if (sub === "clear") {
+    console.log(`registro del giorno azzerato (${celeris.clear()} righe di altri giorni restano)`);
+    return;
+  }
+  throw new Error("uso: yano celeris [status|report [--giorni N]|on <uso> [--force]|off <uso>|allow <progetto>|eval <uso> <campioni.jsonl>|clear]");
+}
+
 // L'aggiornamento del motore: cosa è in sospeso e come riprovare (contratto v14, D4).
 async function updateCommand(...rest) {
   const [action = "status"] = rest;
@@ -349,11 +419,17 @@ async function updateCommand(...rest) {
     return;
   }
   if (action !== "status") throw new Error("uso: yano update [status|retry]");
+  // I tre servizi, col commit che eseguono: un gestore segreti vecchio si vede qui (contratto v24, F).
+  const services = async () => {
+    console.log("servizi:");
+    console.log(health.report(await health.checkServices()));
+  };
   const s = await engine({ op: "selfUpdate", action: "status" }, { print: false });
   const sha = (v) => String(v ?? "").slice(0, 7);
   if (s.phase === "idle") {
     console.log(`nessun aggiornamento in sospeso (HEAD ${sha(s.head)})`);
     if (s.lastGood) console.log(`ultima versione buona: ${sha(s.lastGood.commit)} (${s.lastGood.at})`);
+    await services();
     return;
   }
   console.log(`aggiornamento di yano: ${s.phase}${s.reason ? ` — ${s.reason}` : ""}`);
@@ -365,6 +441,7 @@ async function updateCommand(...rest) {
   if (s.lastGood) console.log(`ultima versione buona: ${sha(s.lastGood.commit)} (${s.lastGood.at})`);
   console.log(`HEAD attuale di ${s.root}: ${sha(s.head)}`);
   if (s.phase === "tests_failed" || s.phase === "broken") console.log("per riprovare dopo aver corretto: yano update retry");
+  await services();
 }
 
 // Perché una voce aspetta, in una riga: chi la ferma e quali file (contratto v17, F).
@@ -1295,6 +1372,10 @@ try {
     await envCommand(...args);
   }
   else if (cmd === "vault") await vaultCommand(...args);
+  else if (cmd === "import") {
+    if (a !== "paperclip") throw new Error("uso: yano import paperclip --source <segreto-ssh> [--team <team>] [--apply] [--apply-permissions]");
+    process.exitCode = (await paperclip.command(args.slice(1))).exit;
+  }
   else if (cmd === "server") {
     process.exitCode = await serverCli.serverCommand(a, args.slice(1), {
       ask, log: console.log, error: console.error, tty: () => process.stdin.isTTY === true,
@@ -1320,6 +1401,7 @@ try {
   else if (cmd === "queue") await queueCommand(...args);
   else if (cmd === "analyst") await analystCommand(...args);
   else if (cmd === "update") await updateCommand(...args);
+  else if (cmd === "celeris") await celerisCommand(...args);
   else if (cmd === "context") await contextCommand(args);
   else if (cmd === "task") {
     if (!a || !b) throw new Error("uso: yano task <progetto|-> \"titolo\" [\"descrizione\"] [team] [playbook]");

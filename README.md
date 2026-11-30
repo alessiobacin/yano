@@ -71,13 +71,15 @@ Puoi inserire in anticipo anche le variabili dei team che installerai: quando im
 | `YANO_OWNER` | il tuo nome |
 | `LLMPROXY_BASE_URL`, `LLMPROXY_API_KEY` | i modelli (la chiave viene provata e scritta in `~/.pi/agent/models.json`) |
 | `TELEGRAM_BOT_TOKEN` | avvisi e risposte dal telefono (facoltativa) |
+| `CELERIS_API_KEY` | decisioni veloci del motore (facoltativa, **solo motore**: non arriva a team, container o log) |
+| `CELERIS_BASE_URL` | indirizzo di Celeris, se diverso dal default (facoltativa, solo motore) |
 | `TAVILY_API_KEY`, `BRAVE_API_KEY` | ricerca web del team builder (facoltative) |
 | `YANO_TESTS_TIMEOUT_MS` | tetto dell'esecuzione della suite fatta dal motore (default 10 minuti) |
 | `YANO_TESTS_CMD` | comando della suite al posto di `npm test --silent` (facoltativa) |
 | `YANO_UPDATE` | `off` disattiva l'aggiornamento automatico del motore |
 | `YANO_UPDATE_HEALTH_WAIT_MS` | quanto si aspetta che i servizi tornino su dopo il riavvio (default 2 minuti) |
 
-A ogni team arrivano solo le variabili che dichiara; l'orchestratore le vede tutte tranne quelle del motore (llmProxy, Telegram). La chiave di llmProxy non entra nei container: parlano con un gateway locale.
+A ogni team arrivano solo le variabili che dichiara; l'orchestratore le vede tutte tranne quelle del motore (llmProxy, Telegram, Celeris). La chiave di llmProxy non entra nei container: parlano con un gateway locale.
 
 > `yano secret` e `yano secrets` restano **alias di `yano env`** (variabili d'ambiente) e lo dicono
 > quando li usi. Chiavi, password e login ai siti non sono variabili: quelli stanno nel gestore
@@ -274,6 +276,15 @@ stampa la provenienza (`repo` oppure `~/yano-work/teams`); a parità di nome vin
 I team `onDemand` si accendono al primo task. Ogni team è una cartella autonoma (ruoli, prompt,
 skill, playbook), dentro o fuori dalla repo.
 
+Il workspace Herdr di ogni team residente (gli altri) resta sempre aperto: `yano up` lo crea se
+manca e ci tiene una tab `in attesa` nella home, che la chiusura delle tab dei task non tocca. Se riavvii Herdr
+o yano, il motore lo ricrea al primo giro (o lo riprende, se Herdr l'ha tenuto con un id nuovo). Il
+motore tocca solo i workspace registrati in `~/.yano/workspaces.json`: un workspace con il nome di un
+team ma non registrato è tuo, e non viene rinominato, chiuso o riempito di tab — per quel team nessun
+agente apre tab. Limite dichiarato: quando l'etichetta è registrata, un workspace con quel nome torna
+nostro anche dopo un riavvio di Herdr, quindi non chiamare `sviluppo` un workspace personale. I team
+`onDemand` restano come prima: il workspace nasce col primo task.
+
 ### Remediation
 
 Il team `remediation` non è più nella repo: il pacchetto importabile è in
@@ -452,6 +463,57 @@ del tutto mentre il processo che l'ha lanciato resta vivo; `reap` non lascia pid
 incarico oltre il limite del passo **e** un comando appeso arriva `unstick` e nessuna consulenza,
 e la consulenza torna al giro dopo.
 
+## Celeris: decisioni veloci
+
+Celeris (`celeris-1.1-decision`) risponde a domande sì/no o a scelta in decine di millisecondi. Il
+motore lo usa solo dove può **misurabilmente** risparmiare tempo o token, e solo dopo averlo misurato.
+
+```bash
+yano env set CELERIS_API_KEY      # solo motore: non arriva a team, container, incarichi, diari, log
+yano celeris                     # chiave, progetto, modalità, usi accesi/spenti, spesa di oggi
+yano celeris report --giorni 30  # casi, accuratezza, Brier, ECE, p50/p95, token, costo, risparmio
+yano celeris on advisor          # accende un uso: solo se il rapporto lo promuove
+yano celeris on toolout --force  # lo accende lo stesso, ma resta scritto nel registro
+yano celeris off toolout         # spegne subito
+yano celeris allow ~/altro-repo  # abilita un progetto diverso da yano, uno alla volta
+yano celeris eval toolout campioni.jsonl   # misura un uso su campioni con etichette vere ({"state", "label", "source"})
+yano celeris clear               # azzera il registro del giorno
+```
+
+**Prima di accendere**: nella console di Celeris (`console.celeris.ai`) attiva l'opt-out dalla
+conservazione dei campioni di prompt (Organization). La politica di Celeris conserva metadati,
+record di fatturazione e campioni di prompt/risposte per diagnosi e miglioramento, salvati dopo la
+rimozione dei dati personali che il servizio rileva. Per questo: solo dati finti o pubblici del
+repository di yano, e nessun altro progetto finché non lo abiliti con `yano celeris allow`.
+
+**Costi**: `docs.celeris.ai/pricing` dice 0,004 USD per milione di token in ingresso, uscita
+gratuita; altre fonti dicono 0,04. Il prezzo in vigore è scritto in **ogni riga** del registro
+(`~/.yano/celeris.jsonl`, 0600). Dopo le prime chiamate vere confronta la spesa in
+`console.celeris.ai/settings/billing`: se è 0,04 aggiorna solo `price.usdPerMillionInputTokens` in
+`~/.yano/celeris.json`. Il tetto giornaliero è `caps` (2000 chiamate, 2 milioni di token in
+ingresso, 0,05 USD) e si azzera da solo.
+
+**Come funziona**: tutti gli usi partono **in ombra** — decide il motore come sempre, il registro
+dice cosa avrebbe deciso Celeris. Dopo aver raccolto i casi veri etichettati, un uso si accende solo
+sopra la soglia fissata prima (precisione/richiamo o accuratezza, numero minimo di casi):
+`advisor` e `route` ≥ 0,85 precisione e ≥ 0,50 richiamo su 30 casi; `watchdog` ≥ 0,90 accuratezza su
+50 osservazioni; `toolout` ≥ 0,90 precisione su 200 righe; `triage` ≥ 0,80 accuratezza su 40 casi.
+Se nessuno la supera resta tutto spento, con i numeri nel rapporto.
+
+**Mai** per approvare o saltare controlli: review, gate, QA visuale, scansioni, sicurezza e
+conferme dell'utente non usano Celeris (nessuno di quei moduli lo importa). Se manca la chiave, il
+servizio non risponde, la risposta è ambigua, la probabilità è sotto soglia o il tetto è finito, il
+motore fa esattamente quello di oggi e il registro scrive il motivo (`no_key`, `project_off`,
+`cap`, `bad_request`, `auth`, `no_credit`, `rate_limit`, `unavailable`, `wrong_model`,
+`below_threshold`, `too_big`). Timeout 1200 ms, un tentativo, mai un blocco del motore.
+
+`toolout` non ha un'etichetta automatica: il regex delle righe d'errore è proprio ciò che va misurato, quindi la verità viene da campioni etichettati a mano (`yano celeris eval toolout …`). Finché non ce ne sono 200 resta spento con `n/200, uso spento`.
+
+Prima dell'invio il testo passa da un oscuramento (segreti noti, email, `@utente`, percorsi di
+casa, numeri lunghi, IP privati, query negli URL) e nel registro non entra mai: solo un `sha256`
+corto, la lunghezza e quante sostituzioni. Il rapporto e le formule stanno in
+[`docs/celeris-report.md`](docs/celeris-report.md).
+
 ## Risultati dei comandi lunghi
 
 Un `bash` che stampa mille righe di log si porta via il contesto dell'agente. Per il solo tool `bash`
@@ -523,6 +585,16 @@ yano queue start q3         # rilascia una voce che aspetta te
 - Lo stato sta in `~/.yano/queue.json`, leggibile solo da te. Riavviare il motore non perde voci e non
   ne avvia due volte: un id di task riservato senza task viene ritentato con lo stesso id.
 - La coda non è raggiungibile dai team in container: la comandi solo tu.
+- **L'orchestratore la vede e la segue**: ha lo strumento `yano_queue` (`list`, `add`, `start`, `remove`),
+  quindi puoi chiederglielo anche a parole, in chat o da Telegram. Mette una voce in coda quando glielo
+  chiedi o quando c'è già un task in corso sullo stesso progetto (senza creare un secondo task); `start`
+  e `remove` li usa **solo** se glielo chiedi esplicitamente. A "a che punto siamo" risponde con i task
+  in corso e la coda, con il motivo di ogni attesa.
+- **Avviso di motore fermo**: se non gira niente, nessuna voce è avviabile e almeno una aspetta te,
+  ricevi **un** avviso (Telegram se sei via, avviso locale, più l'orchestratore) con il comando da
+  lanciare (`yano queue start q1; yano queue start q2`). Non si ripete a ogni giro né a ogni riavvio del
+  motore; arriva aggiornato quando la coda cambia. Se restano solo voci ferme per un guasto, vale
+  l'avviso per voce (`queue_stopped`) di cui sopra.
 - Se c'è un **aggiornamento del motore in sospeso** (vedi sotto) la coda non avvia niente: le voci
   restano `pending` e partono quando il motore gira sul codice nuovo. `yano queue list` lo dice.
 
@@ -613,34 +685,53 @@ yano analyst report          # rapporto completo del giorno
 ## Aggiornamento di yano
 
 Quando un task unito modifica **il codice di yano** (`bin/`, `src/`, `extension/`, `playbooks/`,
-`teams/`, `package.json` o `package-lock.json`), il motore che sta girando ha ancora il codice vecchio
-in memoria: si aggiorna da solo, senza lasciare lavoro a metà.
+`teams/`, `broker/`, `mqtt/`, `package.json` o `package-lock.json`), il motore che sta girando ha
+ancora il codice vecchio in memoria: si aggiorna da solo, senza lasciare lavoro a metà. Ogni servizio
+il cui codice è cambiato viene riavviato: il **gestore segreti** (un processo a parte) e il **broker**
+MQTT, oltre al motore e al suo gateway. Altrimenti le funzioni nuove della cassaforte non ci sarebbero
+finché non riavvii a mano.
 
 1. Dopo il merge il motore segna l'aggiornamento come **in attesa** e la coda non avvia voci nuove.
 2. Aspetta che non ci sia **nessun incarico aperto**: un task attivo non viene mai interrotto.
-3. Esegue la suite su `main`. Se non passa **non si riavvia**: resta sul codice che sta funzionando,
-   la coda resta ferma e ricevi un avviso (anche su Telegram se sei assente).
-4. Ricostruisce le immagini dei team in container, poi si riavvia col codice nuovo.
-5. Il motore nuovo controlla i servizi vitali (`yano health`): se uno è guasto torna una volta sola al
-   commit sano precedente (`git reset --hard`, solo con l'albero pulito) e riprova; se anche il secondo
-   tentativo fallisce si ferma e aspetta te.
+3. Se è cambiato un manifesto (`package.json`, `package-lock.json`, `broker/…`) reinstalla le
+   dipendenze (anche quelle di sviluppo della radice: la suite gira subito dopo e ne ha bisogno), poi
+   esegue la suite su `main`. Se qualcosa non passa **non si riavvia**: resta sul codice che sta
+   funzionando, la coda resta ferma e ricevi un avviso (anche su Telegram se sei assente).
+4. Ricostruisce le immagini dei team in container, **riavvia il gestore segreti** (sempre: costa un
+   secondo e a quel punto non c'è nessun incarico aperto) e il broker MQTT **solo se la sua
+   configurazione è cambiata**, poi si riavvia col codice nuovo; il gateway rinasce con lui.
+5. Il motore nuovo controlla i servizi vitali (`yano health`): se uno è guasto, **o risponde ma su un
+   commit diverso dal nuovo** (è rimasto vecchio), torna una volta sola al commit sano precedente
+   (`git reset --hard`, solo con l'albero pulito) e riprova; se anche il secondo tentativo fallisce si
+   ferma e aspetta te.
 
 ```bash
 $ yano update
-aggiornamento di yano: pending
-commit da attivare: 4f2a9c1 (da 1b7e003)
-file che cambiano il motore: src/engine.mjs, playbooks/feature.json
-HEAD attuale di /Users/me/.yano/app: 4f2a9c1
+nessun aggiornamento in sospeso (HEAD 4f2a9c1)
+servizi:
+ok     gateway  (127.0.0.1:7046 · 4f2a9c1)
+ok     segreti  (http://127.0.0.1:3200 · 4f2a9c1 · 3 segreti)
+ok     mqtt     (mqtt://127.0.0.1:1883 · aperto)
 $ yano update retry        # dopo aver corretto quello che non andava
 ```
 
-Fasi: `pending` (in attesa), `restarting` (riavvio in corso), `tests_failed` (la suite non passa),
-`broken` (i servizi non tornano su). Lo stato sta in `~/.yano/update.json`, leggibile solo da te.
-Un task che tocca solo documentazione o test **non** ferma la coda.
+Fasi: `pending` (in attesa), `restarting` (riavvio in corso), `tests_failed` (dipendenze, suite,
+immagini o servizi non a posto), `broken` (i servizi non tornano su). Lo stato sta in
+`~/.yano/update.json`, leggibile solo da te. Un task che tocca solo documentazione o test **non** ferma
+la coda.
+
+Se le dipendenze non si installano la suite non parte e la coda si ferma con «dipendenze non
+installate: …»; se un servizio non si riavvia, con «servizi non riavviati: …». In tutti e due i casi
+il motore resta sul codice che funziona e si riprova con `yano update retry`.
 
 Se la suite non riesce nemmeno a partire, o la cartella del motore non è un repository, vale come
 suite rossa: non si riavvia niente. Se il controllo dei servizi non è eseguibile, o il rollback
 automatico non riesce, la coda resta ferma in `broken` e riparte con `yano update retry`.
+`yano update` e `yano health` mostrano il commit che ogni servizio sta eseguendo: `GUASTO gateway
+(gira 1b7e003, atteso 4f2a9c1)` vuol dire che è rimasto il processo vecchio.
+
+Le prove automatiche usano `YANO_HOME` e una cartella temporanea: **non toccano mai** `~/.yano` né
+`~/.ssh` reali.
 
 Variabili: `YANO_UPDATE=off` disattiva tutto (nessuna marcatura, nessun riavvio),
 `YANO_UPDATE_HEALTH_WAIT_MS` (120000) quanto si aspetta che i servizi tornino su.
@@ -844,6 +935,7 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano queue …` | coda dei task: aggiunge, elenca, toglie, rilascia, imposta quanti alla volta |
 | `yano analyst …` | analista giornaliero dei run: stato, statistiche, proposte, accetta/rifiuta/rimanda, ricerca web, rapporto |
 | `yano update [status\|retry]` | aggiornamento del motore: cosa è in sospeso, come riprovare |
+| `yano celeris …` | decisioni veloci: stato, rapporto, accendi/spegni un uso, abilita un progetto |
 | `yano retry`, `close`, `approve` | gestione di un task |
 | `yano team …`, `model …`, `cli …`, `build` | team e modelli |
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |

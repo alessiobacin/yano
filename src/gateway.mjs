@@ -8,6 +8,7 @@ import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { readSecrets } from "./secrets.mjs";
 import { cacheSessionId } from "./context.mjs";
+import { REV } from "./rev.mjs";
 
 export const PORT = Number(process.env.YANO_GATEWAY_PORT || 7046);
 
@@ -51,6 +52,11 @@ export function startGateway({ port = PORT, llm = llmUpstream, memory = memoryUp
     try {
       const url = new URL(req.url, "http://gateway");
       if (url.pathname === "/ping") return res.end("yano-gateway");
+      // Chi sta parlando è questo processo, col commit che esegue: nessun segreto, solo 127.0.0.1.
+      if (url.pathname === "/version") {
+        res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ name: "gateway", rev: REV, pid: process.pid }));
+      }
       const team = teamOf(req);
       if (!team) return reply(res, 401, "password del team mancante o sbagliata");
 

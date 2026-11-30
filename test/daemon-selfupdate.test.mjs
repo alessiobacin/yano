@@ -62,9 +62,19 @@ let suiteCalls = 0;
 let restarts = 0;
 let images = 0;
 let healthOk = true;
+let servicesCalls = 0;
+let servicesFail = false;
+const steps = []; // ordine osservato: suite, services, restart
 const suite = async () => {
   suiteCalls++;
+  steps.push("suite");
   return { status: suiteStatus, commit: git(engineRepo, "rev-parse", "HEAD"), errors: "" };
+};
+// Gestore segreti e broker: riavviati prima del motore (contratto v24, E).
+const services = async () => {
+  servicesCalls++;
+  steps.push("services");
+  if (servicesFail) throw new Error("il gestore segreti non ha risposto su http://127.0.0.1:3200");
 };
 const health = async () => [
   { name: "herdr", ok: healthOk, detail: healthOk ? "" : "non risponde" },
@@ -74,6 +84,7 @@ const health = async () => [
 ];
 const restart = async () => {
   restarts++;
+  steps.push("restart");
 };
 
 // Herdr finto: le tab si contano, il collegamento dell'agente si finge subito online.
@@ -121,7 +132,7 @@ const daemon = startDaemon({
   graceMs: 0,
   tickMs: 0,
   watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 },
-  update: { root: engineRepo, suite, restart, health, waitMs: 0, images: async () => void images++ },
+  update: { root: engineRepo, suite, restart, services, health, waitMs: 0, images: async () => void images++ },
 });
 const client = connect();
 clients.push(client);
@@ -162,6 +173,9 @@ const resetUpdate = () => {
   restarts = 0;
   images = 0;
   healthOk = true;
+  servicesCalls = 0;
+  servicesFail = false;
+  steps.length = 0;
   notices.length = 0;
   raised.length = 0;
 };
@@ -380,4 +394,34 @@ test("selfUpdate negata a un team in container", async () => {
   const r = await got;
   assert.equal(r.ok, false);
   assert.match(r.error, /il team dev non può eseguire selfUpdate/);
+});
+
+test("l'aggiornamento riavvia i servizi prima del motore (gestore segreti e broker)", { timeout: 90_000 }, async () => {
+  resetUpdate();
+  settleTasks();
+  pendingState();
+  await daemon.promote();
+  assert.equal(selfUpdate.load().phase, "restarting");
+  assert.equal(servicesCalls, 1, "i servizi si riavviano una volta");
+  assert.deepEqual(steps, ["suite", "services", "restart"], "dipendenze/suite, servizi, solo dopo il motore");
+  await daemon.settleUpdate();
+  assert.equal(selfUpdate.load().phase, "idle");
+  settleTasks();
+});
+
+test("servizi non riavviati: coda ferma in tests_failed, il motore non riparte", { timeout: 90_000 }, async () => {
+  resetUpdate();
+  settleTasks();
+  servicesFail = true;
+  pendingState();
+  await daemon.promote();
+  const state = selfUpdate.load();
+  assert.equal(state.phase, "tests_failed", "non si attiva niente e si dice perché");
+  assert.match(state.reason, /servizi non riavviati/);
+  assert.equal(restarts, 0, "il motore resta sul codice che funziona");
+  assert.equal(servicesCalls, 1);
+  assert.deepEqual(steps, ["suite", "services"]);
+  assert.equal(selfUpdate.blocks(selfUpdate.load()), true);
+  await waitFor(() => notices.some((n) => n.phase === "tests_failed"));
+  settleTasks();
 });

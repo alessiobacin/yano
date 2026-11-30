@@ -10,6 +10,7 @@ import { bearer, json, readJson, sendError } from '../proto.mjs';
 import { requireClient, scopedSecret } from './auth.mjs';
 import { authenticate } from './policy.mjs';
 import { classify, classifyHttp, dbReadOnly, digest, httpCommand } from '../../../src/classify.mjs';
+import { REV } from '../../../src/rev.mjs';
 import { consumeApproval } from './approvals.mjs';
 import { commandFromArgv, identityOf, openSession, runSsh, sudoCommand } from './ssh.mjs';
 import { observeDeploy, planDeploy, sudoCommandsFrom } from './deploy.mjs';
@@ -173,7 +174,7 @@ export async function startBroker({
       team = id.team ?? undefined;
 
       if (req.method === 'GET' && path === '/v1/health') {
-        return json(res, 200, { ok: true, version: VERSION, engine, uptimeSec: Math.round((Date.now() - startedAt) / 1000), policy: true, vault: true });
+        return json(res, 200, { ok: true, version: VERSION, rev: REV, engine, uptimeSec: Math.round((Date.now() - startedAt) / 1000), policy: true, vault: true });
       }
 
       if (req.method === 'GET' && path === '/v1/secrets') {

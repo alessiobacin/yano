@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, ROOT, listTeams, readJson, writeJson } from "./config.mjs";
+import { REV, sameRev, shortRev } from "./rev.mjs";
 import * as envFile from "./env.mjs";
 import { get as envGet } from "./env.mjs";
 import { emptyVault, loadVault, vaultFile, writeVault } from "../broker/lib/vault.mjs";
@@ -177,6 +178,23 @@ export function addSecret(name, def) {
   return name;
 }
 
+/** Nomi e valori di tutti i segreti: serve all'importatore, che confronta in memoria. Un solo scrypt. */
+export function snapshot() {
+  return load(passphrase()).secrets;
+}
+
+/** Un lotto di segreti nuovi in una sola scrittura di vault.enc (l'importatore li decide tutti prima). */
+export function addSecrets(entries = []) {
+  const pass = passphrase();
+  const data = load(pass);
+  for (const { name, def } of entries) {
+    sameSecret(name, data);
+    data.secrets[name] = normalizeSecret(name, def);
+  }
+  writeVault(home, pass, data);
+  return entries.map((e) => e.name);
+}
+
 export function editSecret(name, patch) {
   const pass = passphrase();
   const data = load(pass);
@@ -237,24 +255,49 @@ export function pid() {
   }
 }
 
-export async function check() {
-  const token = fs.existsSync(path.join(dir, "agent-tokens.json")) ? readJson(path.join(dir, "agent-tokens.json")).__host : null;
+const hostToken = () => (fs.existsSync(path.join(dir, "agent-tokens.json")) ? readJson(path.join(dir, "agent-tokens.json")).__host : null);
+
+export async function check({ rev } = {}) {
+  const token = hostToken();
   if (!token) return { ok: false, detail: "cassaforte non inizializzata (yano vault init)" };
   try {
     const res = await fetch(`${url()}/v1/health`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000) });
     if (!res.ok) return { ok: false, detail: `HTTP ${res.status}` };
     const body = await res.json();
-    return { ok: body.ok === true, detail: `${url()} · ${(await list()).length} segreti` };
+    const served = body.rev ?? null;
+    // Un processo vecchio risponde bene ma esegue il codice di prima: è un guasto per l'aggiornamento.
+    if (!sameRev(served, rev ?? REV)) {
+      return { ok: false, stale: true, rev: served, detail: `gira ${shortRev(served)}, atteso ${shortRev(rev ?? REV)} (yano up)` };
+    }
+    return { ok: body.ok === true, rev: served, detail: `${url()} · ${shortRev(served)} · ${(await list()).length} segreti` };
   } catch (e) {
     return { ok: false, detail: pid() ? e.message : "non è in esecuzione (yano up)" };
+  }
+}
+
+// Subito dopo il riavvio conta solo che il processo risponda: chi chiama può essere ancora sul codice
+// vecchio (nell'aggiornamento il gestore nuovo parte prima del motore), quindi confrontare i commit
+// qui farebbe sembrare guasto ogni gestore appena lanciato.
+export const alive = (body) => body?.ok === true;
+
+async function healthBody() {
+  const token = hostToken();
+  if (!token) return null;
+  try {
+    const res = await fetch(`${url()}/v1/health`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000) });
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
   }
 }
 
 export async function start() {
   if (!initialized()) return { started: false, reason: "cassaforte non inizializzata: yano vault init" };
   if (pid()) {
+    // `check()` è rosso anche quando il processo è vivo ma esegue un altro commit: così
+    // `yano up` dopo un `git pull` manuale porta su il gestore nuovo.
     if ((await check()).ok) return { started: false, reason: "già attivo" };
-    await stop(); // processo vivo ma muto (o di un'altra versione): si riparte
+    await stop();
   }
   fs.mkdirSync(path.dirname(pidFile), { recursive: true });
   const out = fs.openSync(logFile, "a");
@@ -267,7 +310,7 @@ export async function start() {
   child.unref();
   writeJson(pidFile, { pid: child.pid, port: PORT, at: new Date().toISOString() });
   for (let i = 0; i < 40; i++) {
-    if ((await check()).ok) return { started: true, pid: child.pid };
+    if (alive(await healthBody())) return { started: true, pid: child.pid };
     await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error(`il gestore segreti non ha risposto su ${url()} (vedi ${logFile})`);
@@ -285,6 +328,12 @@ export async function stop() {
   return { stopped: true };
 }
 
+// Usato dall'aggiornamento: il gestore segreti è un processo staccato, non rinasce col motore.
+export async function restart() {
+  await stop();
+  return start();
+}
+
 // --- Import da .env: il valore passa in cassaforte e solo dopo .env lo perde ---
 
 const sameValue = (a, b) => {
@@ -294,7 +343,7 @@ const sameValue = (a, b) => {
 };
 
 // "npx" nei team.json non è un percorso assoluto: lo si cerca nel PATH, così l'MCP resta quello.
-function resolveCommand(command) {
+export function resolveCommand(command) {
   if (path.isAbsolute(command) || command.includes('/')) return command;
   for (const dir of String(process.env.PATH ?? '').split(path.delimiter)) {
     if (!dir) continue;

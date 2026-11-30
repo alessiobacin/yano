@@ -22,15 +22,17 @@ import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
 import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, orchestratorFile, teamPlaybooks } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween } from "./git.mjs";
-import { runSuite, ensureReport, reportPath, readReport, writeReport } from "./tests.mjs";
+import { runSuite, ensureReport, reportPath, readReport, writeReport, labelTriage } from "./tests.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
 import * as analystApi from "./analyst.mjs";
 import * as analystRun from "./analystrun.mjs";
 import * as healthApi from "./health.mjs";
+import { install as installDeps } from "./deps.mjs";
 import * as procsApi from "./procs.mjs";
 import { agentStatus, createWatchdog, hurryText, nudgeText } from "./watchdog.mjs";
+import * as celeris from "./celeris.mjs";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
 
@@ -92,7 +94,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const beats = new Map();
   const watchdog = createWatchdog({ cfg: watch });
   const timing = new Map();
+  // Etichette del watchdog in attesa: lo stato vero si rilegge dopo, non si inventa.
+  const watchLabels = new Map();
+  const WATCH_LABEL_MS = 120_000;
   const client = connect({ clientId: "yano-engine" });
+  // I workspace dei team residenti restano aperti con la tab "in attesa": la chiusura dei task non li
+  // tocca. Si ricreano all'avvio e a ogni giro del monitor, se Herdr o yano sono ripartiti. Se Herdr
+  // non risponde si scrive nel log: il motore non cade.
+  const keepWorkspaces = () => {
+    const labels = listTeams().filter((t) => !t.onDemand).map((t) => t.label ?? t.name);
+    try { herdr.ensureWorkspaces?.(labels, { onError: (label, err) => log(`workspace ${label}: ${err.message}`) }); } catch (err) { log(`workspace residenti: ${err.message}`); }
+  };
+  keepWorkspaces();
   const orchFile = path.join(HOME, "run", "orchestrator.json");
   const save = (t) => {
     writeJson(path.join(dir, `${t.id}.json`), t);
@@ -227,8 +240,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   const updateDeps = {
     root: updateRoot,
+    // Dipendenze, servizi e suite sono iniettabili: le prove non avviano npm, docker né processi veri.
+    deps: update.deps ?? ((files) => installDeps(files, { root: updateRoot })),
     suite: update.suite ?? ((dir) => runSuite(dir)),
     images: update.images ?? (async () => { for (const team of boxes.boxTeams()) boxes.buildImage(team, { log }); }),
+    // Il gestore segreti è un processo staccato: senza questo resta sul codice vecchio (contratto v24, A).
+    services: update.services ?? (async () => { await healthApi.restartVault(); await healthApi.startBroker(); }),
     restart: () => hooks.restart?.(),
     health: update.health ?? (() => health.checkAll({ probe: true, boxes: false })),
     waitMs: update.waitMs ?? selfUpdateApi.healthWaitMs(),
@@ -371,11 +388,36 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // stesso rapporto, anche dopo un riavvio (task.tests sta in task.json). L'uscita non entra mai lì.
   // La esecuzione è lunga e tiene ferma la coda del motore come la scansione e la QA visuale.
   // shortcut: suite sincrona nella coda, se serve diventa un effetto asincrono.
+  // Triage in ombra: dopo una suite rossa Celeris dice difetto/instabile/ambiente; l'esito della
+  // suite successiva è l'etichetta (labelTriage). Lo stato pendente sta nel progetto, mai in HOME.
+  function observeTriage(root, report) {
+    const file = path.join(root, ".yano", "tests", "celeris-triage.json");
+    const key = report.command ?? "suite";
+    let all = {};
+    try { all = JSON.parse(fs.readFileSync(file, "utf8")); } catch { /* primo giro */ }
+    const prev = all[key] ?? null;
+    const label = labelTriage({ status: report.status, commit: report.commit, prev });
+    if (label && prev?.id) {
+      try { celeris.outcome(prev.id, label); } catch { /* il registro non ferma il motore */ }
+    }
+    const write = () => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(all, null, 2) + "\n"); } catch { /* non ferma il motore */ } };
+    if (report.status === "failed") {
+      const p = celeris.shadow("triage", `Suite rossa al commit ${report.commit}: ${String(report.errors ?? "").slice(0, 4000)}`, { project: root });
+      if (p) p.then((row) => {
+        if (row?.id && celeris.decided(row)) { all[key] = { id: row.id, commit: report.commit }; write(); }
+      }).catch(() => {});
+    } else if (all[key]) {
+      delete all[key];
+      write();
+    }
+  }
+
   async function testsStep(task, a) {
     const dir = task.worktree ?? task.root;
     try {
       const r = task.box ? testsInBox(task) : ensureReport({ root: task.root, dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined });
       const { report } = r;
+      if (!r.cached) observeTriage(task.root ?? dir, report);
       const before = task.tests?.status;
       task.tests = { commit: report.commit, status: report.status, file: r.file, durationMs: report.durationMs, command: report.command, counts: report.counts };
       // Suite fallita: è un tentativo fallito, con il ruolo di chi sta lavorando. Passata dopo un
@@ -580,7 +622,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     task.tabs ??= {};
     // La tab di Herdr sta sul Mac: per un task nel container parte dal progetto.
     // step dice con quale sessione è stata aperta: se cambia, va riaperta (vedi dispatch).
-    task.tabs[role] = { ...herdr.openTab({ workspace: team.label ?? team.name, tab: `${role} ${task.id}`, cwd: task.box ? task.root : task.worktree, script }), step };
+    // I residenti tengono aperto il workspace con la tab "in attesa"; i team su richiesta no.
+    const opened = herdr.openTab({ workspace: team.label ?? team.name, tab: `${role} ${task.id}`, cwd: task.box ? task.root : task.worktree, script, keep: !team.onDemand });
+    if (opened) task.tabs[role] = { ...opened, step };
+    else log(`[${task.id}] workspace ${team.label ?? team.name} non è di yano: nessuna tab per ${role}`);
   }
 
   function spawnOrchestrator() {
@@ -714,6 +759,21 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const open = new Set();
     const stuck = new Set();
     const now = Date.now();
+    // Pagato il tempo di attesa, lo stato vero dell'agente è l'etichetta della decisione in ombra.
+    for (const [wid, pending] of watchLabels) {
+      if (now < pending.due) continue;
+      const watched = tasks.get(pending.taskId);
+      if (!watched || watched.status !== "running" || !online.has(pending.agent)) { watchLabels.delete(wid); continue; }
+      const seen = agentStatus(paneOf(list, watched.tabs?.[pending.role]), beats.get(pending.agent), list.length > 0);
+      if (seen === "unknown") {
+        pending.tries += 1;
+        pending.due = now + WATCH_LABEL_MS;
+        if (pending.tries > 3) watchLabels.delete(wid);
+        continue;
+      }
+      try { celeris.outcome(wid, seen); } catch { /* il registro non ferma la guardia */ }
+      watchLabels.delete(wid);
+    }
     for (const task of tasks.values()) {
       if (task.status !== "running") continue;
       for (const [role, a] of Object.entries(task.assignments)) {
@@ -723,7 +783,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (!online.has(id)) continue;
         const ref = task.tabs?.[role];
         const beat = beats.get(id);
-        const r = watchdog.observe(id, { assignmentId: a.id, status: agentStatus(paneOf(list, ref), beat, list.length > 0), activityAt: beat?.at ?? null, toolName: beat?.toolName, toolSince: beat?.toolSince });
+        const status = agentStatus(paneOf(list, ref), beat, list.length > 0);
+        const r = watchdog.observe(id, { assignmentId: a.id, status, activityAt: beat?.at ?? null, toolName: beat?.toolName, toolSince: beat?.toolSince });
+        // Solo quando Herdr non sa dire niente: in ombra, nessuna azione cambia.
+        if (status === "unknown") {
+          const p = celeris.shadow("watchdog", `Agente ${id} del passo ${a.step}: Herdr non sa dire lo stato, ultima attività ${beat?.at ?? "mai"}.`, { project: task.root ?? task.worktree });
+          if (p) p.then((row) => {
+            if (row?.id && celeris.decided(row) && row.decision && watchLabels.size < 200) watchLabels.set(row.id, { due: now + WATCH_LABEL_MS, tries: 0, agent: id, role, taskId: task.id });
+          }).catch(() => {});
+        }
         // Comando appeso: prima si toglie di mezzo quello, poi semmai si chiede aiuto all'advisor.
         if (r.kind !== "stuck_tool") await deadlines(task, role, a, now);
         if (r.action === "unstick") {
@@ -739,6 +807,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           });
         } else if (r.action === "nudge" && r.nudges === watchdog.cfg.maxNudges && task.advisor && !a.stallConsult && engine.advisorEligible(task, a) && !exhausted(task, a.step)) {
           a.stallConsult = true;
+          // Stessa consulenza del motore, in ombra: la review successiva dà l'etichetta.
+          celeris.shadowOn(task.steps[a.step], "advisor", `Consulenza di stallo (${role} sul passo ${a.step}): ${r.reason}${beat?.error ? `. Ultimo errore: ${beat.error}` : ""}`, { project: task.root ?? task.worktree });
           await advise(task, role, a, `${r.reason}${beat?.error ? `. Ultimo errore: ${beat.error}` : ""}`, nudgeText(a.id));
         } else if (r.action === "nudge") {
           note(task, `${role}: ${r.reason}`);
@@ -798,6 +868,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const failing = new Map();
   let lastDeep = 0;
   async function monitor() {
+    keepWorkspaces();
     const deep = Date.now() - lastDeep > 30 * 60_000;
     const fresh = deep ? await health.checkAll() : [await health.checkBroker(), await health.checkLlm()];
     if (deep) lastDeep = Date.now();
@@ -852,6 +923,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     log(`coda: ${item.id} riparte (${item.status})`);
     notifier.raise(`queue:${item.id}`, text);
     if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_resumed", queueId: item.id, taskId: item.taskId, title: item.title, status: item.status });
+  };
+  // Motore fermo con voci che aspettano l'utente: un avviso solo, con i comandi da lanciare (v22).
+  const announceIdle = async (items) => {
+    const ids = items.map((i) => i.id);
+    const command = ids.map((id) => `yano queue start ${id}`).join("; ");
+    const text = `yano: il motore è fermo, ${ids.length === 1 ? "1 voce aspetta" : `${ids.length} voci aspettano`} te (${items.map((i) => `${i.id} "${i.title}"`).join(", ")}). Rilascia: ${command}`;
+    log(`coda: ferma, ${ids.length} voci aspettano l'utente`);
+    notifier.raise("queue:idle", text);
+    try { herdr.alert("yano: coda ferma", text); } catch {}
+    if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_idle", queueIds: ids, command });
   };
   // L'id del task si riserva su file prima di creare: un riavvio a metà creazione non fa doppioni.
   const nextTaskId = (project) => {
@@ -914,6 +995,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       changed = true;
       await announceStopped(item);
     }
+    // Niente in corso e niente di avviabile: il motore è fermo per una decisione dell'utente.
+    const idle = queueApi.idleWaiting(state, occupants());
+    const idleIds = new Set(idle.map((i) => i.id));
+    const fresh = idle.some((i) => !i.notifiedIdle);
+    for (const item of state.items) {
+      if (!!item.notifiedIdle === idleIds.has(item.id)) continue;
+      item.notifiedIdle = idleIds.has(item.id);
+      changed = true;
+    }
+    if (fresh) await announceIdle(idle);
+    else if (!idle.length) notifier.clear("queue:idle");
     if (changed) queueApi.save(state);
   }
 

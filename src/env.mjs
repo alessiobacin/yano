@@ -13,8 +13,10 @@ export const CORE = [
   { name: "LLMPROXY_BASE_URL", description: "Indirizzo di llmProxy, es. http://100.x.y.z:7045" },
   { name: "LLMPROXY_API_KEY", description: "Chiave di llmProxy", secret: true },
   { name: "TELEGRAM_BOT_TOKEN", description: "Facoltativo: token del bot per gli avvisi quando non sei al Mac", secret: true },
+  { name: "CELERIS_API_KEY", description: "Chiave di Celeris (decisioni veloci del motore), solo motore", secret: true },
+  { name: "CELERIS_BASE_URL", description: "Facoltativo: indirizzo di Celeris (default https://inference.celeris.ai/celeris-1-decision)" },
 ];
-const ENGINE_ONLY = new Set(["LLMPROXY_API_KEY", "LLMPROXY_BASE_URL", "TELEGRAM_BOT_TOKEN"]);
+const ENGINE_ONLY = new Set(["LLMPROXY_API_KEY", "LLMPROXY_BASE_URL", "TELEGRAM_BOT_TOKEN", "CELERIS_API_KEY", "CELERIS_BASE_URL"]);
 
 // Nomi che cambierebbero il comportamento dei processi.
 const RESERVED = /^(YANO_(?!OWNER$)|PI_|LD_|DYLD_)|^(PATH|HOME|SHELL|USER|NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV)$/;

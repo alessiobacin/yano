@@ -194,3 +194,20 @@ test("MCP con requires misto (una variabile in .env, una in cassaforte) resta sp
   // due segreti diversi: un solo programma broker non li riceve entrambi
   assert.deepEqual(herdr.usableMcp({ due: { command: "x", requires: ["FAKE_TOKEN", "ALTRO"] } }, {}, { vault }), {});
 });
+
+test("Celeris: la chiave sta nel catalogo come segreto e non arriva a nessun agente", () => {
+  // Valore finto costruito a pezzi: nel sorgente non resta una stringa che somigli a una chiave.
+  env.set("CELERIS_API_KEY", ["celeris", "finta", "segreto"].join("-"));
+  try {
+    const entry = env.catalog().find((v) => v.name === "CELERIS_API_KEY");
+    assert.ok(entry, "voce nel catalogo yano env");
+    assert.equal(entry.secret, true);
+    assert.match(entry.description, /solo motore/i);
+    // ENGINE_ONLY: né all'orchestratore né a un team che la dichiara.
+    assert.equal(env.envFor("orchestrator").CELERIS_API_KEY, undefined);
+    const team = { name: "t", agents: {}, variables: [{ name: "CELERIS_API_KEY", description: "x" }] };
+    assert.equal(env.envFor("t", team).CELERIS_API_KEY, undefined);
+  } finally {
+    env.remove("CELERIS_API_KEY");
+  }
+});
