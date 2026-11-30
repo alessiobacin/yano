@@ -6074,6 +6074,8 @@ task.memory.queue[]    i non salvati:    { ns, hash, kind, at, text, attempts, e
   volte, né subito né dopo un ritentativo.
 - `attempts` conta i tentativi falliti; a `MAX_WRITE_ATTEMPTS` (**3**) la voce passa a `failed` e non
   si ritenta da sola. `error` è l'ultimo motivo sanzionato (A).
+- Oltre ai campi qui sopra, la voce in coda porta `step` e `role` dell'evento (servono al `metadata`
+  della scrittura); `text` può mancare finché `recover` non lo ricostruisce (D).
 - Retro-compatibilità: `recover(task)` sposta in `queue` le voci vecchie di `written` **senza `id`**
   (le 150 del difetto), che restano `pending` finché il testo è ricostruito (D). `index()` le legge
   comunque come «in attesa» anche prima del recupero.

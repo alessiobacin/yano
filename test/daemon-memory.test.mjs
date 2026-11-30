@@ -26,28 +26,44 @@ process.env.YANO_TESTS_CMD = "node suite.mjs";
 process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
 process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
 
-// --- supermemory finto: registra i documenti e li restituisce in ricerca ---
+// --- supermemory finto SEVERO: come il server vero 0.0.9 (contratto v26, A) ---
 const docs = [];
 const searches = [];
+let docSeq = 0;
+let refuseTaskId = null;
+const json = { "content-type": "application/json" };
 const memoryServer = http.createServer((req, res) => {
   const chunks = [];
   req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+    let body = {};
+    try { body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}; } catch { body = {}; }
     const ns = /\/ns\/([a-z0-9_-]+)\//.exec(req.url)?.[1];
     if (req.url === "/health") return res.end("ok");
+    if (req.method === "DELETE") {
+      if (!req.url.startsWith("/v3/documents/")) return res.writeHead(404, json).end(JSON.stringify({ error: "not found" }));
+      const id = decodeURIComponent(req.url.slice("/v3/documents/".length));
+      const at = docs.findIndex((d) => d.id === id);
+      if (at < 0) return res.writeHead(404, json).end(JSON.stringify({ error: "not found" }));
+      docs.splice(at, 1);
+      return res.writeHead(200, json).end(JSON.stringify({ deleted: true }));
+    }
     if (req.url.endsWith("/document")) {
-      docs.push({ ns, content: body.content, metadata: body.metadata });
-      res.writeHead(201, { "content-type": "application/json" });
-      return res.end(JSON.stringify({ id: `d${docs.length}` }));
+      const extra = Object.keys(body).filter((k) => k !== "content" && k !== "metadata");
+      if (extra.length) return res.writeHead(400, json).end(JSON.stringify({ error: "unrecognized_keys", keys: extra }));
+      // Rifiuta il primo documento di un task preciso: nessun test ne consuma il guasto.
+      if (refuseTaskId && body.metadata?.task === refuseTaskId) { refuseTaskId = null; return res.writeHead(500, json).end(JSON.stringify({ error: "guasto finto" })); }
+      const doc = { id: `d${++docSeq}`, ns, content: body.content, metadata: body.metadata };
+      docs.push(doc);
+      return res.writeHead(200, json).end(JSON.stringify({ id: doc.id, status: "queued" }));
     }
     if (req.url.endsWith("/search")) {
       searches.push(ns);
-      const found = docs.filter((d) => d.ns === ns).map((d, i) => ({ id: `d${i + 1}`, content: d.content, metadata: d.metadata }));
-      res.writeHead(200, { "content-type": "application/json" });
+      const found = docs.filter((d) => d.ns === ns).map((d) => ({ id: d.id, content: d.content, metadata: d.metadata }));
+      res.writeHead(200, json);
       return res.end(JSON.stringify({ results: found }));
     }
-    res.writeHead(404).end("{}");
+    res.writeHead(404, json).end("{}");
   });
 });
 await new Promise((r) => memoryServer.listen(0, "127.0.0.1", r));
@@ -224,6 +240,7 @@ test("bocciatura, consulenza e ripresa: i fallimenti finiscono in memoria e torn
   assert.match(block, /- \[fallito/, "i falliti sono i primi caratteri del blocco");
   assert.ok(block.indexOf("[fallito") < block.indexOf("[risolto"));
   assert.equal(t.steps.backend.memory?.used >= 1, true, "il daemon registra cosa ha iniettato");
+  assert.ok(t.steps.backend.memory.chars > 0, "i caratteri di memoria iniettati non restano 0");
 
   // La suite fallisce al primo giro e passa dopo il commit che scrive mode.txt.
   await waitFor(() => docs.some((d) => d.metadata?.kind === "fallito" && String(d.content).startsWith("[fallito] test")));
@@ -303,6 +320,31 @@ test("YANO_MEMORY=off: nessuna scrittura e nessun blocco", { timeout: 120_000 },
     assert.equal(daemon.tasks.get(task.id).steps.plan.status, "done");
   } finally {
     delete process.env.YANO_MEMORY;
+  }
+});
+
+test("scrittura rifiutata: riga nel registro, voce in coda, ritentata al prossimo evento", { timeout: 180_000 }, async () => {
+  // Il primo documento di questo task è rifiutato dal server severo.
+  try {
+    const project = newProject();
+    const task = await call({ op: "create", project, title: "prova memoria rifiutata", team: "dev" });
+    refuseTaskId = task.id;
+    await attach(task);
+    const t = daemon.tasks.get(task.id);
+    await waitFor(() => t.log.some((l) => /^memoria non scritta: POST \/ns\/[a-z0-9_-]+\/document → HTTP 500$/.test(l.text)), 60_000);
+    assert.ok(logs.some((l) => l.includes("memoria non scritta:")), "una riga nel registro del motore, senza segreti");
+    const refused = t.memory.queue?.find((x) => (x.attempts ?? 0) >= 1);
+    assert.ok(refused, "la voce sta in coda, non fra i salvati");
+    assert.equal(refused.status, "pending");
+    assert.equal(refused.attempts, 1);
+    assert.equal(t.memory.written.some((w) => w.hash === refused.hash), false, "non è data per scritta");
+    // Al prossimo evento di memoria la coda si ritenta: la voce arriva a monte con id.
+    await waitFor(() => t.memory.written.some((w) => w.hash === refused.hash && w.id), 120_000);
+    assert.ok(docs.some((d) => d.metadata?.task === task.id && d.content === refused.text), "scritta a monte al ritentativo");
+    assert.equal(t.memory.queue.some((x) => x.hash === refused.hash), false, "la coda si svuota");
+    await waitFor(() => t.steps.backend?.memory?.chars > 0, 60_000);
+  } finally {
+    refuseTaskId = null;
   }
 });
 

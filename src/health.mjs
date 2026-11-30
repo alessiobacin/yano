@@ -155,9 +155,11 @@ export const checkServices = () => Promise.all([checkGateway(), checkVault(), ch
 export const restartVault = () => vault.restart();
 
 // La memoria degli agenti non è vitale: se è ferma yano parte lo stesso e i task proseguono.
+// Un ricordo che non arriva a monte, però, si deve vedere: il conteggio è nel dettaglio (v26, E).
 export async function checkMemory() {
   const { ok, detail } = await memory.ping();
-  return result("memoria", ok, detail);
+  const { count } = memory.unsaved();
+  return result("memoria", ok && count === 0, `${detail}${count > 0 ? ` · ${count} non salvati` : ""}`);
 }
 
 export const startVault = () => vault.start();

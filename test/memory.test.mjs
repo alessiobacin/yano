@@ -18,37 +18,52 @@ fs.writeFileSync(path.join(process.env.YANO_HOME, ".env"), `FINTA_API_KEY=${NOTO
 const memory = await import("../src/memory.mjs");
 const { redact, secretLike } = await import("../src/diary.mjs");
 
-// --- supermemory finto: document, search, health, delete ---
+// --- supermemory finto SEVERO: come il server vero 0.0.9 (contratto v26, A) ---
+// `document` accetta solo content+metadata (400 unrecognized_keys per ogni altra chiave),
+// DELETE esiste solo su /v3/documents/<id> (404 su /ns/.../document/<id>).
 const docs = [];
 const searchCalls = [];
 const paths = [];
+const calls = [];
+let refuseWrites = 0;
+const json = { "content-type": "application/json" };
 const server = http.createServer((req, res) => {
   const chunks = [];
   req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+    let body = {};
+    try { body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}; } catch { body = {}; }
     const ns = /\/ns\/([a-z0-9_-]+)\//.exec(req.url)?.[1];
     if (req.url === "/health") return res.end("ok");
     if (req.method === "DELETE") {
-      const id = decodeURIComponent(req.url.split("/").pop());
+      calls.push({ method: req.method, url: req.url });
+      if (!req.url.startsWith("/v3/documents/")) return res.writeHead(404, json).end(JSON.stringify({ error: "not found" }));
+      const id = decodeURIComponent(req.url.slice("/v3/documents/".length));
       const at = docs.findIndex((d) => d.id === id);
-      if (at >= 0) docs.splice(at, 1);
-      return res.end(JSON.stringify({ deleted: at >= 0 }));
+      if (at < 0) return res.writeHead(404, json).end(JSON.stringify({ error: "not found" }));
+      docs.splice(at, 1);
+      res.writeHead(200, json);
+      return res.end(JSON.stringify({ deleted: true }));
     }
     if (req.url.endsWith("/document")) {
-      const doc = { id: `d${docs.length + 1}`, ns, ...body };
+      calls.push({ method: req.method, url: req.url, body });
+      const extra = Object.keys(body).filter((k) => k !== "content" && k !== "metadata");
+      if (extra.length) return res.writeHead(400, json).end(JSON.stringify({ error: "unrecognized_keys", keys: extra }));
+      if (refuseWrites > 0) { refuseWrites -= 1; return res.writeHead(500, json).end(JSON.stringify({ error: "guasto finto" })); }
+      if (typeof body.content !== "string" || !body.content) return res.writeHead(400, json).end(JSON.stringify({ error: "content mancante" }));
+      const doc = { id: `d${docs.length + 1}`, ns, content: body.content, metadata: body.metadata };
       docs.push(doc);
-      res.writeHead(201, { "content-type": "application/json" });
-      return res.end(JSON.stringify({ id: doc.id }));
+      res.writeHead(200, json);
+      return res.end(JSON.stringify({ id: doc.id, status: "queued" }));
     }
     if (req.url.endsWith("/search")) {
       paths.push(req.url);
       searchCalls.push({ ns, query: body.query });
       const found = docs.filter((d) => d.ns === ns).map((d) => ({ id: d.id, content: d.content, metadata: d.metadata }));
-      res.writeHead(200, { "content-type": "application/json" });
+      res.writeHead(200, json);
       return res.end(JSON.stringify({ results: found }));
     }
-    res.writeHead(404).end("{}");
+    res.writeHead(404, json).end("{}");
   });
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -118,7 +133,7 @@ test("scrittura: testo redatto, cap 700, niente doppioni, entry corte scartate",
     { ns: memory.projectSpace(task.root), kind: "decisione", text: `chiave ${NOTO} nel testo`, step: "backend" },
   ]);
   assert.equal(r.written, 2, "il testo corto non si scrive");
-  await new Promise((r) => setTimeout(r, 200));
+  await memory.flush(task);
   const written = docs.slice(before);
   assert.equal(written.length, 2);
   assert.ok(written.every((d) => d.content.length <= memory.MAX_TEXT), "cap di scrittura");
@@ -135,6 +150,111 @@ test("scrittura: testo redatto, cap 700, niente doppioni, entry corte scartate",
   assert.equal(task.memory.written[0].hash.length, 16);
 });
 
+test("document: corpo con solo content e metadata, id a monte e coda che si svuota", async () => {
+  const task = newTask();
+  const before = docs.length;
+  const at = calls.length;
+  memory.remember(task, [{ ns: memory.projectSpace(task.root), kind: "risolto", text: "[risolto] corpo accettato dal server vero", step: "backend" }]);
+  await memory.flush(task);
+  const post = calls.slice(at).find((c) => c.url.endsWith("/document"));
+  assert.deepEqual(Object.keys(post.body).sort(), ["content", "metadata"], "niente `text`: il server vero lo rifiuta");
+  assert.equal(post.body.content, "[risolto] corpo accettato dal server vero");
+  assert.equal(docs.length - before, 1);
+  assert.equal(task.memory.queue.length, 0, "la coda si svuota");
+  assert.equal(task.memory.written.length, 1);
+  assert.match(task.memory.written[0].id, /^d\d+$/, "salvato solo con l'id del servizio");
+});
+
+test("guasto: voce in coda, un onError per tentativo sanzionato, traffico fermo a 3", async () => {
+  const task = newTask();
+  const reasons = [];
+  refuseWrites = 99;
+  const r = memory.remember(task, [{ ns: memory.projectSpace(task.root), kind: "fallito", text: "[fallito] guasto da registrare", step: "backend" }], { onError: (m) => reasons.push(m) });
+  assert.equal(r.written, 1);
+  await memory.flush(task);
+  assert.equal(task.memory.written.length, 0, "rifiutata: non è scritta");
+  assert.equal(task.memory.queue.length, 1, "resta in coda");
+  assert.equal(task.memory.queue[0].attempts, 1);
+  assert.equal(reasons.length, 1, "una riga di registro per tentativo fallito");
+  assert.match(reasons[0], /^POST \/ns\/[a-z0-9_-]+\/document → HTTP 500$/);
+  assert.equal(reasons[0].includes("guasto da registrare"), false, "mai il testo del ricordo");
+  await memory.flush(task, { onError: (m) => reasons.push(m) });
+  await memory.flush(task, { onError: (m) => reasons.push(m) });
+  assert.equal(task.memory.queue[0].attempts, 3);
+  assert.equal(task.memory.queue[0].status, "failed");
+  assert.equal(reasons.length, 3);
+  // Al limite non si ritenta da sola: nessun altro tentativo, nessun'altra riga.
+  await memory.flush(task);
+  assert.equal(task.memory.queue[0].attempts, 3);
+  assert.equal(reasons.length, 3);
+  refuseWrites = 0;
+});
+
+test("recover: ricostruisce i testi dagli eventi, gli altri restano non recuperabili", async () => {
+  const task = newTask({
+    design: { choice: { library: "react" } },
+    playbook: { steps: [{ id: "plan", allowSkip: true, role: "backend" }, { id: "backend", role: "backend" }, { id: "qa", role: "qa" }] },
+    steps: { plan: { paths: ["src/", "test/"] }, backend: { paths: ["src/"], advisorModels: ["advisor"] }, qa: { round: 0, feedback: [] } },
+    history: [
+      { type: "deliver", step: "backend", kind: "review", role: "reviewer", verdict: "changes_requested", summary: "manca il caso limite" },
+      { type: "deliver", step: "qa", kind: "gate", role: "qa", verdict: "failed", summary: "difetti", defects: [{ step: "backend", text: "404 sul caso limite" }] },
+      { type: "deliver", step: "backend", kind: "work", role: "backend", verdict: "done", summary: "fatto" },
+      { type: "merge", step: "merge" },
+    ],
+    consults: [{ step: "backend", role: "backend", reason: "bocciato due volte", advice: "usa una mappa", ok: true }],
+    approvals: [{ command: "yano approve t30", ok: true }],
+  });
+  const plan = memory.entries.plan(task, { id: "plan", paths: ["src/", "test/"] })[0];
+  const review = memory.entries.reviewFailed(task, { step: "backend", role: "backend", summary: "manca il caso limite" })[0];
+  const consult = memory.entries.consult(task, { step: "backend", role: "backend", reason: "bocciato due volte", advice: "usa una mappa" })[0];
+  const decision = memory.entries.decision(task, { what: "autorizzato", text: "yano approve t30" })[0];
+  const norm = (e) => ({ ...e, text: e.text.replace(/\s+/g, " ").trim() });
+  task.memory.written = [plan, review, consult, decision].map((e) => ({ ns: e.ns, id: null, hash: memory.hashKey(norm(e)), kind: e.kind, at: "2024-01-01T00:00:00.000Z" }));
+  task.memory.written.push({ ns: "progetto_app", id: null, hash: "0123456789abcdef", kind: "fallito", at: "2024-01-01T00:00:00.000Z" });
+  const r = memory.recover(task);
+  assert.equal(task.memory.written.length, 0, "le voci senza id non sono salvate");
+  assert.equal(r.recovered, 4, "il piano e gli eventi conservati si ricostruiscono");
+  assert.equal(r.unrecoverable, 1, "uno senza sorgente certa");
+  const bad = task.memory.queue.find((q) => q.hash === "0123456789abcdef");
+  assert.equal(bad.status, "failed");
+  assert.equal(bad.error, "testo non recuperabile");
+  assert.ok(task.memory.queue.filter((q) => q.status === "pending").every((q) => typeof q.text === "string" && q.text.length >= 8), "nessun testo inventato");
+  // Riscritte davvero, poi salvate.
+  await memory.flush(task);
+  assert.equal(task.memory.written.length, 4);
+  assert.ok(task.memory.written.every((w) => w.id));
+  assert.equal(task.memory.queue.length, 1, "la non recuperabile resta, e non si ritenta");
+});
+
+test("index: salvato, in attesa e fallito, letti dalla coda e dai salvati", () => {
+  const dir = path.join(process.env.YANO_HOME, "tasks");
+  fs.mkdirSync(dir, { recursive: true });
+  const task = newTask({ id: "tidx", memory: { enabled: true, written: [{ ns: "progetto_app", id: "d9", hash: "h9", kind: "risolto", at: "2024-03-01T00:00:00.000Z" }], queue: [
+    { ns: "progetto_app", hash: "h1", kind: "fallito", at: "2024-02-01T00:00:00.000Z", text: "[fallito] in attesa", attempts: 1, status: "pending", error: "POST /ns/progetto_app/document → HTTP 500" },
+    { ns: "ruolo_dev_backend", hash: "h2", kind: "consulenza", at: "2024-01-01T00:00:00.000Z", text: "non recuperabile", attempts: 3, status: "failed", error: "testo non recuperabile" },
+  ], deleted: [] } });
+  fs.writeFileSync(path.join(dir, "tidx.json"), JSON.stringify(task));
+  const rows = memory.index({ taskId: "tidx", limit: 10 });
+  assert.deepEqual(rows.map((r) => r.status), ["salvato", "pending", "failed"]);
+  assert.equal(rows[0].id, "d9");
+  assert.equal(rows[1].error, "POST /ns/progetto_app/document → HTTP 500");
+  // health conta i non salvati: letti dalla HOME a runtime.
+  const u = memory.unsaved();
+  assert.equal(u.count, 2);
+  assert.equal(u.last.ns, "ruolo_dev_backend");
+});
+
+test("remove: solo DELETE /v3/documents/<id>, la rotta per namespace non esiste", async () => {
+  docs.push({ id: "drm", ns: "progetto_app", content: "da cancellare" });
+  const ok = await memory.remove({ ns: "progetto_app", id: "drm" });
+  assert.equal(ok.ok, true, ok.error);
+  assert.equal(docs.some((d) => d.id === "drm"), false);
+  assert.ok(calls.some((c) => c.url === "/v3/documents/drm"), "la rotta giusta");
+  const missing = await memory.remove({ ns: "progetto_app", id: "non-esiste" });
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /^DELETE \/v3\/documents\/non-esiste → HTTP 404$/);
+});
+
 test("filtro: il testo con un segreto riconoscibile resta fuori", async () => {
   // Segreti costruiti a pezzi: nessuna stringa da credenziale nei sorgenti.
   const shapes = [["sk", "ant", "x".repeat(30)].join("-"), ["ghp", "y".repeat(30)].join("_"), ["yano", "z".repeat(30)].join("_")];
@@ -147,7 +267,7 @@ test("filtro: il testo con un segreto riconoscibile resta fuori", async () => {
   const task = newTask();
   const before = docs.length;
   memory.remember(task, [{ ns: memory.projectSpace(task.root), kind: "risolto", text: `chiave ${shapes[0]}`, step: "backend" }]);
-  await new Promise((r) => setTimeout(r, 150));
+  await memory.flush(task);
   const written = docs.slice(before);
   assert.equal(written.length, 1);
   assert.equal(written[0].content.includes(shapes[0]), false);
@@ -169,7 +289,7 @@ test("filtro: AWS, Slack e chiavi private non finiscono in memoria in chiaro", a
     { ns: memory.projectSpace(task.root), kind: "fallito", text: `[fallito] slack ${slack}`, step: "backend" },
     { ns: memory.projectSpace(task.root), kind: "risolto", text: `[risolto] la chiave ${pem}`, step: "backend" },
   ]);
-  await new Promise((r) => setTimeout(r, 300));
+  await memory.flush(task);
   const written = JSON.stringify(docs.slice(before));
   assert.equal(docs.length - before, 3);
   for (const s of [aws, slack, "MIIEpAIBAAKCAQEAfinta", begin]) assert.equal(written.includes(s), false, `segreto in chiaro in memoria: ${s.slice(0, 12)}…`);
@@ -437,14 +557,24 @@ test("lettura dall'incarico: max 5, solo i namespace del contratto", async () =>
 
 test("servizio fermo: write e search ritornano {ok:false} senza lanciare entro il timeout", async () => {
   const url = process.env.YANO_MEMORY_URL;
-  // Porta chiusa: connessione rifiutata subito, nessuna eccezione.
-  process.env.YANO_MEMORY_URL = "http://127.0.0.1:1";
+  // Porta chiusa davvero: connessione rifiutata subito, nessuna eccezione.
+  const free = http.createServer(() => {});
+  await new Promise((r) => free.listen(0, "127.0.0.1", r));
+  const dead = free.address().port;
+  free.closeAllConnections();
+  await new Promise((r) => free.close(r));
+  process.env.YANO_MEMORY_URL = `http://127.0.0.1:${dead}`;
   const started = Date.now();
   const s = await memory.search("utente", "qualsiasi", { timeoutMs: 1000 });
   assert.equal(s.ok, false);
   assert.equal(s.items.length, 0);
   const task = newTask();
   assert.doesNotThrow(() => memory.remember(task, memory.entries.merged(task, { summary: "fatto" })));
+  await memory.flush(task);
+  // Il servizio fermo non fa «scritto»: la voce resta in coda con il motivo.
+  assert.equal(task.memory.written.length, 0);
+  assert.equal(task.memory.queue.length, 1);
+  assert.match(task.memory.queue[0].error, /^POST \/ns\/[a-z0-9_-]+\/document → rete: ECONNREFUSED$/);
   const rec = await memory.recall(task, A, { timeoutMs: 800 });
   assert.deepEqual(rec, { unavailable: true });
   assert.equal((await memory.ping()).ok, false);

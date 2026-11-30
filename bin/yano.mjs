@@ -115,9 +115,10 @@ yano approve <task> [--no]   autorizza o nega un comando che può perdere dati
 yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
 yano mcp key add <nome> [--team <team>] | yano mcp key rm <nome>
 yano memory                  memoria degli agenti: stato, indirizzo, ricordi per namespace
-yano memory list [--ns N] [--task ID] [--limit N]   cosa ha scritto yano (indice locale, anche offline)
+yano memory list [--ns N] [--task ID] [--limit N]   cosa ha scritto yano, e cosa non è ancora salvato (indice locale, anche offline)
 yano memory search "<testo>" [--ns N] [--limit N]    ricerca vera in supermemory
-yano memory rm <id> [--ns N]                          cancella: supermemory e indice
+yano memory retry [--task ID]                         recupera i testi persi e riscrive i ricordi in attesa
+yano memory rm <id> [--ns N]                          cancella a monte (DELETE /v3/documents/<id>) e nell'indice
 yano memory stats [--json]                            token e giri con e senza memoria
 yano memory start            avvia supermemory (lo fa anche yano up)
 yano down                    ferma motore, orchestratore e broker`;
@@ -250,14 +251,23 @@ async function memoryCommand(...rest) {
     const p = await memory.ping();
     const rows = memory.index({ limit: 100_000 });
     const byNs = rows.reduce((m, r) => ({ ...m, [r.ns]: (m[r.ns] ?? 0) + 1 }), {});
+    const count = (s) => rows.filter((r) => r.status === s).length;
+    const saved = count("salvato");
+    const pending = count("pending");
+    const failed = count("failed");
     console.log(`memoria: ${p.ok ? "attiva" : "ferma"} (${memory.baseUrl()})${p.ok ? "" : ` — ${p.detail}`}`);
     console.log(`ricordi: ${rows.length}${rows.length ? "" : " (nessuno scritto finora)"}`);
     for (const [name, n] of Object.entries(byNs).sort()) console.log(`  ${name}: ${n}`);
+    console.log(`salvati: ${saved} · in attesa: ${pending} · falliti: ${failed}`);
+    // Il guasto non sparisce: si legge l'ultimo motivo sanzionato.
+    const bad = rows.find((r) => r.status !== "salvato");
+    if (bad) console.log(`ultimo errore: ${bad.ns} ${bad.kind ?? "-"} — ${bad.error ?? "in attesa di scrittura"}`);
     return;
   }
   if (action === "list") {
     const rows = memory.index({ ns, taskId: flag("--task"), limit });
-    for (const r of rows) console.log(`${r.id ?? r.hash}  ${r.kind ?? "-"}  ${r.ns}  ${r.task}  ${r.at ?? "-"}`);
+    const label = (s) => (s === "salvato" ? "salvato" : s === "failed" ? "fallito" : "in attesa");
+    for (const r of rows) console.log(`${r.id ?? r.hash}  ${r.kind ?? "-"}  ${r.ns}  ${r.task}  ${r.at ?? "-"}  ${label(r.status)}${r.error ? ` (${r.error})` : ""}`);
     if (!rows.length) console.log("nessun ricordo nell'indice");
     return;
   }
@@ -281,26 +291,53 @@ async function memoryCommand(...rest) {
     if (!found) console.log("nessun ricordo trovato");
     return;
   }
+  if (action === "retry") {
+    const only = flag("--task");
+    let recovered = 0;
+    let rewritten = 0;
+    let unrecoverable = 0;
+    for (const task of readTasks()) {
+      if (only && task.id !== only) continue;
+      if (task.memory?.enabled !== true) continue;
+      const r = memory.recover(task);
+      recovered += r.recovered;
+      unrecoverable += r.unrecoverable;
+      // Riprova anche le voci che avevano esaurito i tentativi, se ora hanno un testo.
+      for (const q of task.memory.queue ?? []) if (q.text) { q.attempts = 0; q.status = "pending"; delete q.error; }
+      saveTask(task.id, task);
+      const f = await memory.flush(task, { save: () => saveTask(task.id, task), onError: (reason) => console.error(`memoria non scritta: ${reason}`) });
+      rewritten += f.written;
+      saveTask(task.id, task);
+    }
+    console.log(`recuperati: ${recovered} · riscritti: ${rewritten} · non recuperabili: ${unrecoverable}`);
+    if (unrecoverable) process.exitCode = 1;
+    return;
+  }
   if (action === "rm") {
     const id = args.find((x) => !x.startsWith("--") && args[args.indexOf(x) - 1] !== "--ns");
     if (!id) throw new Error("uso: yano memory rm <id> [--ns N]");
     const hits = memory.index({ ns, limit: 100_000 }).filter((r) => r.id === id || r.hash === id);
     if (!hits.length) throw new Error(`ricordo sconosciuto: ${id}`);
-    let upstream = { ok: false, error: "senza id a monte si cancella solo qui" };
-    for (const hit of hits) if (hit.id) upstream = await memory.remove({ ns: hit.ns, id: hit.id });
+    const withId = hits.filter((h) => h.id);
+    if (!withId.length) throw new Error(`ricordo senza id a monte: ${id} (non è salvato: usa yano memory retry)`);
+    // Prima a monte: se il servizio rifiuta, in locale non cambia niente (niente falso successo).
+    for (const hit of withId) {
+      const r = await memory.remove({ ns: hit.ns, id: hit.id });
+      if (!r.ok) {
+        console.error(`non cancellato: ${r.error}`);
+        process.exitCode = 1;
+        return;
+      }
+    }
     for (const hit of hits) {
       const task = readTasks().find((t) => t.id === hit.task);
       if (!task?.memory) continue;
       task.memory.written = (task.memory.written ?? []).filter((w) => w.hash !== hit.hash);
+      task.memory.queue = (task.memory.queue ?? []).filter((q) => q.hash !== hit.hash);
       if (hit.id) task.memory.deleted = [...new Set([...(task.memory.deleted ?? []), hit.id])];
       saveTask(task.id, task);
     }
-    if (upstream.ok) console.log(`cancellato: ${id}`);
-    else {
-      // shortcut: cancellazione locale se supermemory non la supporta, da togliere quando l'API a monte la espone
-      console.error(`rimosso da yano, non da supermemory: ${upstream.error}`);
-      process.exitCode = 1;
-    }
+    console.log(`cancellato: ${id}`);
     return;
   }
   if (action === "stats") {
@@ -317,7 +354,7 @@ async function memoryCommand(...rest) {
     console.log(`memoria: ${r.started ? "avviata" : r.reason}`);
     return;
   }
-  throw new Error(`azione sconosciuta: ${action} (status, list, search, rm, stats, start)`);
+  throw new Error(`azione sconosciuta: ${action} (status, list, search, retry, rm, stats, start)`);
 }
 
 async function down() {
