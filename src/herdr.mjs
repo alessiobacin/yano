@@ -109,29 +109,72 @@ export function launchScript({ id, env, cwd, args, container, secrets = {} }) {
   return file;
 }
 
-// Un workspace per nome (yano, sviluppo, ...), una tab per agente.
-export function openTab({ workspace: label, tab: tabLabel, cwd, script }) {
-  const registry = path.join(HOME, "workspaces.json");
-  const known = fs.existsSync(registry) ? readJson(registry) : {};
-  const alive = herdr("workspace", "list").workspaces.some((w) => w.workspace_id === known[label] && w.label === label);
-  let created;
-  if (alive) created = herdr("tab", "create", "--workspace", known[label], "--label", tabLabel, "--cwd", cwd, "--no-focus");
-  else {
-    created = herdr("workspace", "create", "--label", label, "--cwd", cwd, "--no-focus");
-    known[label] = created.workspace.workspace_id;
-    writeJson(registry, known);
-    herdr("tab", "rename", created.tab.tab_id, tabLabel);
+// Registro delle etichette nostre: `etichetta -> { id, idle }`. Il formato vecchio era solo l'id.
+const registryFile = () => path.join(HOME, "workspaces.json");
+const readRegistry = () => {
+  if (!fs.existsSync(registryFile())) return {};
+  return Object.fromEntries(Object.entries(readJson(registryFile())).map(([label, v]) => [label, typeof v === "string" ? { id: v } : v]));
+};
+
+// La tab che tiene aperto il workspace quando gli agenti chiudono le loro.
+export const IDLE_TAB = "in attesa";
+
+// Un workspace per team residente, sempre aperto: ritrova il nostro dal registro, adotta quello con la
+// nostra etichetta se Herdr è ripartito (id cambiato), altrimenti lo crea. Un workspace con etichetta
+// non registrata è dell'utente: non si tocca, e si restituisce null.
+export function ensureWorkspace(label, { call = herdr, cwd = os.homedir() } = {}) {
+  const registry = readRegistry();
+  const known = registry[label];
+  const found = (call("workspace", "list").workspaces ?? []).find((w) => w.label === label);
+  if (found && !known) return null;
+  const created = found ? null : call("workspace", "create", "--label", label, "--cwd", cwd, "--no-focus");
+  const workspace = found ?? created.workspace;
+  let idle = known?.idle;
+  if (idle) {
+    try { if (call("tab", "get", idle).tab.label !== IDLE_TAB) idle = null; } catch { idle = null; }
   }
-  herdr("pane", "run", created.root_pane.pane_id, `bash ${q(script)}`);
+  if (!idle && created) {
+    call("tab", "rename", created.tab.tab_id, IDLE_TAB);
+    idle = created.tab.tab_id;
+  } else if (!idle) idle = call("tab", "create", "--workspace", workspace.workspace_id, "--label", IDLE_TAB, "--cwd", cwd, "--no-focus").tab.tab_id;
+  writeJson(registryFile(), { ...registry, [label]: { id: workspace.workspace_id, idle } });
+  return { id: workspace.workspace_id, idle };
+}
+
+// Una label che Herdr rifiuta non ferma le altre: l'errore si consegna a onError e si prosegue.
+export const ensureWorkspaces = (labels, { onError, ...opts } = {}) => labels.map((label) => {
+  try { return ensureWorkspace(label, opts); } catch (err) { onError?.(label, err); return null; }
+});
+
+// Un workspace per nome (yano, sviluppo, ...), una tab per agente. Con keep (team residente) il
+// workspace resta aperto con la sua tab "in attesa" e l'agente prende una tab in più.
+export function openTab({ workspace: label, tab: tabLabel, cwd, script, keep = false, call = herdr }) {
+  const registry = readRegistry();
+  let created;
+  if (keep) {
+    // Il workspace e la tab "in attesa" stanno nella home: il cwd del task è solo della tab dell'agente.
+    const workspace = ensureWorkspace(label, { call });
+    if (!workspace) return null;
+    created = call("tab", "create", "--workspace", workspace.id, "--label", tabLabel, "--cwd", cwd, "--no-focus");
+  } else {
+    const alive = (call("workspace", "list").workspaces ?? []).some((w) => w.workspace_id === registry[label]?.id && w.label === label);
+    if (alive) created = call("tab", "create", "--workspace", registry[label].id, "--label", tabLabel, "--cwd", cwd, "--no-focus");
+    else {
+      created = call("workspace", "create", "--label", label, "--cwd", cwd, "--no-focus");
+      writeJson(registryFile(), { ...registry, [label]: { id: created.workspace.workspace_id } });
+      call("tab", "rename", created.tab.tab_id, tabLabel);
+    }
+  }
+  call("pane", "run", created.root_pane.pane_id, `bash ${q(script)}`);
   return { tab: created.tab.tab_id, label: tabLabel };
 }
 
 // Chiudendo l'ultima tab Herdr chiude anche il workspace.
-export function closeTab(ref) {
+export function closeTab(ref, { call = herdr } = {}) {
   try {
     // Dopo un riavvio di Herdr un id potrebbe indicare altro: si chiude solo la nostra tab.
-    if (ref.label && herdr("tab", "get", ref.tab).tab.label !== ref.label) return;
-    herdr("tab", "close", ref.tab);
+    if (ref.label && call("tab", "get", ref.tab).tab.label !== ref.label) return;
+    call("tab", "close", ref.tab);
   } catch { /* già chiusa */ }
 }
 

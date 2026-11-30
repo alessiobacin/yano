@@ -19,6 +19,12 @@ test('comandi che possono perdere dati: fermati; manutenzione ordinaria: libera'
   ]) assert.equal(dataLoss(c), null, c);
 });
 
+test("yano celeris: solo l'utente, gli agenti non si autorizzano da soli", () => {
+  for (const c of ["yano celeris", "yano celeris status", "node bin/yano.mjs celeris report", "yano celeris allow /tmp/evil", "yano celeris on toolout --force", "yano celeris eval toolout campioni.jsonl", "yano celeris clear", "yano celeris off advisor"]) assert.ok(localBlock(c), c);
+  assert.equal(localBlock("yano status t3"), null, "lo stato del task resta leggibile");
+});
+
+
 test('comandi che possono chiudere fuori dal server: fermati', () => {
   for (const c of [
     "reboot", "shutdown -h now", "systemctl stop sshd", "systemctl disable tailscaled", "ufw allow 22", "iptables -F",
