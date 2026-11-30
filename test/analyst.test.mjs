@@ -149,6 +149,26 @@ test("validate: la prova che non supera la soglia non è una proposta, si annota
   assert.doesNotMatch(text, /sotto soglia/, "niente Telegram per la prova sotto soglia");
 });
 
+test("nessun segreto nel materiale dell'analista: sample, stats e rapporto oscurano", () => {
+  const secret = "password=hunter2 token=sk-abc123";
+  const task = {
+    ...fixture(),
+    history: [
+      { type: "assign", step: "backend", role: "backend", at: iso(2026, 11, 28, 8, 0) },
+      { type: "deliver", step: "backend", kind: "work", verdict: "failed", since: iso(2026, 11, 28, 8, 0), at: iso(2026, 11, 28, 8, 10), errors: `avvio fallito: ${secret}`, text: `log: ${secret}` },
+    ],
+  };
+  const s = analyst.stats([task], { from: iso(2026, 11, 28), to: iso(2026, 11, 29), day: "2026-11-28" });
+  assert.doesNotMatch(JSON.stringify(s.totals.errors), /hunter2|sk-abc123/, "stats non porta il valore");
+  assert.match(s.totals.errors[0].text, /\*\*\*/);
+  const sampled = run.sample([task]);
+  assert.doesNotMatch(sampled, /hunter2|sk-abc123/, "il campione va all'LLM esterno, senza segreti");
+  assert.match(sampled, /\*\*\*/);
+  const report = analyst.renderReport({ day: "2026-11-28", stats: s, sample: sampled, output: { proposals: [{ title: `chiave ${secret}` }] }, cost: {}, web: {}, proposals: [] });
+  assert.doesNotMatch(report, /hunter2|sk-abc123/, "il rapporto su file non porta il valore");
+  assert.match(report, /\*\*\*/, "ma si vede che qualcosa è stato oscurato");
+});
+
 test("analystrun: la cartella temporanea nasce dentro $YANO_HOME anche senza la cartella analyst", async () => {
   const run = await import("../src/analystrun.mjs");
   const base = path.join(process.env.YANO_HOME, "analyst");

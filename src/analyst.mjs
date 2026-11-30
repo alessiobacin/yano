@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { HOME, ROOT, readJson, writeJson } from "./config.mjs";
 import { formatTokens } from "./usage.mjs";
+// Nel materiale dell'analista non finiscono segreti: stesse regole del diario.
+import { redact } from "./diary.mjs";
 
 export const FILE = path.join(HOME, "analyst.json");
 export const PROPOSALS_FILE = path.join(HOME, "proposals.json");
@@ -127,7 +129,7 @@ export function stats(tasks = [], { from, to, day, queue = [] } = {}) {
         const err = String(h.errors ?? "").trim();
         if (!err) continue;
         failedCommands++;
-        const key = normalizeError(err);
+        const key = normalizeError(redact(err));
         errors.set(key, (errors.get(key) ?? 0) + 1);
       }
     }
@@ -494,7 +496,7 @@ export function renderReport({ day, stats, sample, output, cost = {}, web = {}, 
     ...(notes.length ? ["", "## Note", ...notes.map((n) => `- ${n}`)] : []),
     "",
   ];
-  return lines.join("\n");
+  return redact(lines.join("\n"));
 }
 
 export function writeReport(day, text) {

@@ -7,6 +7,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { HOME, ROOT, readJson } from "./config.mjs";
 import { parseReply } from "./advisor.mjs";
 import { EXPERIMENTS } from "./analyst.mjs";
+import { redact } from "./diary.mjs";
 
 export const AGENT_DIR = path.join(HOME, "agent-analyst");
 export { EXPERIMENTS };
@@ -39,7 +40,7 @@ export function sample(tasks = [], { n = 3, lines = 12 } = {}) {
     .slice(0, n)
     .map((t) => [
       `## ${t.id} ${t.title ?? ""}`,
-      ...(t.history ?? []).slice(-lines).map((h) => `${h.at} ${h.type}${h.step ? ` ${h.step}` : ""}${h.verdict ? ` ${h.verdict}` : ""}${h.text ? `: ${String(h.text).slice(0, 300)}` : ""}${h.errors ? ` | errori: ${String(h.errors).slice(0, 300)}` : ""}`),
+      ...(t.history ?? []).slice(-lines).map((h) => `${h.at} ${h.type}${h.step ? ` ${h.step}` : ""}${h.verdict ? ` ${h.verdict}` : ""}${h.text ? `: ${redact(String(h.text)).slice(0, 300)}` : ""}${h.errors ? ` | errori: ${redact(String(h.errors)).slice(0, 300)}` : ""}`),
     ].join("\n"))
     .join("\n\n");
 }

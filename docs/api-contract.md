@@ -4347,6 +4347,9 @@ Risposte, riconosciute **prima** di passarle all'orchestratore, solo dalla tua c
 - Le voci di coda senza `experiment` si comportano come prima (`pick`, `refresh`, `reconcile`).
 - Nessun messaggio MQTT nuovo verso gli agenti; nessuna variabile d'ambiente nuova per l'utente.
 - Nessun segreto nel registro, nel rapporto o nel messaggio: solo numeri, titoli e percorsi.
+  Errori e testo dei run passano dal redattore del diario (`diary.redact`) già nelle statistiche,
+  nel campione mandato all'analista e nel corpo del rapporto: un `password=…` o un `token=…` diventa
+  `***`, mai il valore.
 
 ## J. Limiti dichiarati
 
