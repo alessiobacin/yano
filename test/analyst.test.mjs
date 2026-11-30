@@ -10,6 +10,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-analyst-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 
 const analyst = await import("../src/analyst.mjs");
+const run = await import("../src/analystrun.mjs");
+const expResult = (id) => path.join(process.env.YANO_HOME, "experiments", id, "result.json");
 
 const day = (y, m, d, h = 0, min = 0) => new Date(y, m - 1, d, h, min);
 const iso = (y, m, d, h = 0, min = 0) => day(y, m, d, h, min).toISOString();
@@ -113,7 +115,7 @@ test("spend e tetto di token: la spesa si azzera a cambio giorno, budget validat
 
 test("validate: senza numeri misurati si scarta, tetti rispettati, novità separate", () => {
   const caps = { proposalsPerRun: 2, newsPerRun: 2 };
-  const good = { title: "a", hypothesis: "b", numbers: { baseline: { value: 10 }, variant: { value: 5 }, measured: ["/tmp/x/result.json"] } };
+  const good = { title: "a", hypothesis: "b", numbers: { baseline: { value: 10 }, variant: { value: 5 }, measured: [expResult("e1")] } };
   const out = analyst.validate({ proposals: [good, { title: "senza numeri" }], news: [{ title: "n1" }, { title: "n2" }, { title: "n3" }] }, caps, { readMeasure: () => ({ passed: true }) });
   assert.deepEqual(out.proposals.map((p) => p.title), ["a"]);
   assert.equal(out.dropped.length, 1);
@@ -133,11 +135,11 @@ test("validate: senza numeri misurati si scarta, tetti rispettati, novità separ
 
 test("validate: la prova che non supera la soglia non è una proposta, si annota con i numeri", () => {
   const caps = { proposalsPerRun: 2, newsPerRun: 2 };
-  const good = { title: "buona", hypothesis: "b", numbers: { measured: ["/tmp/e1/result.json"] } };
-  const below = { title: "sotto soglia", hypothesis: "c", numbers: { measured: ["/tmp/e2/result.json"], baseline: { value: 12000 }, variant: { value: 9000 } } };
-  const measure = (f) => (f.includes("e2")
-    ? { passed: false, baseline: { value: 12000, unit: "token", runs: 3, defects: 0, rounds: 1 }, variant: { value: 9000, unit: "token", runs: 3, defects: 2, rounds: 3 } }
-    : { passed: true });
+  const good = { title: "buona", hypothesis: "b", numbers: { measured: [expResult("e1")] } };
+  const below = { title: "sotto soglia", hypothesis: "c", numbers: { measured: [expResult("e2")], baseline: { value: 12000 }, variant: { value: 9000 } } };
+  const measure = (f) => (f.includes(`${path.sep}e2${path.sep}`)
+    ? { passed: false, experiment: "e2", baseline: { value: 12000, unit: "token", runs: 3, defects: 0, rounds: 1 }, variant: { value: 9000, unit: "token", runs: 3, defects: 2, rounds: 3 } }
+    : { passed: true, experiment: "e1" });
   const out = analyst.validate({ proposals: [good, below] }, caps, { readMeasure: measure });
   assert.deepEqual(out.proposals.map((p) => p.title), ["buona"], "sotto soglia non arriva all'utente");
   assert.deepEqual(out.failed.map((p) => p.title), ["sotto soglia"]);
@@ -155,6 +157,41 @@ test("analystrun: la cartella temporanea nasce dentro $YANO_HOME anche senza la 
   assert.ok(dir.startsWith(base), "mai fuori da $YANO_HOME");
   assert.ok(fs.existsSync(dir));
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("validate: solo una prova registrata sotto experiments/ vale, e deve essere la sua", () => {
+  const caps = { proposalsPerRun: 2, newsPerRun: 2 };
+  const own = expResult("e1");
+  const other = expResult("e2");
+  const outside = path.join(tmp, "result.json");
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.mkdirSync(path.dirname(other), { recursive: true });
+  fs.writeFileSync(own, JSON.stringify({ experiment: "e1", hypothesis: "sciame piccolo", baseline: { value: 100 }, variant: { value: 10 }, passed: true }));
+  fs.writeFileSync(other, JSON.stringify({ experiment: "e3", hypothesis: "sciame piccolo", baseline: { value: 100 }, variant: { value: 10 }, passed: true }));
+  fs.writeFileSync(outside, JSON.stringify({ experiment: "e1", hypothesis: "sciame piccolo", baseline: { value: 100 }, variant: { value: 10 }, passed: true }));
+  const p = (measured) => ({ title: "t", hypothesis: "sciame piccolo", numbers: { measured } });
+  // Fuori da experiments/: un result.json altrui non è una prova.
+  const out = analyst.validate({ proposals: [p([outside])] }, caps);
+  assert.deepEqual(out.proposals, []);
+  assert.match(out.dropped[0].reason, /fuori da experiments/);
+  // Il file è sotto experiments/ ma dichiara un altro esperimento: non si prende in prestito.
+  const borrowed = analyst.validate({ proposals: [p([other])] }, caps);
+  assert.deepEqual(borrowed.proposals, []);
+  assert.match(borrowed.dropped[0].reason, /altro esperimento/);
+  // La prova propria passa e porta il percorso canonico.
+  const ok = analyst.validate({ proposals: [p([own])] }, caps);
+  assert.deepEqual(ok.proposals.map((x) => x.title), ["t"]);
+});
+
+test("esperimenti: id controllato, niente traversal fuori da experiments/", () => {
+  assert.throws(() => run.experimentDir("../../poc-evil"), /esperimento non valido/);
+  assert.throws(() => run.resultFile("../x"), /esperimento non valido/);
+  assert.throws(() => run.resultFile("e1/../../x"), /esperimento non valido/);
+  assert.ok(run.resultFile("e1").startsWith(path.join(process.env.YANO_HOME, "experiments") + path.sep));
+  // Il campo `experiment` non si accetta in ingresso: lo assegna il codice.
+  const reg = analyst.emptyRegistry();
+  const item = analyst.addItem(reg, { kind: "hypothesis", title: "x", hypothesis: "y", status: "hypothesis", experiment: "../../poc-evil" });
+  assert.equal(item.experiment, null);
 });
 
 test("parseOutput: JSON anche dentro i blocchi di codice, JSON rotto è un errore", () => {
@@ -322,6 +359,21 @@ test("needsApproval: blocca voce di coda ed esperimento, il tuo accetta è l'uni
   assert.equal(analyst.blocked(other), true);
 });
 
+test("addItem: l'id lo genera il codice, mai il chiamante; niente duplicati", () => {
+  const reg = analyst.emptyRegistry();
+  const a = analyst.addItem(reg, { id: "p1", title: "a", hypothesis: "b", status: "proposed" });
+  assert.equal(a.id, "p1", "il primo id libero");
+  const b = analyst.addItem(reg, { id: "p1", title: "c", hypothesis: "d", status: "proposed" });
+  assert.equal(b.id, "p2", "un id ripetuto non crea doppioni");
+  const c = analyst.addItem(reg, { id: "p99", title: "e", hypothesis: "f", status: "proposed" });
+  assert.equal(c.id, "p3", "l'id in ingresso si ignora");
+  assert.equal(new Set(reg.items.map((i) => i.id)).size, 3, "il lookup resta univoco");
+  // Un registro scritto a mano con duplicati: il prossimo id è il primo libero.
+  assert.equal(analyst.nextId([{ id: "p1" }, { id: "p1" }, { id: "p2" }]), "p3");
+  assert.equal(analyst.nextId([{ id: "p2" }]), "p1", "un buco si riempie");
+  assert.equal(reg.items.find((i) => i.id === "p2").title, "c");
+});
+
 test("registro su file: id mai riusati, chmod 600, segreti mai scritti", () => {
   const reg = analyst.emptyRegistry();
   analyst.addItem(reg, { title: "a", hypothesis: "b", status: "proposed" });
@@ -329,6 +381,10 @@ test("registro su file: id mai riusati, chmod 600, segreti mai scritti", () => {
   assert.deepEqual(reg.items.map((i) => i.id), ["p1", "p2"]);
   analyst.saveProposals(reg);
   assert.deepEqual(analyst.loadProposals().items.map((i) => i.id), ["p1", "p2"]);
+  // Anche un registro scritto a mano non riporta un percorso di esperimento: si scarta.
+  fs.writeFileSync(analyst.PROPOSALS_FILE, JSON.stringify({ version: 1, items: [{ id: "p1", title: "t", hypothesis: "h", experiment: "../../poc-evil" }] }));
+  assert.equal(analyst.loadProposals().items[0].experiment, null);
+  analyst.saveProposals(reg);
   const mode = fs.statSync(analyst.PROPOSALS_FILE).mode & 0o777;
   assert.equal(mode, 0o600);
 });

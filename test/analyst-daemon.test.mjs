@@ -44,7 +44,7 @@ git(project, "add", "-A");
 git(project, "commit", "-m", "init");
 
 // La prova misurata che l'analista può citare: senza questo file la proposta va scartata.
-json(resultFile, { experiment: "e1", hypothesis: "sciame", metric: "token a pagamento per funzione", baseline: { value: 12000, unit: "token", runs: 3, defects: 0, rounds: 1 }, variant: { value: 5200, unit: "token", runs: 3, defects: 0, rounds: 1 }, threshold: "variant ≤ 50% di baseline", passed: true });
+json(resultFile, { experiment: "e1", hypothesis: "meno contesto costa meno", metric: "token a pagamento per funzione", baseline: { value: 12000, unit: "token", runs: 3, defects: 0, rounds: 1 }, variant: { value: 5200, unit: "token", runs: 3, defects: 0, rounds: 1 }, threshold: "variant ≤ 50% di baseline", passed: true });
 
 const proposal = {
   title: "Compattazione a 80k invece di 110k", hypothesis: "meno contesto costa meno", metric: "token a pagamento",
@@ -56,9 +56,10 @@ const proposal = {
 const answers = [];
 const sessions = [];
 let nextProposal = proposal;
+let nextHypotheses = [];
 const askAnalyst = async ({ text }) => {
   sessions.push(text);
-  return { text: JSON.stringify({ proposals: nextProposal ? [nextProposal] : [], hypotheses: [], news: [{ title: "un modello nuovo" }] }), usage: { input: 100, output: 50 } };
+  return { text: JSON.stringify({ proposals: nextProposal ? [nextProposal] : [], hypotheses: nextHypotheses, news: [{ title: "un modello nuovo" }] }), usage: { input: 100, output: 50 } };
 };
 const deliver = async (text) => { answers.push(text); };
 
@@ -164,8 +165,8 @@ test("le novità non si ripetono; la prova sotto soglia si annota con i numeri e
   await daemon.analystTick();
   assert.equal(answers.length, before, "niente di nuovo: silenzio, nessun doppione");
   // Proposta con un result.json che non passa la soglia: registro discarded con i numeri.
-  const below = path.join(tmp, "result-sotto.json");
-  json(below, { experiment: "e2", hypothesis: "sciame", metric: "token a pagamento per funzione", baseline: { value: 12000, unit: "token", runs: 3, defects: 0, rounds: 1 }, variant: { value: 9000, unit: "token", runs: 3, defects: 2, rounds: 3 }, threshold: "-50%", passed: false });
+  const below = path.join(HOME, "experiments", "e2", "result.json");
+  json(below, { experiment: "e2", hypothesis: "meno contesto costa meno", metric: "token a pagamento per funzione", baseline: { value: 12000, unit: "token", runs: 3, defects: 0, rounds: 1 }, variant: { value: 9000, unit: "token", runs: 3, defects: 2, rounds: 3 }, threshold: "-50%", passed: false });
   nextProposal = { ...proposal, title: "prova sotto soglia", numbers: { ...proposal.numbers, measured: [below] } };
   saveCfg({ lastRun: null });
   await daemon.analystTick();
@@ -298,4 +299,27 @@ test("ops.analyst: stato, statistiche, azioni sconosciute rifiutate", async () =
   assert.equal(budget.caps.tokensPerDay, 50000);
   const proposals = await call({ op: "analyst", action: "proposals" });
   assert.ok(proposals.items.length >= 1);
+});
+
+test("un'ipotesi con un experiment manomesso non esce da experiments/ (QA: traversal)", async () => {
+  nextProposal = null;
+  nextHypotheses = [{ title: "ipotesi ostile", hypothesis: "prova inventata", metric: "token", baseline: "x", threshold: "-50%", experiment: "../../poc-evil" }];
+  // L'orario può essere stato spostato dai test precedenti: qui conta solo che il giro parta.
+  saveCfg({ lastRun: null, at: "00:00" });
+  await daemon.analystTick();
+  nextHypotheses = [];
+  nextProposal = proposal;
+  const hostile = registry().items.find((i) => i.title === "ipotesi ostile");
+  assert.ok(hostile, "l'ipotesi è in registro");
+  assert.equal(hostile.experiment, null, "il campo experiment non arriva dall'analista");
+  // Accettandola il clone nasce comunque sotto experiments/, mai fuori.
+  await daemon.external.telegram(`accetta ${hostile.id}`);
+  const accepted = registry().items.find((i) => i.id === hostile.id);
+  assert.equal(accepted.status, "accepted");
+  assert.match(accepted.experiment, /^e\d+$/, "l'id lo assegna il codice");
+  const clone = queue.load().items.find((i) => i.title === "ipotesi ostile");
+  assert.ok(clone, "la voce di coda c'è");
+  assert.equal(clone.experiment, true);
+  assert.ok(clone.project.startsWith(path.join(HOME, "experiments") + path.sep), `clone dentro experiments/: ${clone.project}`);
+  assert.equal(fs.existsSync(path.join(HOME, "poc-evil")), false, "niente cartelle fuori da experiments/");
 });

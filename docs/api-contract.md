@@ -4188,10 +4188,13 @@ l'utente li mette lì, e `analyst.json` non è nel contesto dell'analista).
     "queueId": null, "result": null, "cost": { "input": 0, "output": 0 } } ] }
 ```
 
-`id` = `p<n>`, progressivo, mai riusato. `fingerprint` è la chiave di deduplica (titolo+ipotesi
+`id` = `p<n>`, progressivo, mai riusato: **lo genera il codice** (primo numero libero), mai
+l'analista né il chiamante, che se lo manda viene ignorato; un registro con doppioni o buchi non
+produce id ripetuti. `fingerprint` è la chiave di deduplica (titolo+ipotesi
 normalizzati). `blocker` è il motivo della richiesta di permesso (`Serve il tuo ok: <cosa> (<blocker>)`),
 `experiment` è il nome della prova (`e<n>`, da cui `experiments/<eNN>/`) quando l'ipotesi accettata
-diventa un esperimento su un clone. Stati ammessi e transizioni: `hypothesis → running → proposed|discarded`,
+diventa un esperimento su un clone: **lo assegna il codice**, mai l'analista, e un valore diverso da
+`e<n>` si scarta leggendo il registro. Stati ammessi e transizioni: `hypothesis → running → proposed|discarded`,
 `proposed → accepted|rejected|postponed`, `accepted → running|done` (l'esperimento parte e finisce: il
 clone non è la repo vera), `postponed → proposed`
 (solo con numeri nuovi o dopo `novelty`). Ogni altra transizione è un errore. `needsApproval` vuoto =
@@ -4212,7 +4215,10 @@ nessun permesso da chiedere; con una voce dentro, `accept` è l'unico modo per p
 ```
 
 `passed` lo calcola il codice, non l'analista: se il file manca o è invalido l'esperimento resta
-`running` e la proposta **non** parte.
+`running` e la proposta **non** parte. `analyst.validate` accetta come misura solo
+`experiments/<eNN>/result.json` con `experiment` uguale a `<eNN>` e un'ipotesi coerente con la
+proposta: un percorso fuori (anche se leggibile) o i numeri di un'altra prova si scartano e si
+annotano nel registro, senza messaggio.
 
 ## C. `ops.analyst` (MQTT, solo orchestratore: **non** in `TEAM_OPS`)
 

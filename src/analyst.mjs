@@ -9,6 +9,7 @@ export const FILE = path.join(HOME, "analyst.json");
 export const PROPOSALS_FILE = path.join(HOME, "proposals.json");
 export const REPORT_DIR = path.join(HOME, "analyst");
 export const TASKS_DIR = path.join(HOME, "tasks");
+export const EXPERIMENTS = path.join(HOME, "experiments");
 export const SEED = "swarm-free-models";
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -177,9 +178,12 @@ const ITEM = {
 };
 
 export const emptyRegistry = () => ({ version: 1, items: [] });
+// L'id dell'esperimento lo assegna solo il codice: `e<n>`, mai un percorso.
+export const validExperiment = (id) => (/^e\d+$/.test(String(id ?? "")) ? String(id) : null);
+
 export function loadProposals() {
   const saved = fs.existsSync(PROPOSALS_FILE) ? readJson(PROPOSALS_FILE) : emptyRegistry();
-  return { version: 1, items: (saved.items ?? []).map((i) => ({ ...ITEM, ...i })) };
+  return { version: 1, items: (saved.items ?? []).map((i) => ({ ...ITEM, ...i, experiment: validExperiment(i.experiment) })) };
 }
 export function saveProposals(reg) {
   writeJson(PROPOSALS_FILE, reg);
@@ -187,13 +191,21 @@ export function saveProposals(reg) {
 }
 
 const num = (id) => Number(String(id).replace(/^p/, "")) || 0;
-export const nextId = (items) => `p${Math.max(0, ...items.map((i) => num(i.id))) + 1}`;
+// Primo id libero: regge anche un registro con duplicati o buchi (id mai riusati, mai doppi).
+export const nextId = (items) => {
+  const used = new Set(items.map((i) => i.id));
+  let n = 1;
+  while (used.has(`p${n}`)) n++;
+  return `p${n}`;
+};
 export const fingerprint = (title = "", hypothesis = "") =>
   `${title} ${hypothesis}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 120);
 
 export function addItem(reg, item) {
-  const it = { ...ITEM, ...item };
-  it.id = item.id ?? nextId(reg.items);
+  // `experiment` non arriva mai dall'analista né dall'esterno: lo assegna il motore all'accettazione.
+  const it = { ...ITEM, ...item, experiment: null };
+  // L'id lo genera sempre il codice: quello del chiamante (o dell'analista) si ignora.
+  it.id = nextId(reg.items);
   it.fingerprint = item.fingerprint ?? fingerprint(it.title, it.hypothesis);
   reg.items.push(it);
   return it;
@@ -303,22 +315,49 @@ export function numbersOf(m, file) {
   return { baseline, variant, delta: { value: delta, defects: variant.defects - baseline.defects, rounds: variant.rounds - baseline.rounds }, measured: file ? [file] : [] };
 }
 
-export function validate(output, caps = {}, { readMeasure = () => null } = {}) {
+// Un result.json vale solo se sta in experiments/<eN>/result.json e dichiara lo stesso esperimento.
+const insideExperiments = (file) => {
+  const full = path.resolve(String(file));
+  const rel = path.relative(EXPERIMENTS, full);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  const m = /^(e\d+)[\\/]result\.json$/.exec(rel);
+  return m ? { full, experiment: m[1] } : null;
+};
+const slug = (t) => String(t ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+// Il brief viene ricopiato nel result.json: testo uguale, contenuto o inizio in comune bastano.
+export function relatedHypothesis(a, b) {
+  const x = slug(a);
+  const y = slug(b);
+  if (!x || !y) return true;
+  return x === y || x.includes(y) || y.includes(x) || x.slice(0, 40) === y.slice(0, 40);
+}
+
+export function validate(output, caps = {}, { readMeasure = measured } = {}) {
   if (!output || typeof output !== "object") throw new Error("risposta dell'analista non valida");
   const kept = [];
   const dropped = [];
   const failed = [];
   for (const p of output.proposals ?? []) {
     const paths = p?.numbers?.measured;
-    const proofs = Array.isArray(paths) ? paths.map((f) => [f, readMeasure(f)]) : [];
+    const proofs = Array.isArray(paths) ? paths.map((f) => [insideExperiments(f), readMeasure(f)]) : [];
     if (!proofs.length || proofs.some(([, m]) => !m)) {
       dropped.push({ ...p, reason: "proposta senza numeri da un result.json misurato" });
+      continue;
+    }
+    // Fuori da experiments/ non è una prova: un result.json altrui non si prende in prestito.
+    if (proofs.some(([where]) => !where)) {
+      dropped.push({ ...p, reason: "result.json fuori da experiments/: vale solo una prova registrata" });
+      continue;
+    }
+    const foreign = proofs.find(([where, m]) => (m.experiment && m.experiment !== where.experiment) || !relatedHypothesis(m.hypothesis, p.hypothesis));
+    if (foreign) {
+      dropped.push({ ...p, reason: "numeri di un altro esperimento: result.json non corrisponde alla proposta" });
       continue;
     }
     // La prova c'è ma non passa la soglia: si annota nel registro, non si propone (contratto G4).
     const under = proofs.find(([, m]) => m.passed === false);
     if (under) {
-      failed.push({ ...p, numbers: numbersOf(under[1], under[0]), reason: "sotto la soglia fissata prima della prova" });
+      failed.push({ ...p, numbers: numbersOf(under[1], under[0].full), reason: "sotto la soglia fissata prima della prova" });
       continue;
     }
     kept.push(p);

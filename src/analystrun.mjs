@@ -6,10 +6,17 @@ import path from "node:path";
 import { execFile, execFileSync } from "node:child_process";
 import { HOME, ROOT, readJson } from "./config.mjs";
 import { parseReply } from "./advisor.mjs";
+import { EXPERIMENTS } from "./analyst.mjs";
 
 export const AGENT_DIR = path.join(HOME, "agent-analyst");
-export const EXPERIMENTS = path.join(HOME, "experiments");
-export const experimentDir = (id) => path.join(EXPERIMENTS, id);
+export { EXPERIMENTS };
+// Solo `e<n>`: un id che viene dall'analista o da un file manomesso non può uscire da experiments/.
+export function experimentDir(id) {
+  if (!/^e\d+$/.test(String(id ?? ""))) throw new Error(`esperimento non valido: ${id}`);
+  const dir = path.join(EXPERIMENTS, String(id));
+  if (path.dirname(dir) !== EXPERIMENTS) throw new Error(`esperimento fuori da ${EXPERIMENTS}: ${id}`);
+  return dir;
+}
 export const resultFile = (id) => path.join(experimentDir(id), "result.json");
 
 // Un clone per esperimento: il merge non tocca il repository vero.
