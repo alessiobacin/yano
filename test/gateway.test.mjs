@@ -113,6 +113,36 @@ test("il gateway inoltra x-llmproxy-strict-model solo se vale true o false", { t
   assert.equal(seen.at(-1)["x-llmproxy-strict-model"], undefined);
 });
 
+test("il gateway inoltra il documento tal quale e riporta il rifiuto del server vero", { timeout: 10_000 }, async (t) => {
+  // Upstream severo come supermemory 0.0.9: accetta solo content+metadata.
+  const seen = [];
+  const up = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+      seen.push({ url: req.url, body });
+      const extra = Object.keys(body).filter((k) => k !== "content" && k !== "metadata");
+      res.writeHead(extra.length ? 400 : 200, { "content-type": "application/json" });
+      res.end(JSON.stringify(extra.length ? { error: "unrecognized_keys", keys: extra } : { id: "d1", status: "queued" }));
+    });
+  });
+  await new Promise((r) => up.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${up.address().port}`;
+  const gw = await startGateway({ port: 0, llm: () => ({ base, key: "VERA" }), memory: () => ({ base, key: "MEM" }), tokens: () => ({ dev: "pw-dev" }) });
+  t.after(() => { gw.closeAllConnections(); gw.close(); up.closeAllConnections(); up.close(); });
+  const post = (body) => fetch(`http://127.0.0.1:${gw.address().port}/memory/ruolo_dev_qa/document`, { method: "POST", headers: { "x-api-key": "pw-dev", "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  const ok = await post({ content: "[fallito] corpo accettato", metadata: { kind: "fallito", task: "t43" } });
+  assert.equal(ok.status, 200);
+  assert.equal(seen.at(-1).url, "/ns/ruolo_dev_qa/document", "la rotta resta quella");
+  assert.deepEqual(Object.keys(seen.at(-1).body).sort(), ["content", "metadata"], "il corpo passa tal quale");
+  // Una chiave in più (il vecchio `text`) è rifiutata a monte e il gateway lo riporta.
+  const bad = await post({ content: "x", metadata: {}, text: "x" });
+  assert.equal(bad.status, 400);
+  assert.equal(seen.at(-1).body.text, "x", "il gateway non toglie chiavi: il rifiuto si vede");
+});
+
 test("il gateway dice nome, commit e pid su /version, senza password e senza segreti", { timeout: 10_000 }, async (t) => {
   const gw = await startGateway({ port: 0, tokens: () => ({}) });
   t.after(() => { gw.closeAllConnections(); gw.close(); });

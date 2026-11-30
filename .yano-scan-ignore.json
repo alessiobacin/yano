@@ -96,6 +96,14 @@
       "tool": "yano"
     },
     {
+      "by": "security",
+      "file": "src/scan.mjs",
+      "line": 182,
+      "reason": "falso positivo dimostrato: la riga è il codice del controllo stesso (la regex letterale /access-control-allow-origin/i), non un header inviato in produzione; nessun servizio yano imposta Access-Control-Allow-Origin con credenziali e il gateway ascolta solo su 127.0.0.1 con auth per team e rotte memory whitelistate",
+      "rule": "cors-aperto",
+      "tool": "yano"
+    },
+    {
       "tool": "gitleaks",
       "rule": "generic-api-key",
       "file": "test/tests.test.mjs",

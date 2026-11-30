@@ -920,6 +920,12 @@ eventi strutturati, mai trascrizioni, diff o file.
   (sul Mac come in container), quindi un agente non legge le memorie di un altro team.
 - **Se supermemory è fermo** il task prosegue: nel brief c'è una riga «memoria non disponibile»,
   `yano health` lo segnala come guasto non vitale, niente si blocca. `YANO_MEMORY=off` spegne tutto.
+- **Un ricordo non arriva a monte**: la voce resta in coda (non è data per scritta), il registro scrive
+  una riga `memoria non scritta: <metodo> <rotta> → <stato>` senza il testo, si ritenta al prossimo
+  evento e all'avvio del motore fino a 3 tentativi (`failed`). `yano health` dice «N non salvati» e va
+  rosso; `yano memory status`, `list` e `retry` mostrano salvati/in attesa/falliti e recuperano i testi
+  dagli eventi del task. `yano memory rm` cancella a monte con `DELETE /v3/documents/<id>`: se a monte
+  fallisce non tocca niente in locale.
 - **Avvio**: `yano up` lo avvia (anche dopo un riavvio del Mac, perché `yano boot` passa da lì), con
   `YANO_MEMORY_CMD` per un comando esplicito. `yano down` non lo ferma: supermemory non è di yano.
 - **Misura**: `yano memory stats` divide i passi dei task con e senza memoria e stampa token
@@ -943,7 +949,7 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano retry`, `close`, `approve` | gestione di un task |
 | `yano team …`, `model …`, `cli …`, `build` | team e modelli |
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |
-| `yano memory [list\|search\|rm\|stats\|start]` | memoria degli agenti: cosa ha scritto yano, ricerca, cancellazione, misura, avvio |
+| `yano memory [status\|list\|search\|retry\|rm\|stats\|start]` | memoria degli agenti: salvati/in attesa/falliti, cosa ha scritto yano, ricerca, recupero e riscrittura, cancellazione a monte, misura, avvio |
 | `yano shots <url>`, `yano demo <cartella>` | screenshot e app di prova |
 
 ## Sviluppo

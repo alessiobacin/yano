@@ -6015,3 +6015,173 @@ statistiche dell'analista, che non cambiano.
 
 Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t39`. Database di
 prova: `yano_t39`.
+
+# Contratto v26 — memoria: le scritture arrivano davvero (task t43)
+
+Versione: **26** (task t43, fase piano). Le v1–v25 restano **vincolanti e invariate** dove non
+toccate qui. Il difetto verificato: con supermemory-server 0.0.9 `POST /ns/<ns>/document` rifiuta la
+chiave `text` con `400 unrecognized_keys`; `src/memory.mjs` la mandava, `writeAll` ignorava l'errore e
+la riga restava «scritta» senza id. Risultato: 150 voci nell'indice locale, zero documenti a monte, e
+`steps[x].memory.chars` sempre 0. Questo contratto fissa il corpo accettato, la rotta di
+cancellazione, come si registra e si ritenta un guasto, e come si distinguono i ricordi salvati da
+quelli no. Nessuna implementazione in questo passo.
+
+## A. Contratto con supermemory-server 0.0.9 (a monte, non nostro)
+
+È il server vero su `127.0.0.1:6767` (motore/CLI diretti) e, per gli agenti, il gateway
+`/memory/<ns>/…` che inoltra lo stesso corpo. Il corpo è **questo e solo questo**: qualunque chiave in
+più è `400 unrecognized_keys`.
+
+| Metodo e percorso | Input | Output ok | Errori |
+|---|---|---|---|
+| `POST /ns/<ns>/document` | `{ "content": "<testo>", "metadata": { … } }` | `200 { "id": "<id>", "status": "queued" }` | `400 unrecognized_keys` (chiavi oltre `content`/`metadata`), `400` namespace non valido, `401` chiave, `5xx` servizio |
+| `POST /ns/<ns>/search` | `{ "query": "<testo>", "limit": <n> }` | `200 { "results": [ { "id", "content", "metadata" } ] }` (invariato) | come sopra |
+| `POST /ns/<ns>/profile` | `{}` | `200 { … }` | come sopra |
+| `DELETE /v3/documents/<id>` | — | `200 { "deleted": true }` (o `200 {}` col documento) | `404` id/rotta inesistente, `401`, `5xx` |
+| `DELETE /ns/<ns>/document/<id>` | — | **non esiste**: `404` | — |
+
+Regole:
+
+- `document()` manda **solo** `content` e `metadata` (il testo è `content`; `text` non si manda più).
+- `remove()` usa **solo** `DELETE {radice}/v3/documents/<id>` con `encodeURIComponent(id)`: la rotta è
+  a livello di servizio, non di namespace, quindi non passa da `/ns/...`. La radice si ricava da
+  `baseUrl()` togliendo la coda `/ns` o `/memory` (stessa normalizzazione di `nsBase()`). Un gateway
+  non inoltra `/v3` (rotta non prevista): in quel caso `remove()` risponde con l'errore esplicito.
+- I **messaggi d'errore di yano** (registro, `onError`, CLI, health) portano solo **metodo, rotta e
+  stato**: `POST /ns/<ns>/document → HTTP 400`, `DELETE /v3/documents/<id> → HTTP 404`,
+  `POST /ns/<ns>/document → rete: ECONNREFUSED`. Mai il corpo della risposta, mai un token, mai il
+  testo del ricordo.
+- Il gateway (`src/gateway.mjs`) **non cambia**: inoltra il corpo tal quale su
+  `/memory/<ns>/document` → `/ns/<ns>/document`. Il test lo prova con un upstream che rifiuta le
+  chiavi sconosciute: passa solo se il corpo è `content`+`metadata`.
+- `search`/`profile`/`ping` restano com'erano: la forma della risposta non cambia.
+
+## B. Dati: salvati e coda dei non salvati
+
+Due elenchi separati in `task.memory`, così «scritto» vuol dire davvero «a monte»:
+
+```
+task.memory.written[]  SOLO i salvati:   { ns, id, hash, kind, at }
+task.memory.queue[]    i non salvati:    { ns, hash, kind, at, text, attempts, error?, status }
+   status: "pending" (in attesa) | "failed" (fallito definitivamente)
+```
+
+- Una voce entra in `written[]` **solo con l'`id`** restituito dal servizio: nessun `id:null` fra i
+  salvati. Il testo non si duplica nei salvati (a monte c'è già).
+- Il testo redatto (cap `MAX_TEXT`) sta nella coda: serve a ritentare senza ricostruirlo. Non è un
+  segreto: è lo stesso testo che finisce in memoria.
+- Dedup per `hash(ns|kind|text|step)` su `written` **e** `queue`: lo stesso evento non entra due
+  volte, né subito né dopo un ritentativo.
+- `attempts` conta i tentativi falliti; a `MAX_WRITE_ATTEMPTS` (**3**) la voce passa a `failed` e non
+  si ritenta da sola. `error` è l'ultimo motivo sanzionato (A).
+- Oltre ai campi qui sopra, la voce in coda porta `step` e `role` dell'evento (servono al `metadata`
+  della scrittura); `text` può mancare finché `recover` non lo ricostruisce (D).
+- Retro-compatibilità: `recover(task)` sposta in `queue` le voci vecchie di `written` **senza `id`**
+  (le 150 del difetto), che restano `pending` finché il testo è ricostruito (D). `index()` le legge
+  comunque come «in attesa» anche prima del recupero.
+
+## C. Guasto, registro e ritentativi
+
+- Un solo punto scrive: `remember(task, entries, { save, onError })`. La decisione (filtro, tetti,
+  dedup) è sincrona e riempie `queue`; poi parte `flush(task, …)` (rete, senza attesa e senza mai
+  lanciare). Su successo la voce passa da `queue` a `written` con l'`id`.
+- `flush` prova le voci `pending` con `attempts < MAX_WRITE_ATTEMPTS`; ogni fallimento incrementa
+  `attempts` e aggiorna `error`; al terzo la voce è `failed`. Si ritenta al prossimo `remember` (ogni
+  evento) e all'avvio del motore, che prima recupera i testi (D) poi fa `flush`.
+- **Una riga di registro per tentativo fallito**: `log("[<task>] memoria non scritta: <metodo> <rotta>
+  → <stato>")` e la stessa riga in `task.log`. `onError` riceve **solo** quel motivo sanzionato (A):
+  mai il testo del ricordo, mai la chiave.
+- Conteggi e ultimo errore sanzionato compaiono in `yano health`, `yano memory status` e
+  `yano memory list` (E), così il guasto non sparisce.
+- Nessun nuovo file, nessuna nuova coda persistente: lo stato sta nel `task.json` che già esiste.
+
+## D. I testi persi: recupero deterministico
+
+Le voci scritte male non hanno `text`. `recover(task)` **ricostruisce solo con i costruttori
+`entries.*` esistenti**, dagli eventi/diari già nel task, e riempie `text` dove l'hash combacia
+(`hash(ns|kind|text|step)`): un hash uguale prova che il testo è esattamente quello. Vietato inventare.
+
+| Sorgente nel task | Ricordi ricostruibili |
+|---|---|
+| `playbook.steps[].allowSkip` + `steps[].paths` + `design.choice` | `convenzione` (piano) |
+| `history` `deliver` con `verdict:"changes_requested"` (`role`,`step`,`summary`) | `fallito` (review) progetto + ruolo |
+| `history` `deliver` con `defects[]` (ruolo da `playbook`) | `fallito` per difetto, progetto + ruolo |
+| `consults[]` con `ok !== false` (`step`,`role`,`reason`,`advice`) | `consulenza` progetto + ruolo |
+| `history` `deliver` `work`+`done` con `steps[].advisorModels` | `risolto` (dopo la consulenza) |
+| `history` `merge` | `risolto` (unito) |
+| `approvals[]` (`command` = label, `ok`) | `decisione` autorizzato/negato su `utente` |
+
+Non ricostruibili in modo certo (il dato non è conservato): `[fallito] test <command>: <errori>`
+(gli errori non stanno nel task), la `decisione` «ripresa» (la nota non è conservata), il
+`[tentato] annullato` e il dettaglio del conflitto di merge. `recover` li lascia `failed` con
+`error:"testo non recuperabile"` e li **conta**; nessun testo si indovina.
+
+## E. CLI `yano memory` e `yano health`
+
+- `yano memory status` → oltre a «attiva/ferma» e al conteggio per namespace, una riga
+  `salvati: N · in attesa: M · falliti: K` (uno fra N/M/K è la somma di `written`/`queue`); con
+  qualcosa di non salvato, l'ultimo errore sanzionato (`ns`, `kind`, motivo).
+- `yano memory list …` → ogni riga marca `salvato` (in `written`, ha `id`), `in attesa` o
+  `fallito` (dalla coda), con il motivo per le non salvate.
+- `yano memory retry [--task ID]` (nuovo) → per i task indicati (o tutti) esegue `recover`, azzera
+  `attempts`, poi `flush`; stampa `recuperati: N · riscritti: M · non recuperabili: K` ed esce 1 se
+  resta qualcosa di non recuperabile.
+- `yano memory rm <id> [--ns N]` → usa `remove()` (`DELETE /v3/documents/<id>`). Se a monte riesce,
+  toglie la voce da `written`/`queue`, aggiunge l'id a `deleted` e stampa `cancellato: <id>`; se a
+  monte fallisce **non tocca nulla in locale**, stampa l'errore sanzionato ed esce 1 (niente falso
+  successo locale: era lo shortcut del v19, rimosso).
+- `yano health` → `checkMemory()` aggiunge `· N non salvati` al dettaglio; `ok` è `false` se il
+  servizio non risponde **o** ci sono voci non salvate. Resta **fuori** da `vitalNames`: la memoria
+  non ferma `yano up`.
+- Nessuna variabile d'ambiente nuova; `YANO_MEMORY`, `YANO_MEMORY_URL`, `YANO_MEMORY_CMD` invariate.
+
+## F. Criteri di accettazione (verificabili)
+
+1. `document()` manda **solo** `content`+`metadata`: un server finto che risponde `400
+   unrecognized_keys` a ogni altra chiave accetta e restituisce `{id,status:"queued"}`; la voce passa
+   in `written` **con** `id` e la coda si svuota. Lo stesso corpo passa identico dal gateway.
+2. Scrittura rifiutata (`400`/`404`/servizio giù): **nessuna** voce in `written`, la voce resta nella
+   `queue`, `attempts` sale, `onError` è chiamato **una volta per tentativo fallito** con un motivo
+   `metodo rotta → stato` senza corpo/token/testo; `task.log` ha la stessa riga.
+3. Ritentativi: al successivo evento e all'avvio del motore la voce si ritenta; al terzo fallimento è
+   `failed` e non si ritenta da sola; `yano memory retry` la riporta `pending` e la riscrive se il
+   server torna.
+4. `remove()` chiama `DELETE /v3/documents/<id>`: un server finto che risponde `404` a
+   `/ns/<ns>/document/<id>` e `200` a `/v3/documents/<id>` fa riuscire `yano memory rm` (uscita 0,
+   voce e documento spariti); se `/v3` fallisce, **niente** cambia in locale, errore ed uscita 1.
+5. `yano memory status`/`list` distinguono **salvato / in attesa / fallito definitivamente**; un task
+   con le 150 voci senza id risulta «in attesa: 150» finché `retry` non le recupera o le dichiara non
+   recuperabili.
+6. `recover` riempie `text` solo dove l'hash combacia (costruttori `entries.*`), riscrive quelle voci,
+   e lascia `failed` + «testo non recuperabile» le altre, contandole; nessun testo inventato.
+7. `yano health` mostra `N non salvati` e va rosso con `N > 0`, senza entrare nei vitali.
+8. Caratteri iniettati: dopo una scrittura riuscita e una lettura vera, `steps[x].memory.used > 0` e
+   `steps[x].memory.chars > 0` (e `yano memory stats` non mostra 0 per un task con memoria).
+
+## G. File dell'implementazione (backend t43) e test
+
+| File | Cosa |
+|---|---|
+| `src/memory.mjs` | `document` col corpo nuovo; `remove` su `/v3/documents/<id>`; `MAX_WRITE_ATTEMPTS = 3`; `remember`/`flush` con `onError` e coda `written`/`queue`; `recover` (D); `index` con stato; conteggio non salvati per health |
+| `src/daemon.mjs` | helper `remember(task, entries)` che passa `onError` (una riga in `log` e in `task.log`); all'avvio di ogni task `recover` + `flush`; nessun'altra modifica al flusso |
+| `src/health.mjs` | `checkMemory()` legge il conteggio non salvati e l'ultimo errore (via `memory`), dettaglio e `ok` come E |
+| `bin/yano.mjs` | `memory status`/`list` con i tre stati; `memory retry`; `rm` con la rotta nuova e senza cancellazione locale finta; `USAGE` |
+| `README.md` | tabella comandi: `yano memory retry`, rotta di cancellazione aggiornata |
+| `docs/api-contract.md` | questo v26 |
+| `test/memory.test.mjs` (aggiornato) | server finto **severo**: `400 unrecognized_keys` per chiavi oltre `content`/`metadata`, `404` su `/ns/.../document/<id>`, `200` su `/v3/documents/<id>`; corpo esatto; ciclo coda→`written` con id; `onError` una volta per tentativo con motivo `metodo rotta → stato` (senza testo/chiave); limite 3 e `failed`; `recover` da history/consults/approvals con hash che combacia e «non recuperabile» per gli altri; `index` con salvato/in attesa/fallito |
+| `test/memory-cli.test.mjs` (aggiornato) | server severo come sopra; `status` con `salvati/in attesa/falliti` + ultimo errore; `list` marca le righe; `rm` passa da `/v3` e, se `/v3` fallisce, non tocca nulla ed esce 1; `retry` recupera un testo noto dallo `history` e lo scrive, e dice `non recuperabile` per una voce senza sorgente |
+| `test/gateway.test.mjs` (aggiornato) | `POST /memory/ruolo_dev_qa/document` con `content`+`metadata` → upstream severo `200`; con una chiave in più l'upstream risponde `400` e il gateway lo riporta |
+| `test/health.test.mjs` (aggiornato) | `checkMemory` con un task di prova (`YANO_HOME` temporanea): dettaglio `N non salvati`, `ok:false`, ancora fuori dai vitali; senza voci non salvate resta verde |
+| `test/daemon-memory.test.mjs` (aggiornato) | server severo; scrittura rifiutata → riga `memoria non scritta:` in `task.log` e voce solo in coda, task che prosegue; al successivo evento la voce si ritenta e finisce in `written` con id; poi una lettura riempie `steps[].memory.used`/`chars` > 0 |
+
+## H. Cosa NON cambia
+
+- Namespace e ACL (`utente`, `progetto_*`, `ruolo_<team>_*`), `memoryAccess`, il gateway (rotte e
+  filtri invariati; si verifica solo l'inoltro del corpo) e `src/engine.mjs`.
+- `search`/`recall`/`select`/`section`: ordine, tetti 5/350/1200, filtro dei segreti, `deleted`.
+- Chi scrive: solo il motore. Gli agenti continuano a non scrivere (lo strumento è in sola lettura).
+- Nessuna rotta HTTP nuova, nessuna variabile d'ambiente nuova, nessun file fuori dai `task.json`
+  esistenti. Nessun frontend.
+
+Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t43`. Database di
+prova: `yano_t43`.

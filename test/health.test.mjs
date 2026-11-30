@@ -92,6 +92,10 @@ test("memoria: controllata ma non vitale; se è ferma yano parte lo stesso", asy
   const { checkMemory } = await import("../src/health.mjs");
   const { vitalFails, vitalNames } = await import("../src/health.mjs");
   const url = process.env.YANO_MEMORY_URL;
+  const home = process.env.YANO_HOME;
+  // La HOME si legge a runtime: si usa una cartella temporanea, mai la ~/.yano vera.
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "yano-health-mem-"));
+  process.env.YANO_HOME = tmpHome;
   // Servizio fermo: il controllo è rosso, ma non entra nei vitali.
   process.env.YANO_MEMORY_URL = "http://127.0.0.1:1";
   const down = await checkMemory();
@@ -99,7 +103,7 @@ test("memoria: controllata ma non vitale; se è ferma yano parte lo stesso", asy
   assert.equal(down.ok, false);
   assert.deepEqual(vitalFails([down]), []);
   assert.ok(!vitalNames().includes("memoria"));
-  // Servizio su: verde.
+  // Servizio su e nessuna voce non salvata: verde.
   const up = http.createServer((req, res) => (req.url === "/health" ? res.end("ok") : res.writeHead(404).end("{}")));
   await new Promise((r) => up.listen(0, "127.0.0.1", r));
   try {
@@ -107,11 +111,22 @@ test("memoria: controllata ma non vitale; se è ferma yano parte lo stesso", asy
     const ok = await checkMemory();
     assert.equal(ok.ok, true);
     assert.equal(ok.name, "memoria");
+    // Un ricordo mai arrivato a monte (vecchia voce senza id) fa rosso il controllo, e lo dice.
+    const tasks = path.join(tmpHome, "tasks");
+    fs.mkdirSync(tasks, { recursive: true });
+    fs.writeFileSync(path.join(tasks, "t43.json"), JSON.stringify({ id: "t43", memory: { enabled: true, written: [{ ns: "progetto_app", id: null, hash: "h1", kind: "fallito", at: "2024-01-01T00:00:00.000Z" }], queue: [], deleted: [] } }));
+    const unsaved = await checkMemory();
+    assert.equal(unsaved.ok, false);
+    assert.match(unsaved.detail, /· 1 non salvati$/);
+    assert.deepEqual(vitalFails([unsaved]), [], "resta fuori dai vitali: yano up non si ferma");
   } finally {
     up.closeAllConnections();
     up.close();
     if (url === undefined) delete process.env.YANO_MEMORY_URL;
     else process.env.YANO_MEMORY_URL = url;
+    if (home === undefined) delete process.env.YANO_HOME;
+    else process.env.YANO_HOME = home;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
 

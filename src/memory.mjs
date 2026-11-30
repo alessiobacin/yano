@@ -12,6 +12,8 @@ export const MAX_TEXT = 700;
 export const MAX_ITEMS = 5;
 export const MAX_ITEM = 350;
 export const MAX_TOTAL = 1200;
+// Tentativi falliti prima di dichiarare una voce non scritta (contratto v26, B/C).
+export const MAX_WRITE_ATTEMPTS = 3;
 // Il sigillo del token si ricontrolla al massimo ogni tanto. Ritardo accettato: `yano vault token
 // --rotate` chiede comunque di riavviare il container (il vecchio token resta valido fino a lì), e la
 // memoria serve solo agli agenti di quel team. Costo evitato: uno stat per ogni incarico.
@@ -146,7 +148,7 @@ async function http(method, url, body, timeoutMs = 3000) {
     try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
     return { ok: res.ok, status: res.status, data, error: res.ok ? undefined : `HTTP ${res.status}` };
   } catch (err) {
-    return { ok: false, status: 0, data: {}, error: String(err?.cause?.message ?? err?.message ?? err) };
+    return { ok: false, status: 0, data: {}, error: `rete: ${/ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|EAI_AGAIN/.exec(String(err?.cause?.code ?? err?.cause?.message ?? err?.message ?? ""))?.[0] ?? "errore di rete"}` };
   }
 }
 
@@ -161,10 +163,13 @@ const items = (data) => {
   })).filter((x) => x.text);
 };
 
+// Il corpo è questo e solo questo: il server 0.0.9 rifiuta ogni chiave in più con 400
+// `unrecognized_keys` (contratto v26, A). `text` non si manda più: il testo è `content`.
 export async function document(ns, { text, meta = {} } = {}, { timeoutMs = 3000 } = {}) {
   if (!/^[a-z0-9_-]+$/.test(ns ?? "")) return { ok: false, error: "namespace non valido" };
-  const r = await http("POST", `${nsBase()}/${ns}/document`, { content: text, text, metadata: meta }, timeoutMs);
-  if (!r.ok) return { ok: false, error: r.error };
+  const route = `/ns/${ns}/document`;
+  const r = await http("POST", `${nsBase()}/${ns}/document`, { content: text, metadata: meta }, timeoutMs);
+  if (!r.ok) return { ok: false, error: `POST ${route} → ${r.error}` };
   const id = r.data?.id ?? r.data?.documentId ?? r.data?.document?.id ?? r.data?.memory?.id ?? null;
   return { ok: true, id };
 }
@@ -186,10 +191,14 @@ export async function ping({ timeoutMs = 3000 } = {}) {
   return p.ok ? { ok: true, detail: baseUrl() } : { ok: false, detail: health.error ?? p.error ?? "non risponde" };
 }
 
-/** Cancellazione a monte: se l'API non la espone, lo dice e resta l'indice locale. */
-export async function remove({ ns, id }, { timeoutMs = 3000 } = {}) {
-  const r = await http("DELETE", `${nsBase()}/${ns}/document/${encodeURIComponent(id)}`, undefined, timeoutMs);
-  return r.ok ? { ok: true } : { ok: false, error: r.error };
+// Radice del servizio: la rotta di cancellazione è a livello di servizio (/v3), non di namespace.
+const serviceRoot = () => baseUrl().replace(/\/(ns|memory)$/, "");
+
+/** Cancellazione a monte: solo `DELETE /v3/documents/<id>` esiste in 0.0.9 (contratto v26, A). */
+export async function remove({ id }, { timeoutMs = 3000 } = {}) {
+  const route = `/v3/documents/${encodeURIComponent(id)}`;
+  const r = await http("DELETE", `${serviceRoot()}${route}`, undefined, timeoutMs);
+  return r.ok ? { ok: true } : { ok: false, error: `DELETE ${route} → ${r.error}` };
 }
 
 const metaOf = (task, e) => ({
@@ -205,10 +214,11 @@ const metaOf = (task, e) => ({
  * Scrive i ricordi nuovi una volta sola. La decisione (filtro, tetti, dedup) è sincrona e
  * aggiorna l'indice; la rete parte dopo, senza attesa e senza mai lanciare.
  */
-export function remember(task, list = [], { save } = {}) {
+export function remember(task, list = [], { save, onError } = {}) {
   if (!enabled() || task?.memory?.enabled !== true) return { ok: true, written: 0 };
   const mem = task.memory;
   mem.written ??= [];
+  mem.queue ??= [];
   mem.deleted ??= [];
   const fresh = [];
   for (const e of list) {
@@ -217,27 +227,122 @@ export function remember(task, list = [], { save } = {}) {
     if (text.length < 8 || secretLike(text)) continue;
     const entry = { ns: e.ns, kind: e.kind, text, step: e.step, role: e.role };
     const hash = hashKey(entry);
-    if (mem.written.some((w) => w.hash === hash)) continue;
-    mem.written.push({ ns: e.ns, id: null, hash, kind: e.kind, at: new Date().toISOString() });
-    fresh.push({ ...entry, hash });
+    // Dedup su salvati e coda: lo stesso evento non entra due volte, nemmeno dopo un ritentativo.
+    if (mem.written.some((w) => w.hash === hash) || mem.queue.some((q) => q.hash === hash)) continue;
+    const rec = { ns: e.ns, hash, kind: e.kind, at: new Date().toISOString(), text, ...(e.step ? { step: e.step } : {}), ...(e.role ? { role: e.role } : {}), attempts: 0, status: "pending" };
+    mem.queue.push(rec);
+    fresh.push(rec);
   }
   if (!fresh.length) return { ok: true, written: 0 };
   try { save?.(); } catch { /* il task resta com'era: si riproverà al prossimo evento */ }
-  void writeAll(task, fresh, save);
+  void flush(task, { save, onError });
   return { ok: true, written: fresh.length };
 }
 
-async function writeAll(task, list, save) {
+// Un flush alla volta per task: due chiamate ravvicinate non scrivono due volte la stessa voce.
+const running = new WeakMap();
+export function flush(task, opts = {}) {
+  const current = running.get(task);
+  if (current) return current;
+  const p = runFlush(task, opts).finally(() => running.delete(task));
+  running.set(task, p);
+  return p;
+}
+
+/**
+ * Scrive le voci in attesa: rete, mai un throw. Successo → `written` con l'id; fallimento →
+ * `attempts+1` e un `onError` per tentativo; al terzo la voce è `failed` e non si ritenta da sola.
+ */
+async function runFlush(task, { save, onError } = {}) {
+  const mem = task?.memory;
+  if (!mem || !enabled() || mem.enabled !== true) return { written: 0, failed: 0 };
+  mem.written ??= [];
+  mem.queue ??= [];
   let touched = false;
-  for (const e of list) {
-    try {
-      const r = await document(e.ns, { text: e.text, meta: metaOf(task, e) });
-      if (!r.ok) continue;
-      const rec = task.memory.written.find((w) => w.hash === e.hash);
-      if (rec && r.id) { rec.id = r.id; touched = true; }
-    } catch { /* supermemory fermo: il task prosegue */ }
+  let okCount = 0;
+  let failCount = 0;
+  for (const rec of [...mem.queue]) {
+    if (rec.status === "failed" || (rec.attempts ?? 0) >= MAX_WRITE_ATTEMPTS) continue;
+    // Senza testo la voce aspetta `recover`: non si inventa niente (contratto v26, D).
+    if (typeof rec.text !== "string" || !rec.text) continue;
+    let r;
+    try { r = await document(rec.ns, { text: rec.text, meta: metaOf(task, rec) }); }
+    catch (err) { r = { ok: false, error: `POST /ns/${rec.ns}/document → rete: ${/ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|EAI_AGAIN/.exec(String(err?.cause?.code ?? err?.cause?.message ?? err?.message ?? ""))?.[0] ?? "errore di rete"}` }; }
+    if (r.ok && r.id) {
+      mem.queue = mem.queue.filter((q) => q !== rec);
+      mem.written.push({ ns: rec.ns, id: r.id, hash: rec.hash, kind: rec.kind, at: rec.at });
+      touched = true;
+      okCount += 1;
+      continue;
+    }
+    rec.attempts = (rec.attempts ?? 0) + 1;
+    rec.error = r.error ?? "scrittura rifiutata";
+    rec.status = rec.attempts >= MAX_WRITE_ATTEMPTS ? "failed" : "pending";
+    touched = true;
+    failCount += 1;
+    try { onError?.(rec.error); } catch { /* il registro non ferma il motore */ }
   }
   if (touched) try { save?.(); } catch { /* l'indice si aggiorna al prossimo salvataggio */ }
+  return { written: okCount, failed: failCount };
+}
+
+const def = (task, id) => (task.playbook?.steps ?? []).find((s) => s.id === id);
+
+// Ricordi ricostruibili dagli eventi già nel task (contratto v26, D): stessi costruttori, stesso testo.
+function rebuild(task) {
+  const out = [];
+  for (const s of task.playbook?.steps ?? []) {
+    const paths = task.steps?.[s.id]?.paths;
+    if (s.allowSkip && paths !== undefined) out.push(...entries.plan(task, { id: s.id, paths }));
+  }
+  for (const h of task.history ?? []) {
+    if (h.type !== "deliver") continue;
+    if (h.kind === "review" && h.verdict === "changes_requested") out.push(...entries.reviewFailed(task, { step: h.step, role: def(task, h.step)?.role, summary: h.summary ?? "" }));
+    if (Array.isArray(h.defects) && h.defects.length) out.push(...entries.defects(task, h.defects.map((d) => ({ ...d, role: def(task, d.step)?.role }))));
+    if (h.kind === "work" && h.verdict === "done" && task.steps?.[h.step]?.advisorModels?.length) out.push(...entries.resolved(task, { step: h.step, role: h.role, summary: h.summary ?? "" }));
+    if (h.type === "merge") out.push(...entries.merged(task, { summary: task.title ?? "" }));
+  }
+  for (const c of task.consults ?? []) if (c.ok !== false) out.push(...entries.consult(task, { step: c.step, role: c.role, reason: c.reason, advice: c.advice ?? "ha risposto" }));
+  for (const a of task.approvals ?? []) out.push(...entries.decision(task, { what: a.ok ? "autorizzato" : "negato", text: a.command }));
+  return out
+    .map((e) => ({ ns: e.ns, kind: e.kind, text: oneLine(e.text), step: e.step, role: e.role }))
+    .filter((e) => e.ns && e.kind && e.text.length >= 8 && !secretLike(e.text));
+}
+
+/**
+ * Retro-compatibilità e testi persi: le voci vecchie di `written` senza `id` non erano salvate →
+ * tornano in coda. Il testo si riempie solo dove l'hash combacia con un evento del task.
+ */
+export function recover(task) {
+  const mem = task?.memory;
+  if (!mem) return { recovered: 0, unrecoverable: 0 };
+  mem.written ??= [];
+  mem.queue ??= [];
+  const legacy = mem.written.filter((w) => !w.id);
+  mem.written = mem.written.filter((w) => w.id);
+  for (const w of legacy) {
+    if (mem.queue.some((q) => q.hash === w.hash)) continue;
+    mem.queue.push({ ns: w.ns, hash: w.hash, kind: w.kind, at: w.at, attempts: 0, status: "pending" });
+  }
+  const candidates = rebuild(task);
+  let recovered = 0;
+  let unrecoverable = 0;
+  for (const rec of mem.queue) {
+    if (rec.text) continue;
+    const hit = candidates.find((c) => hashKey(c) === rec.hash);
+    if (hit) {
+      rec.text = hit.text;
+      rec.attempts = 0;
+      rec.status = "pending";
+      delete rec.error;
+      recovered += 1;
+    } else {
+      rec.status = "failed";
+      rec.error = "testo non recuperabile";
+      unrecoverable += 1;
+    }
+  }
+  return { recovered, unrecoverable };
 }
 
 export const entries = {
@@ -340,7 +445,7 @@ export function section(mems) {
   ];
 }
 
-/** Indice locale: funziona anche a servizio fermo (list/rm/stats). */
+/** Indice locale: funziona anche a servizio fermo (list/rm/stats). `status` dice se è salvato. */
 export function index({ ns, taskId, limit = 20 } = {}) {
   const dir = path.join(HOME, "tasks");
   const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".json")) : [];
@@ -353,10 +458,36 @@ export function index({ ns, taskId, limit = 20 } = {}) {
     for (const w of task.memory?.written ?? []) {
       if (ns && w.ns !== ns) continue;
       if (w.id && deleted.has(w.id)) continue;
-      rows.push({ task: task.id, ns: w.ns, id: w.id ?? null, kind: w.kind, at: w.at, hash: w.hash });
+      rows.push({ task: task.id, ns: w.ns, id: w.id ?? null, kind: w.kind, at: w.at, hash: w.hash, status: w.id ? "salvato" : "pending" });
+    }
+    for (const q of task.memory?.queue ?? []) {
+      if (ns && q.ns !== ns) continue;
+      rows.push({ task: task.id, ns: q.ns, id: null, kind: q.kind, at: q.at, hash: q.hash, status: q.status ?? "pending", error: q.error });
     }
   }
   return rows.sort((x, y) => String(y.at).localeCompare(String(x.at))).slice(0, Math.max(1, limit));
+}
+
+/**
+ * Quanti ricordi non sono salvati, letti a runtime dalla HOME (health non isola YANO_HOME):
+ * il conteggio e l'ultimo motivo sanzionato bastano a far vedere il guasto (contratto v26, E).
+ */
+export function unsaved({ home = process.env.YANO_HOME || path.join(process.env.HOME || os.homedir(), ".yano") } = {}) {
+  const dir = path.join(home, "tasks");
+  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".json")) : [];
+  let count = 0;
+  let last = null;
+  for (const f of files) {
+    let task;
+    try { task = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+    // Le voci vecchie senza id sono anch'esse non salvate, anche prima di `recover`.
+    for (const w of task.memory?.written ?? []) if (!w.id) count += 1;
+    for (const q of task.memory?.queue ?? []) {
+      count += 1;
+      last = { task: task.id, ns: q.ns, kind: q.kind, error: q.error ?? "in attesa di scrittura" };
+    }
+  }
+  return { count, last };
 }
 
 const avg = (xs) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : 0);

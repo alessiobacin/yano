@@ -15,29 +15,41 @@ const user = path.join(tmp, "user");
 fs.mkdirSync(path.join(home, "tasks"), { recursive: true });
 fs.mkdirSync(user, { recursive: true });
 
-// supermemory finto: document, search, health, delete (che può rifiutare).
+// supermemory finto SEVERO (contratto v26, A): corpo con solo content+metadata, delete solo su /v3.
 const docs = [];
 let refuseDelete = false;
+let nextId = 1;
+const json = { "content-type": "application/json" };
 const server = http.createServer((req, res) => {
   const chunks = [];
   req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+    let body = {};
+    try { body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}; } catch { body = {}; }
     const ns = /\/ns\/([a-z0-9_-]+)\//.exec(req.url)?.[1];
     if (req.url === "/health") return res.end("ok");
     if (req.method === "DELETE") {
-      if (refuseDelete) return res.writeHead(403).end(JSON.stringify({ error: "non supportato" }));
-      const id = decodeURIComponent(req.url.split("/").pop());
+      if (!req.url.startsWith("/v3/documents/")) return res.writeHead(404, json).end(JSON.stringify({ error: "not found" }));
+      if (refuseDelete) return res.writeHead(403, json).end(JSON.stringify({ error: "non supportato" }));
+      const id = decodeURIComponent(req.url.slice("/v3/documents/".length));
       const at = docs.findIndex((d) => d.id === id);
-      if (at >= 0) docs.splice(at, 1);
-      return res.end(JSON.stringify({ deleted: at >= 0 }));
+      if (at < 0) return res.writeHead(404, json).end(JSON.stringify({ error: "not found" }));
+      docs.splice(at, 1);
+      return res.writeHead(200, json).end(JSON.stringify({ deleted: true }));
+    }
+    if (req.url.endsWith("/document")) {
+      const extra = Object.keys(body).filter((k) => k !== "content" && k !== "metadata");
+      if (extra.length) return res.writeHead(400, json).end(JSON.stringify({ error: "unrecognized_keys", keys: extra }));
+      const doc = { id: `d${nextId++}`, ns, content: body.content, metadata: body.metadata };
+      docs.push(doc);
+      return res.writeHead(200, json).end(JSON.stringify({ id: doc.id, status: "queued" }));
     }
     if (req.url.endsWith("/search")) {
       const found = docs.filter((d) => d.ns === ns).map((d) => ({ id: d.id, content: d.content, metadata: d.metadata }));
-      res.writeHead(200, { "content-type": "application/json" });
+      res.writeHead(200, json);
       return res.end(JSON.stringify({ results: found }));
     }
-    res.writeHead(404).end("{}");
+    res.writeHead(404, json).end("{}");
   });
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -86,16 +98,26 @@ test("list legge l'indice locale anche a servizio fermo", async () => {
   assert.match(dead.stdout, /id-t1/);
   assert.match(dead.stdout, /fallito/);
   assert.match(dead.stdout, /progetto_app/);
+  assert.match(dead.stdout, /salvato/, "una voce con id è salvata davvero");
   // --ns e --task filtrano
   assert.doesNotMatch((await yano("list", "--ns", "capitale")).stdout, /id-t1/);
   assert.match((await yano("list", "--task", "t1")).stdout, /id-t1/);
 });
 
-test("status dice se la memoria è attiva e quanti ricordi ha per namespace", async () => {
+test("status dice se la memoria è attiva, quanti ricordi ha e quali non sono salvati", async () => {
+  // Un task con una voce in attesa e una fallita: il guasto si vede, non sparisce.
+  fs.writeFileSync(path.join(home, "tasks", "t4.json"), JSON.stringify({ id: "t4", status: "done", steps: {}, memory: { enabled: true, written: [], queue: [
+    { ns: "progetto_altro", hash: "h4", kind: "fallito", at: "2024-06-01T00:00:00.000Z", text: "[fallito] in attesa", attempts: 1, status: "pending", error: "POST /ns/progetto_altro/document → HTTP 500" },
+    { ns: "progetto_altro", hash: "h5", kind: "consulenza", at: "2024-05-01T00:00:00.000Z", text: "non recuperabile", attempts: 3, status: "failed", error: "testo non recuperabile" },
+  ], deleted: [] } }));
   const up = await yano();
   assert.equal(up.status, 0, up.stderr);
   assert.match(up.stdout, /memoria: attiva/);
   assert.match(up.stdout, /progetto_app: 1/);
+  assert.match(up.stdout, /salvati: 1 · in attesa: 1 · falliti: 1/);
+  assert.match(up.stdout, /ultimo errore: progetto_altro fallito — POST \/ns\/progetto_altro\/document → HTTP 500/);
+  assert.match((await yano("list", "--task", "t4")).stdout, /in attesa/);
+  assert.match((await yano("list", "--task", "t4")).stdout, /fallito \(testo non recuperabile\)/);
   const down = await spawnYano([], { YANO_MEMORY_URL: "http://127.0.0.1:1" });
   assert.match(down.stdout, /memoria: ferma/);
 });
@@ -109,7 +131,7 @@ test("search interroga supermemory; se è fermo lo dice e esce 1", async () => {
   assert.match(dead.stderr, /memoria non disponibile/);
 });
 
-test("rm cancella a monte e dall'indice: sparisce dalle letture", async () => {
+test("rm cancella a monte (DELETE /v3/documents) e dall'indice: sparisce dalle letture", async () => {
   const r = await yano("rm", "id-t1", "--ns", "progetto_app");
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /cancellato: id-t1/);
@@ -120,17 +142,19 @@ test("rm cancella a monte e dall'indice: sparisce dalle letture", async () => {
   assert.doesNotMatch((await yano("list")).stdout, /id-t1/);
 });
 
-test("rm: se supermemory rifiuta, cancella qui e lo dice (uscita 1)", async () => {
+test("rm: se /v3 rifiuta, in locale non cambia niente e l'uscita è 1 (niente falso successo)", async () => {
   taskFile("t3", true, true);
   docs.push({ id: "id-t3", ns: "progetto_app", content: "[fallito] tentativo", metadata: { task: "t3", kind: "fallito" } });
   refuseDelete = true;
   const r = await yano("rm", "id-t3");
   refuseDelete = false;
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /rimosso da yano, non da supermemory/);
+  assert.match(r.stderr, /non cancellato: DELETE \/v3\/documents\/id-t3 → HTTP 403/);
+  assert.doesNotMatch(r.stderr, /non supportato/, "il corpo della risposta non esce");
   const saved = JSON.parse(fs.readFileSync(path.join(home, "tasks", "t3.json"), "utf8"));
-  assert.deepEqual(saved.memory.written, []);
-  assert.ok(saved.memory.deleted.includes("id-t3"));
+  assert.equal(saved.memory.written.length, 1, "la voce resta: non è stata cancellata");
+  assert.deepEqual(saved.memory.deleted, []);
+  assert.ok(docs.some((d) => d.id === "id-t3"), "a monte c'è ancora");
 });
 
 test("stat: un ricordo sconosciuto è un errore, non un silenzio", async () => {
@@ -155,4 +179,36 @@ test("stats: token e giri medi con e senza memoria, anche --json", async () => {
   assert.equal(data.on.tokens, 1500);
   assert.equal(data.off.tokens, 150);
   assert.equal(data.on.steps, 1);
+});
+
+test("retry: recupera il testo noto dallo history e lo riscrive; senza sorgente è non recuperabile", async () => {
+  const memory = await import("../src/memory.mjs");
+  const root = "/work/app";
+  const ns = memory.projectSpace(root);
+  const task = {
+    id: "t5", title: "prova t5", team: "dev", root, status: "done",
+    design: { choice: { library: "react" } },
+    playbook: { steps: [{ id: "plan", allowSkip: true, role: "backend" }] },
+    steps: { plan: { paths: ["src/"] } },
+    history: [],
+    memory: { enabled: true, written: [], queue: [], deleted: [] },
+  };
+  const planned = memory.entries.plan(task, { id: "plan", paths: ["src/"] })[0];
+  const norm = { ...planned, text: planned.text.replace(/\s+/g, " ").trim() };
+  task.memory.written = [
+    { ns, id: null, hash: memory.hashKey(norm), kind: "convenzione", at: "2024-01-02T00:00:00.000Z" },
+    { ns, id: null, hash: "ffffffffffffffff", kind: "fallito", at: "2024-01-01T00:00:00.000Z" },
+  ];
+  const file = path.join(home, "tasks", "t5.json");
+  fs.writeFileSync(file, JSON.stringify(task));
+  const r = await yano("retry", "--task", "t5");
+  assert.equal(r.status, 1, "resta un testo non recuperabile");
+  assert.match(r.stdout, /recuperati: 1 · riscritti: 1 · non recuperabili: 1/);
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(saved.memory.written.length, 1);
+  assert.match(saved.memory.written[0].id, /^d\d+$/, "riscritta a monte con l'id");
+  assert.ok(docs.some((d) => d.content === norm.text), "il testo recuperato è quello giusto");
+  assert.equal(saved.memory.queue.length, 1);
+  assert.equal(saved.memory.queue[0].status, "failed");
+  assert.equal(saved.memory.queue[0].error, "testo non recuperabile");
 });

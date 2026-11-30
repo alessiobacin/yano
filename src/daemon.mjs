@@ -111,6 +111,29 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     writeJson(path.join(dir, `${t.id}.json`), t);
     try { diary.write(t); } catch (err) { log(`[${t.id}] diario non scritto: ${err.message}`); }
   };
+  // Un ricordo rifiutato a monte lascia una riga qui e nel task: mai in silenzio (contratto v26, C).
+  const remember = (task, list) => memory.remember(task, list, {
+    save: () => save(task),
+    onError: (reason) => {
+      const text = `memoria non scritta: ${reason}`;
+      log(`[${task.id}] ${text}`);
+      (task.log ??= []).push({ at: new Date().toISOString(), text });
+    },
+  });
+  // All'avvio: prima i testi persi (`recover`), poi il ritentativo dei ricordi non salvati.
+  for (const task of tasks.values()) {
+    if (task.memory?.enabled !== true) continue;
+    // Anche le vecchie voci senza id (il difetto delle 150) vanno recuperate, non solo la coda.
+    const needs = (task.memory.queue ?? []).length || (task.memory.written ?? []).some((w) => !w.id);
+    if (!needs) continue;
+    memory.recover(task);
+    save(task);
+    void memory.flush(task, { save: () => save(task), onError: (reason) => {
+      const text = `memoria non scritta: ${reason}`;
+      log(`[${task.id}] ${text}`);
+      (task.log ??= []).push({ at: new Date().toISOString(), text });
+    } });
+  }
   // YANO_MEMORY=off vale anche per i task già creati: la misura deve dirlo.
   for (const id of memory.alignMemory(tasks.values())) {
     save(tasks.get(id));
@@ -329,7 +352,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         }
       } else if (e.type === "memory") {
         // Effetto del motore: senza attesa e senza mai propagare errori al task.
-        try { memory.remember(task, e.entries, { save: () => save(task) }); }
+        try { remember(task, e.entries); }
         catch (err) { log(`[${task.id}] memoria non scritta: ${err.message}`); }
       } else if (e.type === "notify") {
         await notify(task, e);
@@ -425,8 +448,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (task.memory?.enabled === true && !r.cached) {
         const step = a?.step ?? Object.values(task.assignments ?? {})[0]?.step ?? Object.keys(task.steps)[0];
         const role = a?.role ?? Object.keys(task.assignments ?? {})[0];
-        if (report.status === "failed") memory.remember(task, memory.entries.testsFailed(task, { step, role, command: report.command, errors: String(report.errors ?? "").slice(0, 240) }), { save: () => save(task) });
-        else if (report.status === "passed" && before === "failed") memory.remember(task, memory.entries.testsPassed(task, { step, pass: report.counts?.pass ?? 0, fail: report.counts?.fail ?? 0 }), { save: () => save(task) });
+        if (report.status === "failed") remember(task, memory.entries.testsFailed(task, { step, role, command: report.command, errors: String(report.errors ?? "").slice(0, 240) }));
+        else if (report.status === "passed" && before === "failed") remember(task, memory.entries.testsPassed(task, { step, pass: report.counts?.pass ?? 0, fail: report.counts?.fail ?? 0 }));
       }
       log(`[${task.id}] test ${report.status} ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}`);
       engine.record(task, { type: "tests", commit: report.commit, status: report.status, cached: r.cached, text: `Test: ${report.status} sul commit ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}` });
@@ -1282,7 +1305,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Il consiglio che ha funzionato è una lezione: nel progetto e nel ruolo di chi l'ha chiesto.
       if (ok && used) {
         try {
-          memory.remember(task, memory.entries.consult(task, { step: consult.step, role: consult.role, reason: consult.reason, advice: consult.advice ?? "ha risposto" }), { save: () => save(task) });
+          remember(task, memory.entries.consult(task, { step: consult.step, role: consult.role, reason: consult.reason, advice: consult.advice ?? "ha risposto" }));
         } catch { /* la memoria non ferma la consulenza */ }
       }
       if (ok && used) {
@@ -1336,7 +1359,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       const { label, server, command } = task.pending;
       (task.approvals ??= []).push({ command: label, server, raw: command, ok: !!ok, by, at: new Date().toISOString() });
-      try { memory.remember(task, memory.entries.decision(task, { what: ok ? "autorizzato" : "negato", text: label }), { save: () => save(task) }); } catch { /* la memoria non ferma la decisione */ }
+      try { remember(task, memory.entries.decision(task, { what: ok ? "autorizzato" : "negato", text: label })); } catch { /* la memoria non ferma la decisione */ }
       delete task.pending;
       // La decisione arriva al broker, che è l'unico a eseguire sui server: senza, il comando non parte.
       // Solo per i server veri: 'locale' è un comando sul Mac, il broker non c'entra.
@@ -1368,7 +1391,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     async retry({ taskId, note }) {
       const task = need(taskId);
       if (note) {
-        try { memory.remember(task, memory.entries.decision(task, { what: "ripresa", text: note }), { save: () => save(task) }); } catch { /* idem */ }
+        try { remember(task, memory.entries.decision(task, { what: "ripresa", text: note })); } catch { /* idem */ }
       }
       return apply(task, engine.retry(task, note));
     },
@@ -1382,7 +1405,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (task.status === "running") task.status = "cancelled";
       try {
         const step = Object.entries(task.steps).find(([, s]) => s.status !== "done" && s.status !== "pending")?.[0] ?? Object.keys(task.steps)[0];
-        memory.remember(task, memory.entries.cancelled(task, { step }), { save: () => save(task) });
+        remember(task, memory.entries.cancelled(task, { step }));
       } catch { /* idem */ }
       await release(task);
       save(task);
