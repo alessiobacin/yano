@@ -11,6 +11,7 @@ import * as env from "./env.mjs";
 import * as memory from "./memory.mjs";
 import { BROKER_DIR, writeBrokerConfig } from "./broker.mjs";
 import { PORT } from "./gateway.mjs";
+import { REV, sameRev, shortRev } from "./rev.mjs";
 import * as vault from "./vault.mjs";
 import { formatTokens } from "./usage.mjs";
 
@@ -115,10 +116,28 @@ export async function startBroker() {
   for (let i = 0; i < 20 && !(await checkBroker()).ok; i++) await new Promise((res) => setTimeout(res, 250));
 }
 
+// Il commit che un servizio dichiara di eseguire: null se non lo dice (versione vecchia o spento).
+async function servedRev(base) {
+  try {
+    const res = await fetch(`${base}/version`, { signal: AbortSignal.timeout(2000) });
+    return res.ok ? ((await res.json()).rev ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Servizio che risponde ma con un commit diverso dal nostro: è vecchio, e va detto (contratto v22, F).
+const withRev = (check, rev) => {
+  if (sameRev(rev, REV)) return { ...check, rev: rev ?? null };
+  return { ...check, ok: false, stale: true, rev: rev ?? null, detail: `gira ${shortRev(rev)}, atteso ${shortRev(REV)}` };
+};
+
 export async function checkGateway() {
   try {
     const res = await fetch(`http://127.0.0.1:${PORT}/ping`, { signal: AbortSignal.timeout(5000) });
-    return result("gateway", (await res.text()) === "yano-gateway", `127.0.0.1:${PORT}`);
+    const ok = (await res.text()) === "yano-gateway";
+    const rev = ok ? await servedRev(`http://127.0.0.1:${PORT}`) : null;
+    return withRev(result("gateway", ok, `127.0.0.1:${PORT} · ${shortRev(rev)}`), rev);
   } catch (e) {
     return result("gateway", false, e.cause?.message ?? e.message);
   }
@@ -126,9 +145,14 @@ export async function checkGateway() {
 
 // Il gestore segreti risponde davvero? Si chiede /v1/health col token del Mac.
 export async function checkVault() {
-  const { ok, detail } = await vault.check();
-  return result("segreti", ok, detail);
+  const { ok, detail, rev } = await vault.check();
+  return withRev(result("segreti", ok, detail), rev);
 }
+
+// gateway, gestore segreti, broker: i servizi che l'aggiornamento deve portare sul codice nuovo.
+export const checkServices = () => Promise.all([checkGateway(), checkVault(), checkBroker()]);
+
+export const restartVault = () => vault.restart();
 
 // La memoria degli agenti non è vitale: se è ferma yano parte lo stesso e i task proseguono.
 export async function checkMemory() {
@@ -239,7 +263,7 @@ export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
 
 export async function checkAll({ probe = false, boxes = true } = {}) {
   const orchestrator = readJson(orchestratorFile).model;
-  const base = await Promise.all([checkHerdr(), checkBroker(), checkLlm(), checkVault(), checkCli("pi-bolt"), checkMemory(), ...(probe ? [probeModel(orchestrator)] : [])]);
+  const base = await Promise.all([checkHerdr(), ...(await checkServices()), checkLlm(), checkCli("pi-bolt"), checkMemory(), ...(probe ? [probeModel(orchestrator)] : [])]);
   // boxes: false prima che il motore (e quindi il gateway) sia partito.
   // I team "su richiesta" si controllano quando si crea un loro task.
   const always = listTeams().filter((t) => !t.onDemand);
@@ -254,6 +278,11 @@ export const vitalNames = () => ["herdr", "mqtt", "cli pi-bolt", "llmproxy", `mo
 export const vitalFails = (checks = []) => {
   const vital = new Set(vitalNames());
   return checks.filter((c) => !c.ok && vital.has(c.name)).map((c) => `${c.name}${c.detail ? `: ${c.detail}` : ""}`);
+};
+// Per l'aggiornamento: un servizio rimasto sul codice vecchio vale come health rosso, e porta al rollback.
+export const staleFails = (checks = []) => {
+  const vital = new Set(vitalNames());
+  return checks.filter((c) => !c.ok && (c.stale || vital.has(c.name))).map((c) => `${c.name}${c.detail ? `: ${c.detail}` : ""}`);
 };
 
 export const report = (checks) => checks.map((c) => `${c.ok ? "ok    " : "GUASTO"} ${c.name}${c.detail ? `  (${c.detail})` : ""}`).join("\n");

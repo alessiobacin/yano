@@ -5,13 +5,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { HOME, ROOT, readJson, writeJson } from "./config.mjs";
 import { head } from "./git.mjs";
-import { checkAll, vitalFails } from "./health.mjs";
+import { checkAll, staleFails } from "./health.mjs";
+import { install } from "./deps.mjs";
 import { runSuite } from "./tests.mjs";
 
 export const UPDATE_FILE = path.join(HOME, "update.json");
 const PHASES = ["idle", "pending", "restarting", "tests_failed", "broken"];
 export const BLOCKING = new Set(PHASES.filter((p) => p !== "idle"));
-const OWN_PATHS = ["bin/", "src/", "extension/", "playbooks/", "teams/"];
+const OWN_PATHS = ["bin/", "src/", "extension/", "playbooks/", "teams/", "broker/", "mqtt/"];
 const OWN_FILES = ["package.json", "package-lock.json"];
 const at = () => new Date().toISOString();
 const short = (sha) => String(sha ?? "").slice(0, 7);
@@ -105,9 +106,12 @@ export function status(state, { root = ROOT } = {}) {
 
 const advise = (phase) => (phase === "tests_failed" || phase === "broken" ? ' Correggi e lancia "yano update retry".' : "");
 
-// Suite e immagini PRIMA del riavvio: se qualcosa non passa non si riavvia niente e si resta sul
-// codice che sta girando (l'ultima versione funzionante).
-export async function execute(state, { root = ROOT, suite = (dir) => runSuite(dir), images, restart, notify = () => {}, log = () => {} } = {}) {
+// Dipendenze prima della suite: il codice nuovo deve girare con le sue dipendenze (contratto v22, D).
+const depReason = (err) => (/^dipendenze non installate/.test(err.message) ? err.message : `dipendenze non installate: ${err.message}`);
+
+// Suite, immagini e servizi PRIMA del riavvio: se qualcosa non passa non si riavvia niente e si resta
+// sul codice che sta girando (l'ultima versione funzionante). Ordine: deps → suite → immagini → servizi → riavvio.
+export async function execute(state, { root = ROOT, deps = (files) => install(files, { root }), suite = (dir) => runSuite(dir), images, services, restart, notify = () => {}, log = () => {} } = {}) {
   if (state.phase !== "pending" || !enabled()) return state;
   // Senza un repository la suite non ha senso: è un esito, non un'eccezione (contratto B).
   try {
@@ -119,6 +123,14 @@ export async function execute(state, { root = ROOT, suite = (dir) => runSuite(di
     return next;
   }
   let report;
+  try {
+    await deps(state.files ?? []);
+  } catch (err) {
+    const reason = depReason(err);
+    const next = save(testsFailed(state, reason));
+    await notify(next, `yano non si aggiorna: ${reason}. Il motore resta sul codice che sta funzionando e la coda è ferma.${advise(next.phase)}`);
+    return next;
+  }
   try {
     report = (await suite(root)) ?? {};
   } catch (err) {
@@ -145,6 +157,17 @@ export async function execute(state, { root = ROOT, suite = (dir) => runSuite(di
       return next;
     }
   }
+  if (services) {
+    try {
+      // Gestore segreti (processo staccato) e broker: senza questo il motore nuovo troverebbe i vecchi.
+      await services();
+    } catch (err) {
+      const reason = `servizi non riavviati: ${err.message}`;
+      const next = save(testsFailed(state, reason));
+      await notify(next, `yano non si aggiorna: ${reason}. Il motore resta sul codice che sta funzionando e la coda è ferma.${advise(next.phase)}`);
+      return next;
+    }
+  }
   save(restarting(state));
   log("aggiornamento: riavvio del motore con il codice nuovo");
   // Da qui in poi parla il processo nuovo: questo esce con codice 0.
@@ -168,15 +191,16 @@ export const healthWaitMs = (env = process.env) => {
 
 // Nel processo nuovo: health vitale. `restart` di nuovo solo per il rollback (si torna al codice
 // che stava funzionando), una volta sola.
-export async function settle(state, { root = ROOT, health = () => checkAll({ probe: true, boxes: false }), restart, notify = () => {}, log = () => {}, waitMs = healthWaitMs(), pollMs = 2_000 } = {}) {
+export async function settle(state, { root = ROOT, health = () => checkAll({ probe: true, boxes: false }), deps = (files) => install(files, { root }), restart, notify = () => {}, log = () => {}, waitMs = healthWaitMs(), pollMs = 2_000 } = {}) {
   if (state.phase !== "restarting" || !enabled()) return state;
   let fails;
   try {
-    fails = vitalFails(await health());
+    // Un servizio rimasto sul codice vecchio (stale) è un guasto come gli altri.
+    fails = staleFails(await health());
     // Il gateway e il broker possono metterci qualche secondo a rispondere: si riprova fino al limite.
     for (const end = Date.now() + waitMs; fails.length && Date.now() < end; ) {
       await new Promise((r) => setTimeout(r, pollMs));
-      fails = vitalFails(await health());
+      fails = staleFails(await health());
     }
   } catch (err) {
     // Un controllo che lancia non è un servizio sano. Nessun comando git: non si sa cosa sia guasto.
@@ -208,6 +232,16 @@ export async function settle(state, { root = ROOT, health = () => checkAll({ pro
   }
   const next = save({ ...state, attempts: (state.attempts ?? 0) + 1, reason: `${reason}: tornato al commit ${short(state.from)}`, at: at() });
   log(`aggiornamento: rollback a ${short(state.from)} e nuovo tentativo sul codice vecchio`);
+  // `git reset --hard` ha riportato indietro il codice, non `node_modules`: le dipendenze si rifanno.
+  try {
+    await deps(state.files ?? []);
+  } catch (err) {
+    const depErr = depReason(err);
+    const failed = save(broken(next, `${depErr} dopo il rollback`));
+    log(`aggiornamento: ${depErr} dopo il rollback`);
+    await notify(failed, `rollback eseguito ma ${depErr}: la coda è ferma.${advise(failed.phase)}`);
+    return failed;
+  }
   await notify(next, `rollback: yano è tornato al commit ${short(state.from)} che funzionava, perché ${reason}. Nuovo tentativo in corso: se anche questo fallisce la coda resta ferma.${advise("broken")}`);
   await restart?.();
   return next;

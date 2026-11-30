@@ -4843,9 +4843,9 @@ prova: `yano_t33`.
 
 # Contratto v22 — l'aggiornamento riavvia ogni servizio cambiato e lo prova (task t38)
 
-Versione: **22** (task t38, fase piano). Le v2–v21 restano **vincolanti e invariate** dove non
-toccate qui. Nessuna implementazione in questo passo. Perimetro: **nessun frontend** (passo saltato,
-il lavoro è tutto nel motore e nei suoi processi).
+Versione: **22** (task t38; piano e implementazione backend). Le v2–v21 restano **vincolanti e
+invariate** dove non toccate qui. Perimetro: **nessun frontend** (passo saltato, il lavoro è tutto nel
+motore e nei suoi processi).
 
 Difetto di partenza (visto con t28): dopo l'aggiornamento il motore gira sul codice nuovo ma il
 **gestore segreti** (`broker/bin/ysecret.mjs`) resta il processo vecchio, quindi le funzioni nuove
@@ -4921,6 +4921,11 @@ non conoscono `rev` lo ignorano. `401` invariato (token mancante o sbagliato), c
 - `rev` è iniettabile (`check({ rev })`) per la prova: nessun processo finto da avviare.
 - `start()` già riavvia un processo vivo ma muto; con `check()` che dice `stale` riavvia anche quello
   **vecchio ma funzionante**. È così che `yano up` su un `git pull` manuale porta su il gestore nuovo.
+- **Dopo lo spawn il confronto non c'è più**: si aspetta solo che il processo risponda (`alive`,
+  `ok: true`), perché durante l'aggiornamento è il **motore vecchio** a riavviare i servizi, quindi il
+  suo `REV` è il commit di prima mentre il processo nuovo serve quello appena scritto su disco.
+  Confrontando i commit lì, ogni gestore appena lanciato sembrerebbe guasto e il riavvio fallirebbe
+  sempre. Il giudizio `stale` resta dov'è utile: `check()` e `health`.
 - `restart()` = `stop()` + `start()`: usato dall'aggiornamento.
 
 ## D. Dipendenze: `src/deps.mjs` (nuovo)
@@ -4935,11 +4940,15 @@ install(files, { root, run })                // esegue in ordine, lancia al prim
 
 | file cambiato | comando |
 |---|---|
-| `package.json`, `package-lock.json` | `npm ci --omit=dev --legacy-peer-deps --no-audit --no-fund` in `root` |
-| `broker/package.json`, `broker/package-lock.json` | lo stesso in `root/broker` |
+| `package.json`, `package-lock.json` | `npm ci --legacy-peer-deps --no-audit --no-fund` in `root` |
+| `broker/package.json`, `broker/package-lock.json` | `npm ci --omit=dev --no-audit --no-fund` in `root/broker` |
 
-Sono gli stessi comandi di `install.sh`. `files` senza manifesti → nessun comando. Errore →
-`dipendenze non installate: <comando>: <motivo>`.
+Rispetto a `install.sh` c'è **una differenza voluta**: la radice installa anche le devDependencies,
+perché subito dopo gira la suite, che ne ha bisogno (`aedes` è una devDependency). Con `--omit=dev`
+la suite del commit nuovo non partirebbe e **ogni** aggiornamento che tocca un manifesto finirebbe in
+`tests_failed`. Il broker invece non ha devDependencies: resta il comando di `install.sh`.
+`files` senza manifesti → nessun comando. Errore →
+`dipendenze non installate: <comando> in <cartella>: <motivo>`.
 
 ## E. Ordine dell'aggiornamento (`selfupdate.execute`)
 
@@ -5000,8 +5009,9 @@ ok     mqtt     (mqtt://127.0.0.1:1883 · aperto)
    atteso …)` quando il servizio è vecchio.
 9. `settle` con un controllo `stale: true` fra gli health rossi porta a `broken`/rollback e **non** a
    `idle`.
-10. `installCommands` produce i comandi di `install.sh` solo per i manifesti cambiati, e nessuno per
-    gli altri file; `install` si ferma al primo errore dicendo quale comando.
+10. `installCommands` produce i comandi di sopra (radice senza `--omit=dev`, broker col comando di
+    `install.sh`) solo per i manifesti cambiati, e nessuno per gli altri file; `install` si ferma al
+    primo errore dicendo quale comando.
 11. Nessuna dipendenza nuova, nessuna API nuova oltre `GET /version`, nessun file di stato nuovo,
     `~/.yano` e `~/.ssh` reali mai toccati dalle prove.
 

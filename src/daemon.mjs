@@ -29,6 +29,7 @@ import * as queueApi from "./queue.mjs";
 import * as analystApi from "./analyst.mjs";
 import * as analystRun from "./analystrun.mjs";
 import * as healthApi from "./health.mjs";
+import { install as installDeps } from "./deps.mjs";
 import * as procsApi from "./procs.mjs";
 import { agentStatus, createWatchdog, hurryText, nudgeText } from "./watchdog.mjs";
 import os from "node:os";
@@ -227,8 +228,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   const updateDeps = {
     root: updateRoot,
+    // Dipendenze, servizi e suite sono iniettabili: le prove non avviano npm, docker né processi veri.
+    deps: update.deps ?? ((files) => installDeps(files, { root: updateRoot })),
     suite: update.suite ?? ((dir) => runSuite(dir)),
     images: update.images ?? (async () => { for (const team of boxes.boxTeams()) boxes.buildImage(team, { log }); }),
+    // Il gestore segreti è un processo staccato: senza questo resta sul codice vecchio (contratto v22, A).
+    services: update.services ?? (async () => { await healthApi.restartVault(); await healthApi.startBroker(); }),
     restart: () => hooks.restart?.(),
     health: update.health ?? (() => health.checkAll({ probe: true, boxes: false })),
     waitMs: update.waitMs ?? selfUpdateApi.healthWaitMs(),
