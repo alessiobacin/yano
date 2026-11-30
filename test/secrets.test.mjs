@@ -26,7 +26,8 @@ test("variabili: un file solo, a ogni team le sue, nomi pericolosi rifiutati", (
   env.set("LLMPROXY_API_KEY", "chiave-vera");
   const team = { name: "t", agents: { a: { mcp: { x: { headers: { k: "${TOKEN_X}" } } } } }, mcpAvailable: { y: { needs: ["LLMPROXY_API_KEY"] } } };
   assert.deepEqual(env.envFor("t", team), { TOKEN_X: "uno" });
-  assert.deepEqual(env.envFor("orchestrator"), { TOKEN_X: "uno", ALTRA: " con spazi " });
+  // l'orchestratore non riceve valori di .env: le credenziali passano dal broker
+  assert.deepEqual(env.envFor("orchestrator"), {});
   env.grant("t", "ALTRA");
   assert.equal(env.envFor("t", team).ALTRA, " con spazi ");
   assert.equal(fs.statSync(env.file).mode & 0o777, 0o600);

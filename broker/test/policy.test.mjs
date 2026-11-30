@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { authenticate, validatePolicy, loadPolicy, savePolicy, grant, revoke, addTeamToken, addHostToken } from '../lib/broker/policy.mjs';
+import { authenticate, validatePolicy, loadPolicy, savePolicy, grant, revoke, addTeamToken, addHostToken, addOrchestratorToken, orchestratorToken, grantOrchestrator, revokeOrchestrator } from '../lib/broker/policy.mjs';
 
 const mkHome = () => mkdtempSync(join(tmpdir(), 'ysecret-policy-'));
 
@@ -107,4 +107,43 @@ test('token del Mac: si mostra, si ruota e il vecchio smette di valere', () => {
   const again = addHostToken(home);
   assert.notEqual(again.token, rotated.token);
   assert.equal(authenticate({ home, token: again.token }).client, 'host');
+});
+
+test('identità orchestrator: nessun permesso per default, token proprio, web mai', () => {
+  const home = mkHome();
+  const { token } = addOrchestratorToken(home);
+  // senza policy.orchestrator il token vale ma non concede niente: nessun permesso implicito
+  const id = authenticate({ home, token });
+  assert.equal(id.client, 'orchestrator');
+  assert.equal(id.kind, 'orchestrator');
+  assert.equal(id.team, null);
+  assert.deepEqual(id.allow, []);
+  assert.equal(id.web, false);
+  // token: hash nel broker, valore in chiaro sotto __orchestrator
+  assert.ok(!readFileSync(join(home, 'tokens.json'), 'utf8').includes(token));
+  assert.equal(JSON.parse(readFileSync(join(home, 'agent-tokens.json'), 'utf8')).__orchestrator, token);
+  assert.equal(orchestratorToken(home), token);
+
+  grantOrchestrator(home, ['x']);
+  assert.deepEqual(authenticate({ home, token }).allow, ['x']);
+  const policy = JSON.parse(readFileSync(join(home, 'policy.json'), 'utf8'));
+  assert.deepEqual(policy.orchestrator, { secrets: ['x'], web: false });
+  assert.deepEqual(policy.teams, {}, 'i permessi dell orchestratore non toccano i team');
+  revokeOrchestrator(home, ['x']);
+  assert.deepEqual(authenticate({ home, token }).allow, []);
+
+  // il token del Mac resta distinto e vale "*"
+  const host = addHostToken(home);
+  assert.equal(authenticate({ home, token: host.token }).client, 'host');
+  assert.deepEqual(authenticate({ home, token: host.token }).allow, ['*']);
+});
+
+test('validatePolicy: orchestrator malformato rifiutato e web sempre false', () => {
+  assert.throws(() => validatePolicy({ orchestrator: { secrets: 'x' } }), /secrets/);
+  assert.throws(() => validatePolicy({ orchestrator: { secrets: ['Nome Male'] } }), /segreto/);
+  assert.throws(() => validatePolicy({ orchestrator: [] }), /orchestrator/);
+  // un web true non concede nulla: resta false
+  assert.deepEqual(validatePolicy({ orchestrator: { secrets: ['x'], web: true } }).orchestrator, { secrets: ['x'], web: false });
+  // senza orchestrator la policy resta identica a prima
+  assert.deepEqual(validatePolicy({ teams: {} }), { version: 1, default: 'deny', teams: {} });
 });

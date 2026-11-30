@@ -6,7 +6,7 @@ import { appendAudit, readAudit } from '../audit.mjs';
 import { makeRedactor, redactDeep } from '../redact.mjs';
 import { secretValues } from '../model.mjs';
 import { loadVault, vaultStamp, home as defaultHome } from '../vault.mjs';
-import { bearer, json, readJson, sendError } from '../proto.mjs';
+import { bearer, json, readJson, readRaw, sendError } from '../proto.mjs';
 import { requireClient, scopedSecret } from './auth.mjs';
 import { authenticate } from './policy.mjs';
 import { classify, classifyHttp, dbReadOnly, digest, httpCommand } from '../../../src/classify.mjs';
@@ -19,6 +19,7 @@ import { engineKind } from './engine.mjs';
 import { callHttp } from './http.mjs';
 import { classifyDbBody, dbCommand, defaultConnect, runDb, validateDb } from './db.mjs';
 import { McpProxy, runProgram, useOf } from './program.mjs';
+import { callMcpHttp } from './mcphttp.mjs';
 import { makeRateLimiter } from './ratelimit.mjs';
 
 export const VERSION = '0.1.0';
@@ -379,6 +380,33 @@ export async function startBroker({
           throw new YError('RATE_LIMITED', `troppe richieste: riprova fra ${rate.retryAfterSec} s`, { retryAfterSec: rate.retryAfterSec });
         }
         return await runStream({ secret, target: use.command, timeoutMs: 120000, invoke: (cb) => runProgram({ secret, body, home, ...cb }) });
+      }
+
+      const mcpHttpPath = /^\/v1\/mcp-http\/([^/]+)$/.exec(path);
+      if (mcpHttpPath) {
+        action = 'mcp';
+        secretName = decodeURIComponent(mcpHttpPath[1]);
+        // Nessun canale server→client: l'upstream non può sollecitare il client.
+        if (req.method !== 'POST') throw new YError('METHOD_NOT_ALLOWED', `MCP HTTP accetta solo POST: ${req.method}`);
+        const body = await readRaw(req, 1024 * 1024);
+        const secret = scopedSecret(vaultNow, id, secretName);
+        const rate = limiter.take(`${secretName}\u0000${client}`, secret.rate ?? { max: 60, windowSec: 60 });
+        if (!rate.ok) {
+          res.setHeader('retry-after', String(rate.retryAfterSec));
+          throw new YError('RATE_LIMITED', `troppe richieste: riprova fra ${rate.retryAfterSec} s`, { retryAfterSec: rate.retryAfterSec });
+        }
+        const out = await callMcpHttp({ secret, headers: req.headers, body, redact, lookup });
+        audit({ secret: secretName, action, status: out.status, result: 'ok' });
+        // 202: notifica accettata, nessun corpo. Il resto torna tal quale all'upstream.
+        if (out.status === 202) {
+          res.writeHead(202, { 'cache-control': 'no-store' });
+          return res.end();
+        }
+        const headers = { 'cache-control': 'no-store' };
+        if (out.contentType) headers['content-type'] = out.contentType;
+        if (out.sessionId) headers['mcp-session-id'] = out.sessionId;
+        res.writeHead(out.status, headers);
+        return res.end(out.body);
       }
 
       const mcpPath = /^\/v1\/mcp\/([^/]+)$/.exec(path);

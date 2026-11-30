@@ -28,16 +28,14 @@ export const EXTENSIONS = {
   caveman: path.join(ROOT, "node_modules", "pi-caveman", "extensions", "caveman.ts"),
 };
 
-export function prepareAgentDirs() {
-  const source = path.join(os.homedir(), ".pi", "agent");
+export function prepareAgentDirs({ source = path.join(os.homedir(), ".pi", "agent"), orchestrator = null } = {}) {
   const mine = fs.existsSync(path.join(source, "settings.json")) ? readJson(path.join(source, "settings.json")) : {};
   const models = readModels(path.join(source, "models.json"));
-  // All'orchestratore parla l'utente: caveman leggero. Al team: pieno.
-  for (const [dir, level] of [[AGENT_DIR, "full"], [ORCHESTRATOR_DIR, "lite"]]) {
+  const prep = (dir, level, { link = true, modelsJson = null } = {}) => {
     fs.mkdirSync(dir, { recursive: true });
-    for (const f of ["auth.json", "models.json"]) {
-      const link = path.join(dir, f);
-      if (fs.existsSync(path.join(source, f)) && !fs.existsSync(link)) fs.symlinkSync(path.join(source, f), link);
+    if (link) for (const f of ["auth.json", "models.json"]) {
+      const target = path.join(dir, f);
+      if (fs.existsSync(path.join(source, f)) && !fs.existsSync(target)) fs.symlinkSync(path.join(source, f), target);
     }
     const settings = path.join(dir, "settings.json");
     // La soglia di compattazione è di yano: si riapplica a ogni avvio, il resto del file resta com'è.
@@ -45,6 +43,16 @@ export function prepareAgentDirs() {
     writeJson(settings, agentSettings(base, models));
     const caveman = path.join(dir, "caveman.json");
     if (!fs.existsSync(caveman)) writeJson(caveman, { defaultLevel: level, showStatus: true });
+    // Modelli generati (non un symlink a ~/.pi/agent): puntano al gateway con la password propria.
+    if (modelsJson) writeJson(path.join(dir, "models.json"), modelsJson);
+  };
+  // All'orchestratore parla l'utente: caveman leggero. Al team: pieno.
+  prep(AGENT_DIR, "full");
+  prep(ORCHESTRATOR_DIR, "lite");
+  if (orchestrator) {
+    const provider = { api: "anthropic-messages", baseUrl: orchestrator.baseUrl, apiKey: orchestrator.apiKey, models: models.length ? models : [{ id: "llmproxy", name: "llmProxy", contextWindow: 1000000, input: ["text", "image"] }] };
+    // La sandbox nega ~/.pi/agent: niente symlink, e auth.json non si copia.
+    prep(orchestrator.dir, "lite", { link: false, modelsJson: { providers: { llmproxy: provider } } });
   }
 }
 
@@ -54,18 +62,26 @@ export function prepareAgentDirs() {
 export function usableMcp(mcp = {}, values = {}, { vault } = {}) {
   const routed = new Map();
   for (const s of vault?.secrets ?? []) if (s.use?.mode === "mcp" && s.use.env) routed.set(s.use.env, s);
+  // MCP remoto via HTTP con bearer: un segreto api custodito, instradato al ponte del broker.
+  const remote = new Map();
+  for (const s of vault?.secrets ?? []) if (s.kind === "api") remote.set(s.name, s);
   const out = {};
   for (const [name, { requires, ...config }] of Object.entries(mcp)) {
     const needed = requires ?? [];
-    if (needed.some((k) => !values[k] && !routed.has(k))) continue;
+    if (needed.some((k) => !values[k] && !routed.has(k) && !remote.has(k))) continue;
     // Il programma del broker riceve solo PATH e la variabile del suo segreto: un MCP che vuole
     // anche variabili di .env, o due segreti diversi, non può funzionare in nessuno dei due modi.
     const fromEnv = needed.filter((k) => values[k]);
     const fromVault = needed.filter((k) => !values[k] && routed.has(k)).map((k) => routed.get(k));
-    if ((fromEnv.length && fromVault.length) || new Set(fromVault.map((s) => s.name)).size > 1) continue;
+    const fromRemote = needed.filter((k) => !values[k] && !routed.has(k) && remote.has(k));
+    if ((fromEnv.length && (fromVault.length || fromRemote.length)) || new Set(fromVault.map((s) => s.name)).size > 1 || fromRemote.length > 1) continue;
     const secret = fromVault[0];
     if (secret) {
       out[name] = { url: `${vault.url}/v1/mcp/${encodeURIComponent(secret.name)}`, headers: { authorization: `Bearer ${vault.token}` }, exposure: "deferred" };
+      continue;
+    }
+    if (config.url && fromRemote.length === 1) {
+      out[name] = { url: `${vault.url}/v1/mcp-http/${encodeURIComponent(fromRemote[0])}`, headers: { authorization: `Bearer ${vault.token}` }, exposure: "deferred" };
       continue;
     }
     if (config.url) config.url = config.url.replace(/\$\{(\w+)\}/g, (m, k) => values[k] ?? m);
@@ -92,8 +108,8 @@ export function agentCommand({ id, role, cwd, team, spec, promptFile, step, exte
 }
 
 // Scrive uno script di lancio: evita limiti di lunghezza del terminale.
-export function launchScript({ id, env, cwd, args, container, secrets = {} }) {
-  const file = path.join(HOME, "run", `${id}.sh`);
+export function launchScript({ id, env, cwd, args, container, secrets = {}, runDir = path.join(HOME, "run"), sandbox }) {
+  const file = path.join(runDir, `${id}.sh`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const exports = Object.entries(env).map(([k, v]) => `export ${k}=${q(v)}`);
   // I segreti stanno in un file a parte (solo tuo): non compaiono nei comandi né nell'elenco dei processi.
@@ -102,9 +118,11 @@ export function launchScript({ id, env, cwd, args, container, secrets = {} }) {
   const entries = Object.entries(secrets);
   if (entries.length) fs.writeFileSync(secretFile, entries.map(([k, v]) => (container ? `${k}=${v}` : `export ${k}=${q(v)}`)).join("\n") + "\n", { mode: 0o600 });
   const fromFile = entries.length ? (container ? `--env-file ${q(secretFile)} ` : "") : "";
+  // Con la sandbox il binario si esegue dentro sandbox-exec: vale per pi e per ogni figlio.
+  const bin = sandbox ? `sandbox-exec -f ${q(sandbox)} pi-bolt` : "pi-bolt";
   const lines = container
     ? [`exec docker exec -it ${fromFile}${Object.entries({ TERM: "xterm-256color", COLORTERM: "truecolor", ...env }).map(([k, v]) => `-e ${q(`${k}=${v}`)}`).join(" ")} -w ${q(cwd)} ${q(container)} pi-bolt ${args.map(q).join(" ")}`]
-    : ["unset NODE_ENV", ...(entries.length ? [`. ${q(secretFile)}`] : []), ...exports, `cd ${q(cwd)} || exit 1`, `exec pi-bolt ${args.map(q).join(" ")}`];
+    : ["unset NODE_ENV", ...(entries.length ? [`. ${q(secretFile)}`] : []), ...exports, `cd ${q(cwd)} || exit 1`, `exec ${bin} ${args.map(q).join(" ")}`];
   fs.writeFileSync(file, ["#!/bin/bash", ...lines].join("\n") + "\n", { mode: 0o700 });
   return file;
 }

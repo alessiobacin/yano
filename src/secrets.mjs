@@ -14,6 +14,8 @@ export function ensureSecrets(teams = []) {
   s.host ||= make();
   s.mqtt ??= {};
   s.gateway ??= {};
+  // L'orchestratore non riceve la chiave vera di llmProxy: ha una password propria sul gateway.
+  s.gateway.orchestrator ||= make();
   for (const t of teams) {
     s.mqtt[t] ||= make();
     s.gateway[t] ||= make();

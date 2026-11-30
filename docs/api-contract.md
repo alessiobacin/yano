@@ -6500,3 +6500,28 @@ Nessuno: non c'è interfaccia. Il passo frontend non serve (`frontend: "nessuna"
 
 Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t47`. Nessun database:
 il task non tocca Postgres (`yano_t47` resta riservato se servisse).
+
+## K. Correzioni fatte in implementazione (backend, t47)
+
+Il contratto resta valido; questi punti sono stati precisati sui fatti del codice.
+
+- **`prepareAgentDirs`**: la firma è `prepareAgentDirs({ source, orchestrator })`. Senza argomenti fa
+  esattamente ciò che faceva prima (`AGENT_DIR` e `ORCHESTRATOR_DIR`, con i symlink a `~/.pi/agent`),
+  così i test esistenti restano verdi. Con `orchestrator: { dir, baseUrl, apiKey }` scrive
+  `RUNTIME/agent/models.json` **generato** (provider `llmproxy` → gateway) e **non** linka
+  `auth.json`/`models.json`. Il vecchio `~/.yano/agent-orchestrator` resta dov'è e non si tocca, ma il
+  ramo orchestratore non lo usa più.
+- **`launchScript`**: accetta `runDir` (default `~/.yano/run`, gli agenti restano lì) e `sandbox`
+  (percorso del profilo). Con `sandbox` la riga finale è `exec sandbox-exec -f <profilo> pi-bolt …`.
+- **Host non macOS**: `daemon.prepareOrchestrator` non scrive un profilo inutile; restituisce
+  `enforced: false` con motivo e lo mette nel log. Su macOS la sandbox è obbligatoria e il controllo
+  è fail closed (`src/sandbox.mjs: prepare`).
+- **`/v1/mcp-http` e ordine degli errori**: un nome che il token non concede è `403 FORBIDDEN` prima
+  ancora di cercarlo; `404 NOT_FOUND` vale solo per un nome concesso ma non registrato (stesso ordine
+  di `scopedSecret` delle altre rotte). Il test lo fissa così.
+- **`vaultEnv("orchestrator")`**: restituisce `YANO_VAULT_URL=http://127.0.0.1:<porta>` (loopback) e
+  il token `__orchestrator`; `agentVault("orchestrator")` filtra i segreti con la lista
+  `policy.orchestrator.secrets`. Nessuna rotta amministrativa nuova.
+- **Fixture dei test**: `test/flow.test.mjs` e `test/herdr-workspaces.test.mjs` impostano `YANO_WORK`
+  temporaneo (il runtime dell'orchestratore non finisce nel `~/yano-work` vero) e il finto Herdr del
+  flow lascia al vero `prepareAgentDirs`; il resto degli agenti resta finto.

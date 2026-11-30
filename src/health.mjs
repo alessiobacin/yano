@@ -4,7 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { AUTO_MODEL, BROKER, bareModel, ROOT, loadTeam, listTeams, teamRuleErrors, orchestratorFile, readJson, teamDir } from "./config.mjs";
+import { AUTO_MODEL, BROKER, HOME, bareModel, ROOT, loadTeam, listTeams, teamRuleErrors, orchestratorFile, readJson, teamDir } from "./config.mjs";
 import { AGENT_DIR, EXTENSIONS, ORCHESTRATOR, usableMcp } from "./herdr.mjs";
 import * as box from "./box.mjs";
 import * as env from "./env.mjs";
@@ -13,6 +13,7 @@ import { BROKER_DIR, writeBrokerConfig } from "./broker.mjs";
 import { PORT } from "./gateway.mjs";
 import { REV, sameRev, shortRev } from "./rev.mjs";
 import * as vault from "./vault.mjs";
+import * as sandbox from "./sandbox.mjs";
 import { formatTokens } from "./usage.mjs";
 
 const result = (name, ok, detail = "") => ({ name, ok, detail });
@@ -263,9 +264,23 @@ export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
   return [...(inBox ? [result(`container ${name}`, true, box.boxName(name))] : []), ...gateway, ...checks, ...models, checkModelRule(name), ...missing];
 }
 
+const orchestratorRuntime = () => path.join(process.env.YANO_WORK || path.join(os.homedir(), "yano-work"), "orchestrator");
+
+// Controllo non vitale: su host non macOS la sandbox non esiste (limite dichiarato nel README).
+// Su macOS un profilo rifiutato o un canary leggibile è rosso: l'orchestratore non parte.
+export function checkOrchestratorSandbox({ platform = process.platform } = {}) {
+  if (!sandbox.available(platform)) return result("sandbox orchestratore", false, `non disponibile su ${platform}: l'orchestratore gira fuori sandbox (limite dichiarato)`);
+  try {
+    const out = sandbox.prepare({ home: HOME, runtime: orchestratorRuntime(), root: ROOT, platform });
+    return result("sandbox orchestratore", out.enforced, out.enforced ? out.profile : out.reason);
+  } catch (err) {
+    return result("sandbox orchestratore", false, err.message);
+  }
+}
+
 export async function checkAll({ probe = false, boxes = true } = {}) {
   const orchestrator = readJson(orchestratorFile).model;
-  const base = await Promise.all([checkHerdr(), ...(await checkServices()), checkLlm(), checkCli("pi-bolt"), checkMemory(), ...(probe ? [probeModel(orchestrator)] : [])]);
+  const base = await Promise.all([checkHerdr(), ...(await checkServices()), checkLlm(), checkCli("pi-bolt"), checkMemory(), Promise.resolve(checkOrchestratorSandbox()), ...(probe ? [probeModel(orchestrator)] : [])]);
   // boxes: false prima che il motore (e quindi il gateway) sia partito.
   // I team "su richiesta" si controllano quando si crea un loro task.
   const always = listTeams().filter((t) => !t.onDemand);

@@ -164,6 +164,17 @@ yano vault token remediation --rotate  # nuovo token del team (poi riavvia il co
 yano vault token --host                # token del Mac: non copiarlo altrove
 ```
 
+Orchestratore in sandbox (Seatbelt): permessi propri, nessuno per default, niente valori da `.env`.
+
+```bash
+yano vault allow orchestrator github-token   # concede un segreto (passa dal broker)
+yano vault token orchestrator --rotate       # token dell'orchestratore (poi riavvialo)
+yano sandbox                                 # profilo, percorsi negati, vie di fuga, cosa resta aperto
+yano sandbox test                            # esce 1 se la sandbox non è chiusa
+yano sandbox add ~/Documenti/privato         # cartella in più da negare
+yano sandbox remove ~/Documenti/privato
+```
+
 > Oggi i permessi sono **per team**. Il permesso per singolo agente è in coda (q44): fino ad allora conviene non concedere chiavi nuove.
 
 ### Server per il deploy
