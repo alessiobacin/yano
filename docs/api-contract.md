@@ -4916,7 +4916,7 @@ Errori e ripiego (tutti ⇒ comportamento di oggi, nessun retry):
 | 429 limite di frequenza | `rate_limit` |
 | 5xx / rete / timeout / JSON illeggibile / campo mancante | `unavailable` |
 | risposta con modello diverso da quello chiesto | `wrong_model` |
-| probabilità/confidenza sotto la soglia dell'uso | `below_threshold` |
+| probabilità/confidenza sotto la soglia dell'uso (per un sì/no: solo se la decisione è «sì»; un «no» è una decisione e si registra) | `below_threshold` |
 | `state` più lungo di 8 000 caratteri dopo lo scrub, o non oscurabile con certezza | `too_big` |
 
 Nessuna risposta di Celeris contiene mai un segreto; il client non manda immagini e non usa
@@ -5082,3 +5082,63 @@ Comandi: `node --test test/celeris.test.mjs test/celeris-report.test.mjs test/ce
 - `~/.yano/.env` resta l'unico posto della chiave; nessun file scritto nei repository dei progetti.
 - Il comportamento con Celeris spento o assente è **esattamente** quello di oggi (test che lo
   verifica).
+
+## K. Stato di implementazione (task t34, passo backend)
+
+Client, registro, rapporto, CLI e ombra sono implementati (`src/celeris.mjs`, `bin/yano.mjs`,
+`src/env.mjs`, più i punti del motore). Scostamenti dal testo sopra, dichiarati:
+
+1. **`CELERIS_BASE_URL`** è nel catalogo `yano env` (non segreto) ed è ENGINE_ONLY, così la chiave e
+   l'indirizzo restano solo del motore. Default invariato.
+2. **Prezzo del modello forte**: `price.strongUsdPerMillionTokens` (default `null`) serve a
+   risparmio netto e costo d'errore, che senza di esso restano 0 / `n/d`. Il risparmio netto è calcolato
+   per caso come `token evitati × prezzo forte / 10⁶ − costo Celeris`.
+3. **`shadow()` è un no-op senza chiave**: nessuna riga scritta, perché senza chiave non esiste una
+   decisione «che Celeris avrebbe preso». Con la chiave presente ogni tentativo scrive la sua riga
+   (anche i ripieghi). Il motore non chiama nulla: soltanto `ask()` scrive, e solo via i cinque usi.
+4. **Lunghezza dello stato**: oltre 8 000 caratteri si taglia su un confine di riga
+   (`[… tagliato …]`); se il testo è una riga sola più lunga del tetto, o se dopo lo scrub resta un
+   segreto riconoscibile, non parte (`too_big`).
+5. **`yano celeris on --force`** registra una riga `{use, event: "force", reason}` in
+   `celeris.jsonl` invece che nel diario del progetto: il diario è per task, questa è una decisione di
+   configurazione del motore.
+6. **Modalità**: `ask()` scrive `mode: "shadow"` di default; `"live"` esiste ma oggi nessun uso è
+   acceso, quindi il motore non ha ancora un chiamante in vivo.
+7. **Etichette vere, mai un oracolo che è anche la misura**: `advisor` dalla review successiva
+   alla consulenza (approvata = serviva), `route` dall'esito dell'escalation, `watchdog` dallo
+   stato vero riletto dopo 120 s (max 3 tentativi), `triage` dall'esito della suite successiva
+   (`labelTriage`: stessa firma = `difetto`, passa senza cambiare commit = `instabile`). `toolout`
+   **non ha etichetta automatica**: il regex `ERROR_LINE` è ciò che l'uso deve misurare, quindi non
+   può essere anche la verità. Ha invece un **percorso di valutazione con etichette indipendenti**:
+
+   ```bash
+   yano celeris eval toolout campioni.jsonl   # una riga per campione: {"state": "...", "label": true|false, "source": "manuale"}
+   ```
+
+   `celeris.evaluate()` chiama `ask()` per ogni campione e scrive `outcome()` **solo** se la riga è
+   una decisione vera (`fallback === null`), con la provenienza dell'etichetta (`source`, mai
+   `ERROR_LINE` e mai la risposta di Celeris). Le righe di ripiego restano senza esito. Oggi le
+   etichette reali disponibili sono **0/200**: `toolout` resta spento con `n/200, uso spento` nel
+   rapporto; il meccanismo è collaudato solo con campioni di prova in `test/celeris.test.mjs`, che
+   non valgono come accuratezza reale.
+8. **L'esito solo a consegna accettata, e mai I/O sincrono del motore**: `takeOutcome()` è chiamato
+   dopo tutte le validazioni di `submit()` ed è l'ultimo passo prima del ritorno positivo; scrive in
+   `queueMicrotask`. Una consegna rifiutata (suppressioni non ammesse, summary mancante, difetti
+   senza responsabile) **non** consuma l'id. Gli id stanno in `step.celeris[uso]`, uno per uso, e
+   solo per righe con `fallback === null`: un ripiego non è una decisione.
+9. **Progetto fail-closed**: senza un progetto dichiarato la chiamata non parte (`project_off`). Il
+   tetto conta solo le righe con `mode` (le chiamate), non le righe di evento come `force`.
+   La soglia dell'uso si applica alle decisioni positive: un «no» con probabilità bassa è una
+   decisione valida (altrimenti i falsi negativi non sarebbero mai misurabili).
+   L'osservazione del triage sta nel **daemon** (che già possiede l'I/O del motore), non in
+   `runSuite()`: lo stato pendente è in `<progetto>/.yano/tests/celeris-triage.json`, mai in HOME.
+   `ambiente` si riconosce dai metadati del lanciatore (`status: not_run` o `timeout`), non da
+   ricerche nel testo dei test (un progetto che stampa `cannot find module` ha un difetto).
+10. **`src/engine.mjs` non è più a I/O zero**: la chiamata in ombra è fire-and-forget, non attesa e
+    senza chiave non fa nulla; è l'unica eccezione ed è commentata nel codice.
+11. **Verdetto «sopra soglia»**: la condizione sulla probabilità/confidenza minima si applica alle
+    decisioni positive (quelle che farebbero agire), non alle negative.
+12. **Progetto ammesso**: la regola di `selfupdate.isOwnRepo` è ripetuta in `src/celeris.mjs` con
+    `git rev-parse --show-toplevel` (3 righe) invece di importare `selfupdate`, che tira dentro
+    `health` → `broker` (ssh2): `toolout.mjs` gira anche nei container degli agenti, dove quelle
+    dipendenze non ci sono. Stessa semantica, nessuna catena pesante.
