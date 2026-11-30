@@ -188,11 +188,11 @@ test("una consulenza fallita non consuma il tetto, non lascia lezioni e si legge
   const memoryUrl = process.env.YANO_MEMORY_URL;
   process.env.YANO_MEMORY_URL = "http://127.0.0.1:9";
   ctx.after(() => { if (memoryUrl === undefined) delete process.env.YANO_MEMORY_URL; else process.env.YANO_MEMORY_URL = memoryUrl; h.close(); });
-  const { task, daemon, call } = h;
+  const { task, daemon, call, wait } = h;
   const t = daemon.tasks.get(task.id);
   t.advisor = { model: "forte", maxPerStep: 2, maxPerTask: 5 };
   t.consults = [];
-  t.memory = { enabled: true, written: [] };
+  t.memory = { enabled: true, written: [], queue: [] };
   const ask = () => call({ op: "consult", taskId: task.id, role: "backend", assignmentId: t.assignments.backend.id, reason: "prova" });
   const fail = (id, error = "503 {\"error\":{\"code\":\"OVERLOADED\"\}} (uscita 0, 2 tentativi, 3,0 s)") => call({ op: "consulted", taskId: task.id, consultId: id, ok: false, error });
 
@@ -205,6 +205,7 @@ test("una consulenza fallita non consuma il tetto, non lascia lezioni e si legge
   await fail(open.consultId);
   assert.deepEqual(t.steps.plan.advisorModels, [], "una fallita non aggiunge il modello al passo");
   assert.deepEqual(t.memory.written, []);
+  assert.deepEqual(t.memory.queue, [], "una fallita non accoda lezioni");
   assert.match(t.log.at(-1).text, /^advisor non disponibile: 503 .*\(uscita 0, 2 tentativi, 3,0 s\)$/);
   assert.match(h.alerts.at(-1), /advisor non risponde: 503/);
   const again = await ask();
@@ -217,9 +218,18 @@ test("una consulenza fallita non consuma il tetto, non lascia lezioni e si legge
   // Riuscita: conta, e lascia il modello sul passo e la lezione in memoria.
   await call({ op: "consulted", taskId: task.id, consultId: third.consultId, ok: true, model: "forte", usage: { input: 1, output: 1 }, advice: "fai così" });
   assert.deepEqual(t.steps.plan.advisorModels, ["forte"]);
-  // Progetto e ruolo: le due lezioni della consulenza riuscita.
-  assert.equal(t.memory.written.length, 2);
-  assert.deepEqual(t.memory.written.map((w) => w.kind), ["consulenza", "consulenza"]);
+  // Progetto e ruolo: le due lezioni della consulenza riuscita. Dal contratto v26 non si scrivono
+  // più dirette in `written`: finiscono in `queue` e solo una scrittura riuscita, con l'id del
+  // servizio, le sposta fra i salvati. Qui il servizio non risponde (porta morta, di proposito):
+  // quindi `written` resta vuoto e la coda tiene le due voci con i tentativi contati.
+  // Il flush parte da solo (`void flush` dentro `remember`): si aspetta che il tentativo sia
+  // registrato, senza fidarsi di un tempo fisso.
+  for (let i = 0; i < 50 && !(t.memory.queue.length === 2 && t.memory.queue.every((q) => (q.attempts ?? 0) >= 1)); i += 1) await wait(100);
+  assert.deepEqual(t.memory.written, [], "senza servizio non si dà per scritto niente");
+  assert.equal(t.memory.queue.length, 2, "le due lezioni restano in coda");
+  assert.deepEqual(t.memory.queue.map((q) => q.kind), ["consulenza", "consulenza"]);
+  assert.deepEqual(t.memory.queue.map((q) => q.status), ["pending", "pending"], "sotto il limite si ritenta");
+  assert.ok(t.memory.queue.every((q) => (q.attempts ?? 0) >= 1), "i tentativi falliti sono contati");
   // Riuscita, uscita, tetto del task: due fallite non lo consumano.
   t.advisor = { model: "forte", maxPerStep: 5, maxPerTask: 2 };
   t.consults = [];

@@ -102,3 +102,78 @@ introdotto qui e fuori ambito — non l'ho cambiato.
 L'operatore con accesso all'installazione reale sul Mac lancia `yano update retry`:
 attesi `phase=idle`, `lastGood` sul commit fixato, coda che riparte da sola.
 Non eseguibile dal fixer nel container (`/home/node/.yano/update.json` qui non esiste).
+
+# Intervento t44 — suite rossa su main 1a812a1 (`test/stall.test.mjs` stantio, queue vs written)
+
+Applicato il piano di `consegne/diagnosi.md`. Causa confermata: **test stantio**, non un difetto
+della memoria. t43 (contratto v26) ha spostato le scritture su `task.memory.queue` (record
+`pending`) + `flush()` async che le passa in `written` solo con l'`id` del servizio; il test
+asseriva ancora `written.length === 2` su `YANO_MEMORY_URL=http://127.0.0.1:9` (porta morta, di
+proposito), dove il flush fallisce sempre → `0 !== 2` a ogni suite → `phase=tests_failed`.
+
+Nessuna modifica a `src/` (`memory.mjs`, `daemon.mjs`, `health.mjs`, `gateway.mjs` intatti),
+contratto v26 non toccato, `.yano-scan-ignore.json` non toccato, nessun commit (li fa yano),
+`~/.yano/update.json` mai aperto.
+
+## Modifica unica: `test/stall.test.mjs`, test "una consulenza fallita non consuma il tetto…"
+
+1. `const { task, daemon, call } = h;` → `const { task, daemon, call, wait } = h;`
+   (`wait` è già restituito da `harness()`, riga 70 del file: serviva solo nel destructuring).
+2. `t.memory = { enabled: true, written: [] };` → `{ enabled: true, written: [], queue: [] }`
+   (il modello v26 usa anche la coda; `remember`/`flush` la inizializzano comunque con `??=`).
+3. Dopo le consulenze **fallite**, oltre a `written == []`:
+   `assert.deepEqual(t.memory.queue, [], "una fallita non accoda lezioni")` — così il caso
+   "fallita non lascia lezioni" copre anche la coda, non solo `written` (prima passava per il
+   motivo sbagliato).
+4. Dopo la consulenza **riuscita** (2 lezioni: progetto + ruolo), al posto di
+   `written.length === 2` / `written.map(kind)`:
+
+   ```js
+   for (let i = 0; i < 50 && !(t.memory.queue.length === 2 && t.memory.queue.every((q) => (q.attempts ?? 0) >= 1)); i += 1) await wait(100);
+   assert.deepEqual(t.memory.written, [], "senza servizio non si dà per scritto niente");
+   assert.equal(t.memory.queue.length, 2, "le due lezioni restano in coda");
+   assert.deepEqual(t.memory.queue.map((q) => q.kind), ["consulenza", "consulenza"]);
+   assert.deepEqual(t.memory.queue.map((q) => q.status), ["pending", "pending"], "sotto il limite si ritenta");
+   assert.ok(t.memory.queue.every((q) => (q.attempts ?? 0) >= 1), "i tentativi falliti sono contati");
+   ```
+
+   Il ciclo non è un'attesa fissa: esce appena il flush innescato da `remember()` (`void flush`)
+   ha registrato il tentativo; massimo 5 s, sotto il timeout di 30 s del caso. Le voci restano
+   `pending` con `attempts >= 1` esattamente come prescrive `runFlush` (`src/memory.mjs`, al terzo
+   tentativo `failed`): nessuna lezione finta data per salvata, nessun contatto col servizio vero.
+
+Le asserzioni restanti del caso (tetti passo/task, `advisorModels`, alert, log) sono invariate.
+
+## Verifica (container, solo il file toccato, env del motore)
+
+Prerequisito ambiente, fuori dal repo (`node_modules/` è `.gitignore` riga 1):
+
+- radice: `npm ci --silent` → ok (`aedes` presente);
+- `broker/`: `npm ci --silent` → ok (`ssh2` presente; senza, ogni test di `stall.test.mjs` moriva
+  con `ERR_MODULE_NOT_FOUND` da `broker/lib/model.mjs`).
+  Annullare: `rm -rf node_modules broker/node_modules`.
+
+Riproduzione del rosso **prima** della patch (stesso comando del motore, `TMPDIR=/work/tmp/t44`):
+
+```
+node --import ./test/scrub-env.mjs --test --test-force-exit --test-timeout=60000 --test-concurrency=1 test/stall.test.mjs
+✖ ... si legge con i numeri
+  AssertionError: 0 !== 2  at test/stall.test.mjs:221
+ℹ pass 5 | fail 1
+```
+
+Dopo la patch, tre esecuzioni consecutive identiche: `ℹ pass 6 | fail 0` (nessun fail, nessuno
+skip). Suite completa, come da incarico, la lancia il motore sul worktree fixato.
+
+## Rollback
+
+- `git checkout -- test/stall.test.mjs` (unico file di codice toccato);
+- `rm -rf node_modules broker/node_modules` (dipendenze, fuori dal repo);
+- `rm consegne/intervento.md.bak-20261130` (copia di sicurezza di questo documento) — il
+  `consegne/diagnosi.md` è una consegna e resta.
+
+## Resta da fare (fuori dal container)
+
+`yano update retry` lo lancia l'operatore sul Mac: qui `/Users` non esiste, `yano` non è nel
+`PATH` e `~/.yano/update.json` non c'è (in `/home/node/.yano` solo `run/`). Attesi: `phase=idle`,
+`lastGood` sul commit fixato, gateway+segreti sul nuovo commit, coda che riparte (una q dopo t43).
