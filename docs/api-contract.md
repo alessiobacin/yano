@@ -6185,3 +6185,178 @@ Non ricostruibili in modo certo (il dato non è conservato): `[fallito] test <co
 
 Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t43`. Database di
 prova: `yano_t43`.
+
+---
+
+# Contratto v27 — la coda non muore per un guasto di ambiente (task t48)
+
+Versione: **27** (task t48, fase piano). Le v1–v26 restano **vincolanti e invariate** dove non
+toccate. Questa versione **sostituisce la v12 C.6** nella sola parte «se `create` fallisce la voce
+diventa `stopped`»: da qui in poi un **guasto d'ambiente** non ferma la voce, un **errore della
+voce** sì.
+
+Difetto chiuso (visto due volte il 30/11): un controllo fallito prima del lancio (modello non
+disponibile, container non preparato) segnava `stopped` non recuperabile una voce dopo l'altra, e
+con loro tutte le dipendenti (`after`). Un guasto d'ambiente non è un guasto della voce.
+
+## A. Dati: `~/.yano/queue.json`, campo nuovo `blocked`
+
+Il file resta quello della v12 A (versione `1`, `max`, `items`, modo `0600`). Si aggiunge **un campo
+di stato della coda**, non un file nuovo:
+
+```json
+"blocked": null
+```
+```json
+"blocked": {
+  "at": "2026-11-30T21:00:00.000Z",
+  "reason": "servizi non pronti, task non creato:\nGUASTO llmproxy  (HTTP 503)\nGUASTO modello opencode-go:muse-spark-1.3-contributor  (nessuna risposta)"
+}
+```
+
+| Campo | Significato |
+|---|---|
+| `blocked` | `null`/assente = la coda lancia. Oggetto = **la coda non lancia niente** finché un controllo non torna ok |
+| `blocked.at` | quando il guasto è stato visto la prima volta (ISO) |
+| `blocked.reason` | **l'errore completo**, multi-riga, mai troncato alla prima riga: è quello che finisce in Telegram e in `yano queue list` |
+
+Assente nel file = `null` (`load()` lo aggiunge, come `recoverable` in v15). Le voci **non
+cambiano forma**: una voce che aspetta per un guasto d'ambiente resta `pending`, `taskId: null`,
+`reason: null` — nessuno stato nuovo, nessun campo nuovo per voce.
+
+## B. Classificazione degli errori di `ops.create`: `error.env`
+
+`ops.create` marca gli errori **d'ambiente** con `err.env = true`. Tutto il resto è errore della
+voce. Tabella vincolante (le prime due righe sono i difetti del 30/11):
+
+| Errore di `create` | `env` | Perché |
+|---|---|---|
+| container non preparato (`ensureBox` fallito: docker, immagine, avvio) | **sì** | l'ambiente non è pronto, non la voce |
+| `servizi non pronti, task non creato:` + report (broker, llmproxy, container, CLI/MCP/skill, sonda modelli) | **sì** | idem |
+| `ruolo <r>: il modello <m> non esiste più` (F) | **sì** | configurazione del team da correggere, la voce è sana |
+| `controllo incrociato non rispettato:` (`modelRuleErrors`) | **sì** | configurazione del team |
+| `il team <t> non ha il ruolo <r>` / `il team <t> non ha il playbook <p>` | **sì** | configurazione del team |
+| `credenziali mancanti, task non creato:` | **sì** | la voce riparte appena la credenziale c'è |
+| progetto non git, percorso non valido, `esiste già un task tN`, id non valido, immagine mancante, `design.url` non valida | no | la voce è scritta male o è un doppione: fermarla è giusto (v12) |
+
+## C. `promote()` (a ogni giro): fermare i lanci, non le voci
+
+Sostituisce v12 C.6 per i guasti d'ambiente; riconciliazione (v12 D), `refresh` e la logica dei
+posti (v12 C.1–C.5) restano identici.
+
+1. **Coda ferma**: se `state.blocked` è valorizzato e `now < retryAt`, non si lancia **niente** in
+   questo giro (le voci restano come sono: `pending`). `retryAt` è in memoria,
+   `Date.now() + envRetryMs` (`envRetryMs` = nuovo parametro di `startDaemon`, default **60 000** ms;
+   serve perché una sonda di modello costa un processo `pi-bolt`: non si ritenta ogni tick da 10 s).
+2. **Lancio** (`launch`): si scrive `starting` + `taskId` e si chiama `ops.create` come in v12.
+   - `err.env` → la voce torna **`pending`**, `taskId: null`, `reason: null` (niente è stato creato:
+     i controlli d'ambiente stanno tutti **prima** del worktree); `state.blocked = { at, reason:
+     err.message }` **col testo intero**; si **interrompe** il ciclo di lancio del giro (le altre
+     voci `pending` restano `pending`, non vengono provate una per una); `retryAt = now + envRetryMs`.
+   - altro errore → come v12: `stopped`, `reason` = prima riga del messaggio, avviso per voce.
+   - creazione riuscita → `state.blocked = null` (lo sblocco si vede dal primo lancio che passa) e
+     `notifier.clear("queue:blocked")`.
+3. **Sblocco senza lancio**: se `blocked` è valorizzato e non resta nessuna voce `pending` o
+   `starting`, `blocked = null` (l'utente le ha tolte o rilasciate: non c'è niente da riprovare).
+4. La voce torna `pending` **senza** `notified`/`recoverable`: non è un fermo, non ha ripresa da
+   annunciare. `queue_stopped` **non** viene emesso per un guasto d'ambiente.
+
+## D. Avvisi: una volta sola per episodio
+
+Alla **transizione** a coda ferma (giro in cui `blocked` passa da `null` a oggetto), una volta sola:
+
+| Canale | Cosa |
+|---|---|
+| Telegram | `notifier.raise("queue:blocked", "yano: la coda è ferma, N voci aspettano. <blocked.reason completo>")` — il `reason` non si taglia: `notify.send` spezza a 4000 caratteri, non tronca |
+| Herdr | `herdr.alert("yano: coda ferma", <reason completo>)` |
+| Orchestratore (MQTT, inbox) | `{ type:"notify", event:"queue_blocked", queueIds:["q1","q2"], reason }` |
+| Log | una riga `coda: ferma per un guasto d'ambiente: <prima riga>` |
+
+Nessuna ripetizione ai giri successivi (flag in memoria per episodio: un riavvio del motore, con
+`blocked` già su file, avvisa **una** volta di nuovo). Allo sblocco, una volta sola:
+`notifier.clear("queue:blocked")`, `{ event:"queue_unblocked", launched:[...] }`. Gli avvisi per
+voce (`queue_stopped`/`queue_resumed`, v12/v15) e `queue:idle` (v22) restano come sono e **non**
+scattano per un guasto d'ambiente.
+
+## E. `yano queue list` (e `{op:"queue", action:"list"}`)
+
+La risposta dell'operazione MQTT aggiunge **un campo**: `{ max, items, update, blocked }`, dove
+`blocked` è `null` o `{ at, reason }` con il testo **completo**. Nessun campo nuovo nelle righe.
+
+`yano queue list` con la coda ferma stampa, prima delle voci, il motivo **intero** (multi-riga) e
+cosa succede:
+
+```
+massimo 2 task alla volta
+coda ferma: servizi non pronti, task non creato:
+GUASTO llmproxy  (HTTP 503)
+le voci restano in attesa; si riprova da sola quando il controllo torna ok
+q1  pending       dev/feature    /Users/tizia/app   le note non si salvano
+```
+
+Con `blocked: null` l'uscita è identica alla v12 E. L'orchestratore (`yano_queue list`, v23 A) vede
+lo stesso `blocked` (l'estensione inoltra la risposta così com'è).
+
+## F. Un modello di un ruolo che non esiste più: ruolo e modello, per nome
+
+`src/health.mjs` aggiunge `checkTeamModels(name, { models } = {})`, incluso in `checkTeam(name)`
+(quindi in `yano health`, `yano up` e nei controlli prima del lancio, che passano già da
+`health.checkTeam`):
+
+- Legge i modelli serviti da llmProxy (`GET <baseUrl>/v1/models`, `models` iniettabile nei test) e li
+  confronta con `team.agents[*].model` **senza prefisso provider** (`bareModel`: `opencode-go:x` ≡ `x`).
+- Un ruolo il cui modello non è servito produce **una riga per ruolo**:
+  `ruolo backend: il modello opencode-go:vecchio-nome non esiste più (serviti: a, b, c)` → il check si
+  chiama `modelli del team <name>`, è `ok: false`, e finisce nel `reason` di `blocked` (B) così
+  l'utente legge **ruolo e modello** in Telegram e in `yano queue list`.
+- Modelli `llmproxy` (auto) non si controllano. Se la lista non si legge (llmProxy giù) il controllo
+  **non accusa nessuno** e non produce righe: il guasto lo dice già `llmproxy`, e un falso «il
+  modello non esiste» farebbe cambiare configurazione per niente.
+- Cache in memoria 30 minuti **solo** sul risultato letto (come le sonde di `checkTeam`).
+
+## G. Criteri di accettazione (verificabili)
+
+1. Con `llmproxy` giù: `yano queue add` + un giro di `promote` → la voce è `pending`, `taskId: null`,
+   `queue.json.blocked.reason` contiene **tutte** le righe del report; nessuna voce diventa `stopped`.
+2. Tre voci `pending` con l'ambiente guasto: restano **tutte** `pending` (una sola prova di lancio per
+   giro, non tre fermate).
+3. Un solo avviso per episodio: un `queue_blocked` e un `notifier.raise` alla transizione, niente ai
+   giri successivi; nessun `queue_stopped`.
+4. Controlli tornati ok: al primo giro dopo `envRetryMs` la voce parte (`started`) **senza comandi**;
+   `blocked` torna `null`; un solo `queue_unblocked`.
+5. Container non preparato (`ensureBox` che lancia): stesso esito del punto 1 (voce `pending`, coda
+   ferma), non `stopped`.
+6. Team con un ruolo che punta a un modello sparito: `yano health` rosso su `modelli del team <t>` con
+   `ruolo <r>: il modello <m> non esiste più …`, e la coda resta ferma con quel testo in `yano queue
+   list`.
+7. Errore **della voce** (progetto non git): la voce diventa `stopped` come in v12 e le altre voci
+   partono: la coda non si ferma. `blocked` resta `null`.
+8. `yano queue list` con coda ferma stampa il motivo intero, non troncato; con coda libera l'uscita è
+   identica a prima.
+9. `~/.yano` reale mai toccato (i test usano `YANO_HOME` temporanea), porta 3100, `TMPDIR=/work/tmp/t48`,
+   database `yano_t48` non usati da questa modifica (nessun database).
+
+## H. File dell'implementazione (backend t48) e test
+
+| File | Cosa |
+|---|---|
+| `src/queue.mjs` | `blocked` in `empty()`/`load()`; regole pure `block(state, reason, now)` / `unblock(state)` / `isBlocked(state, now, retryAt)` (nessun I/O) |
+| `src/daemon.mjs` | `err.env` sui lanci d'ambiente di `ops.create` (credenziali, container, controlli servizi, controllo incrociato, ruolo/playbook, modelli spariti); `launch` che classifica; `promote` che ferma i lanci, salva `blocked`, avvisa una volta e sblocca; `envRetryMs` in `startDaemon`; `blocked` nella risposta di `queue list` |
+| `src/health.mjs` | `checkTeamModels(name, { models })` e la sua riga in `checkTeam` (F) |
+| `bin/yano.mjs` | `yano queue list` stampa `blocked` completo (E) |
+| `README.md` | sezione coda: guasto d'ambiente ≠ voce ferma, avviso unico, ritentativo da solo; riga dei modelli: ruolo e modello per nome |
+| `docs/api-contract.md` | questo v27 |
+| `test/queue.test.mjs` (aggiornato) | `block`/`unblock`/`isBlocked`: campo assente = null, motivo multi-riga conservato intero, sblocco, backoff scaduto = si ritenta |
+| `test/health.test.mjs` (aggiornato) | `checkTeamModels` con lista iniettata: modello sparito → riga con ruolo e modello, prefisso provider ignorato, `AUTO_MODEL` saltato, lista illeggibile → nessuna accusa |
+| `test/daemon-queue.test.mjs` (aggiornato) | (1) `checkTeam`/`checkLlm` rossi → voce `pending`, `blocked.reason` completo, un solo avviso, nessun `queue_stopped`; (2) ambiente ok al giro dopo → voce `started`, `blocked: null`, un `queue_unblocked`; (3) progetto non git → `stopped` e le altre partono; usa `envRetryMs: 0` |
+
+## I. Cosa NON cambia
+
+- Forma delle voci, stati, `pick`, `refresh`, `reconcile`, `idleWaiting`, `queue max`, `add`/`remove`/
+  `start`, `task.json`, il motore dei task, `ops.create` nei suoi controlli (cambia solo il **marca-
+  errore**, non cosa controlla né l'ordine).
+- Nessuna rotta HTTP nuova, nessuna variabile d'ambiente nuova, nessun file nuovo in `~/.yano`,
+  nessun frontend (yano è CLI: l'unica uscita toccata è testo).
+
+Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t48`. Database di
+prova: `yano_t48`.
