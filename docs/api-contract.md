@@ -892,7 +892,9 @@ yano scan <cartella> [--json] [--tools <file>]
 ```
 
 - **Input**: una cartella (progetto o worktree). Nessuna altra sorgente: stesso input → stesso
-  rapporto, byte per byte.
+  rapporto, byte per byte. La CLI (e quindi la scansione di `main` prima di una pubblicazione)
+  scansiona **tutta la storia**: nessun perimetro di ramo. Il perimetro per ramo è solo quello
+  del task (punto A1).
 - **Controlli**: segreti nel codice e nella storia git (gitleaks), dipendenze vulnerabili
   (`npm audit --json` e `osv-scanner` se c'è un lockfile), analisi statica con regole semgrep
   **locali** (nessuna rete), più controlli propri in codice (permessi di file sensibili, ascolto su
@@ -903,6 +905,29 @@ yano scan <cartella> [--json] [--tools <file>]
   strumento assente, non verificato o fallito (mai "pulito").
 - **Errori**: cartella inesistente → messaggio su stderr, uscita `2`.
 - Il flag `--tools` (o `YANO_SCAN_TOOLS`) sostituisce il file degli strumenti: **solo per i test**.
+
+### A1. Perimetro per ramo (scansione di un task)
+
+gitleaks `detect` senza vincoli percorre la storia di **tutti** i rami del repository: un segreto
+committato nel ramo `yano/t34` fermava anche gli altri task. Il motore chiama `scan()` con
+`scope: { base }` (la base del task, es. `main`); dentro un container la base passa al processo con
+`--base <nome>`.
+
+Con `scope` presente e `base` determinabile, gitleaks gira in **due passate**:
+
+1. **Storia del solo ramo**: `--log-opts=<merge-base(base,HEAD)>..HEAD`. Copre tutti i commit del
+   ramo non ancora in `main`, **anche quelli poi corretti** da un commit successivo. Non vede i rami
+   degli altri task.
+2. **Cartella di lavoro**: `--no-git`, i file non ancora committati. `--no-git` non legge `.git`,
+   quindi non porta in dote i segreti di altri rami.
+
+Nessuna segnalazione del proprio ramo si perde: se `base` è assente o `git merge-base` fallisce, la
+prima passata gira **senza** `--log-opts` (tutta la storia) e la passata sulla cartella resta: la
+scansione è più ampia, mai più stretta. Una passata con output illeggibile rende lo strumento
+`failed` (mai "pulito"). La forma di `report.json` non cambia: i rilievi dei file non committati
+hanno `commit: null`. Lo stesso punto segnalato da entrambe le passate (`rule`, `file`, `line`)
+compare **una volta sola**, quella con il `commit`; `tools[].found` conta le segnalazioni tenute.
+Senza `scope` (CLI, `yano scan`) resta una sola passata su tutta la storia.
 
 ## B. Strumenti fissati e impronta verificata
 
