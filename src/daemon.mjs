@@ -98,7 +98,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // non risponde si scrive nel log: il motore non cade.
   const keepWorkspaces = () => {
     const labels = listTeams().filter((t) => !t.onDemand).map((t) => t.label ?? t.name);
-    try { herdr.ensureWorkspaces?.(labels); } catch (err) { log(`workspace residenti: ${err.message}`); }
+    try { herdr.ensureWorkspaces?.(labels, { onError: (label, err) => log(`workspace ${label}: ${err.message}`) }); } catch (err) { log(`workspace residenti: ${err.message}`); }
   };
   keepWorkspaces();
   const orchFile = path.join(HOME, "run", "orchestrator.json");

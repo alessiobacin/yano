@@ -141,7 +141,10 @@ export function ensureWorkspace(label, { call = herdr, cwd = os.homedir() } = {}
   return { id: workspace.workspace_id, idle };
 }
 
-export const ensureWorkspaces = (labels, opts) => labels.map((label) => ensureWorkspace(label, opts));
+// Una label che Herdr rifiuta non ferma le altre: l'errore si consegna a onError e si prosegue.
+export const ensureWorkspaces = (labels, { onError, ...opts } = {}) => labels.map((label) => {
+  try { return ensureWorkspace(label, opts); } catch (err) { onError?.(label, err); return null; }
+});
 
 // Un workspace per nome (yano, sviluppo, ...), una tab per agente. Con keep (team residente) il
 // workspace resta aperto con la sua tab "in attesa" e l'agente prende una tab in più.
@@ -149,7 +152,8 @@ export function openTab({ workspace: label, tab: tabLabel, cwd, script, keep = f
   const registry = readRegistry();
   let created;
   if (keep) {
-    const workspace = ensureWorkspace(label, { call, cwd });
+    // Il workspace e la tab "in attesa" stanno nella home: il cwd del task è solo della tab dell'agente.
+    const workspace = ensureWorkspace(label, { call });
     if (!workspace) return null;
     created = call("tab", "create", "--workspace", workspace.id, "--label", tabLabel, "--cwd", cwd, "--no-focus");
   } else {

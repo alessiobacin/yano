@@ -275,7 +275,7 @@ I team `onDemand` si accendono al primo task. Ogni team è una cartella autonoma
 skill, playbook), dentro o fuori dalla repo.
 
 Il workspace Herdr di ogni team residente (gli altri) resta sempre aperto: `yano up` lo crea se
-manca e ci tiene una tab `in attesa`, che la chiusura delle tab dei task non tocca. Se riavvii Herdr
+manca e ci tiene una tab `in attesa` nella home, che la chiusura delle tab dei task non tocca. Se riavvii Herdr
 o yano, il motore lo ricrea al primo giro (o lo riprende, se Herdr l'ha tenuto con un id nuovo). Il
 motore tocca solo i workspace registrati in `~/.yano/workspaces.json`: un workspace con il nome di un
 team ma non registrato è tuo, e non viene rinominato, chiuso o riempito di tab — per quel team nessun

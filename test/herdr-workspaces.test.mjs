@@ -149,6 +149,39 @@ test("openTab: i residenti tengono la tab in attesa, i team su richiesta no", ()
   assert.equal(demand.state.runs.length, 1);
 });
 
+test("openTab residente: la tab in attesa sta nella home, quella dell'agente nel worktree del task", () => {
+  const call = fakeHerdr();
+  const worktree = path.join(tmp, "worktrees", "t1");
+  herdr.openTab({ workspace: "sviluppo", tab: "work t1", cwd: worktree, script: "/tmp/avvio.sh", keep: true, call });
+  const wsCreate = call.state.calls.find((c) => c.startsWith("workspace create"));
+  assert.ok(wsCreate.endsWith(`--cwd ${os.homedir()} --no-focus`), wsCreate);
+  assert.equal(call.state.tabs.find((t) => t.label === "in attesa").cwd, os.homedir());
+  assert.equal(call.state.tabs.find((t) => t.label === "work t1").cwd, worktree);
+
+  // Tab in attesa chiusa: quella ricreata sta nella home anche se il task ha un altro cwd.
+  call("tab", "close", call.state.tabs.find((t) => t.label === "in attesa").tab_id);
+  herdr.openTab({ workspace: "sviluppo", tab: "work t2", cwd: worktree, script: "/tmp/avvio.sh", keep: true, call });
+  const idle = call.state.tabs.filter((t) => t.label === "in attesa");
+  assert.equal(idle.length, 1);
+  assert.equal(idle[0].cwd, os.homedir());
+  const tabCreate = call.state.calls.filter((c) => c.includes(`--label ${herdr.IDLE_TAB}`)).at(-1);
+  assert.ok(tabCreate.endsWith(`--cwd ${os.homedir()} --no-focus`), tabCreate);
+});
+
+test("un team che Herdr rifiuta non ferma gli altri workspace residenti", () => {
+  const call = fakeHerdr();
+  const errors = [];
+  const failing = (...args) => {
+    if (args[0] === "workspace" && args[1] === "create" && args.includes("sviluppo")) throw new Error("workspace non creabile");
+    return call(...args);
+  };
+  herdr.ensureWorkspaces(["sviluppo", "documenti"], { call: failing, onError: (label, err) => errors.push(`${label}: ${err.message}`) });
+  assert.deepEqual(errors, ["sviluppo: workspace non creabile"]);
+  assert.deepEqual(call.state.workspaces.map((w) => w.label), ["documenti"]);
+  assert.equal(registry().documenti.id, call.state.workspaces[0].workspace_id);
+  assert.equal(registry().documenti.idle, call.state.tabs.find((t) => t.label === "in attesa").tab_id);
+});
+
 test("closeTab non chiude la tab in attesa", () => {
   const call = fakeHerdr();
   const ws = herdr.ensureWorkspace("sviluppo", { call });
@@ -173,7 +206,7 @@ test("il motore assicura i workspace residenti all'avvio e a ogni giro, senza ca
     openTab: () => ({ tab: "w:1" }),
     closeTab: () => {},
     alert: () => {},
-    ensureWorkspaces: (found) => { seen.push(found); if (failing.length) throw new Error("herdr non risponde"); },
+    ensureWorkspaces: (found, opts) => { seen.push(found); assert.equal(typeof opts?.onError, "function"); if (failing.length) throw new Error("herdr non risponde"); },
   };
   const logs = [];
   const daemon = startDaemon({ boxed: () => false, herdr: fake, health, log: (m) => logs.push(String(m)), graceMs: 0, tickMs: 100, watch });
