@@ -194,7 +194,8 @@ test("scrittura: mai su file eseguiti fuori sandbox (shell rc, LaunchAgents/Daem
   fs.symlinkSync(realHome, linkHome);
   const text2 = profile({ home: linkHome, yanoHome: path.join(realHome, ".yano"), runtime: path.join(realHome, "rt"), root: "/work/yano", tmpdir: mkHome() });
   assert.ok(text2.includes(`(deny file-write* (subpath ${JSON.stringify(path.join(linkHome, ".zshrc"))}))`), "forma scritta");
-  assert.ok(text2.includes(`(deny file-write* (subpath ${JSON.stringify(path.join(realHome, ".zshrc"))}))`), "forma canonica");
+  // la forma che il kernel applica è quella canonica (realpath): su macOS /tmp → /private/tmp
+  assert.ok(text2.includes(`(deny file-write* (subpath ${JSON.stringify(path.join(fs.realpathSync(realHome), ".zshrc"))}))`), "forma canonica");
 });
 
 test("socket di herdr in ~/.config/herdr e binari docker di /usr/local e /opt/homebrew", () => {
