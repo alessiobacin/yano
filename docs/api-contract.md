@@ -6252,7 +6252,7 @@ Struttura del profilo (le clausole sono validate all'avvio, vedi sotto):
 (deny process-exec (literal "/usr/bin/osascript") …)
 (deny appleevent-send)
 (deny network-outbound (remote unix-socket (path "<socket docker|herdr>")))
-(allow network-outbound (remote ip "127.0.0.1:*")) ; gateway, broker, MQTT: solo loopback
+(allow network-outbound (remote ip "localhost:*")) ; gateway, broker, MQTT: solo loopback
 ```
 
 In Seatbelt **il deny vince sempre** sull'allow: per questo la whitelist di scrittura e l'elenco
@@ -6287,7 +6287,7 @@ home dell'utente **tranne** i percorsi negati, e le cartelle dei progetti che l'
 | `osascript` / AppleEvents (`tell application … to do shell script`) | `deny appleevent-send`, `deny mach-lookup` delle porte AppleEvents, `deny process-exec` di `/usr/bin/osascript` |
 | `launchctl` / servizi launchd (avvio di un processo fuori sandbox) | `deny process-exec` di `/bin/launchctl` e `/usr/bin/launchctl`, `deny mach-lookup` di `com.apple.xpc.launchd*` |
 | `open`, `security` (portachiavi da riga di comando), `ssh-agent` | `deny process-exec` dei binari; `deny` su `~/.ssh` e sul socket di `SSH_AUTH_SOCK` |
-| rete oltre il loopback | `allow network-outbound` solo `127.0.0.1:*` (gateway, broker, MQTT: gli strumenti yano continuano a funzionare) |
+| rete oltre il loopback | `allow network-outbound` solo `localhost:*` (= 127.0.0.1; `sandbox-exec` rifiuta `127.0.0.1:*`, gateway, broker e MQTT continuano a funzionare) |
 
 **Controllo prima dell'avvio** (fail closed): il motore, prima di lanciare l'orchestratore, esegue
 
@@ -6525,3 +6525,28 @@ Il contratto resta valido; questi punti sono stati precisati sui fatti del codic
 - **Fixture dei test**: `test/flow.test.mjs` e `test/herdr-workspaces.test.mjs` impostano `YANO_WORK`
   temporaneo (il runtime dell'orchestratore non finisce nel `~/yano-work` vero) e il finto Herdr del
   flow lascia al vero `prepareAgentDirs`; il resto degli agenti resta finto.
+
+- **SBPL: loopback con `localhost`** (verificato su macOS 25.5.0): `sandbox-exec` rifiuta
+  `(remote ip "127.0.0.1:*")` con «host must be * or localhost in network address» (exit 65) e accetta
+  `(remote ip "localhost:*")`. Profilo, `validate()` e test usano `localhost` con un assert che la
+  vecchia clausola `127.0.0.1` **non** ricompaia; `127.0.0.1` resta l'indirizzo di gateway/broker/MQTT.
+- **Forma canonica anche per foglie inesistenti**: `forms()` risale al più vicino antenato
+  risolvibile e riattacca i componenti mancanti (`/tmp/x` → `/private/tmp/x`, `/var/…` →
+  `/private/var/…`). Prima `realpathSync` sulla foglia inesistente tornava `null`, il profilo
+  portava solo la forma scritta e su macOS (kernel che risolve `/tmp` in `/private/tmp`) il deny non
+  scattava: bypass verificato. La stessa risoluzione si applica ai socket scoperti, e il test di
+  enforcement legge anche la forma reale del segreto.
+- **La base dei percorsi negati è la home dell'utente, non `YANO_HOME`** (review t47-12): `prepare()`
+  prende `home` (default `os.homedir()`) e `yanoHome` (default `home/.yano`, in daemon/health/CLI è
+  `YANO_HOME`). `denyPaths()` lavora su `home`; `yanoHome` si aggiunge comunque all'elenco negato (sta
+  altrove quando `YANO_HOME` è sovrascritto) e il canary vive in `yanoHome/sandbox/canary`. Prima la
+  base era `YANO_HOME`, quindi il profilo negava `~/.yano/.ssh` invece di `~/.ssh`.
+- **`sandbox.json` arriva a daemon e health** (review t47-12): `readExtraDirs(yanoHome)` sta in
+  `src/sandbox.mjs` e `prepare()`/`profile()` la usano come default di `extraDirs`. Daemon e health non
+  avevano modo di leggere le cartelle scelte dall'utente: le leggeva solo la CLI. Ora la CLI usa la
+  stessa funzione, e `prepare()` scrive il profilo anche su host non macOS (`enforced: false`), così il
+  contenuto è ispezionabile ovunque e non c'è un ramo che salta la generazione.
+- **Report e CLI non ricalcolano percorsi e socket** (review t47-14): `prepare()` restituisce
+  `denied` e `sockets` — gli stessi usati per il profilo — e il suo `report()` li elenca. La CLI
+  `yano sandbox` stampa `out.denied`/`out.sockets`, quindi non cerca più i socket sotto `YANO_HOME`
+  (base sbagliata dopo la correzione t47-12): base utente unica per profilo e rapporto.

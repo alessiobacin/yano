@@ -1131,9 +1131,7 @@ const teamOrThrow = (team) => {
 };
 
 const sandboxFile = () => path.join(HOME, "sandbox.json");
-const sandboxDirs = () => {
-  try { const d = readJson(sandboxFile()).dirs; return Array.isArray(d) ? d : []; } catch { return []; }
-};
+const sandboxDirs = () => sandbox.readExtraDirs(HOME);
 const orchestratorRuntime = () => path.join(process.env.YANO_WORK || path.join(os.homedir(), "yano-work"), "orchestrator");
 
 // Sandbox dell'orchestratore: profilo, percorsi negati, vie di fuga con esito. Mai un valore.
@@ -1154,7 +1152,7 @@ async function sandboxCommand(sub, value) {
   const runtime = orchestratorRuntime();
   let out;
   try {
-    out = sandbox.prepare({ home: HOME, runtime, root: ROOT, extraDirs: dirs });
+    out = sandbox.prepare({ home: os.homedir(), yanoHome: HOME, runtime, root: ROOT, extraDirs: dirs });
   } catch (err) {
     console.log(`sandbox: NON CHIUSA: ${err.message}`);
     process.exitCode = 1;
@@ -1162,8 +1160,8 @@ async function sandboxCommand(sub, value) {
   }
   console.log(`runtime: ${runtime}\nprofilo: ${out.profile}\n`);
   console.log("percorsi negati:");
-  for (const p of sandbox.denyPaths(HOME, dirs)) console.log(`  ${p}`);
-  console.log(`\n${sandbox.report({ enforced: out.enforced, reason: out.reason, probe: out.probe, sockets: sandbox.sockets({ home: HOME }), bins: sandbox.escapeBins() }).join("\n")}`);
+  for (const p of out.denied) console.log(`  ${p}`);
+  console.log(`\n${sandbox.report({ enforced: out.enforced, reason: out.reason, probe: out.probe, sockets: out.sockets, bins: sandbox.escapeBins() }).join("\n")}`);
   if (sub === "test" && !out.enforced) process.exitCode = 1;
 }
 

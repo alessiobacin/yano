@@ -29,16 +29,44 @@ const canonical = (p) => {
   try { return fs.realpathSync(p); } catch { return null; }
 };
 
-// Se il percorso canonico differisce (macOS /var → /private/var, symlink), servono entrambe le forme.
+// Risolve anche una foglia che non esiste ancora: risolve l'antenato esistente più profondo e
+// riattacca il resto. Serve perché macOS ha /tmp → /private/tmp e /var → /private/var: negare solo
+// /tmp/x non protegge /private/tmp/x, e quasi tutte le cartelle negate non esistono ancora.
+function resolved(p) {
+  const written = path.resolve(p);
+  let current = written;
+  const rest = [];
+  for (;;) {
+    const real = canonical(current);
+    if (real) return rest.length ? path.join(real, ...rest) : real;
+    const parent = path.dirname(current);
+    if (parent === current) return written; // radice non risolvibile
+    rest.unshift(path.basename(current));
+    current = parent;
+  }
+}
+
+// Se il percorso canonico differisce (macOS /var → /private/var, /tmp → /private/tmp, symlink),
+// servono entrambe le forme: una clausola sulla forma sbagliata non protegge niente.
 function forms(p) {
   const written = path.resolve(p);
-  const real = canonical(written);
+  const real = resolved(written);
   return real && real !== written ? [written, real] : [written];
 }
 
 export function denyPaths(home, extraDirs = []) {
   const base = HOME_DENY.map((p) => path.join(home, p));
   return [...new Set([...base, ...extraDirs].flatMap(forms))];
+}
+
+/** Cartelle in più da negare, scelte dall'utente in `~/.yano/sandbox.json` (`{ "dirs": [...] }`). */
+export function readExtraDirs(yanoHome) {
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(yanoHome, "sandbox.json"), "utf8"));
+    return Array.isArray(data?.dirs) ? data.dirs.filter((d) => typeof d === "string" && d) : [];
+  } catch {
+    return []; // file assente o rotto: nessuna cartella in più, mai un permesso implicito
+  }
 }
 
 const listSocks = (dir) => {
@@ -53,14 +81,15 @@ export function sockets({ home, tmpdir = os.tmpdir(), env = process.env } = {}) 
     ...listSocks(tmpdir).filter((f) => /herdr/i.test(f)),
     ...listSocks(path.join(home, "Library", "Application Support", "herdr")),
   ];
-  return [...new Set([...fixed, ...named, ...discovered, ...named.flatMap(forms)])];
+  return [...new Set([...fixed, ...named, ...discovered].flatMap(forms))];
 }
 
 const sb = (paths) => paths.map((p) => `(subpath ${JSON.stringify(p)})`).join(" ");
 
 /** Profilo SBPL. Il `deny` sta dopo l'`allow`: in Seatbelt vince la regola più specifica e negativa. */
-export function profile({ home, runtime, root, tmpdir = os.tmpdir(), extraDirs = [], socketList } = {}) {
-  const denied = denyPaths(home, extraDirs);
+export function profile({ home, yanoHome = path.join(home, ".yano"), runtime, root, tmpdir = os.tmpdir(), extraDirs = readExtraDirs(yanoHome), socketList } = {}) {
+  // `home` è la home dell'utente (`~`); `yanoHome` è ~/.yano, che va negato anche se sta altrove.
+  const denied = denyPaths(home, [yanoHome, ...extraDirs]);
   const socks = socketList ?? sockets({ home, tmpdir });
   const lines = [
     "(version 1)",
@@ -75,7 +104,7 @@ export function profile({ home, runtime, root, tmpdir = os.tmpdir(), extraDirs =
     ...denied.map((p) => `(deny file-read* file-write* (subpath ${JSON.stringify(p)}))`),
     '(deny file-read* (regex #"^/.*/\\.env$"))',
     ...socks.map((s) => `(deny network-outbound (remote unix-socket (path ${JSON.stringify(s)})))`),
-    '(allow network-outbound (remote ip "127.0.0.1:*"))',
+    '(allow network-outbound (remote ip "localhost:*"))',
     `(deny process-exec ${ESCAPE_BINS.map((b) => `(literal ${JSON.stringify(b)})`).join(" ")})`,
     "(deny appleevent-send)",
     '(deny mach-lookup (global-name "com.apple.xpc.launchd") (global-name-prefix "com.apple.xpc.launchd.") (global-name-prefix "com.apple.securityd"))',
@@ -92,7 +121,7 @@ export function validate(text) {
   if (!/\(deny file-read\* \(regex #"\^\/\.\*\/\\\.env\$"\)\)/.test(text)) errors.push("manca la regola .env");
   if (!has("(deny appleevent-send)")) errors.push("manca la negazione appleevent");
   if (!has("(deny network-outbound")) errors.push("manca la negazione dei socket");
-  if (!has('(allow network-outbound (remote ip "127.0.0.1:*"))')) errors.push("manca il loopback");
+  if (!has('(allow network-outbound (remote ip "localhost:*"))')) errors.push("manca il loopback");
   for (const b of ESCAPE_BINS) if (!has(b)) errors.push(`manca il divieto di eseguire ${b}`);
   return errors;
 }
@@ -125,24 +154,30 @@ export function probe({ profile: profileFile, canary, value, run = defaultRun })
  * Scrive il profilo nel runtime e lo prova. Sandbox non disponibile (host non macOS): dichiarato,
  * `enforced: false`. Sandbox disponibile ma non applicata: errore, e chi chiama non avvia nulla.
  */
-export function prepare({ home, runtime, root, tmpdir = os.tmpdir(), extraDirs = [], platform = process.platform, run = defaultRun } = {}) {
-  const text = profile({ home, runtime, root, tmpdir, extraDirs });
+export function prepare({ home = os.homedir(), yanoHome = path.join(home, ".yano"), runtime, root, tmpdir = os.tmpdir(), extraDirs = readExtraDirs(yanoHome), platform = process.platform, run = defaultRun } = {}) {
+  const dirs = extraDirs ?? readExtraDirs(yanoHome);
+  // Percorsi e socket li calcola solo qui: report e CLI usano gli stessi, senza ricalcolarli altrove.
+  const socks = sockets({ home, tmpdir });
+  const denied = denyPaths(home, [yanoHome, ...dirs]);
+  const text = profile({ home, yanoHome, runtime, root, tmpdir, extraDirs: dirs, socketList: socks });
   const errors = validate(text);
   if (errors.length) throw new Error(`profilo sandbox non valido: ${errors.join("; ")}`);
   fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
   const profileFile = path.join(runtime, "orchestrator.sb");
   fs.writeFileSync(profileFile, text, { mode: 0o600 });
   fs.chmodSync(profileFile, 0o600);
+  const base = { profile: profileFile, denied, sockets: socks };
   if (!available(platform)) {
-    return { profile: profileFile, enforced: false, reason: `sandbox di sistema non disponibile su ${platform}`, report: report({ enforced: false, reason: `sandbox di sistema non disponibile su ${platform}` }) };
+    const reason = `sandbox di sistema non disponibile su ${platform}`;
+    return { ...base, enforced: false, reason, report: report({ enforced: false, reason, sockets: socks }) };
   }
   const value = `canary-${randomBytes(8).toString("hex")}`;
-  const canary = path.join(home, ".yano", "sandbox", "canary");
+  const canary = path.join(yanoHome, "sandbox", "canary");
   fs.mkdirSync(path.dirname(canary), { recursive: true, mode: 0o700 });
   fs.writeFileSync(canary, `${value}\n`, { mode: 0o600 });
   const result = probe({ profile: profileFile, canary, value, run });
   if (!result.ok) throw new Error(`sandbox non applicabile: ${result.reason}`);
-  return { profile: profileFile, enforced: true, probe: result, canary, report: report({ enforced: true, probe: result }) };
+  return { ...base, enforced: true, probe: result, canary, report: report({ enforced: true, probe: result, sockets: socks }) };
 }
 
 /** Righe da log e da `yano sandbox`: vie di fuga con esito, mai un valore. */

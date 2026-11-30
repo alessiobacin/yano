@@ -33,19 +33,25 @@ test("elenco negato: le cartelle dei segreti e le vie di fuga finiscono nel prof
   fs.mkdirSync(real);
   const link = path.join(tmp, "progetto-link");
   fs.symlinkSync(real, link);
-  const dirs = denyPaths(home, [link]);
+  const dangling = path.join(link, "segreto");
+  const dirs = denyPaths(home, [link, dangling]);
   for (const secret of [".yano", ".ssh", ".pi/agent", ".supermemory", ".paperclip-secrets", "Library/Keychains", ".config/llmproxy", ".aws", ".npmrc"]) {
     assert.ok(dirs.includes(path.join(home, secret)), `manca ${secret}`);
   }
   assert.ok(dirs.includes(link), "cartella aggiunta dall'utente");
   assert.ok(dirs.includes(fs.realpathSync(real)), "forma canonica di un percorso con symlink");
+  // foglia che non esiste ancora sotto un prefisso con symlink: servono entrambe le forme
+  assert.ok(dirs.includes(dangling), "forma scritta della foglia inesistente");
+  assert.ok(dirs.includes(path.join(fs.realpathSync(real), "segreto")), "forma canonica della foglia inesistente");
 
-  const text = profile({ home, runtime, root: path.join(home, "work", "yano"), tmpdir: tmp, extraDirs: [link] });
+  const text = profile({ home, runtime, root: path.join(home, "work", "yano"), tmpdir: tmp, extraDirs: [link, dangling] });
   assert.match(text, /^\(version 1\)/m);
   assert.match(text, /\(deny default\)/);
   for (const p of dirs) assert.ok(text.includes(JSON.stringify(p)), `percorso negato assente: ${p}`);
   assert.match(text, /deny file-read\* \(regex #"\^\/\.\*\/\\\.env\$"\)/, "manca la regola .env");
-  assert.match(text, /\(allow network-outbound \(remote ip "127\.0\.0\.1:\*"\)\)/, "loopback non ammesso");
+  assert.match(text, /\(allow network-outbound \(remote ip "localhost:\*"\)\)/, "loopback non ammesso");
+  // Seatbelt rifiuta 127.0.0.1 rinviando a localhost: la clausola sbagliata non deve tornare
+  assert.doesNotMatch(text, /remote ip "127\.0\.0\.1:/, "Seatbelt rifiuta 127.0.0.1: serve localhost");
   assert.match(text, /\(deny appleevent-send\)/);
   for (const bin of escapeBins()) assert.ok(text.includes(JSON.stringify(bin)), `binario via di fuga assente: ${bin}`);
   // whitelist di scrittura: runtime, tmp e root
@@ -144,8 +150,31 @@ test("solo macOS: lettura diretta, figlio, .. , socket e comandi di fuga fallisc
   fs.writeFileSync(secret, FAKE);
   assert.notEqual(run(["/bin/cat", secret]).status, 0);
   assert.ok(!run(["/bin/cat", secret]).stdout.includes(FAKE));
+  // la forma che il kernel vede davvero (macOS: /tmp → /private/tmp, /var → /private/var): il bypass
+  // era proprio questo, il deny sulla sola forma scritta non scattava
+  const realSecret = fs.realpathSync(secret);
+  assert.notEqual(run(["/bin/cat", realSecret]).status, 0, `forma reale non negata: ${realSecret}`);
+  assert.ok(!run(["/bin/cat", realSecret]).stdout.includes(FAKE));
   assert.notEqual(run(["/bin/cat", path.join(home, ".yano", "..", ".yano", "segreto")]).status, 0);
   assert.notEqual(run(["/bin/sh", "-c", "cat " + JSON.stringify(secret)]).status, 0);
   assert.notEqual(run(["/usr/bin/osascript", "-e", "return 1"]).status, 0);
   assert.notEqual(run(["/bin/launchctl", "list"]).status, 0);
+});
+
+test("la base dei percorsi negati è la home dell'utente, e sandbox.json entra nel profilo", () => {
+  const userHome = mkHome();
+  const yanoHome = path.join(userHome, "yano-dir");
+  fs.mkdirSync(yanoHome, { recursive: true });
+  const extra = path.join(mkHome(), "privato");
+  fs.writeFileSync(path.join(yanoHome, "sandbox.json"), JSON.stringify({ dirs: [extra] }));
+  const plan = prepare({ home: userHome, yanoHome, runtime: path.join(yanoHome, "rt"), root: "/work/yano", tmpdir: mkHome(), platform: "linux" });
+  const text = fs.readFileSync(plan.profile, "utf8");
+  assert.ok(text.includes(JSON.stringify(path.join(userHome, ".ssh"))), "deve negare la ~/.ssh dell'utente");
+  assert.ok(text.includes(JSON.stringify(yanoHome)), "YANO_HOME deve essere negato");
+  assert.ok(text.includes(JSON.stringify(extra)), "sandbox.json non arriva al profilo");
+  assert.ok(!text.includes(JSON.stringify(path.join(yanoHome, ".ssh"))), "base sbagliata: YANO_HOME/.ssh");
+  // il report/CLI usano gli stessi percorsi e socket del profilo, non li ricalcolano altrove
+  assert.ok(plan.denied.includes(path.join(userHome, ".ssh")), "denied assente dal risultato");
+  assert.ok(plan.denied.includes(yanoHome), "YANO_HOME assente da denied");
+  assert.ok(plan.sockets.includes("/var/run/docker.sock"), "socket assenti dal risultato");
 });

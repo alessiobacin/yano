@@ -271,7 +271,8 @@ const orchestratorRuntime = () => path.join(process.env.YANO_WORK || path.join(o
 export function checkOrchestratorSandbox({ platform = process.platform } = {}) {
   if (!sandbox.available(platform)) return result("sandbox orchestratore", false, `non disponibile su ${platform}: l'orchestratore gira fuori sandbox (limite dichiarato)`);
   try {
-    const out = sandbox.prepare({ home: HOME, runtime: orchestratorRuntime(), root: ROOT, platform });
+    // `home` è quella dell'utente: YANO_HOME è `yanoHome`, negato comunque.
+    const out = sandbox.prepare({ home: os.homedir(), yanoHome: HOME, runtime: orchestratorRuntime(), root: ROOT, platform });
     return result("sandbox orchestratore", out.enforced, out.enforced ? out.profile : out.reason);
   } catch (err) {
     return result("sandbox orchestratore", false, err.message);

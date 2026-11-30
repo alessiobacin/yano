@@ -92,11 +92,9 @@ export const orchestratorRuntime = () => path.join(process.env.YANO_WORK || path
  * Prepara prompt, agent dir, sandbox e script di lancio dell'orchestratore. Prima la sandbox:
  * se non è applicabile (fail closed) si lancia l'errore e nessuno script viene scritto.
  */
-export function prepareOrchestrator({ runtime, promptSource, owner = "", model = "llmproxy", gatewayUrl, gatewayKey, mqttUser, mqttPassword, vault: vaultInfo = {}, spec = {}, sandbox = sandboxApi, herdr = herdrApi, home = HOME, root = ROOT, platform = process.platform } = {}) {
-  // Su host non macOS la sandbox non esiste: non si scrive un profilo inutile e lo si dichiara.
-  const sbx = sandbox.available && sandbox.available(platform) === false
-    ? { profile: null, enforced: false, report: [`sandbox: NON CHIUSA: sandbox di sistema non disponibile su ${platform}`] }
-    : sandbox.prepare({ home, runtime, root, platform });
+export function prepareOrchestrator({ runtime, promptSource, owner = "", model = "llmproxy", gatewayUrl, gatewayKey, mqttUser, mqttPassword, vault: vaultInfo = {}, spec = {}, sandbox = sandboxApi, herdr = herdrApi, home = os.homedir(), yanoHome = HOME, root = ROOT, platform = process.platform } = {}) {
+  // Su host non macOS `prepare` scrive il profilo ma dichiara `enforced: false` (nessun finto isolamento).
+  const sbx = sandbox.prepare({ home, yanoHome, runtime, root, platform });
   fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
   const promptFile = path.join(runtime, "orchestrator.md");
   fs.writeFileSync(promptFile, fs.readFileSync(promptSource, "utf8").replaceAll("{{owner}}", owner), { mode: 0o600 });
@@ -106,7 +104,7 @@ export function prepareOrchestrator({ runtime, promptSource, owner = "", model =
   // Ambiente a lista bianca: niente valori di .env, niente chiavi vere, niente socket da reindirizzare.
   const envMap = {
     ...command.env,
-    YANO_HOME: home,
+    YANO_HOME: yanoHome,
     ...(owner ? { YANO_OWNER: owner } : {}),
     ...(mqttUser ? { YANO_MQTT_USER: mqttUser } : {}),
     ...(mqttPassword ? { YANO_MQTT_PASSWORD: mqttPassword } : {}),

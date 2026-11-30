@@ -146,3 +146,17 @@ test("CLI: yano sandbox add/remove e yano sandbox stampa cosa è chiuso", () => 
   assert.equal(rm.status, 0, rm.stderr);
   assert.ok(!JSON.parse(fs.readFileSync(path.join(HOME, "sandbox.json"), "utf8")).dirs.includes(dir));
 });
+
+test("daemon: base la home utente e sandbox.json nel profilo dell'orchestratore", () => {
+  const extra = path.join(tmp, "riservato-daemon");
+  fs.writeFileSync(path.join(HOME, "sandbox.json"), JSON.stringify({ dirs: [extra] }));
+  const runtime = path.join(tmp, "orch-sbjson");
+  const promptSource = path.join(tmp, "prompt-sbjson.md");
+  fs.writeFileSync(promptSource, "p");
+  const plan = daemon.prepareOrchestrator({ runtime, promptSource, model: "llmproxy", gatewayUrl: "http://127.0.0.1:7046/llm", gatewayKey: KEY, platform: "linux" });
+  const text = fs.readFileSync(plan.profile, "utf8");
+  assert.ok(text.includes(JSON.stringify(extra)), "sandbox.json non arriva al daemon");
+  assert.ok(text.includes(JSON.stringify(path.join(os.homedir(), ".ssh"))), "base sbagliata: serve la home utente");
+  assert.ok(!text.includes(JSON.stringify(path.join(HOME, ".ssh"))), "base sbagliata: YANO_HOME/.ssh");
+  assert.match(text, /remote ip "localhost:\*"/);
+});
