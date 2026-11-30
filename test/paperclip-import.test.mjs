@@ -421,6 +421,44 @@ test('gli avvisi del trasporto conservano il nome e diventano esclusi nel rappor
   assert.equal(r.report.counts.records, 1);
 });
 
+test('nome MCP ostile (__proto__): niente prototype pollution, escluso nel rapporto', async () => {
+  const data = {
+    meta: {},
+    secrets: [secret({ id: "t", name: "TOK", value: SENTINELS[0] })],
+    mcp: [
+      { name: "__proto__", transport: "stdio", command: process.execPath, args: [], envKeys: ["TOK"], argSecretRefs: [], url: null, headerKeys: [], roles: [], agents: [] },
+      // anche i ruoli arrivano dal remoto: `agents["__proto__"]` è truthy, ma non è un ruolo del team
+      { name: "okmcp", transport: "stdio", command: process.execPath, args: [], envKeys: ["TOK"], argSecretRefs: [], url: null, headerKeys: [], roles: ["__proto__"], agents: ["__proto__"] },
+      // `constructor` e una chiave ammessa: non deve leggere quella ereditata
+      { name: "constructor", transport: "stdio", command: process.execPath, args: [], envKeys: ["TOK"], argSecretRefs: [], url: null, headerKeys: [], roles: [], agents: [] },
+    ],
+    assignments: [{ secret: "TOK", target: "role:__proto__", targetKind: "role" }],
+    warns: [],
+  };
+  const r = await run({ data, flags: { apply: true } });
+  assert.equal({}.config, undefined, "il prototipo non deve essere inquinato");
+  assert.ok(!("config" in teamSaved()), "nessuna voce fantasma nel team");
+  const bad = r.report.mcp.find((m) => m.name === "__proto__");
+  assert.equal(bad.yano, "excluded");
+  assert.equal(bad.reason, "bad_name");
+  assert.equal(r.report.counts.mcp.excluded, 1);
+  assert.ok(r.report.problems.some((p) => p.code === "bad_name" && p.name === "__proto__"));
+  // un ruolo che non appartiene al team (o che è il prototipo) non entra nei permessi né negli MCP
+  const permission = r.report.permissions.find((p) => p.target === "role:__proto__");
+  assert.equal(permission.applicable, false);
+  assert.equal(permission.reason, "role_unknown");
+  assert.deepEqual(teamSaved().okmcp?.roles ?? [], []);
+  const saved = teamSaved();
+  assert.equal(Object.hasOwn(saved, "constructor"), true);
+  assert.deepEqual(saved.constructor, { config: { command: process.execPath, args: [], env: { TOK: "${TOK}" }, exposure: "deferred" }, needs: ["TOK"], roles: [] });
+  assert.equal(r.exit, 1);
+  noSentinels(plain(r.report) + r.markdown);
+
+  function teamSaved() {
+    return (r.teams ?? { load: () => ({}) }).load("dev").mcpAvailable ?? {};
+  }
+});
+
 test('stesso nome in due company: nessuna collisione silenziosa', async () => {
   const data = {
     meta: {},

@@ -163,7 +163,13 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
   const routed = []; // {secretName, env, use}
   const mcpReport = [];
   const missingKeys = [];
-  for (const mcp of [...(data.mcp ?? [])].sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const mcp of [...(data.mcp ?? [])].sort((a, b) => String(a.name).localeCompare(String(b.name)))) {
+    // I nomi MCP arrivano dal DB remoto: solo [A-Za-z0-9._-]. Un `__proto__` qui finirebbe in
+    // `team.mcpAvailable[nome] = voce` e inquinerebbe Object.prototype dell'intero processo.
+    if (typeof mcp?.name !== "string" || !VAULT_NAME_RE.test(mcp.name)) {
+      mcpReport.push({ name: String(mcp?.name), transport: mcp?.transport ?? "stdio", yano: "excluded", reason: "bad_name", secrets: [], roles: [], handshake: null });
+      continue;
+    }
     const keys = (mcp.envKeys ?? []).map(String);
     let yano = "routed";
     let reason = null;
@@ -206,6 +212,7 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
     });
   }
   for (const m of mcpReport) if (m.yano === "custodied") problems.push({ code: m.reason, name: m.name, message: "MCP custodito: lo decide l'utente" });
+  for (const m of mcpReport) if (m.yano === "excluded") problems.push({ code: m.reason, name: m.name, message: "MCP scartato: il nome non è ammesso (solo lettere, cifre, . _ -)" });
 
   // --- Permessi: proposta, mai automatica ---
   const usable = new Set(routed.map((r) => r.secretName));
@@ -220,7 +227,7 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
     let applicable = true;
     let reason = null;
     if (!team) { applicable = false; reason = "team_unknown"; }
-    else if (!team.agents?.[role]) { applicable = false; reason = "role_unknown"; }
+    else if (!Object.hasOwn(team.agents ?? {}, role)) { applicable = false; reason = "role_unknown"; }
     else if (!decision || decision.action === "conflict" || !usable.has(secretName)) { applicable = false; reason = "custodied"; }
     proposals.set(key, {
       team: teamName,
@@ -261,12 +268,14 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
     if (team) {
       const before = JSON.stringify(team.mcpAvailable ?? {});
       for (const m of mcpReport.filter((x) => x.yano === "routed")) {
-        const entry = (team.mcpAvailable ??= {})[m.name] ?? { config: {}, needs: [], roles: [] };
+        // solo chiavi proprie: `mcpAvailable["constructor"]` prenderebbe quella ereditata da Object
+        const available = (team.mcpAvailable ??= {});
+        const entry = Object.hasOwn(available, m.name) ? available[m.name] : { config: {}, needs: [], roles: [] };
         const use = routed.find((r) => r.secretName === m.secrets[0]).use;
         entry.config = { command: use.command, args: use.args, env: { [use.env]: `\${${use.env}}` }, exposure: "deferred" };
         entry.needs = [use.env];
-        entry.roles = [...new Set([...(entry.roles ?? []), ...m.roles.filter((r) => team.agents?.[r])])];
-        team.mcpAvailable[m.name] = entry;
+        entry.roles = [...new Set([...(entry.roles ?? []), ...m.roles.filter((r) => Object.hasOwn(team.agents ?? {}, r))])];
+        available[m.name] = entry;
       }
       if (JSON.stringify(team.mcpAvailable ?? {}) !== before) teams.save(team);
     }
@@ -321,11 +330,12 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
       noSecret: mcpReport.filter((m) => m.yano === "no_secret").length,
       handshakeOk: mcpReport.filter((m) => m.handshake === "ok").length,
       handshakeFail: mcpReport.filter((m) => m.handshake === "fail").length,
+      excluded: mcpReport.filter((m) => m.yano === "excluded").length,
     },
     missingKeys: missingKeys.length,
     expiredKeys: expiredKeys.length,
   };
-  const blocked = counts.conflict > 0 || counts.mcp.custodied > 0 || counts.mcp.handshakeFail > 0 || counts.missingKeys > 0 || counts.expiredKeys > 0 || custodiedSecrets.length > 0;
+  const blocked = counts.conflict > 0 || counts.mcp.custodied > 0 || counts.mcp.handshakeFail > 0 || counts.missingKeys > 0 || counts.expiredKeys > 0 || custodiedSecrets.length > 0 || counts.mcp.excluded > 0;
   const exit = blocked ? 1 : 0;
 
   const report = {
@@ -369,7 +379,7 @@ export function render(report) {
   }
   // in prova a vuoto nessun handshake gira: dirlo, invece di mostrare «ok 0, falliti 0»
   const handshakeLine = report.dryRun ? "handshake: non eseguito (prova a vuoto)" : `handshake ok ${c.mcp.handshakeOk}, falliti ${c.mcp.handshakeFail}`;
-  lines.push(`MCP: instradati ${c.mcp.routed}, custoditi ${c.mcp.custodied}, senza segreto ${c.mcp.noSecret} · ${handshakeLine}`);
+  lines.push(`MCP: instradati ${c.mcp.routed}, custoditi ${c.mcp.custodied}, senza segreto ${c.mcp.noSecret}, scartati ${c.mcp.excluded} · ${handshakeLine}`);
   for (const m of report.mcp) lines.push(`- ${m.name}: ${m.yano}${m.reason && m.reason !== m.yano ? ` (${m.reason})` : ""}${m.handshake && m.handshake !== "not_run" ? ` · handshake ${m.handshake}` : ""}`);
   if (report.permissions.length) {
     lines.push("permessi proposti (nessuno concesso senza --apply-permissions):");

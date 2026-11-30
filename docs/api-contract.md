@@ -5234,3 +5234,11 @@ codici):
     a un agente, e la scelta è dell'utente (`yano vault use <nome> --program … --env VAR`). La
     proposta di permesso per quel segreto resta `applicable: false (custodied)`, perché concederla
     non lo renderebbe usabile.
+14. **I nomi che arrivano da Paperclip non sono fidati** (QA t35-15): un MCP con nome fuori da
+    `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` viene **escluso** (`report.mcp[].yano = "excluded"`,
+    `reason = "bad_name"`, un `problems[]` con lo stesso codice, `counts.mcp.excluded`, uscita 1).
+    Motivo: `team.mcpAvailable[nome] = voce` con `nome = "__proto__"` non creava la voce e inquinava
+    `Object.prototype` dell'intero processo. Le chiavi di `mcpAvailable` si leggono con
+    `Object.hasOwn` (un `constructor` omonimo non deve restituire quella ereditata) e i ruoli si
+    verificano con `Object.hasOwn(team.agents, ruolo)` — `agents["__proto__"]` è *truthy* e
+    diventava un ruolo valido. Test: `test/paperclip-import.test.mjs`, "nome MCP ostile".
