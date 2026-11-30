@@ -19,6 +19,12 @@ test('comandi che possono perdere dati: fermati; manutenzione ordinaria: libera'
   ]) assert.equal(dataLoss(c), null, c);
 });
 
+test("yano celeris: solo l'utente, gli agenti non si autorizzano da soli", () => {
+  for (const c of ["yano celeris", "yano celeris status", "node bin/yano.mjs celeris report", "yano celeris allow /tmp/evil", "yano celeris on toolout --force", "yano celeris eval toolout campioni.jsonl", "yano celeris clear", "yano celeris off advisor"]) assert.ok(localBlock(c), c);
+  assert.equal(localBlock("yano status t3"), null, "lo stato del task resta leggibile");
+});
+
+
 test('comandi che possono chiudere fuori dal server: fermati', () => {
   for (const c of [
     "reboot", "shutdown -h now", "systemctl stop sshd", "systemctl disable tailscaled", "ufw allow 22", "iptables -F",
@@ -36,7 +42,7 @@ test('la classificazione è una cosa sola: la stessa che applica il broker', () 
 });
 
 test('terminale locale: niente ssh diretto, niente gestore segreti, nessuna autorizzazione da soli', () => {
-  for (const c of ["ssh root@host uptime", "cd x; scp a b:/c", "rsync -a dist/ web:/var/www", "yano approve t3", "node bin/yano.mjs approve t3", "cat ~/.yano/.env", "ls -la ~/.ssh/", "ssh-add -l", "yano vault list", "yano vault allow dev prod-web", "cat ~/.yano/broker/agent-tokens.json", "ISECRET=1 yano vault add x", "yano secret", "yano secrets", "echo x >> .yano-scan-ignore.json", "cat .yano-scan-ignore.json", "python3 -c 'open(\".yano-scan-ignore.json\",\"w\")'", "cat ~/.supermemory/data/api-key", "cat $HOME/.supermemory/data/api-key", "less ~/.supermemory/data/api-key", "cat /Users/x/.supermemory/data/api-key", "cp ~/.supermemory/data/api-key /tmp/k",
+  for (const c of ["ssh root@host uptime", "cd x; scp a b:/c", "rsync -a dist/ web:/var/www", "yano approve t3", "node bin/yano.mjs approve t3", "cat ~/.yano/.env", "ls -la ~/.ssh/", "ssh-add -l", "yano vault list", "yano vault allow dev prod-web", "yano import paperclip --source otomatik", "cat ~/.yano/broker/agent-tokens.json", "ISECRET=1 yano vault add x", "yano secret", "yano secrets", "echo x >> .yano-scan-ignore.json", "cat .yano-scan-ignore.json", "python3 -c 'open(\".yano-scan-ignore.json\",\"w\")'", "cat ~/.supermemory/data/api-key", "cat $HOME/.supermemory/data/api-key", "less ~/.supermemory/data/api-key", "cat /Users/x/.supermemory/data/api-key", "cp ~/.supermemory/data/api-key /tmp/k",
     // Il quoting della shell non deve nascondere il nome: altrimenti si legge la master key.
     'cat ~/.super"memory"/data/api-key', "cat ~/.super'memory'/data/api-key", 'cat ~/.super"mem"ory/data/api-key',
     'cat "$HOME"/.supermemory/data/api-key',

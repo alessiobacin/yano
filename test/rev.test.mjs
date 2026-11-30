@@ -1,4 +1,4 @@
-// L'identità del codice che un processo sta eseguendo (contratto v22, B): nessun ~/.yano toccato.
+// L'identità del codice che un processo sta eseguendo (contratto v24, B): nessun ~/.yano toccato.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

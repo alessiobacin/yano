@@ -126,7 +126,7 @@ async function servedRev(base) {
   }
 }
 
-// Servizio che risponde ma con un commit diverso dal nostro: è vecchio, e va detto (contratto v22, F).
+// Servizio che risponde ma con un commit diverso dal nostro: è vecchio, e va detto (contratto v24, F).
 const withRev = (check, rev) => {
   if (sameRev(rev, REV)) return { ...check, rev: rev ?? null };
   return { ...check, ok: false, stale: true, rev: rev ?? null, detail: `gira ${shortRev(rev)}, atteso ${shortRev(REV)}` };

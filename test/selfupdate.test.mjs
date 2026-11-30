@@ -325,7 +325,7 @@ test("rollback che non riesce: broken, non un restarting infinito", async () => 
   assert.equal(git(repo, "rev-parse", "HEAD"), head0, "il tree è rimasto dov'era");
 });
 
-// --- Ordine, dipendenze e servizi (contratto v22, D/E) ---
+// --- Ordine, dipendenze e servizi (contratto v24, D/E) ---
 
 test("ordine dell'aggiornamento: dipendenze, suite, immagini, servizi, riavvio", async () => {
   const repo = newRepo("ordine");

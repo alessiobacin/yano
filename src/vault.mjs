@@ -178,6 +178,23 @@ export function addSecret(name, def) {
   return name;
 }
 
+/** Nomi e valori di tutti i segreti: serve all'importatore, che confronta in memoria. Un solo scrypt. */
+export function snapshot() {
+  return load(passphrase()).secrets;
+}
+
+/** Un lotto di segreti nuovi in una sola scrittura di vault.enc (l'importatore li decide tutti prima). */
+export function addSecrets(entries = []) {
+  const pass = passphrase();
+  const data = load(pass);
+  for (const { name, def } of entries) {
+    sameSecret(name, data);
+    data.secrets[name] = normalizeSecret(name, def);
+  }
+  writeVault(home, pass, data);
+  return entries.map((e) => e.name);
+}
+
 export function editSecret(name, patch) {
   const pass = passphrase();
   const data = load(pass);
@@ -326,7 +343,7 @@ const sameValue = (a, b) => {
 };
 
 // "npx" nei team.json non è un percorso assoluto: lo si cerca nel PATH, così l'MCP resta quello.
-function resolveCommand(command) {
+export function resolveCommand(command) {
   if (path.isAbsolute(command) || command.includes('/')) return command;
   for (const dir of String(process.env.PATH ?? '').split(path.delimiter)) {
     if (!dir) continue;

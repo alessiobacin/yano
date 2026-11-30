@@ -106,7 +106,7 @@ export function status(state, { root = ROOT } = {}) {
 
 const advise = (phase) => (phase === "tests_failed" || phase === "broken" ? ' Correggi e lancia "yano update retry".' : "");
 
-// Dipendenze prima della suite: il codice nuovo deve girare con le sue dipendenze (contratto v22, D).
+// Dipendenze prima della suite: il codice nuovo deve girare con le sue dipendenze (contratto v24, D).
 const depReason = (err) => (/^dipendenze non installate/.test(err.message) ? err.message : `dipendenze non installate: ${err.message}`);
 
 // Suite, immagini e servizi PRIMA del riavvio: se qualcosa non passa non si riavvia niente e si resta

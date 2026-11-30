@@ -3,12 +3,21 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import * as celeris from "./celeris.mjs";
 
 export const LIMIT_CHARS = 6000;
 export const LIMIT_LINES = 150;
 const HEAD = 5;
 const TAIL = 40;
 const MAX_ERRORS = 200;
+// In ombra: le righe candidate, per misurare la precisione del regex quando ci saranno etichette
+// vere e indipendenti. Nessun esito automatico: l'etichetta non può venire dal regex che misuriamo.
+const MAX_CANDIDATES = 5;
+
+function shadowCandidates(kept) {
+  const lines = kept.slice(0, MAX_CANDIDATES).map((l) => String(l).slice(0, 800));
+  if (lines.length) celeris.shadow("toolout", `Comando fallito. Righe candidate:\n${lines.join("\n")}`, { project: process.cwd() });
+}
 // Una riga che sembra un errore si tiene anche se sta in mezzo all'output.
 const ERROR_LINE = /error|errore|fail|fatal|exception|traceback|assert|\bnot ok\b|✗|✖|\bpanic\b|\bdenied\b|\bTS\d{4}\b|\bE[A-Z]{4,}\b/i;
 
@@ -22,6 +31,8 @@ export function shorten(text, { failed = false, file } = {}) {
   const tail = lines.slice(-TAIL);
   const body = lines.slice(0, -TAIL);
   const kept = failed ? body.filter((l) => ERROR_LINE.test(l)).slice(0, MAX_ERRORS) : body.slice(0, HEAD);
+  // In ombra e solo sugli output falliti: le righe candidate, per misurare la precisione del regex.
+  if (failed) shadowCandidates(kept);
   const omitted = body.length - kept.length;
   const summary = `[output ridotto: ${lines.length} righe, ${Buffer.byteLength(String(text))} byte, esito ${failed ? "errore" : "ok"}; tenute ${failed ? `le righe d'errore (max ${MAX_ERRORS})` : `la testa (${HEAD} righe)`} e la coda (${tail.length}); ${file ? `integrale in ${file}` : "integrale non salvato (cartella fuori da git)"}]`;
   return [summary, ...kept, ...(omitted > 0 ? [`[… ${omitted} righe omesse …]`] : []), ...tail].join("\n");

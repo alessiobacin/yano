@@ -70,7 +70,7 @@ const suite = async () => {
   steps.push("suite");
   return { status: suiteStatus, commit: git(engineRepo, "rev-parse", "HEAD"), errors: "" };
 };
-// Gestore segreti e broker: riavviati prima del motore (contratto v22, E).
+// Gestore segreti e broker: riavviati prima del motore (contratto v24, E).
 const services = async () => {
   servicesCalls++;
   steps.push("services");

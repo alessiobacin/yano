@@ -1,4 +1,4 @@
-// Le dipendenze si reinstallano quando cambia un manifesto, prima della suite (contratto v22, D).
+// Le dipendenze si reinstallano quando cambia un manifesto, prima della suite (contratto v24, D).
 import test from "node:test";
 import assert from "node:assert/strict";
 
