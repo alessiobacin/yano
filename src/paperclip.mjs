@@ -74,7 +74,7 @@ export function select(records = []) {
 /** Un comando è eseguibile dal broker solo se è un file locale non scrivibile da gruppo o altri. */
 export function localCommand(command, resolve = (c) => c) {
   const full = resolve(String(command ?? ""));
-  if (!path.isAbsolute(full)) return null;
+  if (typeof full !== "string" || !path.isAbsolute(full)) return null;
   try {
     const st = fs.statSync(full);
     if (!st.isFile() || (st.mode & 0o022) !== 0) return null;
@@ -227,13 +227,24 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
       target,
       yanoRoles: [role],
       secrets: [secretName],
-      grant: `yano vault allow ${teamName} ${secretName}`,
+      // senza team il comando non esiste: la proposta resta non applicabile, niente segnaposto
+      grant: teamName ? `yano vault allow ${teamName} ${secretName}` : null,
       applicable,
       reason,
       applied: false,
     });
   }
   const permissions = [...proposals.values()].sort((a, b) => a.target.localeCompare(b.target) || a.secrets[0].localeCompare(b.secrets[0]));
+
+  // Un segreto che nessun MCP instrada resta custodito (`use:null`) ma **dichiarato**: senza un
+  // programma non c'è modo di usarlo senza consegnare il valore a un agente, e decide l'utente.
+  const custodiedSecrets = [...decisions.values()]
+    .filter((d) => (d.action === "import" || d.action === "already_present") && !d.use)
+    .map((d) => d.vaultName)
+    .sort();
+  for (const name of custodiedSecrets) {
+    problems.push({ code: "custodied_secret", name, message: "nessun modo d'uso: dichiara il programma con yano vault use <nome> --program … --env VAR" });
+  }
 
   // --- Scritture (solo con --apply) ---
   const dryRun = !flags.apply;
@@ -293,7 +304,7 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
       vaultName: d.vaultName,
       action: d.action,
       agents: !!d.use,
-      reason: d.reason ?? null,
+      reason: d.reason ?? (custodiedSecrets.includes(d.vaultName) ? "no_program" : null),
       expiresAt: d.record.expiresAt ?? null,
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -314,7 +325,7 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
     missingKeys: missingKeys.length,
     expiredKeys: expiredKeys.length,
   };
-  const blocked = counts.conflict > 0 || counts.mcp.custodied > 0 || counts.mcp.handshakeFail > 0 || counts.missingKeys > 0 || counts.expiredKeys > 0;
+  const blocked = counts.conflict > 0 || counts.mcp.custodied > 0 || counts.mcp.handshakeFail > 0 || counts.missingKeys > 0 || counts.expiredKeys > 0 || custodiedSecrets.length > 0;
   const exit = blocked ? 1 : 0;
 
   const report = {
@@ -341,27 +352,37 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
 }
 
 const yesNo = (b) => (b ? "sì" : "no");
+// i codici restano nel JSON; il Markdown è per chi decide, quindi parla italiano
+const ACTION = { import: "da importare", already_present: "già presente", conflict: "conflitto" };
+// le proposte arrivano da un ruolo o da un agente: dirlo evita due righe identiche senza perché
+const targetLabel = (t) => String(t ?? "").replace(/^role:/, "ruolo ").replace(/^agent:/, "agente ");
 
 export function render(report) {
   const lines = [];
   const c = report.counts;
   lines.push(`# Import Paperclip → cassaforte${report.dryRun ? " (prova a vuoto)" : ""}`);
   lines.push(`sorgente: ${report.source.secret ?? "-"}${report.source.paperclipHome ? ` · ${report.source.paperclipHome}` : ""}`);
-  lines.push(`segreti: ${c.records} letti, ${c.import} da importare, ${c.alreadyPresent} già presenti, ${c.conflict} conflitti, ${c.excluded} esclusi`);
+  lines.push(`segreti letti: ${c.records} · da importare: ${c.import} · già in cassaforte: ${c.alreadyPresent} · conflitti: ${c.conflict} · esclusi: ${c.excluded}`);
   if (report.excluded.length) lines.push(`esclusi: ${report.excluded.map((e) => `${e.name} (${e.reason})`).join(", ")}`);
   for (const s of report.secrets) {
-    lines.push(`- ${s.name}${s.vaultName !== s.paperclipName ? ` ← ${s.paperclipName}` : ""}: ${s.action}${s.reason ? ` (${s.reason})` : ""} · agenti: ${yesNo(s.agents)}`);
+    lines.push(`- ${s.name}${s.vaultName !== s.paperclipName ? ` ← ${s.paperclipName}` : ""}: ${ACTION[s.action] ?? s.action}${s.reason ? ` (${s.reason})` : ""} · agenti: ${yesNo(s.agents)}`);
   }
-  lines.push(`MCP: ${c.mcp.routed} instradati, ${c.mcp.custodied} custoditi, ${c.mcp.noSecret} senza segreto · handshake ok ${c.mcp.handshakeOk}, falliti ${c.mcp.handshakeFail}`);
-  for (const m of report.mcp) lines.push(`- ${m.name}: ${m.yano}${m.reason ? ` (${m.reason})` : ""}${m.handshake && m.handshake !== "not_run" ? ` · handshake ${m.handshake}` : ""}`);
+  // in prova a vuoto nessun handshake gira: dirlo, invece di mostrare «ok 0, falliti 0»
+  const handshakeLine = report.dryRun ? "handshake: non eseguito (prova a vuoto)" : `handshake ok ${c.mcp.handshakeOk}, falliti ${c.mcp.handshakeFail}`;
+  lines.push(`MCP: instradati ${c.mcp.routed}, custoditi ${c.mcp.custodied}, senza segreto ${c.mcp.noSecret} · ${handshakeLine}`);
+  for (const m of report.mcp) lines.push(`- ${m.name}: ${m.yano}${m.reason && m.reason !== m.yano ? ` (${m.reason})` : ""}${m.handshake && m.handshake !== "not_run" ? ` · handshake ${m.handshake}` : ""}`);
   if (report.permissions.length) {
-    lines.push("permessi proposti:");
-    for (const p of report.permissions) lines.push(`- ${p.grant} — ${p.applicable ? "proposto" : `non applicabile (${p.reason})`}${p.applied ? " · concesso" : ""}`);
+    lines.push("permessi proposti (nessuno concesso senza --apply-permissions):");
+    for (const p of report.permissions) {
+      const what = p.grant ?? `nessun comando senza --team (${p.secrets.join(", ")})`;
+      lines.push(`- ${targetLabel(p.target)}: ${what} — ${p.applicable ? "proposto" : `non applicabile (${p.reason})`}${p.applied ? " · concesso" : ""}`);
+    }
   }
   if (report.expiredKeys.length) lines.push(`chiavi scadute: ${report.expiredKeys.join(", ")}`);
   if (report.missingKeys.length) lines.push(`chiavi mancanti: ${report.missingKeys.map((m) => `${m.mcp}/${m.key}`).join(", ")}`);
   for (const p of report.problems) lines.push(`problema: ${p.code}${p.name ? ` ${p.name}` : ""} — ${p.message}`);
   lines.push(`esito: ${report.exit === 0 ? "a posto" : "ci sono cose da decidere"}`);
+  if (report.dryRun) lines.push(`prova a vuoto: niente è stato scritto. per applicare: --apply${report.permissions[0]?.team ? "" : " --team <team>"} · i permessi solo con --apply-permissions`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -424,6 +445,8 @@ export async function command(argv = [], deps = {}) {
   } catch (e) {
     const code = e.code ?? "PC_FAILED";
     write(`${code}: ${String(e.message ?? e).replace(/:[^:@/]*@/, ":***@")}`);
+    // l'unico caso in cui l'utente deve cambiare invocazione: lo schema si adatta dopo il primo errore
+    if (code === "PC_SCHEMA_UNSUPPORTED") write("nota: se il database Paperclip non è quello di default, passa --pg-url <url>");
     return { exit: 2, error: code };
   }
 }

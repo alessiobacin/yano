@@ -120,6 +120,11 @@ test('prova a vuoto: elenca cosa importa, zero scritture, uscita 0', async () =>
   assert.deepEqual(r.report.secrets.map((s) => [s.name, s.action]), [["NOTION-TOKEN", "import"]]);
   assert.deepEqual(r.vault.writes, []);
   assert.deepEqual(r.teams.writes, []);
+  // il Markdown è ciò che l'utente copia: nessun `null` al posto del team, comando eseguibile
+  assert.ok(!r.markdown.includes("allow null"), "nessun 'null' nel comando proposto");
+  assert.ok(r.markdown.includes("yano vault allow dev NOTION-TOKEN"), "comando copiabile nel Markdown");
+  assert.ok(r.markdown.includes("NOTION-TOKEN ← notion-token: da importare"), "azioni in italiano nel Markdown");
+  assert.ok(r.markdown.includes("prova a vuoto: niente è stato scritto"), "la prova a vuoto lo dice");
   noSentinels(plain(r.report) + r.markdown);
 });
 
@@ -242,6 +247,45 @@ test('esclusi dal lettore (busta ignota, illeggibile) finiscono nel rapporto', a
   assert.equal(r.report.counts.records, 10, "il conteggio include i record che il lettore ha scartato");
 });
 
+test('segreto nuovo senza MCP: custodito con motivo, mai use:null silenzioso', async () => {
+  const data = {
+    meta: {},
+    secrets: [secret({ id: "s1", name: "SENTRY_DSN", value: SENTINELS[5] })],
+    mcp: [],
+    assignments: [{ secret: "SENTRY_DSN", target: "role:backend", targetKind: "role" }],
+    warns: [],
+  };
+  const r = await run({ data, flags: { apply: true } });
+  const sentry = r.report.secrets.find((s) => s.name === "SENTRY_DSN");
+  assert.equal(sentry.action, "import");
+  assert.equal(sentry.agents, false);
+  assert.equal(sentry.reason, "no_program", "il motivo si dice, non si lascia null");
+  assert.ok(r.report.problems.some((p) => p.code === "custodied_secret" && p.name === "SENTRY_DSN"));
+  // nessun programma inventato: il valore resta custodito finché non decide l'utente
+  assert.equal(r.vault.secrets.get("SENTRY_DSN").use, null);
+  const proposal = r.report.permissions.find((p) => p.secrets.includes("SENTRY_DSN"));
+  assert.equal(proposal.applicable, false);
+  assert.equal(proposal.reason, "custodied");
+  assert.equal(r.exit, 1, "un segreto custodito è una cosa da decidere");
+  assert.ok(!r.markdown.includes("allow null"));
+});
+
+test('team non indicato: proposta non applicabile senza comando col segnaposto', async () => {
+  const r = await run({ flags: { team: null } });
+  assert.ok(r.report.permissions.length > 0);
+  for (const p of r.report.permissions) {
+    assert.equal(p.applicable, false);
+    assert.equal(p.reason, "team_unknown");
+    assert.equal(p.grant, null, "senza team non esiste un comando copiabile");
+  }
+  // le righe delle proposte non devono contenere un comando finto: il `<team>` del suggerimento
+  // finale ("per applicare: --apply --team <team>") è un altro discorso, e va bene
+  const proposalLines = r.markdown.split("\n").filter((l) => /^- (ruolo|agente) /.test(l));
+  assert.equal(proposalLines.length, r.report.permissions.length);
+  for (const line of proposalLines) assert.ok(!/vault allow|<team>|null/.test(line), line);
+  assert.ok(r.markdown.includes("nessun comando senza --team"), "il motivo si legge");
+});
+
 test('rapporto: chiavi scadute e mancanti per nome, uscita 1', async () => {
   const r = await run();
   assert.deepEqual(r.report.expiredKeys, ["GITHUB_TOKEN"]);
@@ -276,6 +320,7 @@ test('comando: rifiuta un agente, scrive il rapporto 0600, esce 2 senza scrivere
     vault: fakeVault(), teams: fakeTeams({ dev: team() }), broker: fakeBroker(), env: {}, write: (l) => out.push(l),
   });
   assert.equal(broken.exit, 2);
+  assert.match(out.join("\n"), /passa --pg-url/, "errore di schema: dice come riprovare");
   assert.equal(fs.existsSync(path.join(dir, "r2.json")), false, "niente scritto quando è bloccante");
 });
 

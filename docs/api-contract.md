@@ -5202,3 +5202,25 @@ additive (nessun criterio di K è stato tolto o ammorbidito).
     finta che esegue davvero `node -` (password sentinella fuori dal comando, dentro lo stdin, `psql`
     finto che fallisce se la vede in argv o se non la riceve per ambiente) e il giro
     frame `warn` → `collect` → `run` → `report.excluded`.
+
+## O. Interfaccia CLI (fase frontend di t35): solo testo, nessuna UI
+
+Non c'è interfaccia grafica: la superficie per l'utente è `yano import paperclip` con il suo
+Markdown. Le scelte di copy, tutte additive (il JSON del rapporto non cambia, i codici restano
+codici):
+
+1. **Nessun `null` stampato**: senza `--team` il comando proposto è
+   `yano vault allow <team> NOTION_TOKEN`, non `allow null …`. Il JSON mantiene `"team": null` e
+   `applicable: false` con motivo `team_unknown`.
+2. **Le proposte dicono da dove arrivano**: riga `- ruolo backend: yano vault allow dev NOTION_TOKEN
+   — proposto`. Due assegnazioni diverse che chiedono la stessa concessione non sembrano più un
+   doppione.
+3. **Markdown in italiano**, JSON in codici: `import|already_present|conflict` diventano
+   `da importare|già presente|conflitto`; i motivi (`secret_in_args`, `role_unknown`, …) restano i
+   codici del contratto, perché sono quelli che si cercano nei documenti.
+4. **Contatori con l'etichetta davanti** (`segreti letti: 8 · da importare: 4 · …`,
+   `MCP: instradati 1, …`): niente più «1 già presenti» né «1 instradati».
+5. **Il passo successivo è scritto**: in prova a vuoto l'ultima riga dice che niente è stato scritto,
+   come applicare (`--apply`, e `--team` se manca) e che i permessi vogliono
+   `--apply-permissions`; `PC_SCHEMA_UNSUPPORTED` aggiunge la nota su `--pg-url`. L'handshake in prova
+   a vuoto si legge `non eseguito`, non `ok 0`.
