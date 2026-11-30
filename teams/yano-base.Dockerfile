@@ -48,3 +48,19 @@ WORKDIR /opt/yano
 COPY package.json package-lock.json ./
 # Le dipendenze "peer" (pi) le fornisce pi-bolt.
 RUN npm ci --omit=dev --legacy-peer-deps --no-audit --no-fund && npm cache clean --force
+
+# v27: un utente di sistema per agente. uid distinti = l'ambiente di un processo non è leggibile dai
+# fratelli (/proc/<pid>/environ), e le sessioni di pi restano separate (HOME 0700). Slot = ordine
+# alfabetico dei ruoli nel team.json; uid = 2001 + slot; home /home/node/agents/a<slot+1>.
+# "agents" (gid 1500) tiene la scrittura condivisa del worktree: /work è node:agents, g+rwX.
+RUN groupadd -g 1500 agents \
+ && usermod -aG agents node \
+ && mkdir -p /home/node/agents \
+ && chmod 755 /home/node/agents \
+ && for slot in $(seq 1 16); do \
+      uid=$((2000 + slot)); \
+      useradd -M -d "/home/node/agents/a${slot}" -u "${uid}" -g agents -s /bin/bash "yano-a${slot}"; \
+      mkdir -p "/home/node/agents/a${slot}"; \
+      chown "${uid}:agents" "/home/node/agents/a${slot}"; \
+      chmod 700 "/home/node/agents/a${slot}"; \
+    done

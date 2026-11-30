@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { emptyVault, writeVault } from '../lib/vault.mjs';
 import { normalizeSecret, secretValues } from '../lib/model.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
-import { addHostToken, addTeamToken, savePolicy } from '../lib/broker/policy.mjs';
+import { addAgentToken, addHostToken, savePolicy } from '../lib/broker/policy.mjs';
 import { startFakeSsh } from './helpers/fakessh.mjs';
 import { createHost } from './helpers/fakehost.mjs';
 import { PROFILE, generateDeployKey, renderSudoers } from '../lib/broker/deploy.mjs';
@@ -42,8 +42,8 @@ async function scenario({ host: hostState = {}, sudo = { mode: 'password', passw
   writeVault(home, PASS, data);
   writeFileSync(join(home, 'known_hosts'), sshd.knownHostsLine() + '\n', { mode: 0o600 });
   const host = addHostToken(home);
-  const team = addTeamToken(home, 'devops');
-  savePolicy(home, { teams: { devops: { secrets: [name, 'bank'], web: false } } });
+  const team = addAgentToken(home, 'devops/ops');
+  savePolicy(home, { agents: { 'devops/ops': { secrets: [name, 'bank'], web: false } } });
   const broker = await startBroker({ home, passphrase: PASS, port: 0 });
   return { home, fake, sshd, broker, url: `http://127.0.0.1:${broker.port}`, host, team, key };
 }

@@ -21,16 +21,20 @@ function read(home) {
 function write(home, requests) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const file = approvalsFile(home);
-  writeFileSync(`${file}.tmp`, JSON.stringify({ version: 1, requests }, null, 2) + '\n', { mode: 0o600 });
+  writeFileSync(`${file}.tmp`, JSON.stringify({ version: 2, requests }, null, 2) + '\n', { mode: 0o600 });
   chmodSync(`${file}.tmp`, 0o600);
   renameSync(`${file}.tmp`, file);
 }
 
-/** Registra la decisione dell'utente (ok: true|false) per quel comando su quel segreto. */
-export function recordApproval({ home, secret, command, ok, by = 'utente', taskId }) {
+// v27: l'approvazione è dell'agente — `digest(agente, segreto, comando)`. Una decisione data ad A
+// non sblocca B, nemmeno se B è dello stesso team.
+const keyOf = (agent, secret, command) => digest(String(agent ?? ''), digest(secret, command));
+
+/** Registra la decisione dell'utente (ok: true|false) per quel comando di quell'agente. */
+export function recordApproval({ home, secret, command, ok, by = 'utente', taskId, agent = null }) {
   const requests = read(home);
-  const wanted = digest(secret, command);
-  const entry = { digest: wanted, secret, command, ok: !!ok, by, taskId, at: new Date().toISOString(), usedAt: null };
+  const wanted = keyOf(agent, secret, command);
+  const entry = { digest: wanted, agent: agent ?? undefined, secret, command, ok: !!ok, by, taskId, at: new Date().toISOString(), usedAt: null };
   const at = requests.findIndex((r) => r.digest === wanted);
   if (at >= 0) requests[at] = entry;
   else requests.push(entry);
@@ -38,9 +42,9 @@ export function recordApproval({ home, secret, command, ok, by = 'utente', taskI
   return entry;
 }
 
-/** 'ok' se approvato (e lo consuma), 'denied' se negato, 'none' se non c'è nulla. */
-export function consumeApproval({ home, secret, command }) {
-  const wanted = digest(secret, command);
+/** 'ok' se approvato (e lo consuma), 'denied' se negato, 'none' se non c'è nulla per quell'agente. */
+export function consumeApproval({ home, secret, command, agent = null }) {
+  const wanted = keyOf(agent, secret, command);
   const requests = read(home);
   const entry = requests.findLast((r) => r.digest === wanted);
   if (!entry) return 'none';

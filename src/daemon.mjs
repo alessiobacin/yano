@@ -620,14 +620,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     let where = { cwd: task.worktree, promptFile };
     if (task.box) {
       boxes.ensureBox(task.team, { log, build: false });
-      where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: boxes.AGENT_DIR } };
+      // v27: un utente di sistema per agente. Il token del broker arriva solo al suo exec.
+      const identity = boxes.agentIdentity(task.team, role);
+      if (!identity) throw new Error(`ruolo ${role} non è nel team ${task.team}`);
+      where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: identity.agentDir, home: identity.home, user: identity.uid, gitConfig: identity.gitConfig } };
       boxes.writeFile(task.team, where.promptFile, prompt);
     } else fs.writeFileSync(promptFile, prompt);
     const secrets = env.envFor(task.team, team);
     // La sessione pi è quella del passo che l'agente sta per ricevere.
     const step = task.assignments?.[role]?.step;
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
-    const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url());
+    const vaultInfo = vault.agentVault(task.team, role, task.box ? vault.urlForContainer() : vault.url());
     const command = herdr.agentCommand({ id, role, step, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
     // L'agente non vede la HOME del motore: la chiave di supermemory (`~/.supermemory/...`) non è
     // raggiungibile per costruzione, non per una blacklist di comandi. Il container ha già la sua.
@@ -642,8 +645,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Nel container l'indirizzo e il token li mette box.mjs; sul Mac questo helper.
       ...(task.box || task.memory?.enabled !== true ? {} : memoryAgentEnv(task.team)),
     });
+    // Sul Mac l'indirizzo e il token stanno nell'ambiente (un utente solo); nel container il token
+    // viaggia solo nel file di questo exec, con uid e HOME dell'agente.
     if (!task.box && vaultInfo) Object.assign(command.env, { YANO_VAULT_URL: vaultInfo.url, YANO_VAULT_TOKEN: vaultInfo.token });
-    const script = herdr.launchScript({ ...command, secrets });
+    const agentSecrets = task.box && vaultInfo ? { ...secrets, YANO_VAULT_URL: vaultInfo.url, YANO_VAULT_TOKEN: vaultInfo.token } : secrets;
+    const script = herdr.launchScript({ ...command, secrets: agentSecrets });
     task.tabs ??= {};
     // La tab di Herdr sta sul Mac: per un task nel container parte dal progetto.
     // step dice con quale sessione è stata aperta: se cambia, va riaperta (vedi dispatch).
@@ -1357,13 +1363,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         await run(task, r.effects);
         return { suppressions: entries, approved: !!ok };
       }
-      const { label, server, command } = task.pending;
+      const { label, server, command, role: pendingRole } = task.pending;
       (task.approvals ??= []).push({ command: label, server, raw: command, ok: !!ok, by, at: new Date().toISOString() });
       try { remember(task, memory.entries.decision(task, { what: ok ? "autorizzato" : "negato", text: label })); } catch { /* la memoria non ferma la decisione */ }
       delete task.pending;
       // La decisione arriva al broker, che è l'unico a eseguire sui server: senza, il comando non parte.
       // Solo per i server veri: 'locale' è un comando sul Mac, il broker non c'entra.
-      if (server && server !== "locale" && command) vault.recordApproval({ secret: server, command, ok: !!ok, by, taskId });
+      // L'approvazione è dell'agente che ha fermato il comando: un altro agente non la eredita.
+      if (server && server !== "locale" && command && pendingRole) vault.recordApproval({ secret: server, command, ok: !!ok, by, taskId, agent: `${task.team}/${pendingRole}` });
       const note = ok ? `Autorizzato da ${by}: puoi eseguire esattamente \`${label}\`.` : `${by} NON autorizza \`${label}\`: trova una strada senza perdita di dati, oppure chiudi spiegando cosa resta da fare.`;
       const r = engine.retry(task, note);
       if (r.ok) await run(task, r.effects);

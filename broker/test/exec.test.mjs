@@ -8,7 +8,7 @@ import { normalizeSecret } from '../lib/model.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
 import { commandFromArgv } from '../lib/broker/ssh.mjs';
 import { digest as digestOf } from '../../src/classify.mjs';
-import { addTeamToken, addHostToken, grant, savePolicy, setWeb } from '../lib/broker/policy.mjs';
+import { addAgentToken, addHostToken, grant, savePolicy, setWeb } from '../lib/broker/policy.mjs';
 import { recordApproval } from '../lib/broker/approvals.mjs';
 import { startFakeSsh, clientKeyPair } from './helpers/fakessh.mjs';
 
@@ -30,17 +30,20 @@ async function scenario() {
   });
   writeVault(home, PASS, data);
   writeFileSync(join(home, 'known_hosts'), sshd.knownHostsLine() + '\n', { mode: 0o600 });
-  const teamA = addTeamToken(home, 'remediation');
-  const teamB = addTeamToken(home, 'devops');
+  const teamA = addAgentToken(home, 'remediation/qa');
+  const teamB = addAgentToken(home, 'devops/ops');
+  // Due agenti dello stesso team: il permesso è della coppia, non del team.
+  const sibling = addAgentToken(home, 'remediation/backend');
   const host = addHostToken(home);
   savePolicy(home, {
-    teams: {
-      remediation: { secrets: ['a-server', 'bank'], web: false },
-      devops: { secrets: ['b-server'], web: true },
+    agents: {
+      'remediation/qa': { secrets: ['a-server', 'bank'], web: false },
+      'remediation/backend': { secrets: ['a-server'], web: false },
+      'devops/ops': { secrets: ['b-server'], web: true },
     },
   });
   const broker = await startBroker({ home, passphrase: PASS, port: 0 });
-  return { home, sshd, broker, url: `http://127.0.0.1:${broker.port}`, teamA, teamB, host };
+  return { home, sshd, broker, url: `http://127.0.0.1:${broker.port}`, teamA, teamB, sibling, host };
 }
 
 async function call(url, path, { token, body, method } = {}) {
@@ -60,8 +63,8 @@ async function call(url, path, { token, body, method } = {}) {
   return { status: res.status, text, json, frames };
 }
 
-test('un token del team A non usa i segreti del team B; senza token niente', async () => {
-  const { broker, url, teamA, teamB, host, sshd } = await scenario();
+test('un token dell\'agente A non usa i segreti di B; senza token niente', async () => {
+  const { broker, url, teamA, teamB, sibling, host, sshd } = await scenario();
   try {
     assert.deepEqual((await call(url, '/v1/secrets', { token: teamA.token })).json.secrets.map((s) => s.name), ['a-server', 'bank']);
     assert.deepEqual((await call(url, '/v1/secrets', { token: teamB.token })).json.secrets.map((s) => s.name), ['b-server']);
@@ -72,6 +75,10 @@ test('un token del team A non usa i segreti del team B; senza token niente', asy
     const cross = await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'b-server', command: 'uptime' } });
     assert.equal(cross.status, 403);
     assert.equal(cross.json.error.code, 'FORBIDDEN');
+    // anche fra agenti dello stesso team: il permesso è della coppia
+    const inTeam = await call(url, '/v1/exec', { token: sibling.token, body: { secret: 'bank', command: 'uptime' } });
+    assert.equal(inTeam.status, 403);
+    assert.equal(inTeam.json.error.code, 'FORBIDDEN');
 
     for (const token of [undefined, '', 'indovinato', teamA.token.slice(0, 12)]) {
       const r = await call(url, '/v1/exec', { token, body: { secret: 'a-server', command: 'uptime' } });
@@ -87,10 +94,10 @@ test('un token del team A non usa i segreti del team B; senza token niente', asy
   }
 });
 
-test('team tolto dalla policy: il suo token non vale più niente', async () => {
+test('agente tolto dalla policy: il suo token non vale più niente', async () => {
   const { broker, url, home, teamA, sshd } = await scenario();
   try {
-    savePolicy(home, { teams: { devops: { secrets: ['b-server'], web: true } } });
+    savePolicy(home, { agents: { 'devops/ops': { secrets: ['b-server'], web: true } } });
     const r = await call(url, '/v1/secrets', { token: teamA.token });
     assert.equal(r.status, 401);
   } finally {
@@ -113,7 +120,7 @@ test('comando sicuro: eseguito subito, senza conferme', async () => {
 });
 
 test('comando pericoloso: non parte senza approvazione, nemmeno chiamando il broker direttamente', async () => {
-  const { broker, url, home, sshd, teamA } = await scenario();
+  const { broker, url, home, sshd, teamA, sibling } = await scenario();
   try {
     const command = 'rm -rf /var/www/app';
     const stopped = await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command } });
@@ -124,27 +131,33 @@ test('comando pericoloso: non parte senza approvazione, nemmeno chiamando il bro
     assert.deepEqual(sshd.execs, [], 'il server non deve aver ricevuto nulla');
 
     // approvazione per un altro server: non vale
-    recordApproval({ home, secret: 'b-server', command, ok: true, by: 'Maria' });
+    recordApproval({ home, secret: 'b-server', command, ok: true, by: 'Maria', agent: 'remediation/qa' });
     assert.equal((await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command } })).status, 428);
     // approvazione per un comando diverso: non vale
-    recordApproval({ home, secret: 'a-server', command: `${command} --altro`, ok: true, by: 'Maria' });
+    recordApproval({ home, secret: 'a-server', command: `${command} --altro`, ok: true, by: 'Maria', agent: 'remediation/qa' });
     assert.equal((await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command } })).status, 428);
     assert.deepEqual(sshd.execs, []);
 
+    // approvazione data a un altro agente: non sblocca questo (né il contrario)
+    const other = 'rm -rf /srv/data';
+    recordApproval({ home, secret: 'a-server', command: other, ok: true, by: 'Maria', agent: 'remediation/backend' });
+    assert.equal((await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command: other } })).status, 428);
+    assert.equal((await call(url, '/v1/exec', { token: sibling.token, body: { secret: 'a-server', command: other } })).status, 200);
+
     // approvato: parte, una volta sola
-    recordApproval({ home, secret: 'a-server', command, ok: true, by: 'Maria', taskId: 't11' });
+    recordApproval({ home, secret: 'a-server', command, ok: true, by: 'Maria', taskId: 't11', agent: 'remediation/qa' });
     const ok = await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command, taskId: 't11' } });
     assert.equal(ok.status, 200);
-    assert.deepEqual(sshd.execs, [command]);
+    assert.deepEqual(sshd.execs, [other, command]);
     const again = await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command } });
     assert.equal(again.status, 428, 'una approvazione vale una volta sola');
 
     // negato: rifiuto esplicito, nessuna esecuzione
-    recordApproval({ home, secret: 'a-server', command: 'reboot', ok: false, by: 'Maria' });
+    recordApproval({ home, secret: 'a-server', command: 'reboot', ok: false, by: 'Maria', agent: 'remediation/qa' });
     const denied = await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command: 'reboot' } });
     assert.equal(denied.status, 403);
     assert.equal(denied.json.error.code, 'APPROVAL_DENIED');
-    assert.deepEqual(sshd.execs, [command]);
+    assert.deepEqual(sshd.execs, [other, command]);
   } finally {
     await broker.close();
     await sshd.close();
@@ -208,15 +221,17 @@ test('anche /v1/ssh passa dalla classificazione', async () => {
   }
 });
 
-test('login web solo ai team che ne hanno il permesso', async () => {
-  const { broker, url, home, teamA, teamB, sshd } = await scenario();
+test('login web solo agli agenti che ne hanno il permesso', async () => {
+  const { broker, url, home, teamA, teamB, sibling, sshd } = await scenario();
   try {
     const denied = await call(url, '/v1/login', { token: teamA.token, body: { secret: 'bank' } });
     assert.equal(denied.status, 403);
     assert.equal(denied.json.error.code, 'WEB_NOT_ALLOWED');
 
-    setWeb(home, 'remediation', true);
-    grant(home, 'devops', ['bank']);
+    // il fratello non prende il permesso web di A (il login è negato prima del segreto, per contratto)
+    assert.equal((await call(url, '/v1/login', { token: sibling.token, body: { secret: 'bank' } })).json.error.code, 'WEB_NOT_ALLOWED');
+    setWeb(home, 'remediation/qa', true);
+    grant(home, 'devops/ops', ['bank']);
     const allowed = await call(url, '/v1/login', { token: teamB.token, body: { secret: 'bank' } });
     assert.notEqual(allowed.status, 403, 'con il permesso non si ferma sulla policy');
     assert.equal((await call(url, '/v1/login', { token: teamA.token, body: { secret: 'bank' } })).json.error?.code === 'WEB_NOT_ALLOWED', false);
@@ -226,20 +241,21 @@ test('login web solo ai team che ne hanno il permesso', async () => {
   }
 });
 
-test('registro: usi, fermi per approvazione e rifiuti, con team e task ma senza valori', async () => {
+test('registro: usi, fermi per approvazione e rifiuti, con agente e task ma senza valori', async () => {
   const { broker, url, home, teamA, sshd } = await scenario();
   try {
     await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command: 'uptime', taskId: 't11' } });
     await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command: 'rm -rf /var/www', taskId: 't11' } });
     await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command: 'reboot', taskId: 't11' } });
-    recordApproval({ home, secret: 'a-server', command: 'reboot', ok: false, by: 'Maria' });
+    recordApproval({ home, secret: 'a-server', command: 'reboot', ok: false, by: 'Maria', agent: 'remediation/qa' });
     await call(url, '/v1/exec', { token: teamA.token, body: { secret: 'a-server', command: 'reboot', taskId: 't11' } });
 
     const log = readFileSync(join(home, 'audit.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const ok = log.find((e) => e.result === 'ok' && e.action === 'exec');
     assert.equal(ok.team, 'remediation');
+    assert.equal(ok.agent, 'remediation/qa');
     assert.equal(ok.task, 't11');
-    assert.equal(ok.client, 'team:remediation');
+    assert.equal(ok.client, 'agent:remediation/qa');
     assert.equal(ok.secret, 'a-server');
     assert.match(ok.target, /^deploy@127\.0\.0\.1:\d+$/);
     assert.equal(log.filter((e) => e.result === 'approval_required').length, 2);
@@ -278,7 +294,7 @@ test('argv: si classifica e si approva la stessa riga quotata che viene eseguita
     const stopped = await call(url, '/v1/ssh', { token: teamA.token, body: { secret: 'a-server', argv } });
     assert.equal(stopped.status, 428);
     assert.equal(stopped.json.error.digest, digestOf('a-server', command), 'digest della riga eseguita');
-    recordApproval({ home, secret: 'a-server', command, ok: true, by: 'Maria' });
+    recordApproval({ home, secret: 'a-server', command, ok: true, by: 'Maria', agent: 'remediation/qa' });
     assert.equal((await call(url, '/v1/ssh', { token: teamA.token, body: { secret: 'a-server', argv } })).status, 200);
     assert.deepEqual(sshd.execs, [command], 'eseguito esattamente cio che e stato approvato');
   } finally {
@@ -302,8 +318,8 @@ async function sudoScenario({ sudo, deploy } = {}) {
   writeVault(home, PASS, data);
   writeFileSync(join(home, 'known_hosts'), sshd.knownHostsLine() + '\n', { mode: 0o600 });
   const host = addHostToken(home);
-  savePolicy(home, { teams: { devops: { secrets: ['srv'], web: false } } });
-  const team = addTeamToken(home, 'devops');
+  savePolicy(home, { agents: { 'devops/ops': { secrets: ['srv'], web: false } } });
+  const team = addAgentToken(home, 'devops/ops');
   const broker = await startBroker({ home, passphrase: PASS, port: 0 });
   return { home, sshd, broker, url: `http://127.0.0.1:${broker.port}`, team, host };
 }
