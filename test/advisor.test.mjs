@@ -86,7 +86,10 @@ test("404 UNKNOWN_MODEL_GROUP non è temporaneo: un tentativo, nessuna attesa", 
 
 test("processo ucciso dal limite di tempo: segnale, secondo tentativo e motivo vero", async () => {
   const f = fakePi(`echo '${warn}' >&2\nsleep 5`);
-  const err = await askAdvisor({ model: "group:forte", text: "t", command: f.pi, timeoutMs: 200, retryDelayMs: 10 }).then(() => assert.fail("doveva fallire"), (e) => e.message);
+  // Gatekeeper sul Mac ritarda il primo avvio dello script in /tmp (fino a ~340 ms),
+  // quindi 200 ms uccideva il primo tentativo prima del conteggio. Non è semantica retry:
+  // il timeout resta stretto rispetto a `sleep 5`.
+  const err = await askAdvisor({ model: "group:forte", text: "t", command: f.pi, timeoutMs: 2000, retryDelayMs: 10 }).then(() => assert.fail("doveva fallire"), (e) => e.message);
   assert.match(err, /nessuna risposta \(uscita segnale SIGTERM, 2 tentativi, \d+,\d s\)/);
   assert.doesNotMatch(err, /Warning: Model/);
   assert.equal(f.attempts(), 2);

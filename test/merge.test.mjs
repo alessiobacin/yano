@@ -122,7 +122,8 @@ test("conflitto: `kind: \"conflict\"`, il worktree non resta a metà merge", () 
   const r = mergeTask(task);
   assert.equal(r.ok, false);
   assert.equal(r.kind, "conflict");
-  assert.match(r.detail, /CONFLICT|Automatic merge failed/);
+  // git localizzato (Mac LANG=it_IT.UTF-8): "CONFLITTO ... Merge automatico fallito".
+  assert.match(r.detail, /CONFLICT|CONFLITTO|Automatic merge failed|Merge automatico fallito/);
   assert.equal(git(task.worktree, "status", "--porcelain"), "", "merge annullato: niente conflitti a metà");
   assert.equal(fs.readFileSync(path.join(task.worktree, "lavoro.txt"), "utf8"), "fatto\n", "il lavoro del task è intatto");
   assert.equal(fs.existsSync(path.join(project, ".git", "MERGE_HEAD")), false, "niente merge aperto in main");
