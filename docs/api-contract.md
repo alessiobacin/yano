@@ -925,7 +925,9 @@ Nessuna segnalazione del proprio ramo si perde: se `base` è assente o `git merg
 prima passata gira **senza** `--log-opts` (tutta la storia) e la passata sulla cartella resta: la
 scansione è più ampia, mai più stretta. Una passata con output illeggibile rende lo strumento
 `failed` (mai "pulito"). La forma di `report.json` non cambia: i rilievi dei file non committati
-hanno `commit: null`.
+hanno `commit: null`. Lo stesso punto segnalato da entrambe le passate (`rule`, `file`, `line`)
+compare **una volta sola**, quella con il `commit`; `tools[].found` conta le segnalazioni tenute.
+Senza `scope` (CLI, `yano scan`) resta una sola passata su tutta la storia.
 
 ## B. Strumenti fissati e impronta verificata
 

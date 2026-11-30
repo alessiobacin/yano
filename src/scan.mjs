@@ -70,10 +70,30 @@ function verify(name, t, exec, cwd, errors) {
   return "ok";
 }
 
+// Il perimetro del task: i commit del proprio ramo non ancora nella base, anche se poi corretti.
+// `null` se la base non è determinabile: chi chiama torna a tutta la storia, mai più stretto.
+function branchRange(root, base) {
+  if (!base) return null;
+  try {
+    const sha = execFileSync("git", ["merge-base", base, "HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    return sha ? `${sha}..HEAD` : null;
+  } catch {
+    return null;
+  }
+}
+
+// Due passate: la storia del solo ramo (o tutta la storia se la base non si determina) e la
+// cartella di lavoro, che `detect` non guarda (`--no-git` non legge `.git`, quindi non porta in
+// dote i rami degli altri task).
+function gitleaksPasses(t, root, scope) {
+  const range = branchRange(root, scope.base);
+  return [range ? [...(t.args ?? []), `--log-opts=${range}`] : t.args ?? [], [...(t.args ?? []), "--no-git"]];
+}
+
 // Output illeggibile o strumento uscito male: nessun dettaglio (potrebbe contenere un segreto).
-function runTool(name, t, { root, lockfile, outDir, exec }) {
+function runTool(name, t, { root, lockfile, outDir, exec, args: base = t.args }) {
   const reportFile = path.join(outDir, `${name}.raw.json`);
-  const args = (t.args ?? []).map((a) =>
+  const args = (base ?? []).map((a) =>
     a === "{rules}" ? RULES_DIR : a === "{dir}" ? "." : a === "{lockfile}" ? path.basename(lockfile) : a === "{report}" ? reportFile : a,
   );
   fs.mkdirSync(outDir, { recursive: true });
@@ -217,7 +237,7 @@ function summarize(report) {
   return lines.join("\n");
 }
 
-export function scan(dir, { tools = readTools(), exec = defaultExec, ignoreFile = path.join(dir, ".yano-scan-ignore.json"), outDir = path.join(dir, ".yano", "scan") } = {}) {
+export function scan(dir, { tools = readTools(), exec = defaultExec, ignoreFile = path.join(dir, ".yano-scan-ignore.json"), outDir = path.join(dir, ".yano", "scan"), scope } = {}) {
   const root = path.resolve(dir);
   const errors = [];
   const raw = [];
@@ -237,13 +257,30 @@ export function scan(dir, { tools = readTools(), exec = defaultExec, ignoreFile 
       entry.status = state;
       continue;
     }
-    const json = runTool(name, t, { root, lockfile, outDir, exec });
-    if (json === null) {
+    const passes = name === "gitleaks" && scope ? gitleaksPasses(t, root, scope) : [t.args ?? []];
+    const findings = [];
+    const seen = new Set();
+    let broken = false;
+    for (const [i, args] of passes.entries()) {
+      const json = runTool(name, t, { root, lockfile, outDir, exec, args });
+      if (json === null) {
+        broken = true;
+        break;
+      }
+      for (const f of parse[name] ? parse[name](json) : []) {
+        // Una segnalazione della cartella che la storia ha già trovato (stesso punto): una sola,
+        // quella con il commit. Nessuna passata può cancellare una segnalazione dell'altra.
+        const key = [f.rule, f.file, f.line].join("|");
+        if (i > 0 && seen.has(key)) continue;
+        seen.add(key);
+        findings.push({ ...f, grave: isGrave(f) });
+      }
+    }
+    if (broken) {
       entry.status = "failed";
       errors.push(`${name}: output non leggibile o strumento fallito`);
       continue;
     }
-    const findings = (parse[name] ? parse[name](json) : []).map((f) => ({ ...f, grave: isGrave(f) }));
     entry.found = findings.length;
     raw.push(...findings);
   }
@@ -281,6 +318,11 @@ export function writeScan(outDir, { report, summary }, name = "report") {
 // Uso diretto dentro il container del team (gli strumenti stanno nell'immagine): stampa il
 // risultato in JSON, senza scrivere file. Il motore lo salva dove serve.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const [dir, ...ignoreFile] = process.argv.slice(2);
-  process.stdout.write(JSON.stringify(scan(dir, ignoreFile.length ? { ignoreFile } : {})));
+  // `--base <nome>` (modalità container): perimetro del ramo del task; senza, tutta la storia.
+  const argv = process.argv.slice(2);
+  const at = argv.indexOf("--base");
+  const base = at < 0 ? undefined : (argv[at + 1] ?? null);
+  const [dir, ...ignoreFile] = at < 0 ? argv : [...argv.slice(0, at), ...argv.slice(at + 2)];
+  const options = { ...(ignoreFile.length ? { ignoreFile } : {}), ...(at < 0 ? {} : { scope: { base } }) };
+  process.stdout.write(JSON.stringify(scan(dir, options)));
 }

@@ -457,7 +457,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const outDir = path.join(task.root, ".yano", "scan");
     let result;
     try {
-      const { report, summary } = task.box ? scanInBox(task, dir) : scan(dir, { ignoreFile: ignoreFiles(task, dir), outDir });
+      const { report, summary } = task.box ? scanInBox(task, dir) : scan(dir, { ignoreFile: ignoreFiles(task, dir), outDir, scope: { base: task.base ?? null } });
       writeScan(outDir, { report, summary }, step);
       const broken = report.errors.length > 0 || report.tools.some((t) => t.status === "missing" || t.status === "failed");
       result = { status: broken ? "failed" : "ok", clean: report.clean, grave: report.grave, summary, findings: report.findings };
@@ -529,7 +529,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     noteStrayIgnore(task, dir);
     // Solo le eccezioni della radice entrano nel container: il file del worktree non si passa mai.
     boxes.writeFile(task.team, insideIgnore, fs.existsSync(projectIgnore) ? fs.readFileSync(projectIgnore, "utf8") : JSON.stringify({ version: 1, ignore: [] }));
-    return JSON.parse(boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "scan.mjs"), dir, insideIgnore]));
+    // Il perimetro del ramo passa al processo nel container: senza base, là si torna a tutta la storia.
+    const base = task.base ? ["--base", task.base] : ["--base"];
+    return JSON.parse(boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "scan.mjs"), dir, insideIgnore, ...base]));
   }
 
   // QA visuale: la esegue il motore come la scansione. Il rapporto resta fuori da git, sul Mac.
