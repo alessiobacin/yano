@@ -110,6 +110,16 @@ export function runSuite(dir, { timeoutMs: limit = timeoutMs(), env } = {}) {
 
 export const reportPath = (root, sha) => path.join(root, ".yano", "tests", `${sha}.json`);
 
+// L'etichetta vera del triage, dall'esito della suite dopo (contratto §E): stessa firma = difetto
+// vero; passa senza cambiare commit = instabile. L'ambiente si riconosce dai metadati del lanciatore
+// (suite non partita o andata in timeout), non da ricerche nel testo dei test.
+export function labelTriage({ status, commit, prev }) {
+  if (!prev) return null;
+  if (status === "not_run" || status === "timeout") return "ambiente";
+  if (status === "passed") return prev.commit === commit ? "instabile" : "difetto";
+  return "difetto";
+}
+
 // Anche un rapporto vecchio o scritto prima passa dal filtro quando si riusa.
 export function readReport(root, sha) {
   try {

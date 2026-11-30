@@ -3,6 +3,7 @@ import { measuresFor } from "./visual/measures.mjs";
 import { addUsage } from "./usage.mjs";
 import { normalizeMany, overlap } from "./paths.mjs";
 import { entries as memoryEntries, section as memorySection } from "./memory.mjs";
+import * as celeris from "./celeris.mjs";
 // Motore del playbook: funzioni pure, nessun LLM e nessun I/O.
 // Ogni operazione muta il task e restituisce gli effetti da eseguire.
 // Stati di un passo: pending, queued, working, review_queued, reviewing,
@@ -135,6 +136,12 @@ function resetDownstream(task, ids) {
   return effects;
 }
 
+// In ombra: Celeris dice cosa avrebbe deciso, il motore non cambia nulla (fire-and-forget).
+// È l'unico I/O del motore, e senza chiave non accade niente.
+function shadow(task, step, use, text) {
+  celeris.shadowOn(step, use, text, { project: task.root ?? task.worktree });
+}
+
 function sendBack(task, id, feedback) {
   const step = task.steps[id];
   // Unico segno che il passo è già stato bocciato: da lì in poi il brief indica la riserva.
@@ -144,12 +151,16 @@ function sendBack(task, id, feedback) {
   step.feedback.push(feedback);
   if (step.round <= maxRounds(task)) {
     // Seconda bocciatura: prima di riprovare si consulta l'advisor.
-    if (task.advisor && step.round >= 2) step.advise = `bocciato ${step.round} volte: ${feedback}`;
+    if (task.advisor && step.round >= 2) {
+      step.advise = `bocciato ${step.round} volte: ${feedback}`;
+      shadow(task, step, "advisor", `Passo "${id}" bocciato ${step.round} volte. Feedback: ${feedback}`);
+    }
     step.status = "queued";
     return [];
   }
   if (!task.advisor && step.escalations === 0 && task.playbook.escalateTo && def(task, id).role !== task.playbook.escalateTo) {
     step.status = "escalate_queued";
+    shadow(task, step, "route", `Passo "${id}": giri di correzione esauriti, feedback: ${feedback}`);
     return [];
   }
   step.status = "blocked";
@@ -212,6 +223,9 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   if (!VERDICTS[a.kind].includes(verdict)) {
     return { ok: false, error: `verdetto non valido: per ${a.kind} usa ${VERDICTS[a.kind].join(" o ")}`, effects: [] };
   }
+  // L'esito vero di una decisione in ombra: la review successiva chiude advisor, l'escalation route.
+  // Si scrive solo a consegna accettata (in fondo), fuori da questo percorso sincrono.
+  const decidedUse = a.kind === "review" ? "advisor" : a.kind === "escalation" ? "route" : null;
   // Le eccezioni alla scansione le propone solo chi giudica, e mai una che non corrisponda a un rilievo.
   if (suppressions !== undefined && (a.kind !== "judgment" || !Array.isArray(suppressions))) {
     return { ok: false, error: a.kind !== "judgment" ? "suppressions vale solo quando giudichi la scansione" : "suppressione 1 incompleta: servono tool, rule, file e un motivo", effects: [] };
@@ -388,6 +402,8 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     memo.push(...memoryEntries.resolved(task, { step: id, role, summary }));
   }
   if (memo.length && task.memory?.enabled === true) effects.push({ type: "memory", entries: memo });
+  // Consegna accettata: solo ora la review (o l'escalation) chiude l'esito della decisione in ombra.
+  if (decidedUse) celeris.takeOutcome(step, decidedUse, verdict === (decidedUse === "advisor" ? "approved" : "done"));
   return { ok: true, effects: [...effects, ...schedule(task)] };
 }
 

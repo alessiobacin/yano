@@ -4840,3 +4840,312 @@ provato.
 
 Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t33`. Database di
 prova: `yano_t33`.
+
+# Celeris nel motore — contratto interno (task t34, fase piano)
+
+Versione: **1**. Non è un'API per il frontend (nessuna pagina, nessuna rotta nuova in ingresso):
+è il contratto del **client in uscita** del motore verso Celeris e il formato dei dati che il motore
+scrive in `$YANO_HOME`. Vale per `src/celeris.mjs`, per i punti del motore che lo chiamano, per la
+CLI `yano celeris` e per i test.
+
+Celeris serve a **una cosa sola**: decisioni sì/no o a scelta, in decine di millisecondi, dove oggi
+il motore o un modello grande spendono tempo e token. Non prende mai il posto di una decisione
+deterministica, di un controllo (review, QA, scansione, sicurezza) o di una conferma dell'utente.
+
+## A. Ruolo e limiti invalicabili
+
+1. Il motore decide **prima** in modo deterministico; Celeris, se attivo, può solo anticipare o
+   evitare una chiamata costosa **nello stesso punto** in cui il motore già decide.
+2. **Mai** per approvare, saltare o avallare: review, gate, QA visuale, scansione, sicurezza,
+   approvazioni dell'utente, merge. Nessuno di quei moduli importa `src/celeris.mjs` (test che lo
+   verifica).
+3. Se manca la chiave, il servizio non risponde, la risposta è ambigua, la probabilità è sotto
+   soglia o il tetto di spesa è finito: **comportamento di oggi**, invariato, e una riga nel
+   registro con il motivo del ripiego.
+4. Nessuna chiamata a Celeris può bloccare il motore: il percorso dell'incarico non aspetta mai
+   più del timeout del client (1200 ms) e le modalità ombra sono `void` (fire-and-forget) finché un
+   uso non è attivo.
+5. Si parte **in ombra**: decide il motore come oggi, e il registro dice cosa avrebbe deciso
+   Celeris. Un uso si attiva solo dopo che il rapporto lo promuove (sezione G).
+
+## B. Client (in uscita)
+
+| Voce | Valore |
+|---|---|
+| Metodo e percorso | `POST {CELERIS_BASE_URL}/v1/systemone` (default `https://inference.celeris.ai/celeris-1-decision`) |
+| Modello | `celeris-1.1-decision` (default); `celeris-1-decision` accettato, stesso prezzo |
+| Header | `Authorization: Bearer <CELERIS_API_KEY>`, `Content-Type: application/json` |
+| Timeout | 1200 ms, `AbortSignal.timeout`, **un solo tentativo**, nessun retry |
+| Corpo | `{ model, state, questions }` — `state` stringa (JSON serializzato se struttura), max 8 000 caratteri dopo l'oscuramento |
+| Domande | `noul` (sì/no), `choice` (2–8 opzioni), `score` solo se servirà; nomi corti, `instructions` in italiano o inglese, `x_celeris.explain` sempre `false` |
+
+Esempio di corpo (il `state` è già passato da `scrub()`, punto D):
+
+```json
+{
+  "model": "celeris-1.1-decision",
+  "state": "Passo \"backend\" bocciato 2 volte. Feedback: test rossi su auth: token scaduto.",
+  "questions": {
+    "advise": { "type": "noul", "instructions": "Una consulenza di un modello piu forte sbloccherebbe questo passo." }
+  }
+}
+```
+
+Risposta attesa `200` (campi letti; il resto si ignora):
+
+```json
+{
+  "model": "celeris-1.1-decision",
+  "answers": { "advise": { "type": "noul", "noul": 0.91 } },
+  "usage": { "input_tokens": 122, "output_tokens": 0 }
+}
+```
+
+Per `choice`: `{ "choice": "<valore>", "probabilities": {…}, "confidence": 0.0–1.0 }`.
+
+Errori e ripiego (tutti ⇒ comportamento di oggi, nessun retry):
+
+| Stato / causa | `fallback` nel registro |
+|---|---|
+| chiave assente (`CELERIS_API_KEY` vuota) | `no_key` |
+| progetto non abilitato | `project_off` |
+| tetto giornaliero raggiunto (chiamate, token o dollari) | `cap` |
+| 400 / 422 corpo non valido | `bad_request` |
+| 401 / 403 chiave non valida o revocata | `auth` |
+| 402 credito esaurito | `no_credit` |
+| 429 limite di frequenza | `rate_limit` |
+| 5xx / rete / timeout / JSON illeggibile / campo mancante | `unavailable` |
+| risposta con modello diverso da quello chiesto | `wrong_model` |
+| probabilità/confidenza sotto la soglia dell'uso (per un sì/no: solo se la decisione è «sì»; un «no» è una decisione e si registra) | `below_threshold` |
+| `state` più lungo di 8 000 caratteri dopo lo scrub, o non oscurabile con certezza | `too_big` |
+
+Nessuna risposta di Celeris contiene mai un segreto; il client non manda immagini e non usa
+`x_celeris.images`.
+
+## C. Abilitazione, progetto, tetto di spesa
+
+Configurazione in `$YANO_HOME/celeris.json` (`0600`, creata al primo uso con i default qui sotto):
+
+```json
+{
+  "version": 1,
+  "shadow": true,
+  "projects": [],
+  "uses": {
+    "advisor":  { "enabled": false, "threshold": 0.85 },
+    "route":    { "enabled": false, "threshold": 0.85 },
+    "watchdog": { "enabled": false, "threshold": 0.80 },
+    "toolout":  { "enabled": false, "threshold": 0.70 },
+    "triage":   { "enabled": false, "threshold": 0.85 }
+  },
+  "caps": { "callsPerDay": 2000, "inputTokensPerDay": 2000000, "usdPerDay": 0.05 },
+  "price": { "usdPerMillionInputTokens": 0.004, "source": "docs.celeris.ai/pricing (2026-11-30)" }
+}
+```
+
+- `shadow: true` di default: si registra, non si cambia nulla. `shadow: false` non è necessario per
+  attivare un uso: basta `uses.<uso>.enabled`.
+- **Progetto**: si chiama Celeris solo se il progetto del task è il repository di yano
+  (`selfupdate.isOwnRepo`, riuso) oppure è elencato in `projects` (`yano celeris allow <progetto>`).
+  Per gli altri progetti resta spento, anche con `enabled: true`, e il registro scrive `project_off`.
+- **Tetto giornaliero**: letto dal registro del giorno (fuso locale, si azzera da solo). Superato
+  uno dei tre limiti ⇒ tutte le chiamate tornano al comportamento di oggi fino al giorno dopo.
+  Il tetto in dollari usa il prezzo in config (0,004 USD per milione di token in ingresso, come da
+  documentazione); il prezzo in vigore è **scritto in ogni riga** del registro, così un cambio di
+  prezzo non riscrive lo storico.
+- **Prezzo discordante**: le fonti citate danno 0,004 o 0,04 USD per milione di token in ingresso.
+  La documentazione ufficiale (`docs.celeris.ai/pricing`) dice **0,004 USD/M in ingresso, uscita
+  gratuita**. Il numero che conta però è quello della console: alla prima chiamata vera si apre
+  `console.celeris.ai/settings/billing`, si legge la spesa vera e, se è 0,04, si aggiorna la sola
+  costante `price.usdPerMillionInputTokens`; il rapporto mostra atteso e osservato e la differenza.
+  Il costo in dollari è un di più: la misura che conta sono i token, perché il costo per chiamata è
+  nell'ordine dei centomillesimi di dollaro.
+- Chiave: `CELERIS_API_KEY` è nel catalogo `yano env` come segreto ed è **ENGINE_ONLY**: non finisce
+  nei container, nei team, negli incarichi, nei diari, nei log, nelle memorie. Solo il motore la legge
+  (`env.get("CELERIS_API_KEY")`), nessun altro modulo.
+
+## D. Dati: oscuramento prima dell'invio, conservazione
+
+Prima di serializzare `state`:
+
+1. `redact()` di `src/diary.mjs` con i segreti noti (valori di `~/.yano/.env`, `secrets.json`,
+   pattern di chiavi private/token) — riuso, nessun secondo redattore.
+2. Sopra, i pattern di dati personali: email → `[email]`, `@utente` → `[utente]`, percorsi di casa
+   (`/Users/<x>`, `/home/<x>`, `C:\Users\<x>`) → `~/…`, sequenze di 11+ cifre (carte, telefoni) →
+   `[numero]`, IPv4 privati → `[ip]`, URL con query → origine + path senza query.
+3. Troncamento a 8 000 caratteri: se il testo resta più lungo, si taglia su un confine di riga e si
+   dice `[… tagliato …]`; se dopo lo scrub resta un segreto riconoscibile dalla forma
+   (`diary.secretLike`), la chiamata **non parte** (`too_big`, ripiego).
+4. Nel registro non entra mai `state`: solo `sha256` **dello stato già oscurato** (prime 12 cifre
+   esadecimali, così non si può confermare un segreto indovinandolo), lunghezza, numero di righe
+   rimosse dallo scrub.
+
+**Conservazione dati (dichiarata, da leggere prima di attivare)**: secondo
+`docs.celeris.ai/security` Celeris conserva metadati (modello, regione, esito), record di
+fatturazione e **campioni di prompt e risposte** per diagnosi e miglioramento dei modelli; il
+campione viene salvato **dopo** la rimozione dei dati personali che il servizio rileva, e si può
+**disattivare dalla console** (Organization → opt-out, anche per tutta l'organizzazione). Il piano
+prevede: opt-out attivato nella console **prima** di abilitare qualunque uso; solo dati finti o
+pubblici nel repository di yano; nessun dato di altri progetti (che restano spenti). Se l'opt-out
+non è disponibile o non è chiaro, gli usi restano spenti e il rapporto lo dice.
+
+## E. Usi candidati, soglie fissate prima, etichette vere
+
+Soglie e metriche sono decise **ora**, prima di misurare (non si aggiustano dopo aver visto i
+numeri). Tutti gli usi partono in ombra.
+
+| Uso | Dove nel motore | Domanda | Decide come oggi | Soglia (fissata prima) | Etichetta vera (per la misura) | Costo di un errore |
+|---|---|---|---|---|---|---|
+| `advisor` | `engine.sendBack` (2ª bocciatura) e `daemon` (consulenza su stallo) | `noul`: «una consulenza sbloccherebbe questo passo?» | consulenza dopo 2 bocciature / ultimo richiamo di stallo | attivare solo con **precisione ≥ 0,85, richiamo ≥ 0,50** su ≥ 30 casi, probabilità ≥ 0,85 | il passo passa al giro dopo la consulenza, oppure viene bocciato ancora | una chiamata al modello forte sprecata (token veri del passo); saltarla quando serviva = un giro di correzione in più |
+| `route` | `engine` (fallimento con `escalateTo`) | `noul`: «serve subito il modello più forte?» | escalation quando il passo fallisce e `escalateTo` esiste | **precisione ≥ 0,85, richiamo ≥ 0,50** su ≥ 30 casi, probabilità ≥ 0,85 | verdetto del giro successivo dell'agente escalato | escalation sprecata (token del modello forte); mancata escalation = più giri falliti |
+| `watchdog` | `daemon` quando `agentStatus()` dice `unknown` | `choice`: `working` / `idle` / `stuck` | richiamo dopo `idleMs`, riavvio dopo `frozenMs` | usarla solo se **accuratezza ≥ 0,90** su ≥ 50 osservazioni, confidenza ≥ 0,80; **mai** contro un verdetto deterministico, solo al posto di «unknown» | stato vero (Herdr o battito) entro 120 s | richiamo o riavvio sbagliato: uccide lavoro buono, il più caro di tutti |
+| `toolout` | `toolout.shorten` (solo output lunghi e falliti) | predicato per riga candidata: «questa riga è la causa del guasto» | `ERROR_LINE` regex, max 200 righe | attivare solo con **precisione ≥ 0,90** su ≥ 200 righe etichettate, probabilità ≥ 0,70 | riga che il regex d'errore tiene (etichetta di comodo, verificata a mano su 200 righe pubbliche/di test) | una riga d'errore persa = un giro in più; una riga rumorosa = token sprecati |
+| `triage` | `engine`/`daemon` dopo una suite fallita | `choice`: `difetto` / `instabile` / `ambiente` | l'agente legge tutto l'output e diagnostica | **accuratezza ≥ 0,80** su ≥ 40 casi etichettati, confidenza ≥ 0,85 | esito della suite al giro dopo, con la stessa firma dell'errore (uguale ⇒ difetto; sparisce senza modifiche ⇒ instabile; errore di infrastruttura ⇒ ambiente) | etichetta sbagliata = un giro di correzione nella direzione sbagliata |
+
+Regola unica di attivazione: **si attiva solo l'uso che supera la soglia**, gli altri restano spenti
+con i numeri nel rapporto. Se nessuno la supera, resta tutto spento e si dice perché.
+
+Per ogni uso il rapporto porta: casi, accuratezza, calibrazione (Brier e ECE su 10 fasce),
+latenza p50/p95, token in ingresso, costo in dollari, risparmio netto (token del modello costoso
+evitati × prezzo del modello meno il costo Celeris) e costo di un errore (media dei token di un
+giro di correzione dalla storia dei task).
+
+## F. Modalità ombra e registro
+
+Due file in `$YANO_HOME`, `0600`, mai nel repository:
+
+- `celeris.jsonl` — una riga JSON per evento, solo aggiunte:
+  `{ id, at, use, mode: "shadow"|"live", allowed, fallback, decision, prob, confidence, latencyMs, inputTokens, outputTokens, price, costUsd, stateHash, stateChars, scrubbed }`
+- `celeris-outcomes.jsonl` — `{ at, id, label }`, scritta quando l'esito vero arriva (giro dopo,
+  stato vero, suite successiva). Nessuna riscrittura, nessun accoppiamento con il diario.
+
+In ombra: il motore esegue **la sua** decisione come oggi, e la riga dice cosa avrebbe deciso
+Celeris (`decision`, `prob`, `mode: "shadow"`). Il registro si legge solo per fare il rapporto;
+non è mai input di una decisione. Rotazione: si tengono gli ultimi 30 giorni (`yano celeris clear`
+azzera il giorno; un file oltre 50 MB si ruota in `celeris.jsonl.1`).
+
+## G. CLI `yano celeris` (comandi, non API)
+
+| Comando | Cosa fa |
+|---|---|
+| `yano celeris` | stato: chiave presente sì/no, progetto abilitato, modalità ombra, usi con soglia e on/off, spesa del giorno, ultimi 5 ripieghi |
+| `yano celeris report [--giorni N]` | tabella per uso: casi, accuratezza, Brier, ECE, p50/p95, token, costo, risparmio netto, costo di un errore, **verdetto** «sopra soglia» / «sotto soglia» |
+| `yano celeris on <uso>` | accende un uso **solo se** il rapporto lo promuove; altrimenti rifiuta e dice i numeri (`--force` esiste, scrive nel diario che è stato forzato) |
+| `yano celeris off <uso>` | spegne subito, nessuna condizione |
+| `yano celeris allow <progetto>` | abilita un progetto diverso da yano, uno alla volta, su richiesta esplicita |
+| `yano celeris clear` | azzera il registro del giorno (non la configurazione) |
+
+Nessun comando stampa la chiave. Nessun comando chiama Celeris se non `yano celeris report --probe`
+(facoltativo: una chiamata minima per verificare chiave e latenza, dichiarata come tale e contata
+nel tetto).
+
+## H. Criteri di accettazione (verificabili)
+
+1. Senza `CELERIS_API_KEY` nessuna richiesta parte e ogni punto del motore si comporta come oggi;
+   `yano env` mostra la voce con descrizione e «solo motore»; `envFor` non la consegna a nessun team
+   né all'orchestratore; in nessun log, diario, memoria o incarico compare il suo valore.
+2. `celeris-1-decision`/`celeris-1.1-decision` sono gli unici modelli usati; la chiave sta solo
+   nell'header; `state` non contiene mai segreti noti né email/percorsi/numeri lunghi (test con
+   servizio finto che ispeziona il corpo ricevuto).
+3. Timeout, 401, 402, 429, 5xx, JSON illeggibile, modello diverso, probabilità sotto soglia ⇒
+   comportamento di oggi e `fallback` corretto nel registro. Un caso di test per ciascuno.
+4. Tetto giornaliero: superate le chiamate o i token o i dollari, la successiva non parte
+   (`cap`) e il conteggio riparte il giorno dopo (orologio iniettato).
+5. Progetto diverso da yano ⇒ `project_off`, nessuna richiesta, anche con uso `enabled`.
+6. In ombra la decisione del motore non cambia di un bit (stessi effetti, stesso testo) e la riga
+   registra la decisione che Celeris avrebbe preso.
+7. Un uso si accende solo sopra soglia (`yano celeris on` rifiuta sotto soglia); gli altri restano
+   spenti; il rapporto porta per ciascuno i numeri richiesti.
+8. Nessun modulo di controllo importa `src/celeris.mjs`: review, gate, QA visuale, scansione,
+   sicurezza, approvazioni non possono usarlo (test che ispeziona gli import).
+9. Costo registrato per ogni chiamata con il prezzo in vigore; il rapporto mostra atteso vs
+   console-observed e la nota sulla discrepanza 0,004/0,04.
+10. Test automatici con servizio finto (porta 3100), nessuna chiamata vera nella suite; README con
+    chiave, opt-out, costi e come si legge il rapporto.
+
+## I. Test che saranno scritti (prima rossi)
+
+| file | cosa copre |
+|---|---|
+| `test/fixtures/celeris-server.mjs` | servizio finto su `127.0.0.1:3100`: risposte pronte per uso, cattura del corpo ricevuto, ritardo, errori 400/401/402/429/500, modello sbagliato, JSON rotto |
+| `test/celeris.test.mjs` | chiave assente ⇒ `no_key` e nessuna richiesta; corpo conforme al contratto (modello, domande, state); scrub di segreti/email/percorsi/numeri; troppo lungo ⇒ `too_big`; timeout ⇒ `unavailable`; tutti gli stati d'errore ⇒ `fallback` giusto; probabilità sotto soglia ⇒ `below_threshold`; tetto per chiamate/token/dollari con orologio finto; `project_off` per progetto non yano e `allow` che lo abilita; riga del registro con prezzo e costo; outcome appeso senza riscrivere |
+| `test/celeris-report.test.mjs` | accuratezza, Brier, ECE, p50/p95, costo, risparmio netto e costo d'errore su un registro costruito a mano; verdetto sopra/sotto soglia; `on` rifiuta sotto soglia, accetta sopra, `off` sempre |
+| `test/celeris-uses.test.mjs` | ombra: `engine.sendBack` produce gli stessi effetti con e senza Celeris; `watchdog` in `unknown` non cambia azione in ombra; `toolout.shorten` identico in ombra; `triage` non tocca il rapporto della suite; nessun modulo di controllo (scan, visual, toolguard, guard, review) importa `celeris.mjs`; `envFor` non consegna la chiave |
+| `test/secrets.test.mjs` (aggiunta) | `catalog()` include `CELERIS_API_KEY` con `secret` e descrizione; `envFor` non la consegna né all'orchestratore né ai team |
+
+Comandi: `node --test test/celeris.test.mjs test/celeris-report.test.mjs test/celeris-uses.test.mjs`
+(fake server su porta 3100, `TMPDIR=/work/tmp/t34`, nessun accesso a rete vera).
+
+## J. Cosa NON cambia
+
+- Nessun endpoint in ingresso nuovo, nessuna pagina, nessuna dipendenza nuova (`fetch` di Node).
+- Le decisioni deterministiche restano deterministiche; i controlli restano controlli.
+- `~/.yano/.env` resta l'unico posto della chiave; nessun file scritto nei repository dei progetti.
+- Il comportamento con Celeris spento o assente è **esattamente** quello di oggi (test che lo
+  verifica).
+
+## K. Stato di implementazione (task t34, passo backend)
+
+Client, registro, rapporto, CLI e ombra sono implementati (`src/celeris.mjs`, `bin/yano.mjs`,
+`src/env.mjs`, più i punti del motore). Scostamenti dal testo sopra, dichiarati:
+
+1. **`CELERIS_BASE_URL`** è nel catalogo `yano env` (non segreto) ed è ENGINE_ONLY, così la chiave e
+   l'indirizzo restano solo del motore. Default invariato.
+2. **Prezzo del modello forte**: `price.strongUsdPerMillionTokens` (default `null`) serve a
+   risparmio netto e costo d'errore, che senza di esso restano 0 / `n/d`. Il risparmio netto è calcolato
+   per caso come `token evitati × prezzo forte / 10⁶ − costo Celeris`.
+3. **`shadow()` è un no-op senza chiave**: nessuna riga scritta, perché senza chiave non esiste una
+   decisione «che Celeris avrebbe preso». Con la chiave presente ogni tentativo scrive la sua riga
+   (anche i ripieghi). Il motore non chiama nulla: soltanto `ask()` scrive, e solo via i cinque usi.
+4. **Lunghezza dello stato**: oltre 8 000 caratteri si taglia su un confine di riga
+   (`[… tagliato …]`); se il testo è una riga sola più lunga del tetto, o se dopo lo scrub resta un
+   segreto riconoscibile, non parte (`too_big`).
+5. **`yano celeris on --force`** registra una riga `{use, event: "force", reason}` in
+   `celeris.jsonl` invece che nel diario del progetto: il diario è per task, questa è una decisione di
+   configurazione del motore.
+6. **Modalità**: `ask()` scrive `mode: "shadow"` di default; `"live"` esiste ma oggi nessun uso è
+   acceso, quindi il motore non ha ancora un chiamante in vivo.
+7. **Etichette vere, mai un oracolo che è anche la misura**: `advisor` dalla review successiva
+   alla consulenza (approvata = serviva), `route` dall'esito dell'escalation, `watchdog` dallo
+   stato vero riletto dopo 120 s (max 3 tentativi), `triage` dall'esito della suite successiva
+   (`labelTriage`: stessa firma = `difetto`, passa senza cambiare commit = `instabile`). `toolout`
+   **non ha etichetta automatica**: il regex `ERROR_LINE` è ciò che l'uso deve misurare, quindi non
+   può essere anche la verità. Ha invece un **percorso di valutazione con etichette indipendenti**:
+
+   ```bash
+   yano celeris eval toolout campioni.jsonl   # una riga per campione: {"state": "...", "label": true|false, "source": "manuale"}
+   ```
+
+   `celeris.evaluate()` chiama `ask()` per ogni campione e scrive `outcome()` **solo** se la riga è
+   una decisione vera (`fallback === null`), con la provenienza dell'etichetta (`source`, mai
+   `ERROR_LINE` e mai la risposta di Celeris). Le righe di ripiego restano senza esito. Oggi le
+   etichette reali disponibili sono **0/200**: `toolout` resta spento con `n/200, uso spento` nel
+   rapporto; il meccanismo è collaudato solo con campioni di prova in `test/celeris.test.mjs`, che
+   non valgono come accuratezza reale.
+8. **L'esito solo a consegna accettata, e mai I/O sincrono del motore**: `takeOutcome()` è chiamato
+   dopo tutte le validazioni di `submit()` ed è l'ultimo passo prima del ritorno positivo; scrive in
+   `queueMicrotask`. Una consegna rifiutata (suppressioni non ammesse, summary mancante, difetti
+   senza responsabile) **non** consuma l'id. Gli id stanno in `step.celeris[uso]`, uno per uso, e
+   solo per righe con `fallback === null`: un ripiego non è una decisione.
+9. **Progetto fail-closed**: senza un progetto dichiarato la chiamata non parte (`project_off`). Il
+   tetto conta solo le righe con `mode` (le chiamate), non le righe di evento come `force`.
+   La soglia dell'uso si applica alle decisioni positive: un «no» con probabilità bassa è una
+   decisione valida (altrimenti i falsi negativi non sarebbero mai misurabili).
+   L'osservazione del triage sta nel **daemon** (che già possiede l'I/O del motore), non in
+   `runSuite()`: lo stato pendente è in `<progetto>/.yano/tests/celeris-triage.json`, mai in HOME.
+   `ambiente` si riconosce dai metadati del lanciatore (`status: not_run` o `timeout`), non da
+   ricerche nel testo dei test (un progetto che stampa `cannot find module` ha un difetto).
+10. **Divieto agenti su `yano celeris`**: `src/guard.mjs` (`localBlock`) ferma qualunque
+    `yano celeris …` come già fa per `vault|server|approve|env|secrets`, quindi un agente non può
+    abilitare progetti (`allow`), forzare l'accensione (`on --force`), lanciare valutazioni a
+    pagamento (`eval`) né azzerare il registro (`clear`). Il test sui controlli vieta
+    import/chiamate a Celeris, non la menzione del nome (bloccarla è il loro lavoro).
+
+11. **`src/engine.mjs` non è più a I/O zero**: la chiamata in ombra è fire-and-forget, non attesa e
+    senza chiave non fa nulla; è l'unica eccezione ed è commentata nel codice.
+12. **Verdetto «sopra soglia»**: la condizione sulla probabilità/confidenza minima si applica alle
+    decisioni positive (quelle che farebbero agire), non alle negative.
+13. **Progetto ammesso: la regola di `selfupdate.isOwnRepo` è ripetuta in `src/celeris.mjs` con
+    `git rev-parse --show-toplevel` (3 righe) invece di importare `selfupdate`, che tira dentro
+    `health` → `broker` (ssh2): `toolout.mjs` gira anche nei container degli agenti, dove quelle
+    dipendenze non ci sono. Stessa semantica, nessuna catena pesante.
