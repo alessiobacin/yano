@@ -5014,7 +5014,10 @@ Le assegnazioni Paperclip (`company_secrets` ↔ agente/ruolo) diventano **propo
 ```
 
 - `applicable: false` con motivo quando l'agente/ruolo Paperclip non esiste nel team indicato
-  (`role_unknown`) o il segreto è custodito (`custodied`): la proposta si stampa, non si applica.
+  (`role_unknown`), il segreto è custodito (`custodied`) o **il team non è indicato/non esiste**
+  (`team_unknown`): la proposta si stampa, non si applica. Senza team `grant` è `null` (non
+  `yano vault allow <team> …`, che non è un comando eseguibile) e il Markdown dice "nessun comando
+  senza --team".
 - Senza `--apply-permissions` **nessun** `grant`. Con il flag si concedono solo le voci
   `applicable: true`, e ogni concessione compare nel rapporto.
 - `default: "deny"` resta com'è: un team nuovo nasce senza permessi.
@@ -5224,3 +5227,10 @@ codici):
    come applicare (`--apply`, e `--team` se manca) e che i permessi vogliono
    `--apply-permissions`; `PC_SCHEMA_UNSUPPORTED` aggiunge la nota su `--pg-url`. L'handshake in prova
    a vuoto si legge `non eseguito`, non `ok 0`.
+13. **Nessun `use:null` silenzioso** (review t35-12): un segreto importato che nessun MCP instrada
+    resta **custodito** (`use: null`), ma il rapporto lo dice — `secrets[].reason = "no_program"`,
+    una riga `problems[]` con codice `custodied_secret` e l'uscita a `1`. Il motivo è tecnico, non
+    una svista: senza un programma dichiarato non esiste un modo di usare il valore senza consegnarlo
+    a un agente, e la scelta è dell'utente (`yano vault use <nome> --program … --env VAR`). La
+    proposta di permesso per quel segreto resta `applicable: false (custodied)`, perché concederla
+    non lo renderebbe usabile.
