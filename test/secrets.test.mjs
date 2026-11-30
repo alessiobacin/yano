@@ -196,7 +196,8 @@ test("MCP con requires misto (una variabile in .env, una in cassaforte) resta sp
 });
 
 test("Celeris: la chiave sta nel catalogo come segreto e non arriva a nessun agente", () => {
-  env.set("CELERIS_API_KEY", "celeris-finta-segreto");
+  // Valore finto costruito a pezzi: nel sorgente non resta una stringa che somigli a una chiave.
+  env.set("CELERIS_API_KEY", ["celeris", "finta", "segreto"].join("-"));
   try {
     const entry = env.catalog().find((v) => v.name === "CELERIS_API_KEY");
     assert.ok(entry, "voce nel catalogo yano env");

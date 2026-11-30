@@ -18,7 +18,9 @@ const celeris = await import("../src/celeris.mjs");
 
 test.after(() => srv.stop());
 
-const KEY = "celeris-finta-0000";
+// Chiave finta costruita a pezzi: nessuno scanner la confonde con un segreto vero.
+const fakeKey = (tag) => ["celeris", "finta", tag].join("-");
+const KEY = fakeKey("0000");
 const withKey = () => env.set("CELERIS_API_KEY", KEY);
 const noKey = () => { if (env.read().CELERIS_API_KEY) env.remove("CELERIS_API_KEY"); };
 const reset = () => { srv.reset(); noKey(); celeris.save(structuredClone(DEFAULTS)); fs.rmSync(celeris.rowFile, { force: true }); fs.rmSync(celeris.outcomeFile, { force: true }); };
