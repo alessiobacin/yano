@@ -4907,10 +4907,13 @@ In `promote()` (`src/daemon.mjs`), dopo gli avvisi di fermo e ripresa, se `idleW
 almeno una voce e c'è almeno una voce non ancora annunciata:
 
 - testo Telegram/notifier (`key: "queue:idle"`):
-  `yano: il motore è fermo, N voci aspettano te (q1 "…", q2 "…"). Rilascia: yano queue start q1; yano queue start q2`;
+  `yano: il motore è fermo, N voci aspettano te (q1 "…", q2 "…"). Rilascia: yano queue start q1; yano queue start q2`
+  (con una sola voce: `il motore è fermo, 1 voce aspetta te (q1 "…")`);
 - `herdr.alert("yano: coda ferma", <testo>)`;
 - messaggio all'inbox dell'orchestratore:
-  `{ type:"notify", event:"queue_idle", queueIds:["q1","q2"], command:"yano queue start q1; yano queue start q2" }`.
+  `{ type:"notify", event:"queue_idle", queueIds:["q1","q2"], command:"yano queue start q1; yano queue start q2" }`;
+- `notifier.clear("queue:idle")` quando la coda non aspetta più l'utente (avviso già dato, non
+  deve arrivare in ritardo).
 
 L'estensione riconosce `queue_idle`, `queue_stopped` e `queue_resumed` con un testo dedicato (prima
 finivano nel ramo generico "task undefined"): li riporta a `{{owner}}` o li usa per rispondere, senza

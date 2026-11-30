@@ -16,7 +16,8 @@ export function load() {
   if (!fs.existsSync(QUEUE_FILE)) return empty();
   const state = readJson(QUEUE_FILE);
   // `recoverable` arriva dalla v15: senza il campo una voce ferma è definitiva.
-  return { ...empty(), ...state, items: (state.items ?? []).map((i) => ({ recoverable: false, ...i })) };
+  // `notifiedIdle` (v22) assente = avviso di motore fermo non ancora dato.
+  return { ...empty(), ...state, items: (state.items ?? []).map((i) => ({ recoverable: false, notifiedIdle: false, ...i })) };
 }
 
 // Contiene percorsi e brief, mai segreti: comunque leggibile solo da te.
@@ -68,6 +69,7 @@ export function add(state, { project, title, description, brief, team: teamName 
     reason: null,
     notified: false,
     recoverable: false,
+    notifiedIdle: false,
   };
   state.items.push(item);
   return item;
@@ -135,6 +137,13 @@ export function refresh(state) {
     if (!moved) break;
   }
   return changed;
+}
+
+// Voci che aspettano l'utente mentre non gira niente: il motore è fermo per una sua decisione.
+export function idleWaiting(state, occupants = []) {
+  if (occupants.some((o) => !o.paused)) return [];
+  if (state.items.some((i) => i.status === "pending" || i.status === "starting")) return [];
+  return state.items.filter((i) => i.status === "waiting_user");
 }
 
 // Quali voci partono adesso: ordine di id, posti liberi, un task per progetto salvo `parallel`.

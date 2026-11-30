@@ -852,6 +852,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     notifier.raise(`queue:${item.id}`, text);
     if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_resumed", queueId: item.id, taskId: item.taskId, title: item.title, status: item.status });
   };
+  // Motore fermo con voci che aspettano l'utente: un avviso solo, con i comandi da lanciare (v22).
+  const announceIdle = async (items) => {
+    const ids = items.map((i) => i.id);
+    const command = ids.map((id) => `yano queue start ${id}`).join("; ");
+    const text = `yano: il motore è fermo, ${ids.length === 1 ? "1 voce aspetta" : `${ids.length} voci aspettano`} te (${items.map((i) => `${i.id} "${i.title}"`).join(", ")}). Rilascia: ${command}`;
+    log(`coda: ferma, ${ids.length} voci aspettano l'utente`);
+    notifier.raise("queue:idle", text);
+    try { herdr.alert("yano: coda ferma", text); } catch {}
+    if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_idle", queueIds: ids, command });
+  };
   // L'id del task si riserva su file prima di creare: un riavvio a metà creazione non fa doppioni.
   const nextTaskId = (project) => {
     let n = 1;
@@ -913,6 +923,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       changed = true;
       await announceStopped(item);
     }
+    // Niente in corso e niente di avviabile: il motore è fermo per una decisione dell'utente.
+    const idle = queueApi.idleWaiting(state, occupants());
+    const idleIds = new Set(idle.map((i) => i.id));
+    const fresh = idle.some((i) => !i.notifiedIdle);
+    for (const item of state.items) {
+      if (!!item.notifiedIdle === idleIds.has(item.id)) continue;
+      item.notifiedIdle = idleIds.has(item.id);
+      changed = true;
+    }
+    if (fresh) await announceIdle(idle);
+    else if (!idle.length) notifier.clear("queue:idle");
     if (changed) queueApi.save(state);
   }
 

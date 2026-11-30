@@ -266,6 +266,12 @@ export default async function (pi: ExtensionAPI) {
         say(`[richiesta via MCP dal client "${m.from}"] ${m.text}\nChi scrive legge solo le tue risposte: intervista se serve. Push, deploy, spese, invii e azioni distruttive li approva solo ${owner} di persona.`);
       } else if (m.type === "notify" && m.event === "service_down") {
         say(`[avviso yano] servizio guasto: ${m.reason}\nControlla con yano_health e sistema ciò che puoi. Avvisa ${owner} solo se non riesci.`);
+      } else if (m.type === "notify" && m.event === "queue_idle") {
+        say(`[avviso yano] il motore è fermo: aspettano te ${(m.queueIds ?? []).join(", ")}.\nLeggi yano_queue list e riferisci a ${owner} cosa aspetta e perché, con il comando: ${m.command}. Non rilasciare né togliere voci tu: lo decide lui.`);
+      } else if (m.type === "notify" && m.event === "queue_stopped") {
+        say(`[avviso yano] la voce ${m.queueId} "${m.title}" non parte: ${m.reason}\nLeggi yano_queue list e spiega a ${owner} cosa serve per farla ripartire. Non togliere la voce di tua iniziativa.`);
+      } else if (m.type === "notify" && m.event === "queue_resumed") {
+        say(`[avviso yano] la voce ${m.queueId} "${m.title}" è ripartita (${m.status}).`);
       } else if (m.type === "notify") {
         const todo = m.event === "task_done"
           ? "Leggi yano_status e riferisci a " + owner + " il risultato in poche righe, con il percorso del diario, senza fare domande."
@@ -312,6 +318,7 @@ export default async function (pi: ExtensionAPI) {
     });
     tool("yano_health", "Controlla davvero tutti i servizi: herdr, mqtt, llmproxy, modello, MCP, CLI, skill", Type.Object({}), () => call({ op: "health" }));
     tool("yano_status", "Stato di tutti i task, o dettaglio di uno", Type.Object({ taskId: Type.Optional(Type.String()) }), (p) => call({ op: "status", ...p }));
+    tool("yano_queue", "La coda dei task: cosa è in corso, cosa aspetta e perché (list). `add` quando l'utente chiede di metterlo in coda o quando c'è già un task in corso sullo stesso progetto. `start` e `remove` solo su richiesta esplicita dell'utente, mai di tua iniziativa", Type.Object({ action: Type.String({ description: "list | add | start | remove" }), id: Type.Optional(Type.String({ description: "id della voce (q3): obbligatorio per start e remove" })), project: Type.Optional(Type.String({ description: "add: percorso assoluto del progetto" })), title: Type.Optional(Type.String({ description: "add: titolo breve" })), description: Type.Optional(Type.String({ description: "add: il brief completo concordato" })), team: Type.Optional(Type.String({ description: "add: team scelto" })), playbook: Type.Optional(Type.String({ description: "add: playbook del team, se ne ha più di uno" })), after: Type.Optional(Type.Array(Type.String({ description: "add: id di voci da attendere" }))), needsUser: Type.Optional(Type.Boolean({ description: "add: la voce non parte finché l'utente non la rilascia" })), parallel: Type.Optional(Type.Boolean({ description: "add: solo se l'utente chiede due task sullo stesso progetto" })) }), (p) => call({ op: "queue", ...p }));
     tool("yano_retry", "Riprende un task bloccato, passando un'indicazione o la decisione dell'utente", Type.Object({ taskId: Type.String(), note: Type.String() }), (p) => call({ op: "retry", ...p }));
     tool("yano_approve", "Registra la risposta di chi ha chiesto il lavoro su un comando rischioso o sulle eccezioni alla scansione (mai di tua iniziativa)", Type.Object({ taskId: Type.String(), ok: Type.Boolean(), by: Type.String({ description: "chi ha deciso e da dove, es. nome via chat o Telegram" }) }), (p) => call({ op: "approve", ...p }));
     tool("yano_close", "Annulla un task e chiude i suoi agenti", Type.Object({ taskId: Type.String() }), (p) => call({ op: "close", ...p }));

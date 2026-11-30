@@ -392,3 +392,38 @@ test("pick: un task fermo per sovrapposizione non conta nel tetto, ma il suo pro
   // Un task fermo tiene i suoi file e il suo progetto, non il posto: passano anche q3 e q4.
   assert.deepEqual(queue.pick(state, [{ taskId: "t1", root: other, paused: true }]).map((i) => i.id), ["q1", "q2", "q4"], "il progetto del fermo resta occupato");
 });
+
+test("idleWaiting: solo voci che aspettano te, quando non gira niente", () => {
+  const state = queue.empty();
+  const running = [{ taskId: "t1", root: app }];
+  queue.add(state, { ...base, title: "aspetta te", needsUser: true }); // q1
+  queue.refresh(state);
+  assert.equal(state.items[0].status, "waiting_user");
+  assert.deepEqual(queue.idleWaiting(state, []).map((i) => i.id), ["q1"], "nessun task in corso: il motore è fermo per una tua decisione");
+  assert.deepEqual(queue.idleWaiting(state, running), [], "c'è un task in corso: non è fermo");
+  assert.deepEqual(queue.idleWaiting(state, [{ taskId: "t1", root: app, paused: true }]).map((i) => i.id), ["q1"], "un task in pausa non conta come in corso");
+
+  queue.add(state, { ...base, title: "pronta" }); // q2
+  assert.deepEqual(queue.idleWaiting(state, []), [], "una voce avviabile: non aspetta l'utente");
+  state.items[1].status = "starting";
+  assert.deepEqual(queue.idleWaiting(state, []), [], "una voce in avvio: non aspetta l'utente");
+
+  state.items[1].status = "pending";
+  queue.remove(state, "q2");
+  queue.remove(state, "q1");
+  assert.deepEqual(queue.idleWaiting(state, []), [], "coda vuota");
+});
+
+test("notifiedIdle: scritto da add, letto anche da un file vecchio senza il campo", () => {
+  const state = queue.empty();
+  assert.equal(queue.add(state, base).notifiedIdle, false);
+  queue.save(state);
+  assert.equal(queue.load().items[0].notifiedIdle, false);
+
+  // File della v12, senza `notifiedIdle`: vale false, niente avviso già dato.
+  const old = { version: 1, max: 2, items: [{ ...state.items[0], id: "q7", status: "waiting_user", reason: "aspetta te: yano queue start q7" }] };
+  delete old.items[0].notifiedIdle;
+  fs.writeFileSync(queue.QUEUE_FILE, JSON.stringify(old));
+  const loaded = queue.load();
+  assert.equal(loaded.items[0].notifiedIdle, false);
+});
