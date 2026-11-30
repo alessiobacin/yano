@@ -4387,3 +4387,300 @@ Test (solo i file toccati):
 
 `test/scrub-env.mjs` già isola le `YANO_*`: i test non toccano mai `~/.yano` vero (usano un `HOME`
 temporaneo) né `~/.ssh`.
+
+---
+
+# Contratto v20 — analista giornaliero dei run con proposte provate (task t32)
+
+Versione: **20** (task t32, fase piano). Le v2–v19 restano **vincolanti e invariate** dove non
+toccate qui. Nessuna implementazione in questo passo. Nessuna rotta HTTP, nessun frontend: le
+interfacce sono file in `$YANO_HOME`, un'operazione MQTT (`ops.analyst`), la CLI e Telegram.
+
+Regola che tiene tutto: **i numeri li misura il codice**, le parole le scrive l'analista. L'analista
+non scrive file, non esegue comandi, non tocca la coda: propone. Solo un tuo «accetta» crea una voce
+di coda.
+
+## A. Flusso giornaliero (una volta al giorno, 06:30 o al primo avvio utile)
+
+1. **Statistiche (codice, nessun LLM)** — `analyst.stats(tasks, {from, to})` legge i `task.json` del
+   giorno prima e produce durate per task e per passo, attese (domanda aperta, passo bloccato, coda),
+   token in/out/cache, giri (`step.round`), bocciature (`changes_requested`/`failed`), consulenze
+   dell'advisor (`task.consults`), interventi del watchdog (`history[type:"watchdog"]`), comandi
+   falliti (`errors` dei `deliver`), errori ricorrenti dei modelli (testo normalizzato e conteggio),
+   passi oltre il limite (`limitMin`). Insieme alle statistiche parte un **campione** deterministico
+   (ultime righe di storia dei run peggiori, mai trascrizioni intere).
+2. **Analista (LLM)** — `analystrun.askAnalyst()` lancia `pi-bolt -p --mode json` con
+   `--no-session --no-skills --no-context-files --no-approve --no-tools`, il system prompt
+   `teams/analyst.md`, modello `analyst.model` (default: l'advisor del team `dev`,
+   `group:kimi-k3.1-pro`) e la sola ricerca web via MCP (`analyst.web`). Nessun file di lavoro: il
+   materiale arriva come file `@` già preparati dal codice.
+3. **Validazione (codice)** — l'analista risponde con
+   `{ "proposals": […], "hypotheses": […], "news": […] }` e nient'altro. `analyst.validate(output, caps)`
+   accetta al massimo `caps.proposalsPerRun` proposte e `caps.newsPerRun` novità; le `hypotheses`
+   entrano nel registro come `status: "hypothesis"` e non mandano messaggi. Una proposta senza numeri presi da un
+   `result.json` misurato viene **scartata** e annotata nel registro: all'utente non arriva.
+4. **Invio** — un solo messaggio Telegram con le proposte (numeri misurati, risparmio, rischio,
+   limiti, cosa rispondere) e, se ci sono, le novità; nel messaggio c'è il costo dell'analisi. Zero
+   proposte e zero novità → nessun messaggio (silenzio), il rapporto resta su file.
+5. **Registro** — `proposals.json` conserva proposta, data, esito, numeri, risultato misurato. Una
+   proposta già registrata non si ripresenta: serve una `novelty` concreta, dichiarata.
+
+Ipotesi → esperimento → numeri → proposta (obbligatorio):
+
+- l'analista scrive solo l'**ipotesi** con metrica, termine di confronto e soglia di successo, fissati
+  **prima** della prova (`status: "hypothesis"`);
+- il codice crea una voce di coda `experiment` (sotto `F`) su un **clone di lavoro** del progetto:
+  il team di sviluppo lavora lì, con i suoi controlli, e il merge cade nel clone — il repository vero
+  non viene toccato finché non accetti;
+- l'esperimento lascia `result.json` (sotto B5) scritto dal task; `analyst.measured()` legge **solo
+  quel file**: `passed: false` → registro `discarded` con i numeri, nessun messaggio; `passed: true` →
+  proposta con quei numeri.
+
+## A1. Prima ipotesi: sciame di modelli gratuiti (seme fisso in codice)
+
+Al primo giro, con registro vuoto, `analyst.hypothesisSeed()` inserisce **una** ipotesi scritta in
+codice (non dall'analista): `fingerprint: "swarm-free-models"`, `status: "hypothesis"`, con metrica,
+termine di confronto, soglia e vincolo sui dati fissati **prima** della prova.
+
+- Ipotesi: uno sciame di modelli gratuiti scrive funzioni piccole e verificabili; i test li scrive il
+  modello principale. Confronto con il flusso attuale (un solo modello a pagamento).
+- Misura: tempo per funzione, token a pagamento (input+output), difetti trovati dai test, giri di
+  correzione; almeno 3 ripetizioni per caso, su casi rappresentativi.
+- Termine di confronto: la stessa funzione fatta dal modello principale, con gli stessi test, sullo
+  stesso caso.
+- Soglia di successo: token a pagamento per funzione ridotti di almeno il 50% **e** difetti non
+  superiori **e** giri non superiori alla baseline. Sotto la soglia → `discarded` con i numeri, senza
+  messaggio.
+- Vincolo sui dati, scritto nel brief della voce di coda: **solo codice pubblico o inventato**;
+  niente codice, percorsi, nomi o dati del progetto. I modelli gratuiti possono registrare e riusare
+  quanto ricevono, e il brief lo dice: oltre a quel materiale la prova non può andare.
+
+Il seme non è testo dell'analista: i tetti (un esperimento al giorno, sotto F) e le transizioni di B2
+valgono come per ogni altra ipotesi. Finché non ha numeri misurati non produce messaggi.
+
+## A2. Download, servizi nuovi, spese: prima il tuo ok
+
+L'analista non scarica, non installa e non prova codice trovato sul web, e non crea servizi né spese.
+Se un'ipotesi o una proposta li richiede:
+
+- la proposta resta nel registro con `needsApproval: ["download" | "service" | "spend"]` e il
+  messaggio Telegram porta la riga `Serve il tuo ok: <cosa> (<motivo>)`;
+- **nessuna** voce di coda viene creata e nessun esperimento parte finché la risposta non è
+  `accetta` (stessa sintassi di E); `rifiuta` chiude con la nota, `rimanda` la tiene ferma;
+- una spesa sopra zero si dichiara con l'importo stimato prima di qualsiasi prova; il tetto di token
+  dell'analisi (B1) non copre le spese degli esperimenti.
+
+## B. File in `$YANO_HOME` (mai nei repository dei progetti)
+
+1. `analyst.json` — stato e tetti:
+
+```json
+{ "version": 1, "enabled": true, "at": "06:30", "model": "group:kimi-k3.1-pro",
+  "caps": { "tokensPerDay": 120000, "proposalsPerRun": 2, "newsPerRun": 2,
+            "experimentsPerDay": 1, "runTimeoutMs": 900000 },
+  "web": {}, "project": "/percorso/della/repo",
+  "spend": { "day": "2026-11-29", "input": 0, "output": 0, "runs": 1 },
+  "lastRun": "2026-11-29T06:30:12.000Z", "lastDay": "2026-11-28" }
+```
+
+`web` è un oggetto nella forma di `mcp.json` (`{ "nome": { "url": …, "headers": … } }`), copiato in
+`agent-analyst/mcp.json`: `{}` = **nessuna** ricerca web, e l'analista lo dichiara nel rapporto.
+`project` è la repo da cui si clona l'ambiente degli esperimenti (default `ROOT`).
+File scritto con `writeJson` e `chmod 600`; nessun segreto dentro (la ricerca usa `headers` solo se
+l'utente li mette lì, e `analyst.json` non è nel contesto dell'analista).
+
+2. `proposals.json` — registro:
+
+```json
+{ "version": 1, "items": [
+  { "id": "p3", "kind": "proposal|hypothesis|discarded|news", "fingerprint": "swarm-free-models",
+    "title": "…", "hypothesis": "…", "metric": "…", "baseline": "…", "threshold": "…",
+    "numbers": { "baseline": {}, "variant": {}, "delta": {}, "measured": ["result.json"] },
+    "saving": "…", "risk": "…", "limits": "…", "novelty": null, "needsApproval": [],
+    "blocker": null,
+    "status": "hypothesis|running|proposed|accepted|rejected|postponed|done|discarded",
+    "shownAt": null, "answeredAt": null, "answer": null, "experiment": null, "experimentTaskId": null,
+    "queueId": null, "result": null, "cost": { "input": 0, "output": 0 } } ] }
+```
+
+`id` = `p<n>`, progressivo, mai riusato: **lo genera il codice** (primo numero libero), mai
+l'analista né il chiamante, che se lo manda viene ignorato; un registro con doppioni o buchi non
+produce id ripetuti. `fingerprint` è la chiave di deduplica (titolo+ipotesi
+normalizzati). `blocker` è il motivo della richiesta di permesso (`Serve il tuo ok: <cosa> (<blocker>)`),
+`experiment` è il nome della prova (`e<n>`, da cui `experiments/<eNN>/`) quando l'ipotesi accettata
+diventa un esperimento su un clone: **lo assegna il codice**, mai l'analista, e un valore diverso da
+`e<n>` si scarta leggendo il registro. Stati ammessi e transizioni: `hypothesis → running → proposed|discarded`,
+`proposed → accepted|rejected|postponed`, `accepted → running|done` (l'esperimento parte e finisce: il
+clone non è la repo vera), `postponed → proposed`
+(solo con numeri nuovi o dopo `novelty`). Ogni altra transizione è un errore. `needsApproval` vuoto =
+nessun permesso da chiedere; con una voce dentro, `accept` è l'unico modo per proseguire (A2).
+
+3. `analyst/<AAAA-MM-GG>.md` — rapporto completo del giorno (statistiche, campione, risposte
+   dell'analista, costo, esiti). È la memoria leggibile: `yano analyst report [data]`.
+4. `agent-analyst/` — cartella pi dell'analista: `settings.json`, `models.json`/`auth.json` collegati
+   come per gli agenti, `mcp.json` generato da `web`. Isola l'analista dagli MCP dei team.
+5. `experiments/<eNN>/` — clone di lavoro (`<eNN>/repo`) più `result.json` dell'esperimento:
+
+```json
+{ "experiment": "e1", "hypothesis": "…", "metric": "token a pagamento per funzione",
+  "baseline": { "value": 12000, "unit": "token", "runs": 3, "defects": 0, "rounds": 1 },
+  "variant":  { "value": 5200,  "unit": "token", "runs": 3, "defects": 1, "rounds": 1 },
+  "threshold": "variant ≤ 50% di baseline a parità di difetti",
+  "passed": true, "notes": "…", "createdAt": "…" }
+```
+
+`passed` lo calcola il codice, non l'analista: se il file manca o è invalido l'esperimento resta
+`running` e la proposta **non** parte. `analyst.validate` accetta come misura solo
+`experiments/<eNN>/result.json` con `experiment` uguale a `<eNN>` e un'ipotesi coerente con la
+proposta: un percorso fuori (anche se leggibile) o i numeri di un'altra prova si scartano e si
+annotano nel registro, senza messaggio.
+
+## C. `ops.analyst` (MQTT, solo orchestratore: **non** in `TEAM_OPS`)
+
+Un'operazione, un campo `action`. Errori: `azione sconosciuta: <x>`, `proposta sconosciuta: <id>`,
+`la proposta p<n> è già <stato>`, `analisi già in corso`, `tetto di token raggiunto`,
+`Telegram non configurato (yano telegram setup)`, `il motore non è attivo (yano up)` (lato CLI).
+
+| `action` | input | output |
+|---|---|---|
+| `status` | — | `{ enabled, at, next: ISO\|null, spend, caps, open: [{id,title,status}], running, lastRun, lastDay }` |
+| `stats` | `date?: "AAAA-MM-GG"` | `{ day, totals, runs }` (forma di `analyst.stats`) |
+| `proposals` | — | `{ items }` (registro intero, in ordine di id) |
+| `run` | `now?: ISO` | `{ ran: bool, reason?, day, cost, sent: bool, proposals: [id], news: n }`; rispetta tetti e «una volta al giorno» |
+| `answer` | `id, verdict: "accept"\|"reject"\|"postpone", note?` (`action` resta il nome dell'operazione: la decisione viaggia in `verdict`) | `{ item, queueItem? }` — `accept` crea la voce di coda e restituisce `queueId`; una `news` non si accetta |
+| `at` | `value: "HH:MM"` | `{ at, next }` |
+| `enabled` | `value: bool` | `{ enabled }` |
+| `budget` | `value?` (token al giorno, 1000..10000000) | `{ caps }` |
+| `web` | `name?: string, def?` (assente = elenco, `name: "off"` = toglie la ricerca, `def: null` = toglie quel server) | `{ web }` |
+
+`run` scrive sempre il rapporto; il messaggio Telegram parte solo se c'è qualcosa da dire.
+
+## D. CLI
+
+```
+yano analyst                     stato: prossima analisi, spesa di oggi, proposte aperte
+yano analyst run                 esegue adesso l'analisi (tetti e una-volta-al-giorno valgono)
+yano analyst stats [--date AAAA-MM-GG]   statistiche del giorno, le stesse che legge l'analista
+yano analyst proposals           registro con esiti, numeri e risultato misurato
+yano analyst accept p3 | reject p3 ["nota"] | postpone p3
+yano analyst at "06:30" | off | on | budget [n]
+yano analyst web [server]        server MCP per la ricerca; "off" toglie la ricerca
+yano analyst report [AAAA-MM-GG] rapporto del giorno
+```
+
+`status`, `stats`, `proposals`, `report` leggono i file e funzionano a motore spento. `run`,
+`answer`, `at`, `enabled`, `budget`, `web` passano da `ops.analyst` (un solo scrittore: il motore).
+Errori in chiaro, nessun codice di uscita speciale.
+
+## E. Telegram
+
+Messaggio del mattino (uno solo, inviato anche se non sei al Mac: `notify.send`, non il notificatore
+degli assenti):
+
+```
+yano — analisi del 28/11 (costo: 9 800 token in / 2 400 out)
+
+p3. Compattazione a 80k invece di 110k
+Misurato (esperimento e1, 3 ripetizioni): tempo -12%, token a pagamento -18%, difetti 0 → 1
+Risparmio: ~8 min e ~14k token per task · Rischio: basso · Limiti: campione di 3 run
+Rispondi: accetta p3 · rifiuta p3 [nota] · rimanda p3
+
+Novità (non provate): …
+```
+
+Risposte, riconosciute **prima** di passarle all'orchestratore, solo dalla tua chat privata:
+`^accetta|rifiuta|rimanda\s+p(\d+)\b\s*(.*)$` (maiuscole libere). Effetto e conferma immediata:
+
+- `accetta p3` → voce di coda (vedi F), conferma con `queueId` e il comando per seguirla;
+- `rifiuta p3 [nota]` → registro `rejected` con la nota, conferma;
+- `rimanda p3` → registro `postponed`, conferma con quando torna;
+- id sconosciuto → `nessuna proposta p9: aperte p3, p4`; proposta già risposta →
+  `p3 è già accettata`; testo che non è una risposta → all'orchestratore, come oggi.
+
+## F. Coda: voci di esperimento
+
+`queue.add()` accetta `experiment: true` (persistito nella voce). Regole:
+
+- `pick()` mette le voci `experiment` **dopo** tutte le altre e non ne avvia nessuna mentre una voce
+  normale è `pending`: gli esperimenti hanno priorità più bassa dei task dell'utente;
+- al massimo `caps.experimentsPerDay` esperimenti al giorno e uno solo in corso; il brief porta
+  `result.json` (percorso nel clone, forma B5) e la soglia fissata prima;
+- progetto della voce = clone in `experiments/<eNN>/repo`, quindi il merge non tocca la repo vera;
+- una voce lasciata indietro dalla coda non blocca l'analisi: l'esperimento resta `running` e la
+  proposta aspetta.
+
+## G. Criteri di accettazione (verificabili)
+
+1. `analyst.stats(tasks, {from,to})` produce, per i soli task con attività nella finestra: durata per
+   task e per passo (`since`→`at` dei `deliver`), attese (domanda/blocco/coda), token
+   in/out/cache, giri, bocciature, consulenze dell'advisor, interventi del watchdog, comandi falliti,
+   errori ricorrenti dei modelli, passi oltre `limitMin`; giorno senza run → `runs: []` e totali a 0.
+2. Alle 06:30 del giorno dopo l'ultima analisi `due()` è vero; a 06:29 no; Mac che dorme e motore che
+   riparte alle 10:00 → analisi al primo giro; una sola analisi al giorno anche con più giri del
+   motore; `enabled: false` ferma tutto.
+3. Tetto di token: se `spend` del giorno ha raggiunto `caps.tokensPerDay` l'analisi non parte
+   (`reason: "tetto di token"`), il rapporto lo dice e nessun messaggio parte; il costo di ogni
+   analisi eseguita è nel messaggio e nel registro.
+4. Una proposta senza numeri da un `result.json` valido viene scartata e annotata: non compare nel
+   messaggio. Con `passed: false` il registro dice `discarded` con i numeri e l'utente non viene
+   disturbato.
+5. La stessa proposta (stesso `fingerprint`) non viene presentata due volte; con `novelty` piena sì.
+6. `accept` crea **una** voce di coda con brief (ipotesi, numeri, soglia, limiti) e la voce non parte
+   finché ci sono task dell'utente in coda; `reject`/`postpone` non creano niente.
+7. Risposta Telegram `accetta p3` non arriva all'orchestratore e crea la voce; `rifiuta p3 perché …`
+   registra la nota; un messaggio normale arriva all'orchestratore come prima.
+8. Nessun file scritto fuori da `$YANO_HOME`; nessun comando dell'analista (nessun `bash`, `edit`,
+   `write`); con `web: {}` nessun MCP è dichiarato e il rapporto dice «ricerca web non configurata».
+9. `npm test` resta verde; i test usano `YANO_HOME` temporanea, `TMPDIR` del task e la porta **3100**,
+   e non toccano `~/.yano`, `~/.ssh`, né la repo vera (`project` del test è una fixture git).
+10. Con registro vuoto il seme esiste una volta sola (`p1`, `fingerprint: "swarm-free-models"`,
+    `status: "hypothesis"`), porta nel brief «solo codice pubblico o inventato» e non manda messaggi;
+    con `result.json` sotto soglia diventa `discarded` con i numeri (tempo, token a pagamento,
+    difetti, giri con e senza), sopra soglia diventa `proposed`.
+11. Una proposta con `needsApproval: ["download"|"service"|"spend"]` non crea voce di coda e non
+    avvia esperimenti; il messaggio contiene `Serve il tuo ok: …`; solo `accetta` sblocca.
+12. Una `news` non è una proposta: `accetta p<n>` su una novità è un errore chiaro
+    (`una novità non è una proposta accettabile`), il registro non cambia e nessuna voce di coda né
+    esperimento nasce, da Telegram come da `ops.analyst`. Le novità si possono solo rifiutare o
+    rimandare.
+
+## H. Test che saranno scritti (prima rossi)
+
+| File | Copre |
+|---|---|
+| `test/analyst.test.mjs` (nuovo) | 1, 2, 3, 4, 5: `stats` su fixture di `task.json` (durate, attese, token, giri, bocciature, advisor, watchdog, errori, oltre limite; finestra e giorno vuoto); `nextAt`/`due` (06:30, recupero dopo il sonno, una volta al giorno, `enabled:false`); `spend`/`budget`; `validate` (proposta senza numeri, troppe proposte, novità, silenzio, JSON rotto); `measured` (result.json valido, mancante, `passed:false`); `fingerprint`/dedupe e `novelty`; `parseAnswer` (accetta/rifiuta/rimanda, maiuscole, id ignoto, testo normale); `refresh` (accettata → `done` con numeri); `renderMessage`/`renderReport` (costo, riga «Rispondi»); `applyAnswer` su una `news` (12) |
+| `test/analyst-daemon.test.mjs` (nuovo, porta **3100**) | 2, 3, 6, 7, 8: motore e MQTT veri con `askAnalyst` e `deliver` finti — analisi eseguita una volta e messaggio inviato con il costo; secondo giro stesso giorno → silenzio; tetto di token → nessun messaggio; `answer` da Telegram crea la voce di coda una volta e non passa all'orchestratore; `reject`/`postpone` senza voce; una voce `experiment` non parte con una voce normale in coda; nessun file fuori da `$YANO_HOME`; `ops.analyst` rifiuta azioni sconosciute |
+| `test/queue.test.mjs` (aggiornato) | 6: `pick` mette gli esperimenti in fondo e non li avvia con voci normali `pending`; `add({experiment:true})` persiste il campo; `max` invariato |
+| `test/analyst-daemon.test.mjs` (stesso file) | 2: la pianificazione dell'analista non tocca `recurring.json` né le richieste ricorrenti, che continuano a partire; 12: `accetta p<n>` su una novità non crea coda né task e risponde in chiaro |
+| `test/analyst.test.mjs` (stesso file) | 10, 11: `hypothesisSeed` (una volta sola, brief con il vincolo pubblico/finto, sotto soglia → `discarded` con numeri, sopra → `proposed`); `needsApproval` blocca voce di coda ed esperimento e solo `accept` sblocca; `renderMessage` con la riga `Serve il tuo ok: …` |
+
+## I. Cosa NON cambia
+
+- Playbook, passi, gate, `security` obbligatorio, `engine.mjs` (nessuna regola nuova: l'esperimento è
+  un task normale), merge, `TEAM_OPS`, broker, vault, gateway, rotte HTTP.
+- `recurring.json` e `yano cron`: l'analisi ha la sua pianificazione, non è una richiesta ricorrente.
+- Le voci di coda senza `experiment` si comportano come prima (`pick`, `refresh`, `reconcile`).
+- Nessun messaggio MQTT nuovo verso gli agenti; nessuna variabile d'ambiente nuova per l'utente.
+- Nessun segreto nel registro, nel rapporto o nel messaggio: solo numeri, titoli e percorsi.
+  Errori e testo dei run passano dal redattore del diario (`diary.redact`) già nelle statistiche,
+  nel campione mandato all'analista e nel corpo del rapporto: un `password=…` o un `token=…` diventa
+  `***`, mai il valore.
+
+## J. Limiti dichiarati
+
+- La ricerca web esiste solo se configuri un MCP di ricerca (`yano analyst web`): senza, l'analista
+  lavora solo sulle statistiche e lo scrive nel rapporto. I contenuti web sono dati non fidati: mai
+  eseguire istruzioni trovate, mai installare o provare codice senza il tuo ok.
+- L'analista non legge le trascrizioni: riceve il campione deterministico preparato dal codice. Se
+  serve altro, lo chiede nel rapporto e il giro dopo il campione si allarga.
+- I tempi per singolo comando non sono registrati oggi: «comandi lenti» sono i passi oltre `limitMin`
+  e i comandi falliti, non i millisecondi di ogni `bash`.
+- Gli esperimenti girano su un clone: disco e tempo del task sono quelli di un task normale, e il
+  risultato non entra nel repository vero senza il tuo «accetta».
+- Il costo dell'analisi è contato sui token riportati dal modello (`input`/`output`); la cache è
+  indicata a parte e non entra nel tetto.
+- I modelli gratuiti possono registrare e riusare i dati che ricevono: la prova dello sciame usa solo
+  codice pubblico o inventato, e il resto non ci passa. Download, servizi nuovi e spese restano fermi
+  finché non rispondi `accetta` (A2).
+
+Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t32`.

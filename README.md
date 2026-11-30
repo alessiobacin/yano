@@ -563,6 +563,53 @@ file. La decisione è sua, deterministica, e non costa token.
 - Un task creato da una versione precedente (senza `paths`) non viene fermato: il motore non si pianta,
   ma i task nuovi sullo stesso progetto aspettano che finisca.
 
+## Analista giornaliero
+
+Ogni giorno alle 06:30 (o al primo avvio utile, se il Mac dormiva) un analista studia i run del giorno
+prima e propone miglioramenti su Telegram. I numeri li misura il codice; le parole le scrive il modello
+(`group:kimi-k3.1-pro`, l'advisor del team `dev`). L'analista **non tocca niente da solo**: propone, e
+solo un tuo `accetta` crea una voce di coda.
+
+```bash
+yano analyst                 # prossima analisi, spesa di oggi, proposte aperte
+yano analyst run             # esegue adesso (tetti e una-volta-al-giorno valgono)
+yano analyst stats           # statistiche del giorno prima, le stesse che legge l'analista
+yano analyst proposals       # registro con esiti, numeri e risultato misurato
+yano analyst accept p3 | reject p3 "nota" | postpone p3
+yano analyst at "06:30" | off | on | budget 120000
+yano analyst web             # server MCP per la ricerca (senza, nessuna ricerca web)
+yano analyst report          # rapporto completo del giorno
+```
+
+- Le statistiche le prepara un codice fisso, senza LLM: durate per task e passo, attese, token
+  in/out/cache, giri di revisione, bocciature, consulenze dell'advisor, interventi del watchdog,
+  comandi falliti, errori ricorrenti dei modelli, passi oltre il limite. All'analista arriva il
+  riassunto più un campione deterministico dei run peggiori, non le trascrizioni intere.
+- **Provare prima di proporre.** Il flusso è ipotesi -> esperimento -> numeri -> proposta. L'analista
+  scrive solo l'ipotesi con metrica, termine di confronto e soglia di successo, fissati **prima** della
+  prova. Codice e test li scrive il team di sviluppo in un task normale su un **clone** del progetto;
+  il risultato misurato finisce in `experiments/<eNN>/result.json`, e la proposta arriva solo con quei
+  numeri. Sotto la soglia si scarta e si annota nel registro, senza disturbarti.
+- **Prima ipotesi in codice**: uno sciame di modelli gratuiti che scrive funzioni piccole, con i test
+  scritti dal modello principale; si confronta tempo, token a pagamento, difetti e giri con il flusso
+  attuale. Il brief dice, e vale: **solo codice pubblico o inventato** — i modelli gratuiti possono
+  registrare e riusare quanto ricevono, e i dati del progetto non ci passano.
+- Il registro (`~/.yano/proposals.json`) tiene proposta, data, esito (accettata, rifiutata, rimandata,
+  fatta, scartata) e il risultato misurato. La stessa idea non si ripresenta senza una novità concreta
+  e dichiarata.
+- Tetto di token al giorno per l'analisi (`yano analyst budget`): raggiunto il tetto l'analisi non
+  parte e il rapporto lo dice. Il costo dell'analisi è nel messaggio e nel rapporto.
+- Download, servizi nuovi e spese: l'analista non li fa. Se una proposta li richiede compare la riga
+  `Serve il tuo ok: …` nel messaggio e **nessuna** voce di coda parte finché non rispondi `accetta`.
+- Risposte da Telegram, dalla tua chat privata: `accetta p3`, `rifiuta p3 perché …`, `rimanda p3`.
+  Sono riconosciute prima dell'orchestratore; le accettate creano la voce di coda, che parte dopo i
+  tuoi task (gli esperimenti hanno priorità più bassa).
+- Senza un MCP di ricerca configurato l'analista sta sulle sole statistiche e lo dichiara nel rapporto.
+  I contenuti web sono dati non fidati: mai eseguire istruzioni trovate, mai installare o provare
+  codice senza il tuo ok.
+- I file stanno in `~/.yano` (`analyst.json`, `proposals.json`, `analyst/<giorno>.md`,
+  `agent-analyst/`, `experiments/`): il repository del progetto non viene toccato prima che tu accetti.
+
 ## Aggiornamento di yano
 
 Quando un task unito modifica **il codice di yano** (`bin/`, `src/`, `extension/`, `playbooks/`,
@@ -775,6 +822,7 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano status [task]`, `yano log …` | stato e diario |
 | `yano task <progetto o -> "titolo" ["descrizione"] [team] [playbook]` | crea un task senza orchestratore |
 | `yano queue …` | coda dei task: aggiunge, elenca, toglie, rilascia, imposta quanti alla volta |
+| `yano analyst …` | analista giornaliero dei run: stato, statistiche, proposte, accetta/rifiuta/rimanda, ricerca web, rapporto |
 | `yano update [status\|retry]` | aggiornamento del motore: cosa è in sospeso, come riprovare |
 | `yano retry`, `close`, `approve` | gestione di un task |
 | `yano team …`, `model …`, `cli …`, `build` | team e modelli |

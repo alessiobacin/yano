@@ -605,6 +605,7 @@ export default async function (pi: ExtensionAPI) {
       paths: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: file e cartelle che il task tocca" }))),
       skip: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: passi che non servono (contract, backend, frontend)" }))),
       frontend: Type.Optional(Type.String({ description: "solo nel piano: tipo del lavoro frontend — app | vetrina | rifacimento | nessuna (altra libreria o non React)" })),
+      paths: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: file e cartelle che il task toccherà, relativi al progetto (una cartella finisce con /)" }))),
       defects: Type.Optional(Type.Array(Type.Object({ step: Type.String(), text: Type.String() }))),
       visual: Type.Optional(Type.Array(Type.Object({ id: Type.String({ description: "id del rilievo della QA visuale" }), verdict: Type.String({ description: "true | false" }), reason: Type.String({ description: "perché è vero o falso, mai vuoto" }) }))),
       suppressions: Type.Optional(Type.Array(Type.Object({ tool: Type.String(), rule: Type.String(), file: Type.String(), line: Type.Optional(Type.Union([Type.Number(), Type.Null()])), commit: Type.Optional(Type.Union([Type.String(), Type.Null()])), reason: Type.String({ description: "un motivo concreto, senza valori" }) }, { description: "solo nel giudizio della scansione: le eccezioni che proponi, mai scritte da te" }))),
