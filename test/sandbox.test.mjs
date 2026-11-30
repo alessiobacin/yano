@@ -211,3 +211,14 @@ test("socket di herdr in ~/.config/herdr e binari docker di /usr/local e /opt/ho
   assert.ok(text.includes(JSON.stringify(path.join(home, ".config/herdr/herdr.sock"))));
   assert.ok(text.includes(JSON.stringify("/opt/homebrew/bin/docker")));
 });
+
+test("report coerente con la whitelist: la repo non è scrivibile e i file eseguiti fuori sandbox sono negati", () => {
+  const home = mkHome();
+  const lines = report({ enforced: false, reason: "test", sockets: ["/var/run/docker.sock"] });
+  const text = lines.join("\n");
+  assert.ok(!/scritture consentite.*repo/.test(text), "il report cita ancora la repo come scrivibile");
+  assert.match(text, /fuori sandbox/, "il report non dice che i file eseguiti fuori sandbox sono negati");
+  // la riga non deve contraddire il profilo: niente "repo" fra le scritture ammesse
+  const prof = profile({ home, runtime: path.join(home, "rt"), root: path.join(home, "yano-repo"), tmpdir: mkHome() });
+  assert.ok(prof.includes(`(deny file-write* (subpath ${JSON.stringify(path.join(home, "yano-repo"))}))`), "profilo e report divergono");
+});

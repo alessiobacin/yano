@@ -203,6 +203,6 @@ export function report({ enforced, reason, probe: result, sockets: sockList = []
   if (result) lines.push(`controllo sintassi: ${result.checks.syntax ? "ok" : "FALLITO"}`, `controllo canary: ${result.checks.canary ? "ok" : "FALLITO"}`);
   for (const s of sockList) lines.push(`socket ${s}: chiusa`);
   for (const b of bins) lines.push(`${b}: chiusa`);
-  lines.push("aperto: scritture consentite (runtime, temp, repo, home tranne il negato), rete loopback, processi avviati prima della sandbox");
+  lines.push("aperto: scritture in runtime e cartella temporanea, e nella home tranne i percorsi negati e i file eseguiti fuori sandbox (shell rc, LaunchAgents/Daemons, ~/.config/herdr); la repo yano non è scrivibile; rete loopback; processi avviati prima della sandbox");
   return lines;
 }
