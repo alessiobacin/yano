@@ -291,6 +291,20 @@ resto della macchina; il token del broker arriva all'orchestratore (è la sua cr
 vitale) e il limite resta questo. Seatbelt è deprecata da Apple ma supportata: se una versione la
 rifiuta, l'orchestratore non parte e non c'è un ripiego «senza sandbox».
 
+**Prova di enforcement (obbligatoria prima del merge, su macOS).** Su un host macOS il test
+`solo macOS: lettura diretta, figlio, .., socket e comandi di fuga falliscono davvero` esegue il
+profilo con `sandbox-exec` vero e deve passare, non essere saltato:
+
+```bash
+HOME=/tmp/t47-qa-home YANO_HOME=/tmp/t47-qa-home/.yano \
+YANO_WORK=/tmp/t47-qa-work TMPDIR=/tmp/t47-qa-tmp \
+node --test test/sandbox.test.mjs     # atteso: 8 pass, 0 fail, 0 skip
+```
+
+Verificato su Darwin 25.5.0: 8 pass, 0 skip (lettura diretta, da processo figlio, `..`, socket di
+docker/herdr e comandi di fuga negati; canary mai stampato). Su Linux quel caso è `skip` dichiarato
+perché `sandbox-exec` non esiste: non è una copertura mancante del codice, è la piattaforma.
+
 ## Come lavora
 
 1. **Intesa comune.** L'orchestratore guarda il progetto, chiede solo ciò che non può scoprire, ti ripete cosa ha capito con le assunzioni, e crea il task solo dopo il tuo ok esplicito. È l'unico momento di domande.
