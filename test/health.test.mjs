@@ -114,3 +114,29 @@ test("memoria: controllata ma non vitale; se è ferma yano parte lo stesso", asy
     else process.env.YANO_MEMORY_URL = url;
   }
 });
+
+test("i servizi di yano sono tre, in un posto solo: gateway, segreti, mqtt", async () => {
+  const { checkServices } = await import("../src/health.mjs");
+  const checks = await checkServices();
+  assert.deepEqual(checks.map((c) => c.name), ["gateway", "segreti", "mqtt"]);
+  // Nessuno dei tre è un errore che sfugge: sono controlli, anche quando il servizio è fermo.
+  for (const c of checks) assert.equal(typeof c.ok, "boolean", c.name);
+});
+
+test("staleFails: guasti vitali e servizi rimasti sul codice vecchio, non tutto il resto", async () => {
+  const { staleFails } = await import("../src/health.mjs");
+  const checks = [
+    { name: "herdr", ok: false, detail: "server non in esecuzione" },
+    { name: "gateway", ok: false, stale: true, detail: "gira 1111111, atteso 2222222" },
+    { name: "memoria", ok: false, detail: "ferma" },
+    { name: "segreti", ok: true, detail: "http://127.0.0.1:3200 · 2222222" },
+    { name: "un-servizio-vecchio", ok: false, stale: true },
+  ];
+  const fails = staleFails(checks);
+  assert.equal(fails.length, 3, fails.join("; "));
+  assert.ok(fails.some((f) => /^herdr/.test(f)));
+  assert.ok(fails.some((f) => /^gateway: gira 1111111, atteso 2222222/.test(f)));
+  assert.ok(!fails.some((f) => /memoria/.test(f)), "un guasto non vitale non ferma l'aggiornamento");
+  assert.ok(!fails.some((f) => /segreti/.test(f)));
+  assert.deepEqual(staleFails([]), []);
+});

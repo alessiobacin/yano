@@ -5656,3 +5656,201 @@ chiedere conferme e senza decidere lei.
 | `test/daemon-queue.test.mjs` (aggiunte) | 1, 2, 4: l'orchestratore (client senza team) legge e aggiunge voci; avviso `queue_idle` con `queueIds` e `command`, una volta sola, aggiornato quando cambia lo stato; `notifiedIdle` persistito. Il test 5 (team chiuso fuori) resta e deve continuare a passare |
 
 Nessun file nuovo; porta di prova invariata (`3340` nei test della coda, riservata a quei test).
+
+# Contratto v24 — l'aggiornamento riavvia ogni servizio cambiato e lo prova (task t38)
+
+Versione: **24** (task t38; piano e implementazione backend). Le v2–v23 restano **vincolanti e
+invariate** dove non toccate qui. Perimetro: **nessun frontend** (passo saltato, il lavoro è tutto nel
+motore e nei suoi processi).
+
+Difetto di partenza (visto con t28): dopo l'aggiornamento il motore gira sul codice nuovo ma il
+**gestore segreti** (`broker/bin/ysecret.mjs`) resta il processo vecchio, quindi le funzioni nuove
+della cassaforte non ci sono finché non lo si riavvia a mano. La stessa domanda vale per il gateway
+e per il broker MQTT.
+
+## A. Quali servizi, e cosa li fa cambiare
+
+| servizio | processo | codice che lo cambia | riavvio |
+|---|---|---|---|
+| motore | `src/daemon.mjs` | `bin/`, `src/`, `extension/`, `playbooks/`, `teams/`, `package.json`, `package-lock.json` | `hooks.restart` (v14, invariato) |
+| gateway | figlio del motore (`src/gateway.mjs`) | `src/gateway.mjs`, `src/secrets.mjs`, `src/context.mjs` | automatico: rinasce col motore |
+| gestore segreti | processo staccato `broker/bin/ysecret.mjs` | tutto `broker/**` (importa anche `src/classify.mjs`, `src/paths.mjs`) | sempre, **prima** del motore |
+| broker MQTT | container `yano-mqtt` | `mqtt/mosquitto.conf` e i file scritti da `src/broker.mjs` | solo se l'impronta della configurazione cambia |
+
+Due decisioni dichiarate:
+
+- `affectsEngine` estende i prefissi con **`broker/`** e **`mqtt/`**. Oggi un task che tocca solo il
+  gestore segreti (`broker/**`) non marca niente: è esattamente il difetto di t28. README, `docs/`,
+  `test/` e `examples/` restano fuori.
+- Il gestore segreti si riavvia **sempre** durante un aggiornamento, non solo quando il suo codice
+  cambia: è un processo staccato che costa circa un secondo, e l'aggiornamento parte solo quando non
+  c'è nessun incarico aperto (v14, C), quindi non interrompe nessun agente. Dire "è cambiato" per
+  singolo file è fragile: `broker/**` importa file da `src/`. Il broker MQTT invece **non** si
+  ricrea se la configurazione è identica: riavviarlo butterebbe giù le connessioni di motore, agenti
+  e tab Herdr per niente.
+
+## B. Revisione del codice eseguito: `src/rev.mjs` (nuovo)
+
+Un processo deve poter dire **quale commit sta eseguendo**, non quale versione "0.1.0" (costante
+scritta a mano, identica prima e dopo un aggiornamento).
+
+```js
+// Identità del codice che questo processo sta eseguendo: lo sha di HEAD letto all'avvio.
+export const REV = read();            // git -C ROOT rev-parse HEAD, letto una volta all'import
+export const shortRev = (rev) => rev ? String(rev).slice(0, 7) : "sconosciuta";
+export const sameRev = (a, b) => !a || !b || String(a).slice(0, 7) === String(b).slice(0, 7);
+```
+
+- `REV` è lo sha **intero** (40 hex) del commit da cui il processo è partito; `null` se `ROOT` non è
+  un repository (nessuna eccezione).
+- `sameRev` confronta i primi 7 caratteri; **`null` da una delle due parti = non misurabile = non un
+  guasto** (installazione senza `.git`): un controllo non inventa un guasto che non può provare.
+- Nessun file nuovo su disco, nessuna variabile d'ambiente.
+
+## C. API
+
+### C1. `GET /version` — gateway (nuovo)
+
+```json
+{ "name": "gateway", "rev": "<40 hex oppure null>", "pid": 1234 }
+```
+
+- `200` sempre, `content-type: application/json`. Nessuna autenticazione, come `/ping`: ascolta solo
+  su `127.0.0.1` e non espone segreti né configurazione.
+- Nessun errore previsto. `GET /ping` resta **identico** (`yano-gateway`): i client vecchi non
+  cambiano.
+
+### C2. `GET /v1/health` — gestore segreti: un campo in più
+
+```json
+{ "ok": true, "version": "0.1.0", "rev": "<40 hex oppure null>", "engine": "...", "uptimeSec": 12,
+  "policy": true, "vault": true }
+```
+
+Aggiunta **additiva** dentro `broker/lib/broker/server.mjs` (che già importa da `src/`): i client che
+non conoscono `rev` lo ignorano. `401` invariato (token mancante o sbagliato), come in v2.
+
+### C3. `vault.check({ rev })` — controllo locale, non HTTP
+
+- `check()` confronta il `rev` servito con `REV` del chiamante: uguali (o non misurabili) → `ok`
+  come oggi; diversi → `{ ok: false, stale: true, detail: "gira <a>, atteso <b> (yano up)" }`.
+- `rev` è iniettabile (`check({ rev })`) per la prova: nessun processo finto da avviare.
+- `start()` già riavvia un processo vivo ma muto; con `check()` che dice `stale` riavvia anche quello
+  **vecchio ma funzionante**. È così che `yano up` su un `git pull` manuale porta su il gestore nuovo.
+- **Dopo lo spawn il confronto non c'è più**: si aspetta solo che il processo risponda (`alive`,
+  `ok: true`), perché durante l'aggiornamento è il **motore vecchio** a riavviare i servizi, quindi il
+  suo `REV` è il commit di prima mentre il processo nuovo serve quello appena scritto su disco.
+  Confrontando i commit lì, ogni gestore appena lanciato sembrerebbe guasto e il riavvio fallirebbe
+  sempre. Il giudizio `stale` resta dov'è utile: `check()` e `health`.
+- `restart()` = `stop()` + `start()`: usato dall'aggiornamento.
+
+## D. Dipendenze: `src/deps.mjs` (nuovo)
+
+Se cambia un manifesto, le dipendenze vanno reinstallate **prima** del resto: la suite del commit
+nuovo deve girare con le dipendenze del commit nuovo.
+
+```js
+installCommands(files) -> [{ cwd, args }]   // pura, provabile senza eseguire niente
+install(files, { root, run })                // esegue in ordine, lancia al primo errore
+```
+
+| file cambiato | comando |
+|---|---|
+| `package.json`, `package-lock.json` | `npm ci --legacy-peer-deps --no-audit --no-fund` in `root` |
+| `broker/package.json`, `broker/package-lock.json` | `npm ci --omit=dev --no-audit --no-fund` in `root/broker` |
+
+Rispetto a `install.sh` c'è **una differenza voluta**: la radice installa anche le devDependencies,
+perché subito dopo gira la suite, che ne ha bisogno (`aedes` è una devDependency). Con `--omit=dev`
+la suite del commit nuovo non partirebbe e **ogni** aggiornamento che tocca un manifesto finirebbe in
+`tests_failed`. Il broker invece non ha devDependencies: resta il comando di `install.sh`.
+`files` senza manifesti → nessun comando. Errore →
+`dipendenze non installate: <comando> in <cartella>: <motivo>`.
+
+## E. Ordine dell'aggiornamento (`selfupdate.execute`)
+
+| # | passo | se fallisce |
+|---|---|---|
+| 1 | dipendenze (solo se cambia un manifesto) | `tests_failed`, nessun riavvio |
+| 2 | suite su `main` (v14, invariato) | `tests_failed` |
+| 3 | immagini dei team in container (v14, invariato) | `tests_failed` |
+| 4 | **servizi**: gestore segreti (`restart()`), broker MQTT (`startBroker()`, no-op se la config è identica) | `tests_failed` con motivo «servizi non riavviati: …» |
+| 5 | riavvio del motore (v14, invariato); il gateway riparte come figlio | `broken` |
+
+Nessuna fase nuova: «non si è attivato niente, la coda è ferma, riprova» è già il significato di
+`tests_failed` (v14, B). I passi 1 e 4 sono iniettabili (`deps`, `services`) come `suite`, `images`,
+`restart`: le prove non avviano npm, Docker né processi veri.
+
+Dopo un **rollback** (`settle`), prima del nuovo `restart` si rifanno le dipendenze perché
+`git reset --hard` ha riportato indietro il codice ma non `node_modules`; un errore lì → `broken`.
+
+## F. Cosa dicono i comandi
+
+`health.checkServices()` → i tre controlli in un posto solo: `gateway`, `segreti`, `mqtt`. Ogni
+controllo porta `rev` quando è misurabile, e `stale: true` quando il servizio risponde ma con un
+commit diverso da `REV`.
+
+- `yano update` (status): dopo il blocco delle fasi stampa `servizi:` e il rapporto dei tre controlli,
+  con il commit di ognuno.
+- `yano health`: gli stessi tre controlli entrano in `checkAll`; un servizio vecchio è `GUASTO` con
+  `gira <a>, atteso <b>`.
+- `settle` considera guasti vitali **e** `stale` (`staleFails`), così un gestore segreti rimasto
+  vecchio dopo il riavvio vale come health rosso e porta al rollback, invece di passare in silenzio.
+  `vitalNames` **non** cambia: senza cassaforte inizializzata `yano up` deve continuare a partire.
+
+```bash
+$ yano update
+nessun aggiornamento in sospeso (HEAD 4f2a9c1)
+servizi:
+ok     gateway  (127.0.0.1:7046 · 4f2a9c1)
+ok     segreti  (http://127.0.0.1:3200 · 4f2a9c1 · 3 segreti)
+ok     mqtt     (mqtt://127.0.0.1:1883 · aperto)
+```
+
+## G. Criteri di accettazione (verificabili)
+
+1. `affectsEngine(["broker/bin/ysecret.mjs"])` e `affectsEngine(["mqtt/mosquitto.conf"])` sono `true`;
+   `README.md`, `docs/api-contract.md`, `test/x.test.mjs` restano `false`.
+2. Dopo un aggiornamento il gestore segreti è un **processo nuovo**: `pid()` diverso da quello di
+   prima e `check() ok`, con `rev` uguale al nuovo `HEAD`.
+3. `execute` chiama `deps` **prima** di `suite`, e `services` **dopo** immagini e **prima** di
+   `restart`: un ordine sbagliato fa fallire la prova.
+4. Dipendenze non installabili → `tests_failed` con `dipendenze non installate`, `restart` **non**
+   chiamato, servizi **non** riavviati.
+5. Servizi non riavviabili → `tests_failed` con `servizi non riavviati`, `restart` non chiamato.
+6. `GET /version` del gateway risponde `{ name: "gateway", rev: <HEAD>, pid }`; `/ping` è ancora
+   `yano-gateway`.
+7. `/v1/health` del gestore include `rev`; `vault.check()` dice `ok` con lo stesso commit e
+   `{ ok: false, stale: true }` con uno diverso, senza mai lanciare.
+8. `yano update` stampa i tre servizi col loro commit; `yano health` mostra `GUASTO gateway (gira …,
+   atteso …)` quando il servizio è vecchio.
+9. `settle` con un controllo `stale: true` fra gli health rossi porta a `broken`/rollback e **non** a
+   `idle`.
+10. `installCommands` produce i comandi di sopra (radice senza `--omit=dev`, broker col comando di
+    `install.sh`) solo per i manifesti cambiati, e nessuno per gli altri file; `install` si ferma al
+    primo errore dicendo quale comando.
+11. Nessuna dipendenza nuova, nessuna API nuova oltre `GET /version`, nessun file di stato nuovo,
+    `~/.yano` e `~/.ssh` reali mai toccati dalle prove.
+
+## H. Test (prima rossi, poi verdi)
+
+| file | cosa copre |
+|---|---|
+| `test/rev.test.mjs` (nuovo) | `REV` è 40 hex o `null`; `shortRev`; `sameRev` (uguali, prefisso corto, `null` = non misurabile, diversi) |
+| `test/deps.test.mjs` (nuovo) | `installCommands` per `package-lock.json`, `broker/package.json`, entrambi (ordine), nessun manifesto; `install` con runner finto: comandi, cwd, si ferma al primo errore col comando nel messaggio |
+| `test/selfupdate.test.mjs` | `affectsEngine` per `broker/**` e `mqtt/**`; ordine deps→suite→services→restart; deps rotte → `tests_failed` senza riavvio; services rotte → `tests_failed` senza riavvio; `settle` rifà le deps dopo il rollback |
+| `test/gateway.test.mjs` | `GET /version` (nome, rev, pid, JSON, nessuna auth) accanto a `/ping` invariato |
+| `test/vault-health.test.mjs` | `/v1/health` con `rev`; `check()` `ok` con lo stesso commit, `stale` con uno diverso; `restart()` cambia il pid e resta `ok` |
+| `test/health.test.mjs` | `checkServices()` restituisce i tre nomi; `staleFails` prende solo `stale: true` e lascia stare i controlli normali |
+| `test/daemon-selfupdate.test.mjs` | con `services` iniettati: l'aggiornamento riavvia i servizi prima del motore; servizi rotti → coda ferma in `tests_failed` e motore **non** riavviato |
+
+## I. Cosa NON cambia
+
+- Fasi, `update.json`, guardie del rollback, `YANO_UPDATE`, `YANO_UPDATE_HEALTH_WAIT_MS`: v14
+  invariato.
+- Nessuna dipendenza nuova, nessun file di stato nuovo, nessuna porta nuova.
+- `vitalNames` e il blocco di partenza di `yano up` restano come sono.
+- Il passo `frontend` non serve: nessuna interfaccia toccata.
+- Le prove usano `YANO_HOME` e `TMPDIR` temporanei: `~/.yano` e `~/.ssh` reali mai toccati.
+
+Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t38`. Database di
+prova: `yano_t38`.

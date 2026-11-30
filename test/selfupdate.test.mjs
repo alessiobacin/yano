@@ -42,7 +42,7 @@ test("il proprio repository si riconosce dal toplevel, mai con un'eccezione", ()
 });
 
 test("quali file cambiano il motore", () => {
-  for (const files of [["src/engine.mjs"], ["teams/dev/team.json"], ["playbooks/feature.json"], ["package.json"], ["bin/yano.mjs"], ["extension/yano.ts"], ["package-lock.json"]]) {
+  for (const files of [["src/engine.mjs"], ["teams/dev/team.json"], ["playbooks/feature.json"], ["package.json"], ["bin/yano.mjs"], ["extension/yano.ts"], ["package-lock.json"], ["broker/bin/ysecret.mjs"], ["broker/package.json"], ["mqtt/mosquitto.conf"]]) {
     assert.equal(selfUpdate.affectsEngine(files), true, files.join(","));
   }
   assert.equal(selfUpdate.affectsEngine(["README.md", "docs/api-contract.md", "test/x.test.mjs"]), false);
@@ -323,4 +323,123 @@ test("rollback che non riesce: broken, non un restarting infinito", async () => 
   assert.equal(restarted, false, "senza rollback non si riavvia");
   assert.match(next.reason, /rollback/);
   assert.equal(git(repo, "rev-parse", "HEAD"), head0, "il tree è rimasto dov'era");
+});
+
+// --- Ordine, dipendenze e servizi (contratto v24, D/E) ---
+
+test("ordine dell'aggiornamento: dipendenze, suite, immagini, servizi, riavvio", async () => {
+  const repo = newRepo("ordine");
+  const order = [];
+  const pending = state({ phase: "pending", taskId: "t9", from: "aaa", commit: "bbb", files: ["broker/package.json"], images: true });
+  const after = await selfUpdate.execute(pending, {
+    root: repo,
+    deps: (files) => order.push(["deps", files]),
+    suite: () => (order.push("suite"), { status: "passed" }),
+    images: async () => order.push("images"),
+    services: async () => order.push("services"),
+    restart: async () => order.push("restart"),
+  });
+  assert.deepEqual(order, [["deps", ["broker/package.json"]], "suite", "images", "services", "restart"]);
+  assert.equal(after.phase, "restarting");
+});
+
+test("senza manifesti cambiati le dipendenze non si toccano, ma il passo c'è", async () => {
+  const repo = newRepo("senza-deps");
+  const order = [];
+  await selfUpdate.execute(state({ phase: "pending", from: "a", commit: "b", files: ["src/x.mjs"] }), {
+    root: repo,
+    suite: () => ({ status: "passed" }),
+    services: async () => order.push("services"),
+    restart: async () => order.push("restart"),
+  });
+  assert.deepEqual(order, ["services", "restart"]);
+});
+
+test("dipendenze non installate: tests_failed, né servizi né riavvio", async () => {
+  const repo = newRepo("deps-ko");
+  const order = [];
+  const events = [];
+  const next = await selfUpdate.execute(state({ phase: "pending", taskId: "t10", from: "a", commit: "b", files: ["package.json"] }), {
+    root: repo,
+    deps: () => { throw new Error("dipendenze non installate: npm ci in /x: EACCES"); },
+    suite: () => { order.push("suite"); return { status: "passed" }; },
+    services: async () => order.push("services"),
+    restart: async () => order.push("restart"),
+    notify: (s, text) => events.push([s.phase, text]),
+  });
+  assert.equal(next.phase, "tests_failed");
+  assert.match(next.reason, /dipendenze non installate/);
+  assert.deepEqual(order, [], "la suite non gira e non si riavvia niente");
+  assert.equal(events[0][0], "tests_failed");
+  assert.equal(selfUpdate.blocks(selfUpdate.load()), true);
+});
+
+test("servizi non riavviati: tests_failed, il motore non riparte", async () => {
+  const repo = newRepo("servizi-ko");
+  const order = [];
+  const next = await selfUpdate.execute(state({ phase: "pending", from: "a", commit: "b", files: ["src/x.mjs"] }), {
+    root: repo,
+    suite: () => (order.push("suite"), { status: "passed" }),
+    services: async () => { throw new Error("il gestore segreti non ha risposto su http://127.0.0.1:3200"); },
+    restart: async () => order.push("restart"),
+  });
+  assert.equal(next.phase, "tests_failed");
+  assert.match(next.reason, /servizi non riavviati/);
+  assert.match(next.reason, /gestore segreti/);
+  assert.deepEqual(order, ["suite"], "restart non chiamato");
+});
+
+test("dopo il rollback le dipendenze si rifanno prima del nuovo riavvio", async () => {
+  const repo = newRepo("deps-rollback");
+  const from = git(repo, "rev-parse", "HEAD");
+  fs.writeFileSync(path.join(repo, "a.txt"), "nuovo\n");
+  git(repo, "commit", "-am", "nuovo");
+  const restarting = state({ phase: "restarting", from, commit: git(repo, "rev-parse", "HEAD"), attempts: 0, files: ["package-lock.json"], lastGood: { commit: from, at: new Date().toISOString() } });
+  const order = [];
+  const next = await selfUpdate.settle(restarting, {
+    root: repo,
+    health: async () => [{ name: "herdr", ok: false, detail: "non risponde" }],
+    deps: (files) => order.push(["deps", files]),
+    restart: async () => order.push("restart"),
+    waitMs: 0,
+  });
+  assert.equal(next.phase, "restarting");
+  assert.equal(next.attempts, 1);
+  assert.deepEqual(order, [["deps", ["package-lock.json"]], "restart"], "reset --hard non tocca node_modules");
+  assert.equal(git(repo, "rev-parse", "HEAD"), from);
+});
+
+test("dipendenze rotte dopo il rollback: broken, nessun riavvio", async () => {
+  const repo = newRepo("deps-rollback-ko");
+  const from = git(repo, "rev-parse", "HEAD");
+  fs.writeFileSync(path.join(repo, "a.txt"), "nuovo\n");
+  git(repo, "commit", "-am", "nuovo");
+  const restarting = state({ phase: "restarting", from, commit: git(repo, "rev-parse", "HEAD"), attempts: 0, files: ["package.json"], lastGood: { commit: from, at: new Date().toISOString() } });
+  let restarted = false;
+  const next = await selfUpdate.settle(restarting, {
+    root: repo,
+    health: async () => [{ name: "herdr", ok: false, detail: "non risponde" }],
+    deps: () => { throw new Error("dipendenze non installate: npm ci in /x: ENOSPC"); },
+    restart: async () => { restarted = true; },
+    waitMs: 0,
+  });
+  assert.equal(next.phase, "broken");
+  assert.match(next.reason, /dipendenze/);
+  assert.equal(restarted, false);
+  assert.equal(git(repo, "rev-parse", "HEAD"), from, "il codice è comunque tornato indietro");
+});
+
+test("un controllo stale dopo il riavvio vale come guasto: rollback, non idle", async () => {
+  const repo = newRepo("stale");
+  const from = git(repo, "rev-parse", "HEAD");
+  fs.writeFileSync(path.join(repo, "a.txt"), "nuovo\n");
+  git(repo, "commit", "-am", "nuovo");
+  const restarting = state({ phase: "restarting", from, commit: git(repo, "rev-parse", "HEAD"), attempts: 0, lastGood: { commit: from, at: new Date().toISOString() } });
+  // Il gateway risponde ma sul commit vecchio: i vitali sono verdi, il servizio è stale.
+  const health = async () => [{ name: "herdr", ok: true }, { name: "gateway", ok: false, stale: true, detail: "gira 1111111, atteso 2222222" }];
+  const next = await selfUpdate.settle(restarting, { root: repo, health, restart: async () => {}, waitMs: 0 });
+  assert.equal(next.phase, "restarting");
+  assert.equal(next.attempts, 1);
+  assert.match(next.reason, /gateway.*gira 1111111/);
+  assert.equal(git(repo, "rev-parse", "HEAD"), from, "tornato al commit sano");
 });

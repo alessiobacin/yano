@@ -419,11 +419,17 @@ async function updateCommand(...rest) {
     return;
   }
   if (action !== "status") throw new Error("uso: yano update [status|retry]");
+  // I tre servizi, col commit che eseguono: un gestore segreti vecchio si vede qui (contratto v24, F).
+  const services = async () => {
+    console.log("servizi:");
+    console.log(health.report(await health.checkServices()));
+  };
   const s = await engine({ op: "selfUpdate", action: "status" }, { print: false });
   const sha = (v) => String(v ?? "").slice(0, 7);
   if (s.phase === "idle") {
     console.log(`nessun aggiornamento in sospeso (HEAD ${sha(s.head)})`);
     if (s.lastGood) console.log(`ultima versione buona: ${sha(s.lastGood.commit)} (${s.lastGood.at})`);
+    await services();
     return;
   }
   console.log(`aggiornamento di yano: ${s.phase}${s.reason ? ` — ${s.reason}` : ""}`);
@@ -435,6 +441,7 @@ async function updateCommand(...rest) {
   if (s.lastGood) console.log(`ultima versione buona: ${sha(s.lastGood.commit)} (${s.lastGood.at})`);
   console.log(`HEAD attuale di ${s.root}: ${sha(s.head)}`);
   if (s.phase === "tests_failed" || s.phase === "broken") console.log("per riprovare dopo aver corretto: yano update retry");
+  await services();
 }
 
 // Perché una voce aspetta, in una riga: chi la ferma e quali file (contratto v17, F).

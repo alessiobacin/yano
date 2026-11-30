@@ -112,3 +112,19 @@ test("il gateway inoltra x-llmproxy-strict-model solo se vale true o false", { t
   assert.equal((await call(undefined)).status, 200);
   assert.equal(seen.at(-1)["x-llmproxy-strict-model"], undefined);
 });
+
+test("il gateway dice nome, commit e pid su /version, senza password e senza segreti", { timeout: 10_000 }, async (t) => {
+  const gw = await startGateway({ port: 0, tokens: () => ({}) });
+  t.after(() => { gw.closeAllConnections(); gw.close(); });
+  const base = `http://127.0.0.1:${gw.address().port}`;
+  const res = await fetch(`${base}/version`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type"), /application\/json/);
+  const body = await res.json();
+  assert.equal(body.name, "gateway");
+  assert.equal(body.pid, process.pid, "è il processo del motore");
+  assert.match(body.rev, /^[0-9a-f]{40}$/);
+  assert.deepEqual(Object.keys(body).sort(), ["name", "pid", "rev"], "niente di più: nessun segreto");
+  // /ping resta com'era: i client vecchi non cambiano.
+  assert.equal(await (await fetch(`${base}/ping`)).text(), "yano-gateway");
+});

@@ -685,34 +685,53 @@ yano analyst report          # rapporto completo del giorno
 ## Aggiornamento di yano
 
 Quando un task unito modifica **il codice di yano** (`bin/`, `src/`, `extension/`, `playbooks/`,
-`teams/`, `package.json` o `package-lock.json`), il motore che sta girando ha ancora il codice vecchio
-in memoria: si aggiorna da solo, senza lasciare lavoro a metà.
+`teams/`, `broker/`, `mqtt/`, `package.json` o `package-lock.json`), il motore che sta girando ha
+ancora il codice vecchio in memoria: si aggiorna da solo, senza lasciare lavoro a metà. Ogni servizio
+il cui codice è cambiato viene riavviato: il **gestore segreti** (un processo a parte) e il **broker**
+MQTT, oltre al motore e al suo gateway. Altrimenti le funzioni nuove della cassaforte non ci sarebbero
+finché non riavvii a mano.
 
 1. Dopo il merge il motore segna l'aggiornamento come **in attesa** e la coda non avvia voci nuove.
 2. Aspetta che non ci sia **nessun incarico aperto**: un task attivo non viene mai interrotto.
-3. Esegue la suite su `main`. Se non passa **non si riavvia**: resta sul codice che sta funzionando,
-   la coda resta ferma e ricevi un avviso (anche su Telegram se sei assente).
-4. Ricostruisce le immagini dei team in container, poi si riavvia col codice nuovo.
-5. Il motore nuovo controlla i servizi vitali (`yano health`): se uno è guasto torna una volta sola al
-   commit sano precedente (`git reset --hard`, solo con l'albero pulito) e riprova; se anche il secondo
-   tentativo fallisce si ferma e aspetta te.
+3. Se è cambiato un manifesto (`package.json`, `package-lock.json`, `broker/…`) reinstalla le
+   dipendenze (anche quelle di sviluppo della radice: la suite gira subito dopo e ne ha bisogno), poi
+   esegue la suite su `main`. Se qualcosa non passa **non si riavvia**: resta sul codice che sta
+   funzionando, la coda resta ferma e ricevi un avviso (anche su Telegram se sei assente).
+4. Ricostruisce le immagini dei team in container, **riavvia il gestore segreti** (sempre: costa un
+   secondo e a quel punto non c'è nessun incarico aperto) e il broker MQTT **solo se la sua
+   configurazione è cambiata**, poi si riavvia col codice nuovo; il gateway rinasce con lui.
+5. Il motore nuovo controlla i servizi vitali (`yano health`): se uno è guasto, **o risponde ma su un
+   commit diverso dal nuovo** (è rimasto vecchio), torna una volta sola al commit sano precedente
+   (`git reset --hard`, solo con l'albero pulito) e riprova; se anche il secondo tentativo fallisce si
+   ferma e aspetta te.
 
 ```bash
 $ yano update
-aggiornamento di yano: pending
-commit da attivare: 4f2a9c1 (da 1b7e003)
-file che cambiano il motore: src/engine.mjs, playbooks/feature.json
-HEAD attuale di /Users/me/.yano/app: 4f2a9c1
+nessun aggiornamento in sospeso (HEAD 4f2a9c1)
+servizi:
+ok     gateway  (127.0.0.1:7046 · 4f2a9c1)
+ok     segreti  (http://127.0.0.1:3200 · 4f2a9c1 · 3 segreti)
+ok     mqtt     (mqtt://127.0.0.1:1883 · aperto)
 $ yano update retry        # dopo aver corretto quello che non andava
 ```
 
-Fasi: `pending` (in attesa), `restarting` (riavvio in corso), `tests_failed` (la suite non passa),
-`broken` (i servizi non tornano su). Lo stato sta in `~/.yano/update.json`, leggibile solo da te.
-Un task che tocca solo documentazione o test **non** ferma la coda.
+Fasi: `pending` (in attesa), `restarting` (riavvio in corso), `tests_failed` (dipendenze, suite,
+immagini o servizi non a posto), `broken` (i servizi non tornano su). Lo stato sta in
+`~/.yano/update.json`, leggibile solo da te. Un task che tocca solo documentazione o test **non** ferma
+la coda.
+
+Se le dipendenze non si installano la suite non parte e la coda si ferma con «dipendenze non
+installate: …»; se un servizio non si riavvia, con «servizi non riavviati: …». In tutti e due i casi
+il motore resta sul codice che funziona e si riprova con `yano update retry`.
 
 Se la suite non riesce nemmeno a partire, o la cartella del motore non è un repository, vale come
 suite rossa: non si riavvia niente. Se il controllo dei servizi non è eseguibile, o il rollback
 automatico non riesce, la coda resta ferma in `broken` e riparte con `yano update retry`.
+`yano update` e `yano health` mostrano il commit che ogni servizio sta eseguendo: `GUASTO gateway
+(gira 1b7e003, atteso 4f2a9c1)` vuol dire che è rimasto il processo vecchio.
+
+Le prove automatiche usano `YANO_HOME` e una cartella temporanea: **non toccano mai** `~/.yano` né
+`~/.ssh` reali.
 
 Variabili: `YANO_UPDATE=off` disattiva tutto (nessuna marcatura, nessun riavvio),
 `YANO_UPDATE_HEALTH_WAIT_MS` (120000) quanto si aspetta che i servizi tornino su.
