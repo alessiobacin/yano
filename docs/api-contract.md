@@ -6231,6 +6231,7 @@ voce. Tabella vincolante (le prime due righe sono i difetti del 30/11):
 
 | Errore di `create` | `env` | Perché |
 |---|---|---|
+| broker del team non avviato (`startBroker` fallito, solo team in container) | **sì** | l'ambiente non è pronto, non la voce |
 | container non preparato (`ensureBox` fallito: docker, immagine, avvio) | **sì** | l'ambiente non è pronto, non la voce |
 | `servizi non pronti, task non creato:` + report (broker, llmproxy, container, CLI/MCP/skill, sonda modelli) | **sì** | idem |
 | `ruolo <r>: il modello <m> non esiste più` (F) | **sì** | configurazione del team da correggere, la voce è sana |
@@ -6274,7 +6275,9 @@ Alla **transizione** a coda ferma (giro in cui `blocked` passa da `null` a ogget
 
 Nessuna ripetizione ai giri successivi (flag in memoria per episodio: un riavvio del motore, con
 `blocked` già su file, avvisa **una** volta di nuovo). Allo sblocco, una volta sola:
-`notifier.clear("queue:blocked")`, `{ event:"queue_unblocked", launched:[...] }`. Gli avvisi per
+`notifier.clear("queue:blocked")`, `{ event:"queue_unblocked", launched:[...] }` — anche quando il
+fermo veniva da file e il primo lancio dopo il riavvio passa subito (in quel caso `queue_blocked`
+non viene emesso, ma lo sblocco sì). Gli avvisi per
 voce (`queue_stopped`/`queue_resumed`, v12/v15) e `queue:idle` (v22) restano come sono e **non**
 scattano per un guasto d'ambiente.
 
@@ -6310,8 +6313,9 @@ lo stesso `blocked` (l'estensione inoltra la risposta così com'è).
   chiama `modelli del team <name>`, è `ok: false`, e finisce nel `reason` di `blocked` (B) così
   l'utente legge **ruolo e modello** in Telegram e in `yano queue list`.
 - Modelli `llmproxy` (auto) non si controllano. Se la lista non si legge (llmProxy giù) il controllo
-  **non accusa nessuno** e non produce righe: il guasto lo dice già `llmproxy`, e un falso «il
-  modello non esiste» farebbe cambiare configurazione per niente.
+  **non accusa nessuno**: nessuna riga `ruolo …`, resta una riga `ok: true` con
+  `lista dei modelli non leggibile (lo dice llmproxy)` — il guasto lo dice già `llmproxy`, e un falso
+  «il modello non esiste» farebbe cambiare configurazione per niente.
 - Cache in memoria 30 minuti **solo** sul risultato letto (come le sonde di `checkTeam`).
 
 ## G. Criteri di accettazione (verificabili)

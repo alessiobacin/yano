@@ -492,10 +492,15 @@ const waitingText = (w) => {
 async function queueCommand(...rest) {
   const [action = "list", ...more] = rest;
   if (action === "list") {
-    const { max, items, update } = await engine({ op: "queue", action: "list" }, { print: false });
+    const { max, items, update, blocked } = await engine({ op: "queue", action: "list" }, { print: false });
     console.log(`massimo ${max} task alla volta`);
     // Un aggiornamento in sospeso ferma la coda: la riga dice perché e cosa fare (v14, D2).
     if (update) console.log(`aggiornamento di yano: ${update.phase}${update.reason ? ` — ${update.reason}` : ""} (yano update)`);
+    // Coda ferma per un guasto d'ambiente: il motivo intero, multi-riga, e cosa succede (v27, E).
+    if (blocked) {
+      console.log(`coda ferma: ${blocked.reason}`);
+      console.log("le voci restano in attesa; si riprova da sola quando il controllo torna ok");
+    }
     if (!items.length) return console.log("la coda è vuota");
     for (const i of items) {
       const suffix = i.status === "waiting_after" ? ` — dopo ${i.after.join(", ")}` : i.status === "waiting_user" ? " — aspetta te" : i.waiting ? ` — ${waitingText(i.waiting)}` : i.reason ? ` — ${i.reason}` : "";

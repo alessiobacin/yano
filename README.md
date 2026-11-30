@@ -601,6 +601,13 @@ yano queue start q3         # rilascia una voce che aspetta te
   l'avviso per voce (`queue_stopped`) di cui sopra.
 - Se c'è un **aggiornamento del motore in sospeso** (vedi sotto) la coda non avvia niente: le voci
   restano `pending` e partono quando il motore gira sul codice nuovo. `yano queue list` lo dice.
+- **Un guasto d'ambiente non è un guasto della voce**: se un controllo prima del lancio è rosso
+  (llmProxy giù, broker del team o container non preparato, credenziale mancante, modello di un
+  ruolo sparito, team da correggere) le voci **restano in attesa**, la coda smette di lanciare e ti arriva **un** avviso
+  (Telegram e orchestratore) con l'errore completo, non solo la prima riga. Riprova da sola quando il
+  controllo torna ok: non serve rifare `yano queue add`. `yano queue list` mostra la coda ferma e il
+  motivo intero (`blocked` in `~/.yano/queue.json`). Restano `stopped` solo gli errori della voce:
+  progetto non git, percorso o id sbagliato, doppione, immagine mancante, `design.url` non valida.
 
 ### Task in parallelo quando non toccano gli stessi file
 
@@ -793,6 +800,8 @@ yano model set dev advisor <modello>    # "off" per spegnerlo
 ```
 
 Ogni lavoro è controllato da un agente con **un altro modello**; la regola vale sulla configurazione (il task non parte) e sul modello che ha risposto davvero (il passo si blocca). I team forniti usano `opencode-go:muse-spark-1.3-contributor`, `opencode-go:deepseek-v4.1-flash` e `group:kimi-k3.1-pro`: se il tuo llmProxy ha altri modelli, assegnali con `yano model set`.
+
+Se un ruolo punta a un modello che llmProxy **non serve più**, `yano health` lo dice per ruolo e per nome — `GUASTO modelli del team dev  (ruolo backend: il modello opencode-go:vecchio non esiste più (serviti: …))` — e la coda resta ferma con lo stesso testo in `yano queue list`: correggi con `yano model set dev backend <modello>`. Con la lista dei modelli illeggibile (llmProxy giù) il controllo **non accusa nessuno**: il guasto lo dice già la riga `llmproxy`.
 
 **Advisor:** un modello più capace che legge incarico, ultime mosse, diff e screenshot e dice cosa fare (non ha strumenti). Interviene quando un passo supera il tempo, alla seconda bocciatura, per un agente fermo o su richiesta; massimo 2 volte per passo e 5 per task.
 

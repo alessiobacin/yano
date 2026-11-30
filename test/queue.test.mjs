@@ -82,7 +82,7 @@ test("save scrive atomico in 0600 e la rilettura è identica", () => {
   assert.equal(mode, 0o600, "queue.json è leggibile solo da te");
   assert.equal(fs.existsSync(`${queue.QUEUE_FILE}.tmp`), false, "nessun file temporaneo rimasto");
   fs.rmSync(queue.QUEUE_FILE);
-  assert.deepEqual(queue.load(), { version: 1, max: 2, items: [] }, "senza file la coda è vuota, con il massimo di default");
+  assert.deepEqual(queue.load(), { version: 1, max: 2, items: [], blocked: null }, "senza file la coda è vuota, con il massimo di default");
 });
 
 test("remove toglie le voci senza task vivo", () => {
@@ -426,4 +426,37 @@ test("notifiedIdle: scritto da add, letto anche da un file vecchio senza il camp
   fs.writeFileSync(queue.QUEUE_FILE, JSON.stringify(old));
   const loaded = queue.load();
   assert.equal(loaded.items[0].notifiedIdle, false);
+});
+
+test("blocked: la coda ferma con il motivo intero, e lo sblocco (v27)", () => {
+  const state = queue.empty();
+  assert.equal(state.blocked, null, "coda libera di default");
+  // File scritto prima della v27: il campo manca e vale `null`, come `recoverable` in v15.
+  queue.save(queue.empty());
+  assert.equal(queue.load().blocked, null);
+
+  const reason = "servizi non pronti, task non creato:\nGUASTO llmproxy  (HTTP 503)\nGUASTO modello opencode-go:muse-spark  (nessuna risposta)";
+  const first = Date.parse("2026-11-30T21:00:00.000Z");
+  assert.equal(queue.block(state, reason, first), true, "prima volta: episodio nuovo");
+  assert.deepEqual(state.blocked, { at: "2026-11-30T21:00:00.000Z", reason }, "il motivo non si tronca alla prima riga");
+  queue.save(state);
+  assert.deepEqual(queue.load().blocked, state.blocked, "sblocco e motivo restano su file");
+
+  // Un secondo guasto dello stesso episodio non sposta l'istante d'inizio.
+  assert.equal(queue.block(state, "altro guasto", first + 30_000), false);
+  assert.equal(state.blocked.at, "2026-11-30T21:00:00.000Z");
+
+  assert.equal(queue.unblock(state), true);
+  assert.equal(state.blocked, null);
+  assert.equal(queue.unblock(state), false, "già libera: niente da fare");
+});
+
+test("isBlocked: ferma i lanci finché il ritentativo non è scaduto", () => {
+  const state = queue.empty();
+  const now = Date.parse("2026-11-30T21:00:00.000Z");
+  assert.equal(queue.isBlocked(state, now, now + 60_000), false, "coda libera: si lancia");
+  queue.block(state, "GUASTO llmproxy", now);
+  assert.equal(queue.isBlocked(state, now, now + 60_000), true, "dentro la finestra: non si lancia");
+  assert.equal(queue.isBlocked(state, now + 60_000, now + 60_000), false, "finestra scaduta: si ritenta");
+  assert.equal(queue.isBlocked(state, now + 90_000, now + 60_000), false);
 });
