@@ -254,3 +254,108 @@ La prova vera del fix è la suite completa del motore sul Mac dopo il merge (sel
 non esiste, `yano` non è nel `PATH` e `~/.yano/update.json` non c'è. Attesi dopo il retry su main
 fixato: `phase=idle`, `lastGood` sul commit del fix, gateway+segreti sul commit nuovo, coda che
 riparte da sola.
+
+# Intervento t46-8 — suite completa verde: due rossi residui (`daemon-memory` corsa, `teams` zip ENOENT)
+
+Il fix di t46 (`test/vault-isolation.test.mjs`, commit `63cea68`) resta **intatto**: qui non è stato
+ritoccato. Applicati i rilievi QA t46-7 sul commit `63cea68`: la suite completa era ancora rossa per
+due test **non legati al fix**, entrambi riprodotti in questo container.
+
+## Riproduzione (prima delle correzioni)
+
+`TMPDIR=/work/tmp/t46 npm test --silent` sullo stesso commit (stesso comando del motore):
+
+```
+ℹ tests 658 | pass 655 | fail 1 | skipped 2 → EXIT 1
+✖ scrittura rifiutata: riga nel registro, voce in coda, ritentata al prossimo evento
+  AssertionError: la voce sta in coda, non fra i salvati
+    at test/daemon-memory.test.mjs:337
+```
+
+`teams.test.mjs:48` non è fallito qui (lo shim `zip`/`unzip` è in `PATH`), ma il difetto è lo stesso
+visto dal motore: `execFileSync("zip", …)` incondizionato → `spawnSync zip ENOENT` dove il binario
+non c'è.
+
+## Correzione 1 — `test/daemon-memory.test.mjs`: corsa fra rifiuto e ritentativo
+
+Causa: il finto server rifiuta **solo il primo** documento del task (`refuseTaskId = null` subito
+dopo il 500). Un evento di memoria successivo ritenta e la scrittura riesce prima che il test legga
+la coda: `t.memory.queue.find(x => (x.attempts ?? 0) >= 1)` → `undefined`. Con `waitFor` che
+interroga ogni 50 ms la finestra è reale, e sotto il carico della suite intera si allarga (da solo il
+file passava 7/7: è una corsa, non un guasto deterministico).
+
+Fix (solo il finto server e il test, nessuna modifica a `src/`): dopo il 500 i **ritentativi di quel
+task restano appesi** finché il test non li libera.
+
+```
+ let refuseTaskId = null;
++let holdTaskId = null;          // ritentativi di quel task appesi finché il test non li libera
++const heldRetries = [];
+…
+-  req.on("end", () => {
++  req.on("end", async () => {
+…
+-  if (refuseTaskId && body.metadata?.task === refuseTaskId) { refuseTaskId = null; return res.writeHead(500, …); }
++  if (refuseTaskId && body.metadata?.task === refuseTaskId) { holdTaskId = refuseTaskId; refuseTaskId = null; return res.writeHead(500, …); }
++  if (holdTaskId && body.metadata?.task === holdTaskId) await new Promise((r) => heldRetries.push(r));
+```
+
+Nel test, dopo le asserzioni sulla coda (invariate: `pending`, `attempts === 1`, non fra i salvati)
+il ritentativo viene liberato, e il `finally` libera comunque (niente richiesta appesa per sempre):
+
+```
++    holdTaskId = null;
++    heldRetries.splice(0).forEach((resolve) => resolve());
+```
+
+Le asserzioni del test restano identiche: la prova "rifiuto → riga nel registro, voce in coda con
+`attempts: 1`, non fra i salvati → ritentata al prossimo evento e scritta con id" è la stessa.
+
+## Correzione 2 — `test/teams.test.mjs`: `zip`/`unzip` non sono prerequisiti della suite
+
+Causa: il test invocava `execFileSync("zip", …)` senza chiedersi se il binario c'è; `src/teams.mjs`
+usa anche `unzip` per leggere gli archivi. Senza shim nel `PATH` (o su una macchina senza `zip`)
+arriva `spawnSync zip ENOENT` e la suite diventa rossa per l'ambiente.
+
+Fix: le due asserzioni che non dipendono dagli archivi restano sempre eseguite; la parte `.zip` si
+salta con una diagnostica quando `zip`/`unzip` mancano. Conteggio dei test invariato (658), nessuno
+skip aggiunto: dove i binari ci sono il test gira come prima.
+
+```
++const hasZip = ["zip", "unzip"].every((bin) => { try { execFileSync(bin, ["-v"], { stdio: "ignore" }); return true; } catch { return false; } });
+-test("sorgenti: pacchetto singolo, cartella di pacchetti e zip", () => {
++test("sorgenti: pacchetto singolo, cartella di pacchetti e zip", (t) => {
+   assert.deepEqual(teams.readSource(source).map((p) => [p.name, p.agents]), [["acme-sec", 3]]);
++  assert.throws(() => teams.readSource(path.join(tmp, "home-vuota")), /non trovata/);
++  if (!hasZip) return t.diagnostic("zip/unzip non disponibili in PATH: la prova sugli archivi .zip è saltata");
+   const dir = path.join(tmp, "zips");
+   …
+-  assert.throws(() => teams.readSource(path.join(tmp, "home-vuota")), /non trovata/);
+ });
+```
+
+## Verifica
+
+- File toccati, comando del motore: `test/teams.test.mjs` → `tests 7 pass 7 fail 0`; con `PATH`
+  ridotto senza shim (`/usr/local/sbin:…`) → `tests 7 pass 7 fail 0` + diagnostica "zip/unzip non
+  disponibili in PATH: la prova sugli archivi .zip è saltata" (prima: ENOENT).
+- `test/daemon-memory.test.mjs` → `tests 7 pass 7 fail 0`, due esecuzioni consecutive.
+- Suite completa, `TMPDIR=/work/tmp/t46 npm test --silent` (stesso comando del motore): `tests 658
+  pass 656 fail 0 skipped 2`, nessuna sezione `failing tests`. Skips preesistenti/fuori ambito:
+  `vault-isolation` (docker assente) e QA visuale (`playwright-cli`).
+- `git diff --check` pulito; `git diff 63cea68 -- src broker teams .yano-scan-ignore.json` **vuoto**;
+  `~/.yano/update.json` mai aperto; nessun segreto in documenti o log.
+- `consegne/verifica.md` era già modificato dal verifier: **non l'ho toccato né ripristinato**.
+
+## Rollback
+
+- `git restore --source=HEAD -- test/daemon-memory.test.mjs test/teams.test.mjs` (torna a `63cea68`,
+  il fix di t46 resta);
+- `rm -rf /work/tmp/t46` (backup `backup/*.orig-20261130T172844`, log delle suite, yano-* dei test);
+- `node_modules/` radice e `broker/` restano (gitignored, fuori dal commit).
+
+## Resta da fare (fuori dal container, per disegno)
+
+La prova reale del fix di t46 richiede Docker (qui non c'è: test skippato) e il retry dell'operatore
+sul Mac: `yano update retry` fino a `phase=idle`, `lastGood` sul commit fixato, gateway+segreti sul
+commit nuovo, coda che riparte da sola.

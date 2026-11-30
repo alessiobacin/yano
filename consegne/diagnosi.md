@@ -56,3 +56,22 @@ QA visuale: solo desktop.
   owner del processo) l'environ è leggibile → `EXIT 0`.
 - Suite completa (658 test / 0 fail) la lancia il motore sul Mac dopo il merge, poi `yano update
   retry` dell'operatore fino a `phase=idle` con `lastGood` sul commit fixato.
+
+## Log di verifica t46-8 (suite completa verde, due rossi residui chiusi)
+
+- Prima: `TMPDIR=/work/tmp/t46 npm test --silent` su `63cea68` → `tests 658 | pass 655 | fail 1 |
+  skipped 2` (EXIT 1), rosso `daemon-memory.test.mjs:337 "la voce sta in coda, non fra i salvati"`
+  (corsa fra rifiuto e ritentativo). `teams.test.mjs:48` `spawnSync zip ENOENT` non riproducibile
+  qui (shim in PATH) ma stesso difetto: binario dato per scontato.
+- Correzioni (solo test, nessun cambio di comportamento): `daemon-memory` tiene appesi i ritentativi
+  del task dopo il 500 finché il test non li libera; `teams` salta la sola parte `.zip` con
+  diagnostica se `zip`/`unzip` mancano.
+- Dopo: `test/daemon-memory.test.mjs` 7/7 (×2), `test/teams.test.mjs` 7/7 (anche con `PATH` ridotto:
+  diagnostica al posto di ENOENT), suite completa `tests 658 | pass 656 | fail 0 | skipped 2` in due
+  esecuzioni, nessuna sezione `failing tests`. Skip: `vault-isolation` (docker assente), QA visuale
+  (`playwright-cli`), entrambi preesistenti.
+- Perimetro: `git diff 63cea68 -- src broker teams .yano-scan-ignore.json` vuoto; fix t46
+  (`test/vault-isolation.test.mjs`) invariato; `~/.yano/update.json` mai aperto.
+- Resta all'operatore sul Mac (per disegno, qui Docker e il motore non ci sono): suite del motore sul
+  Mac → `yano update retry` fino a `phase=idle` con `lastGood` sul commit fixato, gateway+segreti sul
+  commit nuovo, coda che riparte.

@@ -41,13 +41,20 @@ write(path.join(source, "pack.json"), JSON.stringify({
   ] }],
 }));
 
-test("sorgenti: pacchetto singolo, cartella di pacchetti e zip", () => {
+// zip/unzip sono binari di sistema: dove non ci sono (container senza shim in PATH) la prova sugli
+// archivi si salta invece di far fallire la suite con ENOENT.
+const hasZip = ["zip", "unzip"].every((bin) => {
+  try { execFileSync(bin, ["-v"], { stdio: "ignore" }); return true; } catch { return false; }
+});
+
+test("sorgenti: pacchetto singolo, cartella di pacchetti e zip", (t) => {
   assert.deepEqual(teams.readSource(source).map((p) => [p.name, p.agents]), [["acme-sec", 3]]);
+  assert.throws(() => teams.readSource(path.join(tmp, "home-vuota")), /non trovata/);
+  if (!hasZip) return t.diagnostic("zip/unzip non disponibili in PATH: la prova sugli archivi .zip è saltata");
   const dir = path.join(tmp, "zips");
   fs.mkdirSync(dir);
   execFileSync("zip", ["-qry", path.join(dir, "acme-sec.zip"), "."], { cwd: source });
   assert.equal(teams.readSource(dir)[0].name, "acme-sec");
-  assert.throws(() => teams.readSource(path.join(tmp, "home-vuota")), /non trovata/);
 });
 
 test("conversione: prompt senza Paperclip, playbook valido, modelli diversi, MCP spenti", () => {

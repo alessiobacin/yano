@@ -31,11 +31,15 @@ const docs = [];
 const searches = [];
 let docSeq = 0;
 let refuseTaskId = null;
+// Dopo il rifiuto i ritentativi di quel task restano appesi finché il test non li libera: così la
+// voce rifiutata resta in coda con `attempts: 1` e non c'è corsa con un ritentativo che la sposta.
+let holdTaskId = null;
+const heldRetries = [];
 const json = { "content-type": "application/json" };
 const memoryServer = http.createServer((req, res) => {
   const chunks = [];
   req.on("data", (c) => chunks.push(c));
-  req.on("end", () => {
+  req.on("end", async () => {
     let body = {};
     try { body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}; } catch { body = {}; }
     const ns = /\/ns\/([a-z0-9_-]+)\//.exec(req.url)?.[1];
@@ -52,7 +56,8 @@ const memoryServer = http.createServer((req, res) => {
       const extra = Object.keys(body).filter((k) => k !== "content" && k !== "metadata");
       if (extra.length) return res.writeHead(400, json).end(JSON.stringify({ error: "unrecognized_keys", keys: extra }));
       // Rifiuta il primo documento di un task preciso: nessun test ne consuma il guasto.
-      if (refuseTaskId && body.metadata?.task === refuseTaskId) { refuseTaskId = null; return res.writeHead(500, json).end(JSON.stringify({ error: "guasto finto" })); }
+      if (refuseTaskId && body.metadata?.task === refuseTaskId) { holdTaskId = refuseTaskId; refuseTaskId = null; return res.writeHead(500, json).end(JSON.stringify({ error: "guasto finto" })); }
+      if (holdTaskId && body.metadata?.task === holdTaskId) await new Promise((r) => heldRetries.push(r));
       const doc = { id: `d${++docSeq}`, ns, content: body.content, metadata: body.metadata };
       docs.push(doc);
       return res.writeHead(200, json).end(JSON.stringify({ id: doc.id, status: "queued" }));
@@ -338,6 +343,9 @@ test("scrittura rifiutata: riga nel registro, voce in coda, ritentata al prossim
     assert.equal(refused.status, "pending");
     assert.equal(refused.attempts, 1);
     assert.equal(t.memory.written.some((w) => w.hash === refused.hash), false, "non è data per scritta");
+    // Sblocca il ritentativo: era tenuto appeso dal finto server apposta per questo controllo.
+    holdTaskId = null;
+    heldRetries.splice(0).forEach((resolve) => resolve());
     // Al prossimo evento di memoria la coda si ritenta: la voce arriva a monte con id.
     await waitFor(() => t.memory.written.some((w) => w.hash === refused.hash && w.id), 120_000);
     assert.ok(docs.some((d) => d.metadata?.task === task.id && d.content === refused.text), "scritta a monte al ritentativo");
@@ -345,6 +353,8 @@ test("scrittura rifiutata: riga nel registro, voce in coda, ritentata al prossim
     await waitFor(() => t.steps.backend?.memory?.chars > 0, 60_000);
   } finally {
     refuseTaskId = null;
+    holdTaskId = null;
+    heldRetries.splice(0).forEach((resolve) => resolve());
   }
 });
 
