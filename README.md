@@ -276,11 +276,12 @@ skill, playbook), dentro o fuori dalla repo.
 
 Il workspace Herdr di ogni team residente (gli altri) resta sempre aperto: `yano up` lo crea se
 manca e ci tiene una tab `in attesa`, che la chiusura delle tab dei task non tocca. Se riavvii Herdr
-o yano, il motore lo ricrea al primo giro. Il motore tocca solo i workspace che ha creato lui, quelli
-registrati in `~/.yano/workspaces.json`: un workspace con lo stesso nome creato da te non viene mai
-rinominato, chiuso o riempito di tab. Se un'etichetta di un team residente è già di un workspace tuo,
-per quel team nessun agente apre tab (limite dichiarato: l'etichetta registrata è la prova che il
-workspace è nostro). I team `onDemand` restano come prima: il workspace nasce col primo task.
+o yano, il motore lo ricrea al primo giro (o lo riprende, se Herdr l'ha tenuto con un id nuovo). Il
+motore tocca solo i workspace registrati in `~/.yano/workspaces.json`: un workspace con il nome di un
+team ma non registrato è tuo, e non viene rinominato, chiuso o riempito di tab — per quel team nessun
+agente apre tab. Limite dichiarato: quando l'etichetta è registrata, un workspace con quel nome torna
+nostro anche dopo un riavvio di Herdr, quindi non chiamare `sviluppo` un workspace personale. I team
+`onDemand` restano come prima: il workspace nasce col primo task.
 
 ### Remediation
 
