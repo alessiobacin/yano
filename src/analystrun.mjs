@@ -1,5 +1,5 @@
 // Il giro dell'analista: prepara il materiale, chiama il modello senza strumenti, scrive il rapporto.
-// L'analista non ha bash, edit o write: legge il riassunto e risponde in JSON (contratto v19, A).
+// L'analista non ha bash, edit o write: legge il riassunto e risponde in JSON (contratto v20, A).
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

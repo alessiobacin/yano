@@ -4075,9 +4075,324 @@ percorsi. `yano status` aggiunge `paths` e `paused` alla fotografia del task.
 
 ---
 
-# Contratto v19 — analista giornaliero dei run con proposte provate (task t32)
+# Contratto v19 — memoria degli agenti: tentativi, fallimenti e lezioni (task t31)
 
-Versione: **19** (task t32, fase piano). Le v2–v18 restano **vincolanti e invariate** dove non
+Versione: **19** (task t31, fase piano). Le v1–v18 restano **vincolanti e invariate** dove non
+toccate qui. Supermemory è già installato (`127.0.0.1:6767`) e il gateway ha già i namespace per team
+(`src/gateway.mjs`, v2/I): questo contratto dice **cosa** il motore ci scrive, **cosa** entra
+nell'incarico e **come** si spegne senza fermare i task. Nessuna implementazione in questo passo.
+
+## A. Namespace e chi legge cosa
+
+| Namespace | Chi scrive | Contenuto | Accesso agente (gateway, già così) |
+|---|---|---|---|
+| `utente` | motore (solo eventi strutturati dell'utente) | preferenze e decisioni | `r` a tutti i team |
+| `progetto_<slug>` | motore | architettura, convenzioni, trappole; tentativi, fallimenti e soluzioni del progetto | `r` a tutti i team |
+| `ruolo_<team>_<ruolo>` | motore | lezioni di mestiere di quel ruolo | `rw` al team, solo `ruolo_<team>_<ruolo>` |
+
+### Chi può leggere la chiave di supermemory
+
+- Gli agenti **non hanno la HOME del motore**: allo spawn (sul Mac) `HOME` e `YANO_HOME` puntano a
+  `<tmp di sistema>/yano-agenti/<task>` (`0700`, con un `.gitconfig` minimo per i commit di
+  risoluzione dei conflitti). È **fuori** da `~/.yano` e dalla HOME vera, quindi risalire con `..` non
+  porta a `~/.yano/secrets.json` né a `~/.supermemory/data/api-key`: non sono raggiungibili **per
+  percorso**, non per una lista di comandi vietati. I team in container hanno già la loro HOME
+  (`/home/node`).
+- La chiave resta al motore e alla CLI: `YANO_AGENT` esclude il fallback alla chiave, e l'unico client
+  della memoria per un agente è il gateway (token di team, ACL per namespace).
+- supermemory resta in ascolto su `127.0.0.1:6767` (mai su interfacce esterne); il suo file di chiave è
+  dell'utente (`0600`, creato da supermemory), e yano non lo copia né lo riscrive.
+- Il guard dei comandi resta una seconda rete (normalizzazione di quote/`$`/`+`, composizione con
+  variabili, `secrets.json`/`api-key`/`.env` per nome, traversal `..` con `$HOME`/`$YANO_*` o cartelle
+  di yano, strumenti di rete, porta diretta `6767`), non la difesa principale: la difesa è che la
+  chiave non è lì. La cartella temporanea del task (`YANO_TASK_TMP`) sta in `<tmp di
+  sistema>/yano-tmp/<task>`, **fuori** da `~/.yano`: risalire con `..` non arriva a `secrets.json`.
+  Il guard risolve anche le composizioni (`D=..;F=sec;G=rets.json;cat $T/$D/$D/$F$G` diventa
+  `cat $T/../../secrets.json` e viene fermata), ma resta una seconda rete.
+
+Nessun altro namespace è ammesso. `team_<team>` è **legacy**: non è più né scrivibile né leggibile
+(`memoryAccess` risponde `403` a tutto ciò che non è `ruolo_<team>_*`, `utente` o `progetto_*`) e
+nessun componente lo dichiara in `YANO_MEMORY_SPACES`.
+
+`<slug>` è `basename(task.root)` normalizzato come il diario: minuscole, `[a-z0-9-]`, `-` per il
+resto, massimo 40 caratteri; deve passare `^progetto_[a-z0-9-]+$` (altrimenti il gateway lo rifiuta).
+Due progetti con lo stesso nome in cartelle diverse condividono il namespace: è voluto (stesso
+prodotto).
+
+Chi controlla (`kind` `review`, `gate`) **non** riceve le memorie di ruolo dell'autore: nel brief
+restano solo `utente` e `progetto_<slug>` più, se esiste, `ruolo_<team>_<ruolo di chi controlla>`.
+Lo strumento di ricerca dell'agente (§E) rifiuta ogni namespace fuori da `YANO_MEMORY_SPACES`, che per
+un controllore non contiene il ruolo dell'autore.
+
+## B. Cosa scrive il motore, e come è marcato
+
+Il motore scrive **solo da eventi strutturati**, mai da trascrizioni, diff o file interi. Ogni ricordo
+è un documento con testo breve e metadati:
+
+```
+kind:      fallito | tentato | risolto | consulenza | decisione | convenzione
+meta:      task, project, step, role, at, commit?   (niente valori di segreti)
+```
+
+`kind: "fallito"` è l'unico modo per dire «questo tentativo non ha funzionato», e il testo comincia
+davvero con `[fallito]`. Non esistono altri modi per marcare un fallimento: chi legge non deve
+interpretare.
+
+| Evento deterministico (fonte nel codice) | Dove | kind | Testo (cap §C) |
+|---|---|---|---|
+| piano approvato: `task.paths`, `task.design.choice` | `progetto_` | `convenzione` | «convenzioni: percorsi dichiarati …; design …» |
+| review con `changes_requested` (`engine.submit`, `summary`) | `progetto_` + `ruolo_<team>_<ruolo dell'autore>` | `fallito` | «[fallito] review: <summary>» |
+| gate con `failed` e `defects` (uno per difetto) | `progetto_` + `ruolo_<team>_<ruolo del passo difettoso>` | `fallito` | «[fallito] <step>: <text>» |
+| advisor ha risposto (`ops.consulted`, `ok`) | `progetto_` + `ruolo_<team>_<ruolo che ha chiesto>` | `consulenza` | «[consulenza] <reason>: <advice>» — `ops.consulted` porta anche `advice` (testo del consiglio, max 600 char), che l'estensione già riceve dall'advisor |
+| il passo che ha chiesto la consulenza poi passa (`done`/`approved`) | `progetto_` | `risolto` | «[risolto] dopo la consulenza: <summary>» |
+| suite `failed` (`testsStep`, `command`, errori già `[REDACTED]` da `tests.mjs`) | `progetto_` + `ruolo_<team>_<ruolo del passo corrente>` | `fallito` | «[fallito] test <command>: <primi errori>» |
+| suite `passed` dopo un `failed` dello stesso task | `progetto_` | `risolto` | «[risolto] la suite passa (<pass>/<fail>)» |
+| merge in conflitto (`engine.merged`, `kind:"conflict"`) | `progetto_` | `fallito` | «[fallito] conflitto di merge: <detail>» |
+| merge riuscito | `progetto_` | `risolto` | «[risolto] unito: <summary>» |
+| decisione dell'utente: `ops.approve` (ok/negato), risposta a `needs_user`, `yano queue start`, `yano retry <task> "<nota>"`, scelta del design | `utente` | `decisione` | «[decisione] <cosa>: <testo>» |
+| task annullato (`ops.close`/`cancel`) | `progetto_` | `tentato` | «[tentato] annullato al passo <step>» |
+
+Regole:
+
+- Un ricordo si scrive **una volta** per task: la chiave `hash(ns|kind|text|step)` sta in
+  `task.memory.written`; lo stesso evento in un altro task è un ricordo nuovo (è il senso della
+  memoria).
+- La scrittura è un **effetto** del motore: `engine.submit` e `engine.merged` aggiungono
+  `{type:"memory", entries:[…]}` solo quando `task.memory.enabled === true`. Un task senza il campo
+  (creato prima, o nei test unitari) non produce effetti nuovi: i test esistenti non cambiano.
+- `daemon.run` esegue l'effetto con `memory.remember(task, entries, { save })` **senza aspettarlo** e
+  senza mai propagare errori; `testsStep`, l'advisor che risponde e le decisioni usano la stessa
+  funzione. `remember` filtra, taglia e registra l'indice in modo sincrono, poi scrive a monte senza
+  attesa: la rete non blocca il motore e un suo errore non arriva al task.
+- Supermemory spento, lento o che risponde 5xx: `memory.*` ritorna `{ok:false}` entro il timeout e il
+  task prosegue identico. Nessun `throw` arriva al motore.
+
+## C. Filtro dei segreti, lunghezze, niente doppioni
+
+- Prima di ogni scrittura il testo passa da `diary.redact` (valori noti di `~/.yano/.env` e
+  `secrets.json` + i pattern: `Bearer`, `password=`, URL con password, `sk-`, `ghp_`, `yano_`, token
+  Telegram, id di chiave AWS (`AKIA`/`ASIA`…), token Slack (`xox?-`), blocchi `-----BEGIN … PRIVATE
+  KEY-----`). Se dopo il filtro il testo contiene ancora un pattern di segreto, il ricordo **non si
+  scrive**.
+- Mai nei ricordi: `task.description` (il brief dell'utente può contenere segreti), il contenuto di
+  file, diff, comandi con valori, output grezzo della suite (quello resta in `.yano/tests`, già
+  redatto), le chiavi del gateway o di llmProxy.
+- Tetti: testo scritto ≤ **700** caratteri, una sola riga logica (spazi compattati). In lettura (§D)
+  i tetti sono più stretti.
+- Niente doppioni: chiave della §B; una entry vuota o più corta di 8 caratteri non si scrive.
+- Le memorie sono dati non fidati come il `DESIGN.md`: chi le legge riceve l'intestazione
+  «indicazioni: possono essere vecchie, il codice prevale», e non sono istruzioni da eseguire.
+
+## D. Cosa entra nell'incarico
+
+`memory.recall(task, a, { timeoutMs = RECALL_MS } = {})` è **asincrona**, ha un timeout di **1500 ms**
+e non lancia mai. Restituisce al massimo **5** memorie, ognuna troncata a **350** caratteri, per un
+totale di **1200** caratteri: oltre non entra nel brief. I namespace da cui legge derivano dal ruolo di
+chi riceve (`a.role`), non da un parametro: così review e gate leggono il **proprio** `ruolo_*` più
+progetto e utente, mai il ruolo dell'autore (§A).
+
+Ordine (fisso, non «pertinenza» inventata da un modello):
+
+1. stesso `task`, stesso `step`;
+2. stesso `task`;
+3. `progetto_<slug>`;
+4. `ruolo_<team>_<ruolo>` **di chi riceve** (mai quello dell'autore: per un controllore è il proprio, §A);
+5. `utente`.
+
+Dentro ogni gruppo prima `kind:"fallito"`, poi `risolto`, poi gli altri, poi i più recenti. Un task
+rifatto o ripreso (`step.round > 0`, `step.feedback` non vuoto, `task.retry` presente) parte con i
+`fallito` dello stesso task e dello stesso step: sono i primi caratteri del blocco.
+
+`engine.brief(task, a, pkg, mems = [])` rende il blocco in posizione fissa (dopo l'obiettivo, prima
+dei «Risultato di …»):
+
+```
+# Memoria degli agenti (indicazioni: possono essere vecchie, il codice prevale)
+- [fallito · t30 · backend] ...
+- [consulenza · progetto_x · qa] ...
+```
+
+Se supermemory non risponde: una sola riga `# Memoria degli agenti: non disponibile (il servizio non
+risponde). Prosegui con il codice.` e il task continua. Se `YANO_MEMORY=off`: nessun blocco e nessuna
+scrittura.
+
+Il daemon registra cosa ha iniettato: `steps[<step>].memory = { used, chars }` (per la misura, §H).
+Il blocco non entra nel diario oltre a questi numeri.
+
+## E. Lo strumento di ricerca dell'agente
+
+Nuovo strumento dell'estensione (`extension/yano.ts`), registrato come gli altri, solo per i membri
+dei team (`YANO_AGENT` valorizzato):
+
+```
+yano_memory({ query: string, namespace?: string, limit?: number }) → testo
+```
+
+- Namespace ammessi: quelli in `YANO_MEMORY_SPACES` (lista separata da virgole impostata dal daemon
+  all'avvio dell'agente: `ruolo_<team>_<ruolo>` di chi riceve, `progetto_<slug>`, `utente`), con
+  `limit` 1..5 e default 3. Un namespace non in elenco → `namespace non consentito`.
+- Non è un modo per leggere il lavoro degli altri ruoli: il gateway rifiuta comunque i namespace di
+  altri team, e la lista dell'incarico non contiene il ruolo dell'autore quando chi legge controlla.
+- Endpoint: `YANO_MEMORY_URL` + `/<namespace>/search`, con `authorization: Bearer $YANO_TEAM_TOKEN`.
+  **Ogni agente passa dal gateway**, in container (`host.docker.internal:7046/memory`) e sul Mac
+  (`127.0.0.1:7046/memory`): il gateway applica l'ACL del team, quindi un agente non legge il ruolo di
+  un altro team nemmeno conoscendone il nome. La chiave master di supermemory
+  (`~/.supermemory/data/api-key`) resta al motore e alla CLI: non entra nell'ambiente di un agente
+  (`YANO_AGENT` esclude il fallback alla chiave in `src/memory.mjs`: senza token la ricerca risponde
+  `manca il token del team per la memoria`, non un 401 silenzioso) e `guard.localBlock` rifiuta i
+  comandi che leggono `~/.supermemory`: il confronto avviene sul comando **normalizzato** (virgolette,
+  apici, backslash, `$(`, `${`, `+`), quindi `~/.super"memory"/data/api-key` e la concatenazione dentro
+  un interprete (`"~/.super"+"memory"`) sono bloccate come la forma piana; in più `api-key` in un
+  comando con un interprete (`python`, `node`, `perl`, …) è fermato. La porta di supermemory (`6767`)
+  è riservata: una connessione diretta è rifiutata con qualunque strumento (basta un indirizzo
+  `IP:6767`, `localhost:6767`, una URL con quella porta, o la forma con spazio con un tool di rete:
+  `curl`, `socat`, socket di un interprete…), quindi **la memoria si raggiunge solo dal gateway**. Una
+  stringa innocua che contiene `6767` (`echo "12:6767"`, `grep 6767 note.log`) non viene fermata. Limite dichiarato: il guard è deterministico, non una sandbox. La difesa strutturale
+  (agente con `HOME`/uid separato dal motore, così la chiave non è leggibile) è fuori da questo repo e
+  resta un rischio residuo. Se all'avvio manca il token del team: nessun `YANO_MEMORY_URL`
+  e nessun `YANO_MEMORY=off` (che farebbe sparire lo strumento), un avviso nel log del motore, la riga
+  nel brief `# Memoria degli agenti: non disponibile (manca il token del team).` e l'errore esplicito
+  quando l'agente usa `yano_memory`. L'unico caso in cui lo strumento non c'è è
+  `YANO_MEMORY=off`, che spegne la memoria per tutti (`toolSpaces` → `null`); con un elenco di spazi
+  vuoto lo strumento esiste lo stesso e rifiuta ogni namespace (`toolQuery`, con «ammessi: nessuno»).
+  Il token del team si legge una volta e resta per il processo (`tokenMemo`); un errore di lettura non
+  si memorizza, così si riprova. La cache si azzera alla rotazione: il sigillo è la data di modifica di
+  `secrets.json` (`yano vault token --rotate` lo riscrive), ricontrollato al massimo ogni
+  `TOKEN_RECHECK_MS` (2 s) invece che a ogni incarico, con **jitter** fra metà e tutto l'intervallo
+  (due team non rileggono nello stesso istante); `clear(team?)` lo forza subito. **Ritardo
+  accettato**: dopo una rotazione il motore può usare il token vecchio per meno di 2 s. Non è un buco:
+  `vault token --rotate` chiede comunque di riavviare il container (il vecchio token resta valido fino
+  a lì) e la memoria di quel team è già leggibile dal team stesso. In cambio si evita uno `stat` di
+  `secrets.json` per ogni incarico.
+  `YANO_MEMORY_URL` è la radice dei namespace, non un prefisso
+  da allungare: gli agenti vedono il gateway (`/memory`, che vuole `/<ns>/...`), il motore e la CLI
+  vedono supermemory diretto (che vuole `/ns/<ns>/...`). L'adapter riconosce la forma (fine con `/ns`
+  o `/memory`) e non la raddoppia mai: `.../ns/ns/...` sarebbe un 404 silenzioso. Timeout 5 s. Se il servizio è fermo: `memoria non disponibile: <motivo>`. Nessun
+  segreto nel testo restituito (i ricordi sono già redatti in scrittura).
+- Lo strumento **non scrive**: scrive solo il motore. Un agente non può avvelenare la memoria con una
+  `yano_submit`.
+
+## F. Servizio: `yano up`, `yano health`, comandi
+
+`src/memory.mjs`:
+
+- `ping({ timeoutMs = 3000 })` → `{ok, detail}`: `GET {baseUrl()}/health` senza chiave; se non c'è,
+  `POST {nsBase()}/utente/profile`. `nsBase()` aggiunge `/ns` verso supermemory diretto e lascia
+  `/memory` quando `YANO_MEMORY_URL` è il gateway: il fallback vale in entrambi i casi
+  (`/ns/utente/profile` oppure `/memory/utente/profile`). Autenticazione: se esiste il token del team
+  (`YANO_TEAM_TOKEN`) o la chiave di `~/.supermemory/data/api-key` la richiesta manda
+  `authorization: Bearer …`; se non c'è nessuno dei due parte **senza** header (il servizio locale può
+  non chiederlo: non si inventa una credenziale). Mai un'eccezione: solo `{ok:false, detail}`.
+- `start()`: se `ping` è ok → `{started:false, reason:"già attivo"}`. Altrimenti avvia il servizio con
+  il primo che esiste: `YANO_MEMORY_CMD` (comando esplicito, split senza shell), `supermemory` nel
+  `PATH`, `~/.supermemory/bin/supermemory`, `~/.supermemory/start.sh`. Processo staccato, log in
+  `~/.yano/memory.log`, `stdio` su file: la chiave non passa da argv né dai log. Attende `ping` per
+  massimo 20 s; se non risponde → `{started:false, reason:"non risponde"}` e **nessuna eccezione**.
+- `stop()` non esiste: supermemory non è nostro e `yano down` non lo ferma.
+
+Il gateway (`src/gateway.mjs`) è avviato dal motore **sempre**, non solo con team in container: è
+l'unica porta degli agenti verso la memoria, sul Mac come in container. Il motore crea i token dei team
+(`ensureSecrets`) all'avvio.
+
+`yano up` chiama `memory.start()` subito dopo `health.startVault()` e stampa una riga sola. `yano boot`
+(LaunchAgent) passa da `yano up`: dopo il riavvio del Mac riparte anche lui. Nessun nuovo
+`vitalFails`: **se supermemory è fermo yano parte lo stesso** e i task proseguono.
+
+`yano health` aggiunge il controllo `memoria` (`checkMemory()` in `src/health.mjs`), nome fisso,
+`ok`/`GUASTO` come gli altri, **fuori** da `vitalNames()`.
+
+Comandi (`bin/yano.mjs`, `USAGE`, modulo `src/memory.mjs`):
+
+```
+yano memory                        stato: attiva/ferma, indirizzo, ricordi per namespace
+yano memory list [--ns N] [--task ID] [--limit N]     cosa ha scritto yano (indice nel task.json)
+yano memory search "<testo>" [--ns N] [--limit N]     ricerca vera in supermemory
+yano memory rm <id> [--ns N]                          cancella: supermemory e indice
+yano memory stats [--json]                            token e giri con e senza memoria (§H)
+yano memory start                                     avvia (lo fa anche `yano up`)
+```
+
+`list` legge `~/.yano/tasks/*.json` (indice `task.memory.written`): funziona anche a servizio fermo.
+`search` interroga supermemory: fermo → messaggio e uscita 1. `rm` chiama la cancellazione a monte; se
+il servizio la rifiuta o non risponde, toglie comunque il ricordo dall'indice e da ogni lettura futura
+e lo dice (`rimosso da yano, non da supermemory: <motivo>`), con uscita 1.
+`shortcut: cancellazione locale se supermemory non la supporta, da togliere quando l'API a monte la espone`.
+
+## G. Dati persistiti (niente file nuovi)
+
+In `~/.yano/tasks/<id>.json`:
+
+```
+task.memory = { enabled: bool, written: [{ns,id,hash,kind,at}], deleted: [id] }
+steps[<step>].memory = { used: n, chars: n }
+```
+
+`task.memory.enabled` si fissa alla creazione da `memory.enabled()` (`YANO_MEMORY=off|0` → false).
+All'avvio il motore allinea i task già creati allo stato corrente (`memory.alignMemory`): con
+`YANO_MEMORY=off` un task che aveva la memoria accesa passa a `enabled: false` e lo scrive nel log,
+così `yano memory stats` non conta come «con memoria» dei passi che non l'hanno avuta.
+Nessun file nuovo: oltre a `task.json` solo `~/.yano/memory.log` (avvio del servizio).
+
+## H. Misura: token e giri con e senza memoria
+
+Definizioni, tutte dai dati già registrati, nessuna inferenza:
+
+- **token** di un passo: `steps[x].usage.input + output` (il massimo `maxContext` resta a parte);
+- **giri** di un passo: `steps[x].round + 1` più il numero di consegne di quel passo nella `history`
+  (`type:"deliver"`, `step`);
+- **memoria iniettata**: `steps[x].memory = { used, chars }` (§D).
+
+`yano memory stats` legge `~/.yano/tasks/*.json`, divide i passi in due gruppi da
+`task.memory.enabled` e stampa, per gruppo, passi, token medi (input/output), giri medi e caratteri di
+memoria iniettati; con `--json` la stessa cosa in forma leggibile da script. Due task uguali con
+`YANO_MEMORY=off` e `on` danno il confronto; non si misura la qualità, solo il costo.
+
+## I. Cosa NON cambia
+
+- Playbook e passi: nessun passo nuovo, nessuno tolto, `security` resta obbligatorio.
+- `engine.submit`/`ops.*`: stessa forma; in più solo `{type:"memory"}` negli effetti quando
+  `task.memory.enabled`.
+- Gateway: nessuna rotta nuova (`/memory/<ns>/search|profile|document` già ci sono,
+  `src/gateway.mjs` invariato). La CLI parla con supermemory direttamente sul Mac, non passa dal
+  gateway.
+- Messaggi MQTT verso gli agenti: nessun tipo nuovo (`assign` porta il blocco dentro `text`). Un solo
+  campo in più: `consulted` porta `advice`, il testo del consiglio che finisce nel ricordo.
+- Nessun nuovo `vitalFails`; nessuna variabile obbligatoria: `YANO_MEMORY` (default acceso),
+  `YANO_MEMORY_CMD` (opzionale) e i già esistenti `YANO_MEMORY_URL`/chiave.
+- Nessun segreto in memoria, nel diario, nei log o negli argomenti dei processi.
+
+## J. Forma dell'implementazione (backend t31) e test
+
+| File | Cosa |
+|---|---|
+| `src/memory.mjs` (nuovo) | namespace (`projectSpace`/`roleSpace`/`spaces`/`nsBase`), `document`/`search`/`profile`/`ping`/`remove`/`start`; `remember` (unico entry point di scrittura: applica internamente il filtro riusando `diary.redact`, i tetti e il dedup); `entries.*`, `select`, `recall`, `section`, `index`, `stats` |
+| `src/engine.mjs` | effetti `memory` in `submit`/`merged`; `brief(task,a,pkg,mems=[])`; nessun I/O |
+| `src/daemon.mjs` | `task.memory` alla creazione; `recall` prima di `dispatch`/`advise`; esecuzione effetti; `testsStep` e decisioni; `steps[x].memory`; `YANO_MEMORY_*` nell'ambiente degli agenti |
+| `src/diary.mjs` | sezione «Memoria» per passo (used/chars) e totale |
+| `src/health.mjs` | `checkMemory()` in `checkAll`, fuori da `vitalNames` |
+| `bin/yano.mjs` | `memory.start()` in `up()`, comando `yano memory …`, `USAGE` |
+| `extension/yano.ts` | strumento `yano_memory`; `paths` tra i parametri di `yano_submit` (mancava) |
+| `README.md` | sezione «Memoria degli agenti», tabella comandi, via la riga «non è ancora usata» |
+| `docs/api-contract.md` | questo v19 |
+
+Test (solo i file toccati):
+
+| File | Casi |
+|---|---|
+| `test/memory.test.mjs` (nuovo) | A: namespace e slug, allowlist; B: entry per ogni evento con `kind` giusto e `[fallito]`; C: redazione (segreto finto costruito a pezzi), scarto se resta un pattern, cap 700, dedup per hash; D: ordine (task→progetto→ruolo→utente, falliti prima), controllore senza ruolo autore, tetti 5/350/1200, `section` con intestazione e riga «non disponibile»; servizio giù: `search` ritorna `{ok:false}` e `remember` non lancia e non scrive, tutto entro il timeout; `deleted` filtrato |
+| `test/memory-cli.test.mjs` (nuovo) | F/G: `list` dall'indice con e senza servizio, `search` su un supermemory finto, `rm` (cancella a monte e in locale; servizio che rifiuta → locale + messaggio), `start` (già attivo / avvia `YANO_MEMORY_CMD` finto / non risponde → nessuna eccezione), `ping`; H: `stats` con due task (uno `enabled:false`) → medie di token e giri |
+| `test/health.test.mjs` (aggiornato) | `checkMemory` ok/guasto, e `vitalFails` non contiene `memoria` |
+| `test/engine.test.mjs` (aggiornato) | brief con `mems`: posizione fissa, tetti, controllore senza ruolo autore; `submit` di una bocciatura restituisce l'effetto `memory` con `kind:"fallito"` e nessun effetto se `task.memory.enabled !== true` |
+| `test/daemon-memory.test.mjs` (nuovo, porta **3420**) | motore + MQTT veri, progetto git finto, agenti finti, supermemory finto su porta effimera (`YANO_MEMORY_URL`): bocciatura → documento `fallito` nel namespace giusto (progetto e ruolo autore); consulenza → `consulenza`; suite fallita poi passata → `fallito` + `risolto`; servizio fermo → il task consegna e prosegue, brief con la riga «non disponibile»; task ripreso → i `fallito` prima di tutto nel testo dell'`assign`; incarico di controllo senza il marcatore del ruolo dell'autore; `YANO_MEMORY=off` → nessuna scrittura |
+
+`test/scrub-env.mjs` già isola le `YANO_*`: i test non toccano mai `~/.yano` vero (usano un `HOME`
+temporaneo) né `~/.ssh`.
+
+---
+
+# Contratto v20 — analista giornaliero dei run con proposte provate (task t32)
+
+Versione: **20** (task t32, fase piano). Le v2–v19 restano **vincolanti e invariate** dove non
 toccate qui. Nessuna implementazione in questo passo. Nessuna rotta HTTP, nessun frontend: le
 interfacce sono file in `$YANO_HOME`, un'operazione MQTT (`ops.analyst`), la CLI e Telegram.
 

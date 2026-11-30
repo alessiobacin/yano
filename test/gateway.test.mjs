@@ -5,7 +5,7 @@ import { startGateway, memoryAccess } from "../src/gateway.mjs";
 
 test("namespace: i propri in scrittura, quelli comuni in lettura, gli altri no", () => {
   assert.equal(memoryAccess("dev", "ruolo_dev_qa"), "rw");
-  assert.equal(memoryAccess("dev", "team_dev"), "rw");
+  assert.equal(memoryAccess("dev", "team_dev"), null, "team_* non lo usa nessuno: permesso morto, via");
   assert.equal(memoryAccess("dev", "progetto_app-1"), "r");
   assert.equal(memoryAccess("dev", "utente"), "r");
   assert.equal(memoryAccess("dev", "ruolo_marketing_seo"), null);

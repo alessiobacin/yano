@@ -87,3 +87,30 @@ test("la prova della cache manda una sessione stabile e legge anche la forma ann
 
   assert.deepEqual(parseCacheUsage({ usage: { input_tokens: 10, input_tokens_details: { cached_tokens: 7 } } }), { input: 10, output: 0, cacheRead: 7, cacheWrite: 0 });
 });
+
+test("memoria: controllata ma non vitale; se è ferma yano parte lo stesso", async () => {
+  const { checkMemory } = await import("../src/health.mjs");
+  const { vitalFails, vitalNames } = await import("../src/health.mjs");
+  const url = process.env.YANO_MEMORY_URL;
+  // Servizio fermo: il controllo è rosso, ma non entra nei vitali.
+  process.env.YANO_MEMORY_URL = "http://127.0.0.1:1";
+  const down = await checkMemory();
+  assert.equal(down.name, "memoria");
+  assert.equal(down.ok, false);
+  assert.deepEqual(vitalFails([down]), []);
+  assert.ok(!vitalNames().includes("memoria"));
+  // Servizio su: verde.
+  const up = http.createServer((req, res) => (req.url === "/health" ? res.end("ok") : res.writeHead(404).end("{}")));
+  await new Promise((r) => up.listen(0, "127.0.0.1", r));
+  try {
+    process.env.YANO_MEMORY_URL = `http://127.0.0.1:${up.address().port}`;
+    const ok = await checkMemory();
+    assert.equal(ok.ok, true);
+    assert.equal(ok.name, "memoria");
+  } finally {
+    up.closeAllConnections();
+    up.close();
+    if (url === undefined) delete process.env.YANO_MEMORY_URL;
+    else process.env.YANO_MEMORY_URL = url;
+  }
+});

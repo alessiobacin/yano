@@ -60,7 +60,7 @@ export function add(state, { project, title, description, brief, team: teamName 
     after,
     needsUser: !!needsUser,
     parallel: !!parallel,
-    // Esperimento dell'analista: priorità più bassa di ogni task dell'utente (contratto v19, F).
+    // Esperimento dell'analista: priorità più bassa di ogni task dell'utente (contratto v20, F).
     experiment: !!experiment,
     createdAt: new Date().toISOString(),
     status: "pending",

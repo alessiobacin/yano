@@ -193,7 +193,7 @@ test("pick: massimo, un task per progetto, parallel, ordine di id", () => {
   assert.equal(queue.pick(many, []).length, 8);
 });
 
-test("pick: gli esperimenti vanno in fondo e non partono con voci normali in coda (contratto v19, F)", () => {
+test("pick: gli esperimenti vanno in fondo e non partono con voci normali in coda (contratto v20, F)", () => {
   const state = queue.empty();
   const exp = queue.add(state, { ...base, title: "esperimento", project: dir("exp"), experiment: true });
   assert.equal(exp.experiment, true, "il campo si persiste nella voce");

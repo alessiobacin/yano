@@ -8,6 +8,7 @@ import { AUTO_MODEL, BROKER, bareModel, ROOT, loadTeam, listTeams, teamRuleError
 import { AGENT_DIR, EXTENSIONS, ORCHESTRATOR, usableMcp } from "./herdr.mjs";
 import * as box from "./box.mjs";
 import * as env from "./env.mjs";
+import * as memory from "./memory.mjs";
 import { BROKER_DIR, writeBrokerConfig } from "./broker.mjs";
 import { PORT } from "./gateway.mjs";
 import * as vault from "./vault.mjs";
@@ -129,6 +130,12 @@ export async function checkVault() {
   return result("segreti", ok, detail);
 }
 
+// La memoria degli agenti non è vitale: se è ferma yano parte lo stesso e i task proseguono.
+export async function checkMemory() {
+  const { ok, detail } = await memory.ping();
+  return result("memoria", ok, detail);
+}
+
 export const startVault = () => vault.start();
 export const stopVault = () => vault.stop();
 
@@ -232,7 +239,7 @@ export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
 
 export async function checkAll({ probe = false, boxes = true } = {}) {
   const orchestrator = readJson(orchestratorFile).model;
-  const base = await Promise.all([checkHerdr(), checkBroker(), checkLlm(), checkVault(), checkCli("pi-bolt"), ...(probe ? [probeModel(orchestrator)] : [])]);
+  const base = await Promise.all([checkHerdr(), checkBroker(), checkLlm(), checkVault(), checkCli("pi-bolt"), checkMemory(), ...(probe ? [probeModel(orchestrator)] : [])]);
   // boxes: false prima che il motore (e quindi il gateway) sia partito.
   // I team "su richiesta" si controllano quando si crea un loro task.
   const always = listTeams().filter((t) => !t.onDemand);

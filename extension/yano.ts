@@ -17,6 +17,7 @@ export default async function (pi: ExtensionAPI) {
   const { createToolGuard, timeoutText } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolguard.mjs")).href);
   const { cacheSessionId } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
   const { shorten, saveFull, failedOf } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolout.mjs")).href);
+  const memoryApi = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "memory.mjs")).href);
   // llmProxy ritrova la cache dei prompt solo con una sessione stabile: quella del passo pi.
   // Una volta per richiesta; i tentativi successivi riusano gli stessi header.
   pi.on("before_provider_headers", async (event: any, context: any) => {
@@ -179,7 +180,7 @@ export default async function (pi: ExtensionAPI) {
         const r = await askAdvisor({ model: grant.model, ...material, agentDir: process.env.PI_CODING_AGENT_DIR });
         // Se nel frattempo l'incarico è stato consegnato, il consiglio non serve più e non conta come aiuto.
         const used = current?.id === assignmentId;
-        await done({ ok: true, used, model: r.served, usage: r.usage });
+        await done({ ok: true, used, model: r.served, usage: r.usage, advice: r.advice });
         return used ? { advice: adviceText(r.advice) } : { why: "incarico già consegnato" };
       } catch (err: any) {
         await done({ ok: false, error: String(err.message).slice(0, 300) });
@@ -319,6 +320,33 @@ export default async function (pi: ExtensionAPI) {
   }
 
   const [taskId, role] = me.split(".");
+
+  // Memoria degli agenti: sola ricerca, solo i namespace che l'incarico consente. Scrive solo il motore.
+  const memorySpaces = String(process.env.YANO_MEMORY_SPACES ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  // `null` solo con YANO_MEMORY=off: senza URL (token mancante) o senza spazi il tool c'è lo stesso e
+  // risponde con l'errore esplicito, invece di sparire. La regola sta in memory.mjs.
+  const exposed = memoryApi.toolSpaces(memorySpaces);
+  if (exposed) {
+    pi.registerTool({
+      name: "yano_memory",
+      label: "yano memory",
+      description: "Cerca nelle memorie degli agenti: tentativi falliti, lezioni, decisioni. Sono indicazioni che possono essere vecchie: il codice prevale. Non scrive nulla.",
+      parameters: Type.Object({
+        query: Type.String({ description: "cosa cerchi, in poche parole" }),
+        namespace: Type.Optional(Type.String({ description: exposed.length ? `uno tra: ${exposed.join(", ")}` : "nessuno in questo incarico: la ricerca risponderà «namespace non consentito»" })),
+        limit: Type.Optional(Type.Number({ description: "1-5, predefinito 3" })),
+      }),
+      async execute(_id: string, p: any) {
+        const query = memoryApi.toolQuery(exposed, p.namespace);
+        if (query.error) return text(query.error);
+        const limit = Math.min(Math.max(Number(p.limit) || 3, 1), 5);
+        const r = await memoryApi.search(query.ns, String(p.query).slice(0, 300), { limit, timeoutMs: 5000 });
+        if (!r.ok) return text(`memoria non disponibile: ${String(r.error ?? "").slice(0, 200)}`);
+        if (!r.items.length) return text("nessun ricordo trovato");
+        return text(r.items.slice(0, limit).map((x: any) => `[${x.kind ?? "?"}${x.meta?.task ? ` · ${x.meta.task}` : ""}] ${String(x.text).replace(/\s+/g, " ").slice(0, 350)}`).join("\n"));
+      },
+    });
+  }
 
   // Server remoti: solo tramite il broker dei segreti, che applica permessi e conferme. Il token è
   // quello del team: valgono solo i segreti concessi nel playbook di sicurezza del broker.
@@ -574,6 +602,7 @@ export default async function (pi: ExtensionAPI) {
       verdict: Type.String({ description: "done | approved | changes_requested | passed | failed | needs_user" }),
       summary: Type.String(),
       files: Type.Optional(Type.Array(Type.String())),
+      paths: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: file e cartelle che il task tocca" }))),
       skip: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: passi che non servono (contract, backend, frontend)" }))),
       frontend: Type.Optional(Type.String({ description: "solo nel piano: tipo del lavoro frontend — app | vetrina | rifacimento | nessuna (altra libreria o non React)" })),
       paths: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: file e cartelle che il task toccherà, relativi al progetto (una cartella finisce con /)" }))),

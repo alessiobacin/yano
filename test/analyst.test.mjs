@@ -1,5 +1,5 @@
 // L'analista giornaliero: numeri dal codice, parole dal modello, proposte mai applicate da solo.
-// Tutto su YANO_HOME temporanea: mai ~/.yano vero (contratto v19, H).
+// Tutto su YANO_HOME temporanea: mai ~/.yano vero (contratto v20, H).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

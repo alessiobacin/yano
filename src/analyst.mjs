@@ -1,4 +1,4 @@
-// Analista giornaliero dei run (contratto v19): i numeri li misura il codice, le parole le scrive
+// Analista giornaliero dei run (contratto v20): i numeri li misura il codice, le parole le scrive
 // il modello. Qui regole pure e file in $YANO_HOME; l'analista non tocca mai il repository vero.
 import fs from "node:fs";
 import path from "node:path";

@@ -25,9 +25,10 @@ export function memoryUpstream() {
 // Solo inferenza: llmProxy ha anche funzioni di gestione che un team non deve toccare.
 const LLM_ROUTES = { "POST /v1/messages": 1, "POST /v1/messages/count_tokens": 1, "GET /v1/models": 1, "GET /health": 1 };
 
-// Spazi di un team: i propri in lettura e scrittura, quelli comuni in sola lettura.
+// Spazi di un team: i propri ruoli in lettura e scrittura, quelli comuni in sola lettura.
+// `team_<team>` non è più concesso: nessuno lo scriveva né lo leggeva (permesso morto).
 export function memoryAccess(team, namespace) {
-  if (new RegExp(`^(team_${team}|ruolo_${team}_[a-z0-9-]+)$`).test(namespace)) return "rw";
+  if (new RegExp(`^ruolo_${team}_[a-z0-9-]+$`).test(namespace)) return "rw";
   if (namespace === "utente" || /^progetto_[a-z0-9-]+$/.test(namespace)) return "r";
   return null;
 }

@@ -1,6 +1,7 @@
 import { bareModel } from "./config.mjs";
 import { addUsage } from "./usage.mjs";
 import { normalizeMany, overlap } from "./paths.mjs";
+import { entries as memoryEntries, section as memorySection } from "./memory.mjs";
 // Motore del playbook: funzioni pure, nessun LLM e nessun I/O.
 // Ogni operazione muta il task e restituisce gli effetti da eseguire.
 // Stati di un passo: pending, queued, working, review_queued, reviewing,
@@ -289,6 +290,8 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   }
   log(task, `${role} -> ${id}: ${verdict}${models.length ? ` [${models.join(", ")}]` : ""}`);
   const effects = [];
+  // Ricordi deterministici di questo evento (contratto v19): il daemon li scrive, qui non c'è I/O.
+  const memo = [];
 
   if (a.kind === "work") {
     if (d.allowSkip) step.skip = skip;
@@ -319,6 +322,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     if (verdict === "approved") {
       step.status = "done";
       effects.push({ type: "commit", step: id, files: step.files });
+      if (d.allowSkip) memo.push(...memoryEntries.plan(task, { id, paths: step.paths }));
       // Il piano approvato lascia la sua dichiarazione al task: lo sviluppo aspetta il gate.
       if (step.paths) {
         task.paths = step.paths;
@@ -330,7 +334,10 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
         Object.assign(task.steps[s], { status: "done", skipped: true, summary: `Passo saltato: non serve per questo task (vedi il piano).` });
         log(task, `saltato: ${s}`);
       }
-    } else effects.push(...sendBack(task, id, `Review: ${summary}`));
+    } else {
+      memo.push(...memoryEntries.reviewFailed(task, { step: id, role: def(task, id).role, summary }));
+      effects.push(...sendBack(task, id, `Review: ${summary}`));
+    }
   } else if (a.kind === "gate") {
     step.summary = summary;
     if (verdict === "passed") {
@@ -341,6 +348,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
       const byStep = new Map();
       for (const x of defects) byStep.set(x.step, [...(byStep.get(x.step) ?? []), x.text]);
       step.status = "pending";
+      memo.push(...memoryEntries.defects(task, defects.map((x) => ({ ...x, role: def(task, x.step)?.role }))));
       effects.push(...resetDownstream(task, [...byStep.keys()]));
       for (const [target, texts] of byStep) effects.push(...sendBack(task, target, `QA: ${texts.join("; ")}`));
     }
@@ -374,6 +382,11 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     step.feedback.push(`Indicazioni ${role}: ${summary}`);
     step.status = "queued";
   }
+  // Una consulenza che ha sbloccato il passo è la lezione che serve la prossima volta.
+  if (a.kind === "work" && verdict === "done" && step.advisorModels?.length) {
+    memo.push(...memoryEntries.resolved(task, { step: id, role, summary }));
+  }
+  if (memo.length && task.memory?.enabled === true) effects.push({ type: "memory", entries: memo });
   return { ok: true, effects: [...effects, ...schedule(task)] };
 }
 
@@ -612,10 +625,14 @@ export function merged(task, stepId, { ok, kind, detail = "" }) {
     log(task, "merge completato");
     record(task, { type: "merge", step: stepId, text: `Lavoro unito al branch ${task.base ?? ""} del progetto.` });
     task.status = "done";
-    return { ok: true, effects: [{ type: "notify", event: "task_done", step: stepId }] };
+    const effects = [{ type: "notify", event: "task_done", step: stepId }];
+    if (task.memory?.enabled === true) effects.push({ type: "memory", entries: memoryEntries.merged(task, { summary: task.title }) });
+    return { ok: true, effects };
   }
   log(task, `merge rimandato (${kind}): ${detail}`);
   record(task, { type: "merge_problem", step: stepId, text: `Merge rimandato (${kind}): ${detail}` });
+  // Un conflitto è un tentativo fallito: la prossima volta si sa dov'era.
+  const memo = kind === "conflict" && task.memory?.enabled === true ? [{ type: "memory", entries: memoryEntries.mergeConflict(task, { step: stepId, detail }) }] : [];
   if (kind === "updated") {
     step.status = "pending";
     recheck(task, def(task, stepId));
@@ -627,7 +644,7 @@ export function merged(task, stepId, { ok, kind, detail = "" }) {
     step.status = "blocked";
     return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: detail }] };
   }
-  return { ok: true, effects: schedule(task) };
+  return { ok: true, effects: [...memo, ...schedule(task)] };
 }
 
 // Riprende i passi bloccati; note porta la decisione o l'indicazione a chi lavora.
@@ -782,7 +799,7 @@ function packageLines(task, a, pkg) {
 }
 
 // Testo dell'incarico: tutto ciò che serve sta qui, l'agente non deve cercarlo.
-export function brief(task, a, pkg) {
+export function brief(task, a, pkg, mems = []) {
   const d = def(task, a.step);
   const step = task.steps[a.step];
   const lines = [
@@ -803,6 +820,8 @@ export function brief(task, a, pkg) {
     lines.push(`Manca una credenziale: ${task.pending.label}. Nel terminale va lanciato: ${task.pending.commands.join("; ")}. Password e chiavi non si chiedono in chat.`);
   }
   lines.push(...designLines(task, a));
+  // Posizione fissa: dopo l'obiettivo, prima dei risultati dei passi precedenti.
+  lines.push(...memorySection(mems));
   for (const n of d.needs ?? []) {
     if (task.steps[n].summary) lines.push(``, `Risultato di "${n}":`, task.steps[n].summary);
   }
