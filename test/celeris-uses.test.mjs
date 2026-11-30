@@ -10,6 +10,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-celeris-uses-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 process.env.CELERIS_BASE_URL = "http://127.0.0.1:3100";
 delete process.env.CELERIS_API_KEY;
+// Chiave finta costruita a pezzi: nessuno scanner la confonde con un segreto vero.
+const fakeKey = (tag) => ["celeris", "finta", tag].join("-");
 
 const srv = await import("./fixtures/celeris-server.mjs");
 await srv.start(3100);
@@ -48,7 +50,7 @@ test("in ombra il motore fa esattamente quello di oggi (stessi effetti, stesso t
   srv.reset();
   srv.respond((b) => ({ status: 200, body: { model: b.model, answers: { advise: { type: "noul", noul: 0.95 } }, usage: { input_tokens: 100 } } }));
   const without = advisorRun();
-  env.set("CELERIS_API_KEY", "celeris-finta-om--bra");
+  env.set("CELERIS_API_KEY", fakeKey("om--bra"));
   fs.rmSync(celeris.rowFile, { force: true });
   const withC = advisorRun();
   const rows = await waitRows(1);
@@ -95,7 +97,7 @@ test("nessun modulo di controllo importa celeris", () => {
 });
 
 test("la chiave non arriva all'orchestratore né ai team", () => {
-  env.set("CELERIS_API_KEY", "celeris-finta-env-00");
+  env.set("CELERIS_API_KEY", fakeKey("env-00"));
   try {
     assert.equal(env.envFor("orchestrator").CELERIS_API_KEY, undefined);
     const team = { name: "t", agents: {}, variables: [{ name: "CELERIS_API_KEY" }] };
@@ -138,7 +140,7 @@ const waitFor = async (fn, ms = 3000) => {
 test("route: la riga in ombra riceve il suo esito quando l'escalation chiude", async () => {
   srv.reset();
   answerAll();
-  env.set("CELERIS_API_KEY", "celeris-finta-route-00");
+  env.set("CELERIS_API_KEY", fakeKey("route-00"));
   fs.rmSync(celeris.rowFile, { force: true });
   fs.rmSync(celeris.outcomeFile, { force: true });
   try {
@@ -163,7 +165,7 @@ test("route: la riga in ombra riceve il suo esito quando l'escalation chiude", a
 test("advisor: l'esito arriva dal giro successivo, e i due usi non si rubano l'id", async () => {
   srv.reset();
   answerAll();
-  env.set("CELERIS_API_KEY", "celeris-finta-adv-out0");
+  env.set("CELERIS_API_KEY", fakeKey("adv-out0"));
   fs.rmSync(celeris.rowFile, { force: true });
   fs.rmSync(celeris.outcomeFile, { force: true });
   try {
@@ -183,7 +185,7 @@ test("advisor: l'esito arriva dal giro successivo, e i due usi non si rubano l'i
 test("toolout: in ombra registra la decisione e NON si etichetta da solo", async () => {
   srv.reset();
   answerAll();
-  env.set("CELERIS_API_KEY", "celeris-finta-tool-000");
+  env.set("CELERIS_API_KEY", fakeKey("tool-000"));
   fs.rmSync(celeris.rowFile, { force: true });
   fs.rmSync(celeris.outcomeFile, { force: true });
   try {
@@ -201,7 +203,7 @@ test("toolout: in ombra registra la decisione e NON si etichetta da solo", async
 test("shadowOn non appende l'id di una riga senza decisione", async () => {
   srv.reset();
   srv.respond(() => ({ status: 500, body: {} }));
-  env.set("CELERIS_API_KEY", "celeris-finta-caduta0");
+  env.set("CELERIS_API_KEY", fakeKey("caduta0"));
   try {
     const holder = {};
     await celeris.shadowOn(holder, "advisor", "stato", { project: ROOT });
@@ -217,7 +219,7 @@ test("shadowOn non appende l'id di una riga senza decisione", async () => {
 test("una consegna rifiutata da submit non consuma l'esito", async () => {
   srv.reset();
   answerAll();
-  env.set("CELERIS_API_KEY", "celeris-finta-rifiut0");
+  env.set("CELERIS_API_KEY", fakeKey("rifiut0"));
   fs.rmSync(celeris.rowFile, { force: true });
   fs.rmSync(celeris.outcomeFile, { force: true });
   try {
@@ -245,7 +247,7 @@ test("runSuite non scrive niente in HOME e il triage usa metadati strutturati", 
   fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ scripts: { test: "node -e \"process.exit(3)\"" } }));
   execFileSync("git", ["init", "-q"], { cwd: project });
   execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"], { cwd: project });
-  env.set("CELERIS_API_KEY", "celeris-finta-suite-00");
+  env.set("CELERIS_API_KEY", fakeKey("suite-00"));
   try {
     const before = fs.existsSync(process.env.YANO_HOME) ? fs.readdirSync(process.env.YANO_HOME).sort() : [];
     const r = runSuite(project);
