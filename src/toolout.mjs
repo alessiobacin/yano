@@ -38,6 +38,21 @@ export function shorten(text, { failed = false, file } = {}) {
   return [summary, ...kept, ...(omitted > 0 ? [`[… ${omitted} righe omesse …]`] : []), ...tail].join("\n");
 }
 
+// Un comando lungo può stampare i segreti che l'agente ha in ambiente (un `env`, un dump di
+// configurazione) e l'integrale finisce su file: i valori delle variabili che *sembrano* segreti non
+// si scrivono mai, al loro posto resta il nome. Non segreti (id, percorsi, porte) restano leggibili.
+const SECRET_NAME = /PASSWORD|PASSWD|TOKEN|SECRET|API_?KEY|CREDENTIAL|PRIVATE_KEY/i;
+// shortcut: sotto 8 caratteri il valore non si tocca, sostituirlo ovunque renderebbe il log illeggibile
+// (un segreto vero è più lungo); alzare se servono password corte.
+export function scrubSecrets(text, vars = process.env) {
+  let out = String(text);
+  for (const [name, value] of Object.entries(vars)) {
+    if (!SECRET_NAME.test(name) || typeof value !== "string" || value.length < 8) continue;
+    out = out.split(value).join(`<redacted: ${name}>`);
+  }
+  return out;
+}
+
 // Scrive l'output integrale in <cwd>/.yano/tool-output/, fuori dai commit. null se non si può.
 export function saveFull(text, { cwd = process.cwd(), toolCallId, at = new Date() } = {}) {
   // toolCallId viene dal client/agente: non si usa mai com'è. Niente separatori, niente "..".
@@ -54,7 +69,7 @@ export function saveFull(text, { cwd = process.cwd(), toolCallId, at = new Date(
     }
     fs.mkdirSync(dir, { recursive: true });
     const full = path.join(dir, name);
-    fs.writeFileSync(full, text, { mode: 0o600 });
+    fs.writeFileSync(full, scrubSecrets(text), { mode: 0o600 });
     // L'output può contenere dati del progetto: permessi espliciti, non quelli dell'umask.
     fs.chmodSync(full, 0o600);
     return { file: path.join(".yano", "tool-output", name) };

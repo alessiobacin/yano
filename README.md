@@ -530,6 +530,11 @@ fallito   = errore o codice di uscita diverso da 0      → righe d'errore (max 
 integrale = <worktree>/.yano/tool-output/<istante>-<toolCallId>.log     (0600, fuori dai commit)
 ```
 
+Nel file integrale **i segreti non entrano**: il valore di una variabile d'ambiente che sembra un
+segreto (`TOKEN`, `PASSWORD`, `SECRET`, `API_KEY`, …) viene sostituito da `<redacted: NOME>`, in
+qualunque punto dell'output (anche dentro una richiesta `curl`). Un `env` o un dump di configurazione
+resta così leggibile senza consegnare le credenziali a un file su disco.
+
 Il testo che arriva al modello comincia con una riga di riepilogo (righe e byte totali, esito, quante
 righe sono state tenute, percorso del file); `details` del risultato non viene toccato, quindi la TUI
 continua a mostrare l'output integrale. L'esito è dato solo da `isError` e dal codice di uscita, mai

@@ -824,6 +824,14 @@ output pieno = <cwd>/.yano/tool-output/<stamp>-<call>.log
   `<git rev-parse --git-path info/exclude>` se manca (idempotente). Se `git` non risponde (cartella
   non versionata) il file **non** viene scritto e il testo ridotto lo dice; nessuna eccezione all'agente.
   Il file si crea con `mode 0o600` (l'output di un comando può contenere dati del progetto).
+- **Segreti fuori dal file.** Un comando può stampare l'ambiente dell'agente (un `env`, un dump di
+  configurazione): prima di scrivere, ogni occorrenza del valore di una variabile d'ambiente il cui
+  nome sembra un segreto (`PASSWORD`, `PASSWD`, `TOKEN`, `SECRET`, `API_KEY`, `CREDENTIAL`,
+  `PRIVATE_KEY`) è sostituita da `<redacted: NOME>`. Vale per tutto il testo, non solo per le righe
+  `NOME=valore` (un token dentro una richiesta `curl` sparisce uguale); i valori non segreti restano
+  leggibili. Limite dichiarato: i valori sotto gli 8 caratteri non si toccano (sostituirli ovunque
+  renderebbe il log illeggibile). Il testo ridotto mostrato al modello non viene riscritto: un
+  comando che stampa l'ambiente mette quei valori nella conversazione.
 - Il testo che arriva al modello è: prima riga di riepilogo (righe e byte totali, esito, quante righe
   d'errore/coda tenute, percorso relativo del file), poi il contenuto ridotto.
 - `details` del risultato non viene toccato (la TUI continua a mostrare l'output integrale).
