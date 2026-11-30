@@ -214,26 +214,29 @@ export function planDeploy(observed, profile = {}) {
   const wanted = renderSudoers(p);
   if (!o.sudoers.exists || o.sudoers.content !== wanted || o.sudoers.valid === false) {
     differs.push(o.sudoers.exists ? `sudoers di ${p.user} diverso da quello atteso` : `sudoers di ${p.user} assente`);
-    const tmp = '/tmp/yano-deploy.sudoers.tmp';
-    const bak = '/tmp/yano-deploy.sudoers.bak';
     actions.push({
       id: 'sudoers',
       describe: `installa ${SUDOERS_PATH} (${(p.sudo ?? SUDO_COMMANDS).length} comandi, 0440 root:root) dopo visudo -cf`,
+      // cartella tutta nostra, creata da root con modo 0700 a ogni esecuzione: nessun nome fisso
+      // in /tmp, quindi nessun file preesistente da riusare o da farsi piantare da un altro utente.
+      workdir: 'mktemp -d /tmp/yano-deploy.XXXXXXXX',
       steps: [
-        // PRIMO passo: la copia di quello che c'è. Così qualunque fallimento dopo (anche il
-        // `visudo -cf` sul temporaneo) ripristina lo stesso contenuto invece di cancellare il vivo.
-        { command: `sh -c 'test -f ${SUDOERS_PATH} && cp -p ${SUDOERS_PATH} ${bak} || true'` },
-        { command: `cat > ${tmp}`, stdin: wanted },
-        { command: `visudo -cf ${tmp}` },
-        { command: `install -m 0440 -o root -g root ${tmp} ${SUDOERS_PATH}` },
+        // PRIMO passo: la copia di quello che c'è. Senza `|| true`: se la copia fallisce ci si
+        // ferma, perché senza copia un guasto successivo non avrebbe niente da rimettere.
+        { command: `sh -c 'if [ -e ${SUDOERS_PATH} ]; then cp -p ${SUDOERS_PATH} {{workdir}}/sudoers.bak; fi'` },
+        { command: 'cat > {{workdir}}/sudoers.new', stdin: wanted },
+        { command: 'visudo -cf {{workdir}}/sudoers.new' },
+        { command: `install -m 0440 -o root -g root {{workdir}}/sudoers.new ${SUDOERS_PATH}` },
+        // sentinella: da qui in poi è stato installato qualcosa in questa esecuzione
+        { command: 'touch {{workdir}}/installed' },
         { command: 'visudo -c' },
       ],
-      // il temporaneo si toglie sempre; la copia di sicurezza solo se il lavoro è andato a buon fine
-      cleanup: [{ command: `rm -f ${tmp}` }],
-      cleanupOk: [{ command: `rm -f ${bak}` }],
+      // la cartella se ne va sempre: file nuovo, copia e sentinella compresi
+      cleanup: [{ command: 'rm -rf {{workdir}}' }],
       onFail: [
-        // il ripristino consuma la copia solo se è andato: altrimenti la copia resta, per un altro tentativo
-        { command: `sh -c 'if [ -f ${bak} ]; then install -m 0440 -o root -g root ${bak} ${SUDOERS_PATH} && rm -f ${bak}; else rm -f ${SUDOERS_PATH}; fi'` },
+        // ripristino solo se abbiamo installato e solo da una copia fatta e validata in questa
+        // esecuzione; se il vivo non c'era, si toglie solo quello che abbiamo messo noi.
+        { command: `sh -c 'd={{workdir}}; [ -e $d/installed ] || exit 0; if [ -f $d/sudoers.bak ] && visudo -cf $d/sudoers.bak >/dev/null 2>&1; then install -m 0440 -o root -g root $d/sudoers.bak ${SUDOERS_PATH}; else rm -f ${SUDOERS_PATH}; fi'` },
       ],
     });
   }
@@ -266,6 +269,21 @@ export function planDeploy(observed, profile = {}) {
 }
 
 /**
+ * Risolve la cartella temporanea di un'azione: la crea e controlla che il percorso sia un
+ * assoluto semplice. Un'azione senza `workdir` passa com'è.
+ */
+async function prepare(root, action) {
+  if (!action.workdir) return action;
+  const r = await root(action.workdir);
+  const dir = String(r.stdout ?? '').trim();
+  if (r.code !== 0 || !/^\/[A-Za-z0-9._/-]{1,200}$/.test(dir) || dir.includes('..')) {
+    throw new YError('DEPLOY_FAILED', `${action.id}: cartella temporanea non creata (${String(r.stderr ?? '').trim().slice(0, 200)})`);
+  }
+  const fill = (list) => (list ?? []).map((step) => ({ ...step, command: step.command.replaceAll('{{workdir}}', dir) }));
+  return { ...action, steps: fill(action.steps), cleanup: fill(action.cleanup), onFail: fill(action.onFail) };
+}
+
+/**
  * Esegue le azioni del piano, come root: un passo fallito ferma tutto e nulla viene dato per
  * applicato. `cleanup` gira sempre (file temporanei), `onFail` solo se il passo fallisce.
  */
@@ -273,19 +291,23 @@ export async function applyDeploy(run, actions) {
   const applied = [];
   const root = rootOnly(run);
   for (const action of actions) {
+    // `plan` resta null se la cartella temporanea non è stata creata: niente da pulire o ripristinare
+    let plan = null;
     try {
-      for (const step of action.steps ?? []) {
+      // shortcut: il modo 0700 e il proprietario root sono di mktemp -d, non si verificano con stat;
+      // da rivedere se cambia il template o su un host non GNU.
+      plan = await prepare(root, action);
+      for (const step of plan.steps ?? []) {
         const r = await root(step.command, step.stdin === undefined ? {} : { stdin: step.stdin });
         if (r.code !== 0) throw new YError('DEPLOY_FAILED', `${action.id}: comando fallito (${r.code}): ${String(r.stderr ?? '').trim().slice(0, 200)}`);
       }
     } catch (e) {
       // un sudoers appena installato e non valido va tolto subito: potrebbe rompere sudo
-      for (const step of action.onFail ?? []) await root(step.command).catch(() => {});
-      for (const step of action.cleanup ?? []) await root(step.command).catch(() => {});
+      for (const step of plan?.onFail ?? []) await root(step.command).catch(() => {});
+      for (const step of plan?.cleanup ?? []) await root(step.command).catch(() => {});
       throw e instanceof YError ? e : new YError('DEPLOY_FAILED', `${action.id}: ${e.message}`);
     }
-    for (const step of action.cleanup ?? []) await root(step.command).catch(() => {});
-    for (const step of action.cleanupOk ?? []) await root(step.command).catch(() => {});
+    for (const step of plan.cleanup ?? []) await root(step.command).catch(() => {});
     applied.push(action.id);
   }
   return { applied };

@@ -27,16 +27,28 @@ const observed = (patch = {}) => ({
 /** Server finto: risponde alle sole letture, registra ciò che gli arriva. */
 function fakeRun(answers = {}) {
   const calls = [];
+  let temps = 0;
   const run = async (command, opts = {}) => {
     calls.push({ command, stdin: opts.stdin });
     for (const [re, answer] of Object.entries(answers)) {
       if (new RegExp(re).test(command)) return typeof answer === 'function' ? answer(command) : { code: 0, stdout: answer, stderr: '' };
     }
+    // come un host vero: una cartella temporanea nuova per ogni esecuzione
+    if (/^sudo mktemp -d \/tmp\/yano-deploy[.]XXXXXXXX$/.test(command)) return { code: 0, stdout: `/tmp/yano-deploy.finto${String(temps++).padStart(4, '0')}\n`, stderr: '' };
     return { code: 0, stdout: '', stderr: '' };
   };
   run.calls = calls;
   return run;
 }
+
+/** Lo stesso, ma sull'host finto vero: file e permessi cambiano davvero. */
+const hostRun = (host, calls = []) => async (command, opts = {}) => {
+  calls.push(command);
+  return host.exec(command.replace(/^sudo /, ''), { stdin: opts.stdin ?? '' }, { user: 'root' }, true);
+};
+
+const sudoersAction = (state = { exists: false, content: '', valid: null }) =>
+  planDeploy(observed({ sudoers: state }), profile).actions.find((a) => a.id === 'sudoers');
 
 test('piano: utente assente -> missing con creazione, chiave, sudoers, marker, appDir', () => {
   const plan = planDeploy(observed({ user: { ...observed().user, exists: false, shell: null, groups: [] }, marker: null, appDir: { path: '/var/www', exists: false }, authorizedKeys: '', sudoers: { exists: false, content: '', valid: null } }), profile);
@@ -102,11 +114,101 @@ test('sudoers: un comando vietato viene rifiutato prima di scrivere', () => {
 
 test('applyDeploy: sudoers non valido -> nessun file installato, errore, temp tolto', async () => {
   const run = fakeRun({ '^sudo visudo -cf': () => ({ code: 1, stdout: '', stderr: 'parse error' }) });
-  const plan = planDeploy(observed({ sudoers: { exists: false, content: '', valid: null } }), profile);
-  const sudoers = plan.actions.find((a) => a.id === 'sudoers');
-  await assert.rejects(() => applyDeploy(run, [sudoers]), /sudoers/);
-  assert.ok(!run.calls.some((c) => c.command.includes('install -m 0440 -o root -g root /tmp/yano-deploy.sudoers.tmp')), 'il file nuovo non deve essere installato');
-  assert.ok(run.calls.some((c) => c.command === 'sudo rm -f /tmp/yano-deploy.sudoers.tmp'), 'il file temporaneo si toglie');
+  await assert.rejects(() => applyDeploy(run, [sudoersAction()]), /sudoers/);
+  const all = run.calls.map((c) => c.command);
+  const cat = all.find((c) => c.startsWith('sudo cat > '));
+  const dir = cat.slice('sudo cat > '.length, cat.lastIndexOf('/'));
+  assert.ok(!all.some((c) => c.startsWith(`sudo install -m 0440 -o root -g root ${dir}/sudoers.new `)), 'il file nuovo non deve essere installato');
+  assert.ok(all.includes(`sudo rm -rf ${dir}`), 'la cartella temporanea si toglie');
+});
+
+test('applyDeploy: sudoers usa una cartella mktemp fresca per esecuzione, non nomi fissi', async () => {
+  const host = createHost({});
+  const perRun = [[], []];
+  await applyDeploy(hostRun(host, perRun[0]), [sudoersAction()]);
+  await applyDeploy(hostRun(host, perRun[1]), [sudoersAction({ exists: true, content: '# diverso\n', valid: true })]);
+  assert.equal(host.state.tmpDirs.length, 2, 'una cartella per esecuzione');
+  const [d1, d2] = host.state.tmpDirs;
+  assert.notEqual(d1, d2, 'la seconda esecuzione non riusa la cartella della prima');
+  for (const [i, calls] of perRun.entries()) {
+    const dir = [d1, d2][i];
+    for (const c of calls) {
+      assert.ok(!/yano-deploy[.]sudoers[.](tmp|bak)/.test(c), `nome fisso: ${c}`);
+      if (c.startsWith('sudo mktemp -d ')) continue; // qui il template XXXXXXXX è il punto
+      for (const p of c.match(/\/tmp\/yano-deploy[.]\S*/g) ?? []) {
+        assert.ok(p === dir || p.startsWith(`${dir}/`), `${p} non sta in ${dir}: ${c}`);
+      }
+    }
+    assert.ok(calls.includes(`sudo cat > ${dir}/sudoers.new`), 'il nuovo file sta nella cartella di questa esecuzione');
+  }
+});
+
+test('applyDeploy: mktemp fallisce -> nessun altro passo, vivo intatto', async () => {
+  const host = createHost({});
+  const live = renderSudoers(profile);
+  host.write('/etc/sudoers.d/yano-deploy', live, 'root', '0440');
+  const calls = [];
+  const run = async (command, opts = {}) => {
+    calls.push(command);
+    if (command.startsWith('sudo mktemp ')) return { code: 1, stdout: '', stderr: 'no space left' };
+    return hostRun(host)(command, opts);
+  };
+  await assert.rejects(() => applyDeploy(run, [sudoersAction({ exists: true, content: renderSudoers(profile), valid: false })]), /sudoers/);
+  assert.deepEqual(calls, ['sudo mktemp -d /tmp/yano-deploy.XXXXXXXX'], 'nessun altro comando dopo mktemp fallito');
+  assert.equal(host.read('/etc/sudoers.d/yano-deploy').content, live, 'il vivo non si tocca');
+});
+
+test('applyDeploy: copia di sicurezza fallita -> ci si ferma prima di scrivere, vivo intatto, temp tolto', async () => {
+  const host = createHost({});
+  const live = renderSudoers(profile);
+  host.write('/etc/sudoers.d/yano-deploy', live, 'root', '0440');
+  host.state.cpBroken = true;
+  const calls = [];
+  await assert.rejects(() => applyDeploy(hostRun(host, calls), [sudoersAction({ exists: true, content: renderSudoers(profile), valid: false })]), /sudoers/);
+  assert.ok(!calls.some((c) => c.startsWith('sudo cat > ')), 'niente file nuovo dopo una copia fallita');
+  assert.ok(!calls.some((c) => c.startsWith('sudo visudo -cf ')), 'niente validazione dopo una copia fallita');
+  assert.ok(!calls.some((c) => c.startsWith('sudo install -m 0440')), 'niente install dopo una copia fallita');
+  assert.equal(host.read('/etc/sudoers.d/yano-deploy').content, live, 'il vivo non si tocca');
+  assert.deepEqual([...host.state.files.keys()].filter((k) => k.startsWith('/tmp/yano-deploy.')), [], 'la cartella temporanea è stata tolta');
+});
+
+test('applyDeploy: un .bak piantato da un altro utente non viene mai letto né installato', async () => {
+  const host = createHost({});
+  // escalation riprodotta: un deploy senza privilegi pianta una regola che dà una shell
+  host.write('/tmp/yano-deploy.sudoers.bak', 'deploy = (root) NOPASSWD: /bin/bash\n', 'deploy', '0644');
+  host.state.finalCheckBroken = true;
+  const calls = [];
+  await assert.rejects(() => applyDeploy(hostRun(host, calls), [sudoersAction()]), /sudoers/);
+  assert.equal(host.read('/etc/sudoers.d/yano-deploy'), undefined, 'il file piantato non è finito in /etc/sudoers.d');
+  assert.ok(!calls.some((c) => c.includes('/tmp/yano-deploy.sudoers.bak')), 'il file piantato non viene nemmeno letto');
+});
+
+test('applyDeploy: ripristino solo se l install è avvenuto e solo da una copia valida di questa esecuzione', async () => {
+  // (a) copia di questa esecuzione non valida per visudo -> il vivo si toglie, non si ripristina
+  const host = createHost({});
+  host.write('/etc/sudoers.d/yano-deploy', '# copia rotta: nessuna regola\n', 'root', '0440');
+  host.state.finalCheckBroken = true;
+  await assert.rejects(() => applyDeploy(hostRun(host), [sudoersAction({ exists: true, content: 'x', valid: true })]), /sudoers/);
+  assert.equal(host.read('/etc/sudoers.d/yano-deploy'), undefined, 'copia non valida: il vivo va tolto');
+
+  // (b) fallimento prima dell'install -> sentinella assente, nessun ripristino, vivo intatto
+  const host2 = createHost({});
+  const live = renderSudoers(profile);
+  host2.write('/etc/sudoers.d/yano-deploy', live, 'root', '0440');
+  host2.state.visudoBroken = true;
+  await assert.rejects(() => applyDeploy(hostRun(host2), [sudoersAction({ exists: true, content: live, valid: false })]), /sudoers/);
+  assert.equal(host2.read('/etc/sudoers.d/yano-deploy').content, live, 'install mai avvenuto: il vivo resta');
+});
+
+test('applyDeploy: esito positivo -> sudoers atteso 0440 root:root e niente residui nel temporaneo', async () => {
+  const host = createHost({});
+  host.write('/etc/sudoers.d/yano-deploy', '# versione vecchia\n', 'root', '0440');
+  await applyDeploy(hostRun(host), [sudoersAction({ exists: true, content: 'x', valid: true })]);
+  const live = host.read('/etc/sudoers.d/yano-deploy');
+  assert.equal(live.content, renderSudoers(profile));
+  assert.equal(live.owner, 'root');
+  assert.equal(live.mode, '0440');
+  assert.deepEqual([...host.state.files.keys()].filter((k) => k.startsWith('/tmp/yano-deploy.')), [], 'niente resta dopo');
 });
 
 test('applyDeploy: se la validazione fallisce PRIMA dell install, un sudoers vivo resta intatto', async () => {
@@ -115,35 +217,31 @@ test('applyDeploy: se la validazione fallisce PRIMA dell install, un sudoers viv
   const live = renderSudoers(profile);
   host.write('/etc/sudoers.d/yano-deploy', live, 'root', '0440');
   host.state.visudoBroken = true; // il controllo sul file temporaneo fallisce
-  const run = async (command, opts = {}) => host.exec(command.replace(/^sudo /, ''), { stdin: opts.stdin ?? '' }, { user: 'root' }, true);
-  const plan = planDeploy(observed({ sudoers: { exists: true, content: live, valid: false } }), profile);
-  const sudoers = plan.actions.find((a) => a.id === 'sudoers');
-  await assert.rejects(() => applyDeploy(run, [sudoers]), /sudoers/);
+  await assert.rejects(() => applyDeploy(hostRun(host), [sudoersAction({ exists: true, content: live, valid: false })]), /sudoers/);
   // il file vivo non si tocca: era valido prima, è valido dopo
   assert.equal(host.read('/etc/sudoers.d/yano-deploy')?.content, live, 'il sudoers vivo è stato cancellato');
 });
 
-test('applyDeploy: la copia di sicurezza del sudoers non resta sul server dopo un esito positivo', async () => {
-  const run = fakeRun();
-  const plan = planDeploy(observed({ sudoers: { exists: false, content: '', valid: null } }), profile);
-  const sudoers = plan.actions.find((a) => a.id === 'sudoers');
-  await applyDeploy(run, [sudoers]);
+test('applyDeploy: la copia di sicurezza non resta sul server dopo un esito positivo', async () => {
+  const host = createHost({});
+  host.write('/etc/sudoers.d/yano-deploy', '# diverso\n', 'root', '0440');
+  await applyDeploy(hostRun(host), [sudoersAction({ exists: true, content: 'x', valid: true })]);
   // una copia vecchia rimasta in giro verrebbe "ripristinata" a un guasto successivo
-  assert.ok(run.calls.some((c) => c.command === 'sudo rm -f /tmp/yano-deploy.sudoers.bak'), 'la copia di sicurezza va tolta');
+  assert.deepEqual([...host.state.files.keys()].filter((k) => k.startsWith('/tmp/yano-deploy.')), [], 'la copia di sicurezza va tolta');
 });
 
 test('applyDeploy: se la validazione finale fallisce, il sudoers di prima viene ripristinato (non cancellato)', async () => {
-  const run = fakeRun({ '^sudo visudo -c$': () => ({ code: 1, stdout: '', stderr: 'parse error' }) });
-  const plan = planDeploy(observed({ sudoers: { exists: false, content: '', valid: null } }), profile);
-  const sudoers = plan.actions.find((a) => a.id === 'sudoers');
-  await assert.rejects(() => applyDeploy(run, [sudoers]), /sudoers/);
-  // prima dell'install si salva una copia di quello che c'era
-  assert.ok(run.calls.some((c) => c.command.includes('cp -p /etc/sudoers.d/yano-deploy /tmp/yano-deploy.sudoers.bak')), 'manca il backup');
-  // e in caso di errore si rimette quello di prima; solo se non c'era si toglie
-  const restore = run.calls.map((c) => c.command).find((c) => c.includes('/tmp/yano-deploy.sudoers.bak /etc/sudoers.d/yano-deploy'));
-  assert.ok(restore, 'manca il ripristino');
-  assert.match(restore, /install -m 0440 -o root -g root \/tmp\/yano-deploy\.sudoers\.bak \/etc\/sudoers\.d\/yano-deploy/);
-  assert.match(restore, /&& rm -f \/tmp\/yano-deploy\.sudoers\.bak; else rm -f \/etc\/sudoers\.d\/yano-deploy/);
+  const host = createHost({});
+  const live = renderSudoers(profile);
+  host.write('/etc/sudoers.d/yano-deploy', live, 'root', '0440');
+  host.state.finalCheckBroken = true;
+  await assert.rejects(() => applyDeploy(hostRun(host), [sudoersAction({ exists: true, content: '# altro\n', valid: true })]), /sudoers/);
+  // prima dell'install si salva una copia di quello che c'era, e in caso di errore si rimette
+  const after = host.read('/etc/sudoers.d/yano-deploy');
+  assert.equal(after.content, live, 'il file di prima torna al suo posto');
+  assert.equal(after.owner, 'root');
+  assert.equal(after.mode, '0440');
+  assert.deepEqual([...host.state.files.keys()].filter((k) => k.startsWith('/tmp/yano-deploy.')), [], 'niente resta dopo');
 });
 
 test('applyDeploy: piano pronto applicato in ordine, stdout mai usato come verità', async () => {
@@ -154,7 +252,7 @@ test('applyDeploy: piano pronto applicato in ordine, stdout mai usato come verit
   assert.ok(run.calls.some((c) => c.command.startsWith('sudo useradd') && c.command.includes('--user-group deploy')));
   assert.ok(run.calls.some((c) => c.command.includes('sudo passwd -l deploy')));
   assert.ok(run.calls.some((c) => c.stdin === `${KEY}\n`), 'la chiave si aggiunge da stdin');
-  assert.ok(run.calls.some((c) => c.command.startsWith('sudo cat > /tmp/yano-deploy.sudoers.tmp') && c.stdin.includes('# gestito da yano')));
+  assert.ok(run.calls.some((c) => /^sudo cat > \/tmp\/yano-deploy[.]\w+\/sudoers[.]new$/.test(c.command) && c.stdin.includes('# gestito da yano')));
   // ogni passo passa da sudo: senza, su un host vero fallirebbe tutto
   assert.ok(run.calls.every((c) => c.command.startsWith('sudo ')), run.calls.map((c) => c.command).join(' | '));
 });

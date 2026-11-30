@@ -126,7 +126,8 @@ test('sudoers che non passa visudo -cf: nessun file installato, uscita 1', async
   assert.equal(r.status, 1, r.stderr + r.stdout);
   assert.equal(fake.read('/etc/sudoers.d/yano-deploy'), undefined, 'nessun file installato');
   const done = fake.state.writes.slice(before);
-  assert.ok(done.some((w) => w.startsWith('cat > /tmp/yano-deploy.sudoers.tmp')));
+  assert.ok(done.some((w) => /^cat > \/tmp\/yano-deploy[.][A-Za-z0-9]{8}\/sudoers[.]new$/.test(w)), 'si scrive nella cartella temporanea di questa esecuzione');
+  assert.ok(!done.some((w) => /yano-deploy[.]sudoers[.](tmp|bak)/.test(w)), 'nessun nome fisso nel temporaneo');
   assert.ok(!done.some((w) => w.startsWith('install -m 0440')), 'niente installato dopo visudo fallito');
 });
 
