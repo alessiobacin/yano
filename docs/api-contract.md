@@ -4840,3 +4840,105 @@ provato.
 
 Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t33`. Database di
 prova: `yano_t33`.
+
+---
+
+# Contratto v22 — l'orchestratore vede e segue la coda (task t37)
+
+Versione: **22** (task t37, fase piano). Le v2–v21 restano valide e invariate dove non toccate.
+Nessuna API HTTP nuova, nessuna rotta MCP nuova, nessuna variabile d'ambiente nuova. Il passo
+`frontend` si salta: non c'è interfaccia.
+
+## A. Strumento dell'orchestratore: `yano_queue` (estensione, non API)
+
+Nuovo strumento registrato in `extension/yano.ts` **solo** nel ramo `me === "orchestrator"`, come
+`yano_status` e `yano_recurring`. Non esiste per gli agenti dei team e non passa da `/mcp`.
+
+| Campo | Tipo | Note |
+|---|---|---|
+| `action` | `"list" \| "add" \| "start" \| "remove"` | obbligatorio |
+| `id` | stringa | obbligatorio per `start` e `remove` (`q3`) |
+| `project` | stringa | obbligatorio per `add`: percorso **assoluto** esistente |
+| `title` | stringa | obbligatorio per `add` |
+| `description` | stringa | brief completo concordato |
+| `team`, `playbook` | stringa | come `yano_create_task` |
+| `after` | string[] | id di voci da attendere |
+| `needsUser` | booleano | la voce non parte finché l'utente non la rilascia |
+| `parallel` | booleano | due task sullo stesso progetto, solo se l'utente lo chiede |
+
+Lo strumento traduce in `{ op:"queue", action, … }` (contratto v12, B) e restituisce la stessa
+`data`:
+
+| Azione | Output | Errori (invariati, dal motore) |
+|---|---|---|
+| `list` | `{ max, items, update }`; ogni voce ha `status`, `taskId`, `reason` e, quando c'è, `waiting { by, paths, reason }` | — |
+| `add` | `{ item }` | `serve il percorso assoluto del progetto`, `progetto non trovato: …`, `serve un titolo`, `team sconosciuto: …`, `il team X non ha il playbook P (…)`, `dopo sconosciuto: q9` |
+| `start` | `{ item }` (rilasciata → `pending`) | `voce sconosciuta: q9`, `la voce q2 non aspetta l'utente` |
+| `remove` | `{ removed, items }` | `voce sconosciuta: q9`, `la voce q3 ha già un task (t5): chiudilo con "yano close t5"` |
+
+Regole d'uso vincolanti nel prompt dell'orchestratore (`teams/orchestrator.md`), non nel motore:
+
+1. `add` quando l'utente chiede di mettere in coda, oppure quando **c'è già un task in corso sullo
+   stesso progetto** (`yano_status`): in quel caso non si crea un secondo task con `yano_create_task`.
+   Con `parallel: true` solo se l'utente lo chiede esplicitamente.
+2. `start` e `remove` **solo** su richiesta esplicita dell'utente nella conversazione in corso (chat o
+   Telegram). Mai di iniziativa, mai "per far ripartire" la coda.
+3. Alla domanda "a che punto siamo" l'orchestratore legge `yano_status` **e** `yano_queue list` e
+   risponde con i task in corso e la coda (cosa aspetta e perché), anche da Telegram.
+
+## B. Avviso "motore fermo, la coda aspetta te"
+
+Nuova funzione pura in `src/queue.mjs`:
+
+```js
+// Voci che aspettano l'utente mentre non gira niente: il motore è fermo per una sua decisione.
+export function idleWaiting(state, occupants = []) // → item[]
+```
+
+- `[]` se almeno un occupante **non** è in pausa (c'è un task in corso);
+- `[]` se esiste una voce `pending` o `starting` (c'è qualcosa da avviare: non è fermo per l'utente);
+- altrimenti le voci con `status: "waiting_user"` (può essere `[]`).
+
+Nuovo campo opzionale in `~/.yano/queue.json` (stesso `version: 1`, i file vecchi lo leggono come
+`false`): `notifiedIdle: false` su ogni voce. Serve a mandare **un avviso solo** finché lo stato non
+cambia; torna `false` appena la voce non è più `waiting_user`.
+
+In `promote()` (`src/daemon.mjs`), dopo gli avvisi di fermo e ripresa, se `idleWaiting` restituisce
+almeno una voce e c'è almeno una voce non ancora annunciata:
+
+- testo Telegram/notifier (`key: "queue:idle"`):
+  `yano: il motore è fermo, N voci aspettano te (q1 "…", q2 "…"). Rilascia: yano queue start q1; yano queue start q2`;
+- `herdr.alert("yano: coda ferma", <testo>)`;
+- messaggio all'inbox dell'orchestratore:
+  `{ type:"notify", event:"queue_idle", queueIds:["q1","q2"], command:"yano queue start q1; yano queue start q2" }`.
+
+L'estensione riconosce `queue_idle`, `queue_stopped` e `queue_resumed` con un testo dedicato (prima
+finivano nel ramo generico "task undefined"): li riporta a `{{owner}}` o li usa per rispondere, senza
+chiedere conferme e senza decidere lei.
+
+## C. Criteri di accettazione (verificabili)
+
+1. `yano_queue list` dall'orchestratore restituisce `max`, `items` con stato e motivo; la risposta a
+   "a che punto siamo" contiene task in corso e coda, sia in chat sia da Telegram.
+2. `yano_queue add` con progetto assoluto e titolo crea la voce; se lo stesso progetto ha un task vivo
+   la voce resta `pending` con `waiting.reason === "progetto occupato"`. Gli input invalidi non
+   scrivono niente e l'errore arriva all'orchestratore.
+3. `start` funziona solo su `waiting_user`; `remove` solo su voci senza task vivo. Strumento e prompt
+   dicono che servono la richiesta esplicita dell'utente.
+4. Motore fermo con sole voci `waiting_user`: **un** avviso con i comandi `yano queue start`. Due giri
+   di `promote()` non lo ripetono; una nuova voce in attesa o un rilascio che lascia altre voci in
+   attesa producono il messaggio aggiornato.
+5. Un team in container resta senza accesso: `{ op:"queue" }` da `yano/teams/<team>` risponde
+   `il team <team> non può eseguire queue`; `/mcp` resta senza strumenti di coda.
+6. `queue.json` resta `0600`; i test usano `YANO_HOME` temporaneo e non toccano `~/.yano` né `~/.ssh`
+   reali. Nessun test esistente cambia comportamento; `npm test` resta verde.
+7. Il passo `frontend` non serve; il passo `security` resta obbligatorio.
+
+## D. Test che saranno scritti (prima rossi)
+
+| File | Copre |
+|---|---|
+| `test/queue.test.mjs` (aggiunte) | B: `idleWaiting` — occupante vivo → `[]`, voce `pending`/`starting` → `[]`, sole `waiting_user` con occupante in pausa → gli id, coda vuota → `[]`; `notifiedIdle` scritto da `add` e riletto da `load` anche per un file vecchio senza il campo |
+| `test/daemon-queue.test.mjs` (aggiunte) | 1, 2, 4: l'orchestratore (client senza team) legge e aggiunge voci; avviso `queue_idle` con `queueIds` e `command`, una volta sola, aggiornato quando cambia lo stato; `notifiedIdle` persistito. Il test 5 (team chiuso fuori) resta e deve continuare a passare |
+
+Nessun file nuovo; porta di prova invariata (`3340` nei test della coda, riservata a quei test).
