@@ -58,7 +58,8 @@ yano log t7                    # diario del task
 
 ```bash
 yano queue                     # come "yano queue list"
-yano queue list
+yano queue list                # solo le voci non concluse
+yano queue list --all          # anche le concluse
 yano queue add ~/Development/mio-progetto "Le note non si salvano" "Correggi e aggiungi la spunta" dev feature
 yano queue add ~/Development/sito "Restyling" "" dev feature --needs-user   # aspetta il tuo "start"
 yano queue add ~/Development/sito "Export CSV" "" dev feature --after q1    # parte dopo che q1 è unito
@@ -70,6 +71,7 @@ yano queue max 3               # da 1 a 8, di base 2
 ```
 
 Stati: `pending` aspetta un posto · `started` in corso · `waiting_user` aspetta te · `waiting_after` aspetta un'altra voce · `stopped` fermata · `done` unita.
+`yano queue list` nasconde le `done` e chiude con `N concluse: yano queue list --all`; ogni riga è id, stato, titolo, poi percorso e dettagli.
 
 `fermo: sovrapposizione con t1 (…)` e `progetto occupato da t1` non sono guasti: riparte da sola.
 

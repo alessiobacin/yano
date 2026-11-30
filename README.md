@@ -576,6 +576,7 @@ yano queue add ~/Development/mio-progetto "le note non si salvano" "correggi e a
 yano queue add ~/Development/sito "restyling" "" dev feature --needs-user   # parte solo con yano queue start
 yano queue add ~/Development/sito "export csv" "" dev --after q1            # dopo che q1 è unito
 yano queue list
+yano queue list --all       # anche le voci concluse
 yano queue max 3            # quanti task alla volta (1-8, default 2)
 yano queue remove q2
 yano queue start q3         # rilascia una voce che aspetta te
@@ -591,6 +592,10 @@ yano queue start q3         # rilascia una voce che aspetta te
   partire solo quando q1 è unito. Se una dipendenza si ferma, anche la voce si ferma, ma riparte da
   sola appena la dipendenza riprende, e si sblocca quando è unita. Restano ferme per sempre solo le
   voci annullate o tolte con `yano queue remove`.
+- `yano queue list` mostra solo quello che non è concluso (in corso, in attesa, trattenute, ferme) e in
+  fondo la riga `N concluse: yano queue list --all`; `yano queue list --all` (o `yano queue --all`)
+  mostra tutto, concluse comprese, senza quella riga. Ogni riga comincia con id, stato e titolo, poi
+  percorso, team/playbook, task id e il dettaglio dell'attesa. La stampa non cambia `queue.json`.
 - Lo stato sta in `~/.yano/queue.json`, leggibile solo da te. Riavviare il motore non perde voci e non
   ne avvia due volte: un id di task riservato senza task viene ritentato con lo stesso id.
 - La coda non è raggiungibile dai team in container: la comandi solo tu.

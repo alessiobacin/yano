@@ -12,6 +12,28 @@ const byId = (a, b) => numId(a.id) - numId(b.id);
 
 export const empty = () => ({ version: 1, max: DEFAULT_MAX, items: [], blocked: null });
 
+// Perché una voce aspetta, in una riga: chi la ferma e quali file (contratto v17, F).
+const waitingText = (w) => {
+  if (w.reason === "progetto occupato") return `fermo: progetto occupato da ${w.by}`;
+  if (w.reason === "dichiarazione mancante") return `fermo: ${w.by} non ha ancora chiuso il piano (dichiarazione mancante)`;
+  return `fermo: ${w.reason} con ${w.by}${w.paths?.length ? ` (${w.paths.join(", ")})` : ""}`;
+};
+
+// Solo gli stati conclusi, come denylist: uno stato nuovo si vede da subito senza toccare il codice.
+const CONCLUDED = new Set(["done"]);
+
+// Righe di `yano queue list`: sola presentazione, non salva niente.
+// Formato: id, stato, titolo, poi percorso, team/playbook, taskId e dettagli.
+export function listing(items, { all = false } = {}) {
+  const visible = all ? items : items.filter((i) => !CONCLUDED.has(i.status));
+  const lines = visible.map((i) => {
+    const where = `${i.team}/${i.playbook}${i.taskId ? `, ${i.taskId}` : ""}`;
+    const detail = i.status === "waiting_after" ? `dopo ${i.after.join(", ")}` : i.status === "waiting_user" ? "aspetta te" : i.waiting ? waitingText(i.waiting) : i.reason ? i.reason : null;
+    return `${i.id.padEnd(5)}${String(i.status).padEnd(15)}${i.title} — ${i.project} (${where})${detail ? ` — ${detail}` : ""}`;
+  });
+  return { lines, concluded: items.filter((i) => CONCLUDED.has(i.status)).length };
+}
+
 export function load() {
   if (!fs.existsSync(QUEUE_FILE)) return empty();
   const state = readJson(QUEUE_FILE);

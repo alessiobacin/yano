@@ -39,7 +39,7 @@ yano health                  controlla davvero tutti i servizi
 yano context [--probe]       soglia di compattazione, sessioni per passo, prova della cache
 yano logs                    ultime righe del motore
 yano status [task]           stato dei task
-yano queue [list]            coda dei task: cosa aspetta di partire
+yano queue [list] [--all]    coda dei task: cosa aspetta di partire (--all: anche le concluse)
 yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel]
 yano queue remove <id>       toglie una voce non ancora avviata
 yano queue start <id>        rilascia una voce che aspetta l'utente
@@ -481,16 +481,10 @@ async function updateCommand(...rest) {
   await services();
 }
 
-// Perché una voce aspetta, in una riga: chi la ferma e quali file (contratto v17, F).
-const waitingText = (w) => {
-  if (w.reason === "progetto occupato") return `fermo: progetto occupato da ${w.by}`;
-  if (w.reason === "dichiarazione mancante") return `fermo: ${w.by} non ha ancora chiuso il piano (dichiarazione mancante)`;
-  return `fermo: ${w.reason} con ${w.by}${w.paths?.length ? ` (${w.paths.join(", ")})` : ""}`;
-};
-
 // La coda: umile tabella, una riga per voce, nell'ordine degli id.
 async function queueCommand(...rest) {
-  const [action = "list", ...more] = rest;
+  const all = rest.includes("--all");
+  const [action = "list", ...more] = rest.filter((a) => a !== "--all");
   if (action === "list") {
     const { max, items, update, blocked } = await engine({ op: "queue", action: "list" }, { print: false });
     console.log(`massimo ${max} task alla volta`);
@@ -502,10 +496,10 @@ async function queueCommand(...rest) {
       console.log("le voci restano in attesa; si riprova da sola quando il controllo torna ok");
     }
     if (!items.length) return console.log("la coda è vuota");
-    for (const i of items) {
-      const suffix = i.status === "waiting_after" ? ` — dopo ${i.after.join(", ")}` : i.status === "waiting_user" ? " — aspetta te" : i.waiting ? ` — ${waitingText(i.waiting)}` : i.reason ? ` — ${i.reason}` : "";
-      console.log(`${i.id.padEnd(4)}${String(i.status).padEnd(14)}${(i.taskId ?? "").padEnd(5)}${`${i.team}/${i.playbook}`.padEnd(15)}${i.project}   ${i.title}${suffix}`);
-    }
+    // Le concluse di solito non interessano: si nascondono e la riga finale dice quante sono e come vederle.
+    const { lines, concluded } = queueFile.listing(items, { all });
+    for (const line of lines) console.log(line);
+    if (!all && concluded) console.log(`${concluded} concluse: yano queue list --all`);
     return;
   }
   if (action === "add") {
