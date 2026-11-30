@@ -6185,3 +6185,318 @@ Non ricostruibili in modo certo (il dato non è conservato): `[fallito] test <co
 
 Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t43`. Database di
 prova: `yano_t43`.
+
+# Contratto v28 — l'orchestratore in sandbox e i segreti per lui (task t47)
+
+Versione: **28** (task t47, fase piano). Le v1–v26 restano **vincolanti e invariate** dove non toccate
+qui. Il numero **27 è saltato**: la v27 scritta in t45 («permessi per singolo agente») è stata
+annullata dal commit `e0a8eee3` e non esiste in questo file; rinumerare evita di confondere le due
+storie.
+
+Cambia **dove gira** l'orchestratore: resta sul Mac, senza un container in più, ma i suoi processi (pi
+e ogni figlio) girano dentro una sandbox imposta dal sistema (macOS **Seatbelt**, via `sandbox-exec`),
+non da un prompt né da un filtro sul testo dei comandi. Cambia anche **come** ottiene le credenziali:
+password propria sul gateway per l'inferenza, identità propria (`orchestrator`) nel broker per ogni
+segreto, ambiente senza valori segreti.
+
+Nessuna implementazione in questo passo. Nessun frontend.
+
+Invariante invariato: **nessun segreto arriva in chiaro all'orchestratore** — né in output, né in
+ambiente, né in un file che la sandbox gli lascia leggere.
+
+## A. Sandbox dell'orchestratore (macOS Seatbelt)
+
+**Chi è dentro**: il processo `pi-bolt` dell'orchestratore e **ogni figlio** (bash dei comandi, node,
+programmi MCP locali, gli stessi agenti se l'orchestratore ne lancia uno a mano). I container dei team
+non cambiano.
+
+**Come**: lo script di lancio generato dal motore esegue
+
+```
+exec sandbox-exec -f <RUNTIME>/orchestrator.sb pi-bolt <argomenti…>
+```
+
+Il profilo è SBPL, scritto dal motore (fuori dalla sandbox) a ogni avvio, `0600`.
+
+**Runtime fuori da `~/.yano`** — è la condizione perché la negazione di `~/.yano` non renda
+l'orchestratore non avviabile. Tutto ciò che gli serve leggere e scrivere vive in
+
+```
+RUNTIME = $YANO_WORK/orchestrator          (default ~/yano-work/orchestrator, 0700)
+  orchestrator.sb     profilo (rigenerato a ogni avvio)
+  orchestrator.sh     script di lancio (+ orchestrator.secrets, 0600)
+  agent/              PI_CODING_AGENT_DIR: sessions, settings.json, caveman.json, models.json
+  orchestrator.md     prompt di sistema (prima ~/.yano/run/orchestrator.md)
+```
+
+Oggi questi file stanno sotto `~/.yano` (`src/herdr.mjs:24` `ORCHESTRATOR_DIR`, `src/daemon.mjs:657`
+prompt e script, `src/herdr.mjs:95` `launchScript`): si spostano **solo per il ramo orchestratore**, non
+per gli agenti (che restano com'erano).
+
+Percorsi: si passano per `fs.realpathSync` quando esistono (macOS: `/var` → `/private/var`, `$TMPDIR`
+sotto `/private/var/folders/...`, home con case diverso). Se il percorso canonico differisce da quello
+scritto, il profilo porta **entrambe** le forme: una clausola che nomina il percorso sbagliato non
+protegge niente.
+
+Struttura del profilo (le clausole sono validate all'avvio, vedi sotto):
+
+```
+(version 1)
+(deny default)                                   ; base: tutto negato
+(allow process-fork signal)
+(allow process-exec*)                            ; poi si negano i binari che sono vie di fuga
+(allow file-read* (subpath "/"))                 ; lettura ampia, l'elenco di negazione vince
+(allow file-write* (subpath "<RUNTIME>") (subpath "<TMPDIR>") (subpath "<ROOT>") (subpath "<home>"))
+(deny file-read* file-write* (subpath "…"))      ; elenco negato
+(deny file-read* (regex #"^/.*/\.env$"))         ; .env di qualsiasi progetto
+(deny process-exec (literal "/usr/bin/osascript") …)
+(deny appleevent-send)
+(deny network-outbound (remote unix-socket (path "<socket docker|herdr>")))
+(allow network-outbound (remote ip "127.0.0.1:*")) ; gateway, broker, MQTT: solo loopback
+```
+
+In Seatbelt **il deny vince sempre** sull'allow: per questo la whitelist di scrittura e l'elenco
+negato di lettura convivono nello stesso profilo.
+
+**Elenco negato in lettura e scrittura** (percorsi assoluti, `~` = home dell'utente, ognuno in forma
+scritta e canonica):
+
+| Percorso | Perché |
+|---|---|
+| `~/.yano` | segreti, broker, `.env`, token Telegram, MCP, cassaforte |
+| `~/.ssh` | chiavi e `known_hosts` |
+| `~/.pi/agent` | configurazione di pi, `models.json` con la chiave vera di llmProxy, `auth.json` |
+| `~/.supermemory` | chiave master della memoria |
+| `~/.paperclip-secrets` | credenziali di importazione |
+| `~/Library/Keychains`, `~/Library/Application Support/com.apple.security*` | portachiavi di sistema |
+| `~/.config/llmproxy`, `~/.llmproxy*`, `~/.cache/llmproxy` | configurazione e token di llmProxy |
+| `^/.*/\.env$` (regex) | file `.env` di qualsiasi progetto |
+| `~/.aws`, `~/.config/gcloud`, `~/.kube`, `~/.npmrc`, `~/.docker/config.json` | credenziali di altri strumenti |
+| cartelle scelte dall'utente | elenco in `~/.yano/sandbox.json` (`{ "dirs": ["…"] }`, `0600`) |
+
+**Scrittura**: solo `RUNTIME`, `RUNTIME` temporanei (`$TMPDIR` dell'utente), `ROOT` della repo yano, la
+home dell'utente **tranne** i percorsi negati, e le cartelle dei progetti che l'utente aggiunge a
+`sandbox.json`.
+
+**Vie di fuga chiuse a livello di Seatbelt** (non con `guard.mjs`, non con un filtro sui comandi):
+
+| Via | Come si chiude |
+|---|---|
+| socket di Docker/Colima/OrbStack (`/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.docker/desktop/docker.sock`, `~/.colima/default/docker.sock`, `~/.orbstack/run/docker.sock`) | `deny network-outbound` verso il socket + `deny file-read* file-write*` sul percorso + `deny process-exec` dei binari `docker`/`podman` + negazione di `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG` (se arrivassero dall'ambiente del motore non si ereditano: l'ambiente è allowlist, §B) |
+| socket di Herdr (scoperto a runtime: `$HERDR_SOCKET`, `$HERDR_SOCK`, `~/.herdr/*.sock`, `$TMPDIR/herdr*.sock`, `~/Library/Application Support/herdr/*.sock`) | `deny network-outbound` verso ciascun socket trovato; le variabili di reindirizzamento non entrano nell'ambiente |
+| `osascript` / AppleEvents (`tell application … to do shell script`) | `deny appleevent-send`, `deny mach-lookup` delle porte AppleEvents, `deny process-exec` di `/usr/bin/osascript` |
+| `launchctl` / servizi launchd (avvio di un processo fuori sandbox) | `deny process-exec` di `/bin/launchctl` e `/usr/bin/launchctl`, `deny mach-lookup` di `com.apple.xpc.launchd*` |
+| `open`, `security` (portachiavi da riga di comando), `ssh-agent` | `deny process-exec` dei binari; `deny` su `~/.ssh` e sul socket di `SSH_AUTH_SOCK` |
+| rete oltre il loopback | `allow network-outbound` solo `127.0.0.1:*` (gateway, broker, MQTT: gli strumenti yano continuano a funzionare) |
+
+**Controllo prima dell'avvio** (fail closed): il motore, prima di lanciare l'orchestratore, esegue
+
+1. `sandbox-exec -f <profilo> /usr/bin/true` → la sintassi deve essere accettata;
+2. `sandbox-exec -f <profilo> /bin/cat <canary>` — `canary` è un file con un valore finto scritto dal
+   motore in `~/.yano/sandbox/canary` (percorso negato) → deve uscire diverso da zero e **non** stampare
+   il valore.
+
+Se (1) o (2) non danno il risultato atteso — profilo rifiutato, o clausola che il sistema non conosce e
+che quindi non protegge — **l'orchestratore non parte**: motivo in `~/.yano/log` e `yano health` con
+`sandbox orchestratore: …` in rosso. Nessun avvio «senza sandbox» silenzioso. Su host non macOS la
+sandbox non è disponibile: `yano health` lo dice in rosso (controllo **non** vitale: yano gira, ma il
+README dichiara il limite).
+
+**Rapporto (cosa resta aperto)**: `yano sandbox` stampa profilo, elenco negato, vie di fuga con esito
+(`chiusa`, `non trovata`, `NON CHIUSA: motivo`) e l'esito dei due controlli. Le stesse righe finiscono
+nel log a ogni avvio. Il README porta la stessa tabella con i limiti dichiarati **prima** del merge.
+
+## B. Inferenza e ambiente dell'orchestratore
+
+- **Ambiente a lista bianca, nessun valore da `.env`**: `envFor("orchestrator")` restituisce `{}`.
+  L'ambiente della sandbox è costruito per elenco esplicito: `YANO_AGENT`, `YANO_ROLE=orchestrator`,
+  `YANO_ROOT`, `YANO_MCP`, `YANO_BROKER`, `YANO_HOME`, `PI_CODING_AGENT_DIR=RUNTIME/agent`,
+  `YANO_VAULT_URL`, `YANO_VAULT_TOKEN`, `YANO_MQTT_USER`, `YANO_MQTT_PASSWORD`. Niente
+  `LLMPROXY_API_KEY`, niente `TELEGRAM_BOT_TOKEN`, niente `CELERIS_API_KEY`, niente variabili che
+  reindirizzano socket (`DOCKER_HOST`, `SSH_AUTH_SOCK`, `HERDR_SOCKET`).
+- **Niente chiave vera di llmProxy**: `RUNTIME/agent/models.json` è un file **generato** (non più un
+  symlink a `~/.pi/agent/models.json`), con il provider `llmproxy` puntato al gateway:
+  `baseUrl = http://127.0.0.1:<YANO_GATEWAY_PORT>/llm`, `apiKey` = password dell'orchestratore sul
+  gateway. `auth.json` non viene linkato.
+- **Gateway**: nuova identità `orchestrator` in `~/.yano/secrets.json` (`gateway.orchestrator`), creata
+  da `ensureSecrets`; stesse rotte `/llm/*` dei container. `memoryAccess("orchestrator", <ns>)` resta
+  `null` e lo strumento `yano_memory` non esiste per l'orchestratore (invariato).
+- **Broker su HTTP loopback**: il socket unix del broker sta dentro `~/.yano` ed è negato, quindi
+  `YANO_VAULT_URL=http://127.0.0.1:<porta>` con `Authorization: Bearer <token>`.
+- **Bus**: la credenziale MQTT è la stessa del motore ma arriva per ambiente
+  (`YANO_MQTT_USER=yano`, `YANO_MQTT_PASSWORD`): il bus non può leggere `~/.yano/secrets.json`. È una
+  credenziale del bus, non un segreto di terzi, e vale per tutti i canali loopback.
+- **Comandi `yano`**: restano usabili quelli che parlano col motore via MQTT e leggono la repo
+  (`yano status`, `yano queue`, `yano approve`, …). Non sono usabili quelli che aprono `~/.yano`
+  (amministrazione della cassaforte, `yano env`, `yano up/down`): sono comandi dell'utente. Limite
+  dichiarato, non guasto.
+
+## C. Identità `orchestrator` nel broker
+
+Nuova identità accanto a `host` e `team:<nome>`, con **permessi propri e nessuno per default**. Mai il
+token `host` (che vale `*`).
+
+| Dato (`~/.yano/broker/…`, `0600`) | Contenuto |
+|---|---|
+| `policy.json` | chiave `orchestrator: { "secrets": [], "web": false }`; `default` resta `"deny"`; le voci dei team non cambiano |
+| `tokens.json` | `orchestrator: { hash, createdAt }` |
+| `agent-tokens.json` | `__orchestrator: "<token in chiaro>"` (come `__host`) |
+| `audit.log` | `client: "orchestrator"`, `team: null` |
+
+`authenticate({home, token})` → `{ client: "orchestrator", kind: "orchestrator", team: null,
+allow: <policy.orchestrator.secrets>, web: false }`. Un `orchestrator` **assente** da `policy.json`
+vale, come per i team, **niente**: nessun permesso implicito. `web` è sempre `false`
+(`403 WEB_NOT_ALLOWED`).
+
+Rotte dei segreti già esistenti: **nessuna rotta nuova, nessuna rimossa**. Cambia **chi** le può usare.
+
+| Metodo e percorso | Input | Output ok | Errori |
+|---|---|---|---|
+| `GET /v1/health` | — | invariato | `401 UNAUTHORIZED` |
+| `GET /v1/secrets` | — | `{ "secrets": [] }` con i permessi vuoti; forma invariata (`name`, `kind`, `target`, `lastUsedAt`, `usable`, `use`) | `401` |
+| `POST /v1/http`, `/v1/ssh`, `/v1/db`, `/v1/program`, `/v1/mcp/<nome>` | invariati | invariati | `401`, `403 FORBIDDEN` (non concesso), `404 NOT_FOUND`, `409 USAGE_UNDECLARED`, `428 APPROVAL_REQUIRED`, `403 APPROVAL_DENIED`, `429 RATE_LIMITED`, `502 UPSTREAM_ERROR` |
+
+### `POST /v1/mcp-http/<nome>`: MCP remoto via HTTP con bearer — **nuovo**
+
+`POST /v1/mcp/<nome>` resta il ponte JSON-RPC **stdio** di un programma locale e non cambia. Serve il
+caso «MCP remoto via HTTP con bearer»: il broker fa da ponte e il valore non arriva mai al client.
+
+Il segreto è un `api` già esistente (origine fissa, `auth` con `scheme: "Bearer"`, `allow.paths`): non
+serve un campo nuovo. Regola: la rotta funziona se il segreto è `kind: "api"`, `auth.type` (o default)
+`"header"`, `allow.methods` contiene `POST` e `allow.paths` ha **esattamente una** voce; quella voce è
+la destinazione. Altrimenti `409 USAGE_UNDECLARED`.
+
+| Metodo e percorso | Input | Output ok | Errori |
+|---|---|---|---|
+| `POST /v1/mcp-http/<nome>` | corpo JSON-RPC **così com'è** (letto grezzo, max 1 MiB; oltre → `400 BAD_REQUEST`); header inoltrati: `content-type`, `accept`, `mcp-session-id`, `mcp-protocol-version` | lo **stesso** `status` e `content-type` dell'upstream col corpo **così com'è** (redatto con i valori del segreto); `202` senza corpo se l'upstream risponde `202` | `401`, `403 FORBIDDEN` (non concesso), `404 NOT_FOUND` (nome sconosciuto), `409 USAGE_UNDECLARED` (non dichiarato per MCP HTTP), `428 APPROVAL_REQUIRED`, `403 APPROVAL_DENIED`, `429 RATE_LIMITED`, `502 UPSTREAM_ERROR`, `504 TIMEOUT` |
+| `GET /v1/mcp-http/<nome>` | — | `405 METHOD_NOT_ALLOWED` (nessun canale server→client: limite dichiarato) | `401` |
+
+Regole:
+
+- Destinazione **sempre** `secret.origin + secret.allow.paths[0]`, passata da `validatePath` e da
+  `assertAllowedTarget`: il client non sceglie host né percorso.
+- L'autenticazione la mette il broker (`auth`, bearer): il client non la vede e non la può cambiare.
+  Gli header del client sono in whitelist: qualunque altro header è ignorato.
+- `mcp-session-id` di risposta torna al client tal quale (serve al protocollo); non si scrive su disco.
+- Corpo in risposta `text/event-stream`: si inoltra così com'è (una risposta JSON-RPC per richiesta).
+- Registro: `action: "mcp"`, `client: "orchestrator"` (o `team:<nome>`), `result`
+  `ok`/`error`/`approval_required`/`denied` — mai il valore, mai il bearer.
+- Lato client: `{ url: "http://127.0.0.1:<porta>/v1/mcp-http/<nome>", headers: { authorization:
+  "Bearer <token dell'orchestratore>" } }`, la stessa forma che `usableMcp` produce già per gli agenti
+  (`extension/yano.ts` la registra tal quale, nessuna logica nuova lì).
+
+### CLI (non è API)
+
+| Comando | Effetto |
+|---|---|
+| `yano sandbox` | profilo, percorsi negati, vie di fuga con esito, esito dei due controlli. Nessun valore |
+| `yano sandbox add <cartella>` / `yano sandbox remove <cartella>` | scrive/toglie la voce in `~/.yano/sandbox.json` |
+| `yano sandbox test` | esegue i controlli (1) e (2) e le prove delle vie di fuga; esce `1` se una non è chiusa |
+| `yano vault allow orchestrator <segreto…>` / `yano vault deny orchestrator …` | permessi dell'orchestratore (default: nessuno) |
+| `yano vault token orchestrator` | mostra una volta il token dell'orchestratore (hash nel broker) |
+
+## D. Dati e file
+
+| File | Cosa | Permessi |
+|---|---|---|
+| `RUNTIME/agent/models.json` | provider `llmproxy` → gateway + password dell'orchestratore | `0600` |
+| `RUNTIME/agent/{settings,caveman}.json` | come oggi, ma fuori da `~/.yano` | `0600` |
+| `RUNTIME/orchestrator.sh`, `orchestrator.secrets` | script di lancio con `sandbox-exec` | `0700` / `0600` |
+| `RUNTIME/orchestrator.sb` | profilo Seatbelt rigenerato a ogni avvio | `0600` |
+| `RUNTIME/orchestrator.md` | prompt di sistema (prima in `~/.yano/run`) | `0600` |
+| `~/.yano/sandbox.json` | `{ "dirs": [ … ] }`, percorsi negati in più | `0600` |
+| `~/.yano/sandbox/canary` | valore finto per il controllo (2), riscritto a ogni avvio | `0600` |
+| `~/.yano/broker/{policy,tokens,agent-tokens}.json` | identità `orchestrator` | `0600` |
+| `~/.yano/secrets.json` | `gateway.orchestrator` | `0600` |
+
+Nessuna migrazione distruttiva: `~/.yano/agent-orchestrator` e `~/.yano/run/orchestrator.*` restano
+dov'erano e non si toccano; il ramo orchestratore smette di usarli (si riusa il vecchio `models.json`
+solo per ricavare provider/modello, se serve).
+
+## E. Moduli e file toccati
+
+| File | Cosa cambia |
+|---|---|
+| `src/sandbox.mjs` (nuovo) | elenco negato (con canonicalizzazione), profilo SBPL, scoperta dei socket, `wrap()`, `validate()`, `probe()`, `report()` — generazione **pura**, nessun effetto collaterale fuori dal proprio `write` |
+| `src/herdr.mjs` | `agentCommand`/`launchScript`: parametri `sandbox` e `runDir` usati **solo** dall'orchestratore; `prepareAgentDirs` genera `models.json` dell'orchestratore e non linka più `auth.json`/`models.json` |
+| `src/daemon.mjs` | ramo orchestratore: runtime, prompt e script in `RUNTIME`; profilo + controllo (fail closed) + `wrap`; ambiente per allowlist; rapporto nel log |
+| `src/env.mjs` | `envFor("orchestrator")` → `{}` |
+| `src/secrets.mjs` | `gateway.orchestrator` in `ensureSecrets` |
+| `src/vault.mjs` | token/permessi `orchestrator`, `vaultEnv("orchestrator")` su loopback |
+| `src/health.mjs` | controllo `sandbox orchestratore` (non vitale) |
+| `broker/lib/broker/policy.mjs` | validazione e `authenticate` dell'identità `orchestrator` (default nessuno) |
+| `broker/lib/broker/mcphttp.mjs` (nuovo) | ponte MCP HTTP: POST JSON-RPC, header in whitelist, bearer dal segreto, corpo tal quale redatto |
+| `broker/lib/broker/server.mjs` | rotta `POST /v1/mcp-http/<nome>` (e `GET` → `405`) |
+| `bin/yano.mjs` | `yano sandbox [add|remove|test]`, `yano vault allow|deny orchestrator`, `yano vault token orchestrator`, `USAGE` |
+| `test/sandbox.test.mjs` (nuovo) | vedi §G |
+| `test/orchestrator-isolation.test.mjs` (nuovo) | vedi §G |
+| `broker/test/mcp-http.test.mjs` (nuovo) | vedi §G |
+| `broker/test/policy.test.mjs` (aggiornato) | identità `orchestrator`: default nessuno, token, `web` sempre `false` |
+| `README.md`, `docs/CHEATSHEET.md` | sezione sandbox, tabella elenco negato, **cosa resta aperto**, `yano sandbox`; riga «l'orchestratore non è in una sandbox» sostituita |
+
+## F. Frontend
+
+Nessuno: non c'è interfaccia. Il passo frontend non serve (`frontend: "nessuna"`).
+
+## G. Criteri di accettazione (verificabili)
+
+1. Con home finta (`YANO_HOME`, `YANO_WORK` e `TMPDIR` temporanei) e segreti finti costruiti a pezzi
+   (`FAKE-…`), un processo figlio dell'orchestratore **non legge** il segreto: né direttamente (`cat`),
+   né da un figlio (`bash -c cat`), né risalendo con `..` da una cartella consentita.
+2. Le vie di fuga **falliscono**: connessione a un socket Docker finto, `osascript`, `launchctl`,
+   `security`, rete oltre il loopback.
+3. `sandbox-exec` è nell'ordine di lancio: senza di lui, o con il controllo (1)/(2) fallito,
+   l'orchestratore **non parte** e il motivo è nel log e in `yano health`.
+4. L'ambiente dell'orchestratore non contiene **nessun** valore di `~/.yano/.env` (nemmeno non-segreto),
+   né `LLMPROXY_API_KEY`, né variabili che reindirizzano socket.
+5. `RUNTIME/agent/models.json` ha `baseUrl` sul gateway e `apiKey` = password dell'orchestratore; non è
+   un symlink e non contiene la chiave vera. Con quella password il gateway inoltra `/llm/v1/messages` e
+   rifiuta `/memory/...`.
+6. `GET /v1/secrets` col token dell'orchestratore risponde `[]`; dopo `yano vault allow orchestrator
+   <segreto>` risponde con quel solo segreto; `POST /v1/http` passa e il registro dice
+   `client: "orchestrator"`. Con il token `host` la stessa richiesta resta `*` (invariato).
+7. `POST /v1/mcp-http/<nome>` inoltra il JSON-RPC al server MCP finto col bearer vero e restituisce la
+   risposta tal quale; l'orchestratore non riceve mai il valore. Senza permesso `403`; segreto non
+   dichiarato per MCP HTTP `409`; upstream spento `502`.
+8. Il profilo contiene una voce per **ognuno** i percorsi del §A e per **ognuna** le vie di fuga; un test
+   legge il profilo generato e confronta l'elenco (fallisce se qualcuno toglie una voce).
+9. Il README dichiara, prima del merge: cosa è negato, cosa **resta aperto** e perché, e che su host non
+   macOS la sandbox non è disponibile.
+10. Nessun test tocca `~/.yano` o `~/.ssh` veri: `YANO_HOME`, `YANO_WORK` e `TMPDIR` sono sempre
+    temporanei e i segreti finti hanno valori riconoscibili scritti a pezzi.
+
+## H. Test che saranno scritti (prima rossi)
+
+| File | Casi |
+|---|---|
+| `test/sandbox.test.mjs` | profilo: ogni percorso negato, forma canonica quando il realpath cambia, regex `.env`, ogni via di fuga, whitelist di scrittura, `RUNTIME` presente; `sandbox.json` aggiunge/toglie cartelle; `wrap()` mette `sandbox-exec -f` **davanti** a `pi-bolt`; `available()` falso su Linux con motivo; `probe()` con runner iniettato: canary leggibile → `enforced:false` e l'orchestratore non parte; `report()` elenca `chiusa`/`NON CHIUSA`; **solo su macOS** (altrove `skip` dichiarato): lettura diretta negata, figlio negato, `..` negato, socket Docker finto, `osascript`, `launchctl` |
+| `test/orchestrator-isolation.test.mjs` | `envFor("orchestrator") === {}`; `prepareAgentDirs` scrive `models.json` col gateway, nessun symlink; `ensureSecrets` crea `gateway.orchestrator`; `vaultEnv("orchestrator")` → URL loopback + token; gateway con upstream finto: password dell'orchestratore `200` su `/llm/v1/messages`, `403` su `/memory/...`; avvio senza sandbox → errore esplicito, nessuno script eseguito; prompt, script e profilo finiscono in `RUNTIME`, non in `~/.yano` |
+| `broker/test/mcp-http.test.mjs` | server MCP finto `127.0.0.1`: POST inoltrato col bearer vero, risposta tal quale, `mcp-session-id` di ritorno, `202` per notifica, corpo oltre 1 MiB `400`, segreto senza permesso `403`, non dichiarato `409`, upstream spento `502`, `GET` `405`, registro `client: "orchestrator"` |
+| `broker/test/policy.test.mjs` (aggiornato) | `policy.json` senza `orchestrator` → token valido ma `allow: []`; con `secrets: ["x"]` → solo `x`; `web` sempre `false`; `validatePolicy` rifiuta `default` diverso da `deny` e un `orchestrator` malformato |
+
+## I. Cosa NON cambia
+
+- Container di team, `box.mjs`, `runArgs`: l'isolamento degli agenti nei container è com'è.
+- `vaultEnv(team)` e il socket unix del broker per i team: invariati (si aggiunge solo l'identità
+  `orchestrator`).
+- Il gateway: nessuna rotta nuova, `memoryAccess` invariato, solo una password in più.
+- Redazione, registro, approvazioni, `yano approve`; `/v1/mcp/<nome>` stdio; nessuna rotta
+  `/v1/admin/*` (resta `404`).
+- Modelli, playbook, motore dei task, frontend.
+
+## J. Limiti dichiarati (vanno nel README prima del merge)
+
+- Seatbelt è una sandbox **di sistema deprecata da Apple ma supportata**: se una versione di macOS la
+  rifiuta, l'orchestratore non parte (fail closed) e lo si dice; non c'è un ripiego «senza sandbox».
+- Su host **non macOS** la sandbox non esiste: `yano health` lo segnala in rosso e il README lo dice.
+  Il Mac dell'utente è macOS; il caso Linux è solo sviluppo e i test di enforcement lì sono `skip`.
+- Restano aperti, dichiarati: tutto ciò che la whitelist di scrittura consente (`RUNTIME`, `TMPDIR`,
+  `ROOT`, la home tranne i percorsi negati, le cartelle aggiunte); i processi avviati **prima** della
+  sandbox o dal motore fuori sandbox; la rete loopback (gateway, broker, MQTT); `sandbox-exec` protegge
+  i processi che ci girano dentro, non il resto della macchina.
+- `/v1/mcp-http` non ha canale server→client: un server che manda notifiche non sollecitate non funziona.
+- Il token del broker arriva all'orchestratore (è la sua credenziale): chi lo legge usa i permessi
+  concessi **all'orchestratore**, non gli altri.
+
+Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t47`. Nessun database:
+il task non tocca Postgres (`yano_t47` resta riservato se servisse).
