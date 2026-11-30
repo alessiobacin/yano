@@ -6555,10 +6555,10 @@ Il contratto resta valido; questi punti sono stati precisati sui fatti del codic
   `yano sandbox` stampa `out.denied`/`out.sockets`, quindi non cerca più i socket sotto `YANO_HOME`
   (base sbagliata dopo la correzione t47-12): base utente unica per profilo e rapporto.
 - **Esito dell'enforcement (registrato)**: su macOS (Darwin 25.5.0) `test/sandbox.test.mjs` al
-  commit `4a10d766`, in copia fresca con HOME/YANO_HOME/YANO_WORK/TMPDIR finti, dà **8 pass, 0 fail,
+  commit `128ff4fe`, in copia fresca con HOME/YANO_HOME/YANO_WORK/TMPDIR finti, dà **11 pass, 0 fail,
   0 skip** con `sandbox-exec` reale (lettura diretta, processo figlio, `..`, socket docker/herdr,
   `osascript`/`launchctl`/`security`, canary mai stampato). Su Linux, dove `sandbox-exec` non esiste,
-  la stessa suite dà **7 pass e 1 skip dichiarato** (`linux: Seatbelt non esiste`): è il limite
+  la stessa suite dà **10 pass e 1 skip dichiarato** (`linux: Seatbelt non esiste`): è il limite
   previsto da §J, non una lacuna del codice. Comando nel README, «Prova di enforcement».
 - **Scrittura: chiusi i due escape trovati su macOS** (review t47-45). (1) Prima la whitelist
   includeva l'intera home e anche `ROOT`: l'orchestratore poteva scrivere `~/.zshrc`,

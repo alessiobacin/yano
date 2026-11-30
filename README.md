@@ -300,10 +300,10 @@ profilo con `sandbox-exec` vero e deve passare, non essere saltato:
 ```bash
 HOME=/tmp/t47-qa-home YANO_HOME=/tmp/t47-qa-home/.yano \
 YANO_WORK=/tmp/t47-qa-work TMPDIR=/tmp/t47-qa-tmp \
-node --test test/sandbox.test.mjs     # atteso: 8 pass, 0 fail, 0 skip
+node --test test/sandbox.test.mjs     # atteso: 11 pass, 0 fail, 0 skip
 ```
 
-Verificato su Darwin 25.5.0: 8 pass, 0 skip (lettura diretta, da processo figlio, `..`, socket di
+Verificato su Darwin 25.5.0: 11 pass, 0 skip (lettura diretta, da processo figlio, `..`, socket di
 docker/herdr e comandi di fuga negati; canary mai stampato). Su Linux quel caso è `skip` dichiarato
 perché `sandbox-exec` non esiste: non è una copertura mancante del codice, è la piattaforma.
 
