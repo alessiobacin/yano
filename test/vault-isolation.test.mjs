@@ -108,8 +108,10 @@ test('nel container A non legge il token di B: /proc, home e file del fratello',
   try {
     assert.equal(docker('run', '-d', '--rm', '--name', name, '--user', '0', 'yano-base:latest', 'sleep', '120').status, 0, 'container di prova');
     // B tiene il suo token nell'ambiente e un file nella sua home
-    const started = asB('sh', '-c', `echo $$ > ${homeB}/b.pid; echo 'token-di-B' > ${homeB}/b.token; sleep 60`);
+    // in background (-d): il processo di B deve essere ancora vivo mentre A prova a leggerlo
+    const started = docker('exec', '-d', '--user', String(uidB), name, 'sh', '-c', `echo 'token-di-B' > ${homeB}/b.token; echo $$ > ${homeB}/b.pid; exec sleep 60`);
     assert.equal(started.status, 0, started.stderr);
+    for (let i = 0; i < 50 && asB('test', '-s', `${homeB}/b.pid`).status !== 0; i++) spawnSync('sleep', ['0.1']);
     const pidB = asB('cat', `${homeB}/b.pid`).stdout.trim();
     assert.match(pidB, /^\d+$/);
     // l'owner legge il proprio environ (root senza CAP_SYS_PTRACE no: Yama blocca cross-uid)
@@ -122,6 +124,8 @@ test('nel container A non legge il token di B: /proc, home e file del fratello',
       assert.notEqual(r.status, 0, `A non deve leggere ${target}`);
       assert.match(r.stderr, /Permission denied|EACCES/, target);
     }
+    // nel container vero /work è il volume del lavoro: l'immagine di base da sola non ce l'ha
+    assert.equal(run('mkdir', '-p', '/work').status, 0);
     // nemmeno cercando in giro: nel proprio spazio non c'è il token di B
     assert.equal(asA('grep', '-rq', 'token-di-B', homeA, '/work').status, 1, 'nessuna traccia del token di B');
     // A nel suo spazio funziona: HOME e sessione sono sue
