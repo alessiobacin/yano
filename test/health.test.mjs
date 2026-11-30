@@ -155,3 +155,35 @@ test("staleFails: guasti vitali e servizi rimasti sul codice vecchio, non tutto 
   assert.ok(!fails.some((f) => /segreti/.test(f)));
   assert.deepEqual(staleFails([]), []);
 });
+
+test("checkTeamModels: un modello sparito si dice con ruolo e modello, senza accuse senza lista", async () => {
+  const { checkTeamModels } = await import("../src/health.mjs");
+  const { loadTeam, bareModel } = await import("../src/config.mjs");
+  const roles = Object.entries(loadTeam("dev").agents).filter(([, a]) => a.model && a.model !== "llmproxy");
+  assert.ok(roles.length >= 2, "il team dev ha ruoli con modello esplicito");
+  const [role, agent] = roles[0];
+  // Il prefisso del provider non conta: `openai:x` serve il modello `x`. Il modello del ruolo scelto
+  // non è servito da nessuno (il team può avere più ruoli sullo stesso modello: si controlla il nome).
+  const served = roles.filter(([, a]) => bareModel(a.model) !== bareModel(agent.model)).map(([, a]) => `openai:${bareModel(a.model)}`);
+  const bad = await checkTeamModels("dev", { models: served });
+  assert.equal(bad.name, "modelli del team dev");
+  assert.equal(bad.ok, false);
+  assert.match(bad.detail, new RegExp(`ruolo ${role}: il modello ${agent.model} non esiste più`));
+  assert.match(bad.detail, /serviti: /);
+
+  const good = await checkTeamModels("dev", { models: roles.map(([, a]) => bareModel(a.model)) });
+  assert.deepEqual([good.ok, good.detail], [true, ""]);
+
+  // llmProxy giù: nessuna accusa, altrimenti si cambierebbe configurazione per niente.
+  const unreadable = await checkTeamModels("dev", { models: () => { throw new Error("llmproxy non risponde"); } });
+  assert.equal(unreadable.ok, true);
+  assert.match(unreadable.detail, /non leggibile/);
+});
+
+test("teamModelIssues: un ruolo con modello automatico non si controlla", async () => {
+  const { teamModelIssues } = await import("../src/health.mjs");
+  const agents = { backend: { model: "opencode-go:vecchio" }, qa: { model: "llmproxy" }, cto: { model: "group:nuovo" } };
+  const lines = teamModelIssues(agents, ["nuovo"]);
+  assert.deepEqual(lines, ["ruolo backend: il modello opencode-go:vecchio non esiste più (serviti: nuovo)"]);
+  assert.deepEqual(teamModelIssues(agents, ["vecchio", "nuovo"]), []);
+});

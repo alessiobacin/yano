@@ -10,7 +10,7 @@ export const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 const numId = (id) => Number(String(id).replace(/^q/, ""));
 const byId = (a, b) => numId(a.id) - numId(b.id);
 
-export const empty = () => ({ version: 1, max: DEFAULT_MAX, items: [] });
+export const empty = () => ({ version: 1, max: DEFAULT_MAX, items: [], blocked: null });
 
 export function load() {
   if (!fs.existsSync(QUEUE_FILE)) return empty();
@@ -19,6 +19,23 @@ export function load() {
   // `notifiedIdle` (v22) assente = avviso di motore fermo non ancora dato.
   return { ...empty(), ...state, items: (state.items ?? []).map((i) => ({ recoverable: false, notifiedIdle: false, ...i })) };
 }
+
+// Un guasto d'ambiente non è un guasto della voce: la coda si ferma, le voci restano in attesa (v27).
+// Il motivo si conserva intero (multi-riga): è quello che finisce in Telegram e in `queue list`.
+export function block(state, reason, now = Date.now()) {
+  if (state.blocked) return false;
+  state.blocked = { at: new Date(now).toISOString(), reason: String(reason) };
+  return true;
+}
+
+export function unblock(state) {
+  if (!state.blocked) return false;
+  state.blocked = null;
+  return true;
+}
+
+// `retryAt` è in memoria (una sonda costa un processo): dentro la finestra non si lancia niente.
+export const isBlocked = (state, now, retryAt) => !!state.blocked && now < retryAt;
 
 // Contiene percorsi e brief, mai segreti: comunque leggibile solo da te.
 export function save(state) {

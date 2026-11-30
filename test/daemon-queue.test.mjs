@@ -6,7 +6,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const PORT = 3340;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-queue-daemon-"));
@@ -39,14 +40,37 @@ const fake = {
   panes: () => [],
   reportAgent: () => {},
 };
-const ok = async () => ({ name: "x", ok: true });
-const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {} };
+// Guasto d'ambiente iniettabile: quando è acceso i controlli prima del lancio sono rossi.
+let envFault = false;
+let brokerFault = null;
+let teamChecks = 0;
+const health = {
+  checkBroker: async () => ({ name: "mqtt", ok: true }),
+  checkLlm: async () => ({ name: "llmproxy", ok: !envFault, detail: envFault ? "HTTP 503" : "" }),
+  checkTeam: async () => {
+    teamChecks++;
+    return envFault ? [{ name: "modello opencode-go:muse-spark", ok: false, detail: "nessuna risposta" }] : [];
+  },
+  checkAll: async () => [],
+  report: (checks) => checks.map((c) => `${c.ok ? "ok    " : "GUASTO"} ${c.name}${c.detail ? `  (${c.detail})` : ""}`).join("\n"),
+  startBroker: async () => { if (brokerFault) throw new Error(brokerFault); },
+};
+// Team in container e container non preparato, senza riavviare il motore (un riavvio rilegge i
+// task da disco e i posti restano occupati).
+let boxedMode = false;
+let boxFault = null;
+const boxes = { ensureBox: () => { if (boxFault) throw new Error(boxFault); } };
+// Avvisi di coda: Telegram (notifier) e orchestratore (MQTT).
+const raises = [];
+const clears = [];
+const notifier = { flush: async () => {}, raise: (key, text) => raises.push({ key, text }), clear: (key) => clears.push(key), keepOnly: () => {}, pending: () => [] };
 
 const clients = [];
 let daemon;
 let client;
-const open = async () => {
-  daemon = startDaemon({ boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0 });
+const open = async (extra = {}) => {
+  // envRetryMs 0: nei test il ritentativo è al giro dopo, senza aspettare un minuto.
+  daemon = startDaemon({ boxed: () => boxedMode, boxes, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0, notifier, envRetryMs: 0, ...extra });
   client = connect();
   clients.push(client);
   await new Promise((r) => client.once("connect", r));
@@ -98,6 +122,8 @@ const drain = async () => {
 // Avvisi che arrivano all'orchestratore: fermo/ripresa di una voce e "motore fermo".
 const notices = [];
 const idleAlerts = [];
+const blockedAlerts = [];
+const unblockedAlerts = [];
 const spy = connect();
 clients.push(spy);
 await new Promise((r) => spy.once("connect", r));
@@ -108,6 +134,8 @@ spy.on("message", (topic, payload) => {
   const msg = JSON.parse(payload);
   if (msg.event === "queue_stopped") notices.push(msg);
   if (msg.event === "queue_idle") idleAlerts.push(msg);
+  if (msg.event === "queue_blocked") blockedAlerts.push(msg);
+  if (msg.event === "queue_unblocked") unblockedAlerts.push(msg);
 });
 const waitFor = async (find, ms = 5000) => {
   for (const end = Date.now() + ms; Date.now() < end; ) {
@@ -389,4 +417,168 @@ test("la coda non è raggiungibile dai team", async () => {
   const r = await got;
   assert.equal(r.ok, false);
   assert.match(r.error, /il team dev non può eseguire queue/);
+});
+
+// --- Contratto v27: un guasto d'ambiente non ferma le voci ---
+const resetNotices = () => { notices.length = 0; raises.length = 0; clears.length = 0; blockedAlerts.length = 0; unblockedAlerts.length = 0; };
+
+test("guasto d'ambiente: le voci restano in attesa, la coda si ferma e avvisa una volta sola", async () => {
+  envFault = false;
+  await clearQueue();
+  resetNotices();
+  const projects = ["env-a", "env-b", "env-c"].map(mkProject);
+  const ids = [];
+  for (const [n, project] of projects.entries()) ids.push((await add(project, `guasto ${n}`)).item.id);
+
+  envFault = true;
+  const before = taskFiles().length;
+  const checks = teamChecks;
+  await daemon.promote();
+
+  // La coda prova un solo lancio (non una fermata per voce) e le voci restano in attesa.
+  assert.equal(teamChecks - checks, 1, "una sola prova di lancio per giro");
+  for (const id of ids) {
+    assert.equal(item(id).status, "pending", "un guasto d'ambiente non ferma la voce");
+    assert.equal(item(id).taskId, null, "niente riservato: i controlli stanno prima del worktree");
+    assert.equal(item(id).reason, null);
+  }
+  assert.equal(taskFiles().length, before, "nessun task creato");
+
+  const blocked = queue.load().blocked;
+  assert.ok(blocked, "la coda è ferma su file");
+  assert.match(blocked.reason, /^servizi non pronti, task non creato:/);
+  assert.match(blocked.reason, /GUASTO llmproxy/);
+  assert.match(blocked.reason, /GUASTO modello opencode-go:muse-spark/, "il motivo non si tronca alla prima riga");
+  assert.ok(Date.parse(blocked.at));
+
+  // Un avviso solo, con il testo intero; nessun fermo per voce.
+  const raised = raises.filter((r) => r.key === "queue:blocked");
+  assert.equal(raised.length, 1, "avviso Telegram una volta sola");
+  assert.ok(raised[0].text.includes(blocked.reason), raised[0].text);
+  const alert = await waitFor(() => blockedAlerts[0]);
+  assert.deepEqual([...alert.queueIds].sort(), [...ids].sort());
+  assert.equal(alert.reason, blocked.reason, "all'orchestratore il motivo intero");
+  assert.equal(notices.filter((n) => ids.includes(n.queueId)).length, 0, "nessun queue_stopped per un guasto d'ambiente");
+
+  // `queue list` porta lo stesso motivo, intero (contratto v27, E).
+  const list = await call({ op: "queue", action: "list" });
+  assert.equal(list.blocked.reason, blocked.reason);
+  const cli = await new Promise((res) => execFile(process.execPath, [fileURLToPath(new URL("../bin/yano.mjs", import.meta.url)), "queue", "list"], { encoding: "utf8", env: process.env, timeout: 20_000 }, (_e, stdout) => res(stdout)));
+  assert.ok(cli.includes(`coda ferma: ${blocked.reason}`), cli);
+  assert.match(cli, /le voci restano in attesa; si riprova da sola quando il controllo torna ok/);
+
+  // Giri successivi: la coda non riavvisa e l'istante del guasto resta quello.
+  await daemon.promote();
+  await daemon.promote();
+  assert.equal(raises.filter((r) => r.key === "queue:blocked").length, 1);
+  assert.equal(blockedAlerts.length, 1);
+  assert.equal(queue.load().blocked.at, blocked.at);
+
+  // Controlli di nuovo ok: parte da sola, si sblocca e lo dice una volta.
+  envFault = false;
+  await daemon.promote();
+  assert.equal(item(ids[0]).status, "started", "la voce parte senza comandi");
+  assert.equal(queue.load().blocked, null, "coda sbloccata");
+  assert.ok(clears.includes("queue:blocked"), "l'avviso di coda ferma si spegne");
+  const unblocked = await waitFor(() => unblockedAlerts[0]);
+  assert.deepEqual(unblocked.launched, [ids[0], ids[1]], "dice quali voci sono partite (due posti)");
+  await daemon.promote();
+  await daemon.promote();
+  assert.equal(unblockedAlerts.length, 1, "un solo queue_unblocked");
+  assert.equal(raises.filter((r) => r.key === "queue:blocked").length, 1);
+
+  await clearQueue();
+});
+
+test("container non preparato: stesso esito, la voce resta in attesa", async () => {
+  envFault = false;
+  await clearQueue();
+  resetNotices();
+  const project = mkProject("container-non-pronto");
+  const id = (await add(project, "senza container")).item.id;
+
+  boxFault = "container non preparato: docker non risponde";
+  boxedMode = true;
+  await daemon.promote();
+  assert.equal(item(id).status, "pending", "l'ambiente non è pronto, non la voce");
+  assert.equal(item(id).taskId, null);
+  assert.match(queue.load().blocked.reason, /docker non risponde/);
+
+  // Sistemato il container, la voce parte da sola.
+  boxFault = null;
+  boxedMode = false;
+  await daemon.promote();
+  assert.equal(item(id).status, "started");
+  assert.equal(queue.load().blocked, null);
+  await clearQueue();
+});
+
+test("errore della voce: quella si ferma, le altre partono, la coda non si ferma", async () => {
+  envFault = false;
+  await clearQueue();
+  resetNotices();
+  const plain = fs.mkdtempSync(path.join(tmp, "non-git-")); // una cartella, non un repository
+  const good = mkProject("voce-buona");
+  const bad = (await add(plain, "progetto non git")).item.id;
+  const fine = (await add(good, "progetto sano")).item.id;
+
+  await daemon.promote();
+  assert.equal(item(bad).status, "stopped", "la voce è scritta male: fermarla è giusto (v12)");
+  assert.match(item(bad).reason, /git/);
+  assert.equal(item(bad).reason.includes("\n"), false, "il fermo di una voce resta la prima riga");
+  assert.equal(item(fine).status, "started", "le altre voci partono lo stesso");
+  assert.equal(queue.load().blocked, null, "la coda non si ferma per una voce");
+  await clearQueue();
+});
+
+test("broker non avviabile: è un guasto d'ambiente, la voce resta in attesa", async () => {
+  envFault = false;
+  boxFault = null;
+  brokerFault = null;
+  await clearQueue();
+  resetNotices();
+  const project = mkProject("broker-guasto");
+  const id = (await add(project, "senza broker")).item.id;
+
+  // Un team in container: prima del lancio si avvia il broker del team, e non ci riesce.
+  boxedMode = true;
+  brokerFault = "broker non avviato: docker non risponde";
+  await daemon.promote();
+  assert.equal(item(id).status, "pending", "il broker non parte, la voce non è colpa sua");
+  assert.equal(item(id).taskId, null);
+  assert.match(queue.load().blocked.reason, /broker non avviato: docker non risponde/);
+  assert.equal(raises.filter((r) => r.key === "queue:blocked").length, 1);
+
+  // Broker avviato: la voce parte da sola.
+  brokerFault = null;
+  boxedMode = false;
+  await daemon.promote();
+  assert.equal(item(id).status, "started");
+  assert.equal(queue.load().blocked, null);
+  await clearQueue();
+});
+
+test("riavvio con la coda già ferma: il primo lancio buono manda queue_unblocked", async () => {
+  envFault = false;
+  boxFault = null;
+  boxedMode = false;
+  brokerFault = null;
+  await clearQueue();
+  resetNotices();
+  const project = mkProject("riavvio-blocco");
+  const id = (await add(project, "coda già ferma")).item.id;
+
+  // Come dopo un riavvio: `blocked` è su file e questo processo non ha ancora avvisato niente.
+  const state = queue.load();
+  queue.block(state, "servizi non pronti, task non creato:\nGUASTO llmproxy  (HTTP 503)");
+  queue.save(state);
+
+  await daemon.promote();
+  assert.equal(item(id).status, "started", "i controlli sono ok: parte subito");
+  assert.equal(queue.load().blocked, null);
+  assert.equal(blockedAlerts.length, 0, "mai annunciata ferma in questo processo: niente avviso di fermo");
+  const unblocked = await waitFor(() => unblockedAlerts[0]);
+  assert.ok(unblocked, "la coda è uscita dal fermo: va detto una volta");
+  assert.deepEqual(unblocked.launched, [id]);
+  await clearQueue();
 });
