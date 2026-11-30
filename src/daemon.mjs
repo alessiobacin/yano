@@ -93,6 +93,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const watchdog = createWatchdog({ cfg: watch });
   const timing = new Map();
   const client = connect({ clientId: "yano-engine" });
+  // I workspace dei team residenti restano aperti con la tab "in attesa": la chiusura dei task non li
+  // tocca. Si ricreano all'avvio e a ogni giro del monitor, se Herdr o yano sono ripartiti. Se Herdr
+  // non risponde si scrive nel log: il motore non cade.
+  const keepWorkspaces = () => {
+    const labels = listTeams().filter((t) => !t.onDemand).map((t) => t.label ?? t.name);
+    try { herdr.ensureWorkspaces?.(labels); } catch (err) { log(`workspace residenti: ${err.message}`); }
+  };
+  keepWorkspaces();
   const orchFile = path.join(HOME, "run", "orchestrator.json");
   const save = (t) => {
     writeJson(path.join(dir, `${t.id}.json`), t);
@@ -580,7 +588,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     task.tabs ??= {};
     // La tab di Herdr sta sul Mac: per un task nel container parte dal progetto.
     // step dice con quale sessione è stata aperta: se cambia, va riaperta (vedi dispatch).
-    task.tabs[role] = { ...herdr.openTab({ workspace: team.label ?? team.name, tab: `${role} ${task.id}`, cwd: task.box ? task.root : task.worktree, script }), step };
+    // I residenti tengono aperto il workspace con la tab "in attesa"; i team su richiesta no.
+    const opened = herdr.openTab({ workspace: team.label ?? team.name, tab: `${role} ${task.id}`, cwd: task.box ? task.root : task.worktree, script, keep: !team.onDemand });
+    if (opened) task.tabs[role] = { ...opened, step };
+    else log(`[${task.id}] workspace ${team.label ?? team.name} non è di yano: nessuna tab per ${role}`);
   }
 
   function spawnOrchestrator() {
@@ -797,6 +808,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const failing = new Map();
   let lastDeep = 0;
   async function monitor() {
+    keepWorkspaces();
     const deep = Date.now() - lastDeep > 30 * 60_000;
     const fresh = deep ? await health.checkAll() : [await health.checkBroker(), await health.checkLlm()];
     if (deep) lastDeep = Date.now();

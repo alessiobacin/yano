@@ -274,6 +274,14 @@ stampa la provenienza (`repo` oppure `~/yano-work/teams`); a parità di nome vin
 I team `onDemand` si accendono al primo task. Ogni team è una cartella autonoma (ruoli, prompt,
 skill, playbook), dentro o fuori dalla repo.
 
+Il workspace Herdr di ogni team residente (gli altri) resta sempre aperto: `yano up` lo crea se
+manca e ci tiene una tab `in attesa`, che la chiusura delle tab dei task non tocca. Se riavvii Herdr
+o yano, il motore lo ricrea al primo giro. Il motore tocca solo i workspace che ha creato lui, quelli
+registrati in `~/.yano/workspaces.json`: un workspace con lo stesso nome creato da te non viene mai
+rinominato, chiuso o riempito di tab. Se un'etichetta di un team residente è già di un workspace tuo,
+per quel team nessun agente apre tab (limite dichiarato: l'etichetta registrata è la prova che il
+workspace è nostro). I team `onDemand` restano come prima: il workspace nasce col primo task.
+
 ### Remediation
 
 Il team `remediation` non è più nella repo: il pacchetto importabile è in
