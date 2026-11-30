@@ -178,3 +178,36 @@ test("la base dei percorsi negati è la home dell'utente, e sandbox.json entra n
   assert.ok(plan.denied.includes(yanoHome), "YANO_HOME assente da denied");
   assert.ok(plan.sockets.includes("/var/run/docker.sock"), "socket assenti dal risultato");
 });
+
+test("scrittura: mai su file eseguiti fuori sandbox (shell rc, LaunchAgents/Daemons, repo yano)", () => {
+  const home = mkHome();
+  const root = path.join(home, "yano-repo");
+  const text = profile({ home, yanoHome: path.join(home, ".yano"), runtime: path.join(home, "rt"), root, tmpdir: mkHome() });
+  const deniedWrite = (p) => text.includes(`(deny file-write* (subpath ${JSON.stringify(p)}))`);
+  for (const p of [".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile", ".profile", "Library/LaunchAgents", "Library/LaunchDaemons", ".config/herdr"]) {
+    assert.ok(deniedWrite(path.join(home, p)), `scrittura ancora permessa su ${p}`);
+  }
+  assert.ok(deniedWrite(root), "scrittura ancora permessa sulla repo yano (codice eseguito fuori sandbox)");
+  // percorsi canonici: con symlink servono entrambe le forme
+  const realHome = mkHome();
+  const linkHome = path.join(mkHome(), "home-link");
+  fs.symlinkSync(realHome, linkHome);
+  const text2 = profile({ home: linkHome, yanoHome: path.join(realHome, ".yano"), runtime: path.join(realHome, "rt"), root: "/work/yano", tmpdir: mkHome() });
+  assert.ok(text2.includes(`(deny file-write* (subpath ${JSON.stringify(path.join(linkHome, ".zshrc"))}))`), "forma scritta");
+  assert.ok(text2.includes(`(deny file-write* (subpath ${JSON.stringify(path.join(realHome, ".zshrc"))}))`), "forma canonica");
+});
+
+test("socket di herdr in ~/.config/herdr e binari docker di /usr/local e /opt/homebrew", () => {
+  const home = mkHome();
+  const found = sockets({ home, tmpdir: mkHome(), env: {} });
+  for (const s of [".config/herdr/herdr.sock", ".config/herdr/herdr-client.sock"]) {
+    assert.ok(found.includes(path.join(home, s)), `socket non scoperto: ${s}`);
+  }
+  const bins = escapeBins();
+  for (const b of ["/usr/local/bin/docker", "/opt/homebrew/bin/docker", "/usr/local/bin/podman", "/opt/homebrew/bin/podman"]) {
+    assert.ok(bins.includes(b), `binario non negato: ${b}`);
+  }
+  const text = profile({ home, runtime: path.join(home, "rt"), root: "/work/yano", tmpdir: mkHome(), socketList: found });
+  assert.ok(text.includes(JSON.stringify(path.join(home, ".config/herdr/herdr.sock"))));
+  assert.ok(text.includes(JSON.stringify("/opt/homebrew/bin/docker")));
+});

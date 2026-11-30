@@ -283,8 +283,10 @@ yano sandbox add ~/Documenti/privato         # cartella in più da negare
 ```
 
 **Cosa resta aperto** (dichiarato prima del merge): le scritture consentite dalla whitelist
-(`~/yano-work/orchestrator`, la cartella temporanea, la repo yano, la home tranne i percorsi negati,
-le cartelle aggiunte); i processi avviati **prima** della sandbox o dal motore fuori sandbox; la rete
+(`~/yano-work/orchestrator`, la cartella temporanea, la home **tranne** i percorsi negati e i file
+eseguiti fuori sandbox — shell di login, `~/Library/LaunchAgents`/`LaunchDaemons`, `~/.config/herdr`
+— e le cartelle aggiunte). La repo yano **non** è scrivibile: è codice che il motore esegue fuori
+sandbox. Restano aperti anche i processi avviati **prima** della sandbox o dal motore fuori sandbox; la rete
 loopback (gateway, broker, MQTT); `sandbox-exec` protegge i processi che ci girano dentro, non il
 resto della macchina; il token del broker arriva all'orchestratore (è la sua credenziale). Su host
 **non macOS** la sandbox non esiste: `yano health` è rosso su `sandbox orchestratore` (controllo non

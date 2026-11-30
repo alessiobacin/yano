@@ -6274,16 +6274,20 @@ scritta e canonica):
 | `~/.aws`, `~/.config/gcloud`, `~/.kube`, `~/.npmrc`, `~/.docker/config.json` | credenziali di altri strumenti |
 | cartelle scelte dall'utente | elenco in `~/.yano/sandbox.json` (`{ "dirs": ["…"] }`, `0600`) |
 
-**Scrittura**: solo `RUNTIME`, `RUNTIME` temporanei (`$TMPDIR` dell'utente), `ROOT` della repo yano, la
-home dell'utente **tranne** i percorsi negati, e le cartelle dei progetti che l'utente aggiunge a
-`sandbox.json`.
+**Scrittura**: `RUNTIME`, `RUNTIME` temporanei (`$TMPDIR` dell'utente) e la home dell'utente
+**tranne** i percorsi negati e i file che vengono eseguiti **fuori** sandbox — shell di login
+(`~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.bashrc`, `~/.bash_profile`, `~/.profile`, …),
+`~/Library/LaunchAgents`, `~/Library/LaunchDaemons`, `~/.config/autostart`, `~/.config/systemd/user`,
+`~/.config/fish`, `~/.config/herdr` — più `ROOT` (la repo yano è codice che il motore esegue fuori
+sandbox) e le cartelle dell'utente in `sandbox.json`. Il `deny file-write*` sta dopo l'`allow` e ne
+copre anche la forma canonica (`realpath`).
 
 **Vie di fuga chiuse a livello di Seatbelt** (non con `guard.mjs`, non con un filtro sui comandi):
 
 | Via | Come si chiude |
 |---|---|
 | socket di Docker/Colima/OrbStack (`/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.docker/desktop/docker.sock`, `~/.colima/default/docker.sock`, `~/.orbstack/run/docker.sock`) | `deny network-outbound` verso il socket + `deny file-read* file-write*` sul percorso + `deny process-exec` dei binari `docker`/`podman` + negazione di `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG` (se arrivassero dall'ambiente del motore non si ereditano: l'ambiente è allowlist, §B) |
-| socket di Herdr (scoperto a runtime: `$HERDR_SOCKET`, `$HERDR_SOCK`, `~/.herdr/*.sock`, `$TMPDIR/herdr*.sock`, `~/Library/Application Support/herdr/*.sock`) | `deny network-outbound` verso ciascun socket trovato; le variabili di reindirizzamento non entrano nell'ambiente |
+| socket di Herdr (scoperto a runtime: `$HERDR_SOCKET`, `$HERDR_SOCK`, `~/.herdr/*.sock`, `~/.config/herdr/*.sock` (socket veri: `herdr.sock`, `herdr-client.sock`), `$TMPDIR/herdr*.sock`, `~/Library/Application Support/herdr/*.sock`) | `deny network-outbound` verso ciascun socket trovato; le variabili di reindirizzamento non entrano nell'ambiente |
 | `osascript` / AppleEvents (`tell application … to do shell script`) | `deny appleevent-send`, `deny mach-lookup` delle porte AppleEvents, `deny process-exec` di `/usr/bin/osascript` |
 | `launchctl` / servizi launchd (avvio di un processo fuori sandbox) | `deny process-exec` di `/bin/launchctl` e `/usr/bin/launchctl`, `deny mach-lookup` di `com.apple.xpc.launchd*` |
 | `open`, `security` (portachiavi da riga di comando), `ssh-agent` | `deny process-exec` dei binari; `deny` su `~/.ssh` e sul socket di `SSH_AUTH_SOCK` |
@@ -6556,3 +6560,13 @@ Il contratto resta valido; questi punti sono stati precisati sui fatti del codic
   `osascript`/`launchctl`/`security`, canary mai stampato). Su Linux, dove `sandbox-exec` non esiste,
   la stessa suite dà **7 pass e 1 skip dichiarato** (`linux: Seatbelt non esiste`): è il limite
   previsto da §J, non una lacuna del codice. Comando nel README, «Prova di enforcement».
+- **Scrittura: chiusi i due escape trovati su macOS** (review t47-45). (1) Prima la whitelist
+  includeva l'intera home e anche `ROOT`: l'orchestratore poteva scrivere `~/.zshrc`,
+  `~/Library/LaunchAgents` o il codice del motore, tutti eseguiti **fuori** sandbox. Ora `ROOT` è fuori
+  dalla whitelist e un `deny file-write*` (dopo l'`allow`, con forma scritta **e** canonica) copre shell
+  di login, `LaunchAgents`/`LaunchDaemons`, `.config/autostart`, `.config/systemd/user`,
+  `.config/fish`, `.config/herdr`. `validate()` rifiuta il profilo se una di queste clausole sparisce.
+  (2) Il socket vero di Herdr è `~/.config/herdr/{herdr,herdr-client}.sock` (`XDG_CONFIG_HOME` incluso) e
+  non era scoperto: ora è nei candidati fissi e nella scoperta, negato in rete e in lettura/scrittura.
+  Aggiunti anche `/usr/local/bin/{docker,podman}` e `/opt/homebrew/bin/{docker,podman}` fra i binari
+  negati (prima solo `/usr/bin`).

@@ -15,10 +15,21 @@ const HOME_DENY = [
   "Library/Keychains", "Library/Application Support/com.apple.security",
   ".config/llmproxy", ".llmproxy", ".cache/llmproxy",
   ".aws", ".config/gcloud", ".kube", ".npmrc", ".docker/config.json",
+  // herdr: i suoi socket eseguono comandi fuori sandbox
+  ".config/herdr",
+];
+
+// File che vengono eseguiti FUORI dalla sandbox (shell di login, agenti launchd, autostart) o che
+// sono codice del motore: la scrittura è negata anche se stanno nella home consentita.
+const WRITE_DENY_HOME = [
+  ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout",
+  ".bashrc", ".bash_profile", ".bash_login", ".profile", ".inputrc",
+  ".config/fish", ".config/herdr", ".config/autostart", ".config/systemd/user",
+  "Library/LaunchAgents", "Library/LaunchDaemons",
 ];
 
 // Binari che permettono di uscire dalla sandbox (esecuzione fuori, AppleEvents, portachiavi).
-const ESCAPE_BINS = ["/usr/bin/osascript", "/bin/launchctl", "/usr/bin/launchctl", "/usr/bin/open", "/usr/bin/security", "/usr/bin/ssh-agent", "/usr/bin/docker", "/usr/bin/podman"];
+const ESCAPE_BINS = ["/usr/bin/osascript", "/bin/launchctl", "/usr/bin/launchctl", "/usr/bin/open", "/usr/bin/security", "/usr/bin/ssh-agent", "/usr/bin/docker", "/usr/bin/podman", "/usr/local/bin/docker", "/opt/homebrew/bin/docker", "/usr/local/bin/podman", "/opt/homebrew/bin/podman"];
 
 // Socket che, se raggiungibili, eseguono comandi fuori sandbox.
 const DOCKER_SOCKETS = ["/var/run/docker.sock", ".docker/run/docker.sock", ".docker/desktop/docker.sock", ".colima/default/docker.sock", ".orbstack/run/docker.sock"];
@@ -74,10 +85,12 @@ const listSocks = (dir) => {
 };
 
 export function sockets({ home, tmpdir = os.tmpdir(), env = process.env } = {}) {
-  const fixed = DOCKER_SOCKETS.map((p) => (path.isAbsolute(p) ? p : path.join(home, p)));
+  const herdrConfig = path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "herdr");
+  const fixed = [...DOCKER_SOCKETS.map((p) => (path.isAbsolute(p) ? p : path.join(home, p))), path.join(herdrConfig, "herdr.sock"), path.join(herdrConfig, "herdr-client.sock")];
   const named = [env.HERDR_SOCKET, env.HERDR_SOCK].filter(Boolean);
   const discovered = [
     ...listSocks(path.join(home, ".herdr")),
+    ...listSocks(herdrConfig),
     ...listSocks(tmpdir).filter((f) => /herdr/i.test(f)),
     ...listSocks(path.join(home, "Library", "Application Support", "herdr")),
   ];
@@ -90,6 +103,8 @@ const sb = (paths) => paths.map((p) => `(subpath ${JSON.stringify(p)})`).join(" 
 export function profile({ home, yanoHome = path.join(home, ".yano"), runtime, root, tmpdir = os.tmpdir(), extraDirs = readExtraDirs(yanoHome), socketList } = {}) {
   // `home` è la home dell'utente (`~`); `yanoHome` è ~/.yano, che va negato anche se sta altrove.
   const denied = denyPaths(home, [yanoHome, ...extraDirs]);
+  // La repo yano (root) contiene codice che il motore esegue fuori sandbox: mai scrivibile.
+  const writeDenied = [...new Set([...WRITE_DENY_HOME.map((p) => path.join(home, p)), root].filter(Boolean).flatMap(forms))];
   const socks = socketList ?? sockets({ home, tmpdir });
   const lines = [
     "(version 1)",
@@ -100,8 +115,9 @@ export function profile({ home, yanoHome = path.join(home, ".yano"), runtime, ro
     "(allow sysctl-read)",
     "(allow mach-lookup (global-name \"com.apple.system.logger\"))",
     "(allow file-read* (subpath \"/\"))",
-    `(allow file-write* ${sb([runtime, tmpdir, root, home].filter(Boolean))})`,
+    `(allow file-write* ${sb([runtime, tmpdir, home].filter(Boolean))})`,
     ...denied.map((p) => `(deny file-read* file-write* (subpath ${JSON.stringify(p)}))`),
+    ...writeDenied.map((p) => `(deny file-write* (subpath ${JSON.stringify(p)}))`),
     '(deny file-read* (regex #"^/.*/\\.env$"))',
     ...socks.map((s) => `(deny network-outbound (remote unix-socket (path ${JSON.stringify(s)})))`),
     '(allow network-outbound (remote ip "localhost:*"))',
@@ -119,6 +135,7 @@ export function validate(text) {
   if (!has("(deny default)")) errors.push("manca (deny default)");
   for (const p of HOME_DENY) if (!has(p)) errors.push(`manca il percorso negato ${p}`);
   if (!/\(deny file-read\* \(regex #"\^\/\.\*\/\\\.env\$"\)\)/.test(text)) errors.push("manca la regola .env");
+  for (const p of [".zshrc", "Library/LaunchAgents", "Library/LaunchDaemons", ".config/herdr"]) if (!has(p)) errors.push(`manca il divieto di scrittura su ${p}`);
   if (!has("(deny appleevent-send)")) errors.push("manca la negazione appleevent");
   if (!has("(deny network-outbound")) errors.push("manca la negazione dei socket");
   if (!has('(allow network-outbound (remote ip "localhost:*"))')) errors.push("manca il loopback");
