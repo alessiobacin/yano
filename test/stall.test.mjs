@@ -58,7 +58,7 @@ async function harness({ watch = {}, graceMs = 90_000, trace = [] } = {}) {
   let n = 0;
   const alerts = [];
   const cleaned = [];
-  const fake = { agentCommand: real.agentCommand, launchScript: real.launchScript, openTab: () => ({ tab: `w:${++n}` }), closeTab: () => trace.push("closeTab"), alert: (t) => alerts.push(t) };
+  const fake = { agentCommand: real.agentCommand, launchScript: real.launchScript, openTab: () => ({ tab: `w:${++n}` }), closeTab: () => trace.push("closeTab"), alert: (t, why) => alerts.push(why ? `${t}: ${why}` : t) };
   const ok = async () => ({ name: "x", ok: true });
   const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {} };
   // Container finto: qui interessa solo l'ordine delle operazioni.
@@ -180,6 +180,52 @@ test("comando appeso: prima si chiude, l'advisor non si consulta; a passo finito
   cleaned.length = 0;
   await call({ op: "close", taskId: task.id });
   assert.ok(cleaned.includes(`${task.id}.backend`), `pulizia a task chiuso: ${cleaned.join(",")}`);
+});
+
+test("una consulenza fallita non consuma il tetto, non lascia lezioni e si legge con i numeri", { timeout: 30_000 }, async (ctx) => {
+  const h = await harness({ graceMs: 0 });
+  // La memoria vera resta fuori: il servizio dei test non deve ricevere le lezioni finte.
+  const memoryUrl = process.env.YANO_MEMORY_URL;
+  process.env.YANO_MEMORY_URL = "http://127.0.0.1:9";
+  ctx.after(() => { if (memoryUrl === undefined) delete process.env.YANO_MEMORY_URL; else process.env.YANO_MEMORY_URL = memoryUrl; h.close(); });
+  const { task, daemon, call } = h;
+  const t = daemon.tasks.get(task.id);
+  t.advisor = { model: "forte", maxPerStep: 2, maxPerTask: 5 };
+  t.consults = [];
+  t.memory = { enabled: true, written: [] };
+  const ask = () => call({ op: "consult", taskId: task.id, role: "backend", assignmentId: t.assignments.backend.id, reason: "prova" });
+  const fail = (id, error = "503 {\"error\":{\"code\":\"OVERLOADED\"\}} (uscita 0, 2 tentativi, 3,0 s)") => call({ op: "consulted", taskId: task.id, consultId: id, ok: false, error });
+
+  // In corso conta: con un solo posto, la seconda richiesta non passa finché la prima è aperta.
+  t.advisor.maxPerStep = 1;
+  const open = await ask();
+  assert.ok(open.allowed);
+  assert.match((await ask()).why, /finite le 1 consulenze di questo passo/);
+  // Fallita: libera il posto subito, e non aggiunge modelli né lezioni in memoria.
+  await fail(open.consultId);
+  assert.deepEqual(t.steps.plan.advisorModels, [], "una fallita non aggiunge il modello al passo");
+  assert.deepEqual(t.memory.written, []);
+  assert.match(t.log.at(-1).text, /^advisor non disponibile: 503 .*\(uscita 0, 2 tentativi, 3,0 s\)$/);
+  assert.match(h.alerts.at(-1), /advisor non risponde: 503/);
+  const again = await ask();
+  assert.ok(again.allowed, "una fallita non consuma il tetto del passo");
+  await fail(again.consultId);
+
+  // Due fallite sullo stesso passo, con il tetto a 2: la terza è concessa.
+  const third = await ask();
+  assert.ok(third.allowed, third.why);
+  // Riuscita: conta, e lascia il modello sul passo e la lezione in memoria.
+  await call({ op: "consulted", taskId: task.id, consultId: third.consultId, ok: true, model: "forte", usage: { input: 1, output: 1 }, advice: "fai così" });
+  assert.deepEqual(t.steps.plan.advisorModels, ["forte"]);
+  // Progetto e ruolo: le due lezioni della consulenza riuscita.
+  assert.equal(t.memory.written.length, 2);
+  assert.deepEqual(t.memory.written.map((w) => w.kind), ["consulenza", "consulenza"]);
+  // Riuscita, uscita, tetto del task: due fallite non lo consumano.
+  t.advisor = { model: "forte", maxPerStep: 5, maxPerTask: 2 };
+  t.consults = [];
+  await fail((await ask()).consultId);
+  await fail((await ask()).consultId);
+  assert.ok((await ask()).allowed, "due fallite non consumano le consulenze del task");
 });
 
 test("il motore scrive agli agenti solo con inbox(): nei container cambia la radice", () => {

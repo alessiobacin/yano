@@ -63,7 +63,16 @@ const exec = (cmd, args, options) => new Promise((resolve) => {
   child.stdin?.end();
 });
 
-export async function askAdvisor({ model, text, images = [], agentDir, command = "pi-bolt", timeoutMs = 300_000 }) {
+// Avviso innocuo di pi-bolt sui modelli di gruppo: non è un errore e non deve finire in un messaggio.
+const warnOnly = /^Warning: Model ".*" not found for provider "llmproxy"\. Using custom model id\.$/;
+const stderrLines = (s) => String(s ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !warnOnly.test(l));
+// Inutile insistere: si valuta prima dei casi temporanei (un 404 non è un 5xx).
+const hopeless = /UNKNOWN_MODEL_GROUP|invalid api key|\b(400|401|403|404)\b/i;
+const transient = /\b(429|5\d\d)\b|overloaded|rate limit|timeout|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|network/i;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export async function askAdvisor({ model, text, images = [], agentDir, command = "pi-bolt", timeoutMs = 300_000, attempts = 2, retryDelayMs = 1500 }) {
+  const start = Date.now();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-advisor-"));
   try {
     const files = [path.join(dir, "situazione.md")];
@@ -80,14 +89,24 @@ export async function askAdvisor({ model, text, images = [], agentDir, command =
       // "-e" carica anche con --no-extensions: una sola estensione, quella che manda l'header.
       "-e", path.join(ROOT, "extension", "cache-session.ts"),
       "--system-prompt", fs.readFileSync(path.join(ROOT, "teams", "advisor.md"), "utf8"), "--provider", "llmproxy", "--model", model, ...files.map((f) => `@${f}`), "Dai ora la tua consulenza."];
-    const r = await exec(command, args, { cwd: dir, env, timeout: timeoutMs });
-    const reply = parseReply(r.stdout ?? "");
-    const advice = (reply?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n").replace(/^\s*\[llmp\] provider:[^\n]*\n/, "").trim();
-    if (!advice) throw new Error(reply?.errorMessage || r.stderr?.slice(-300) || r.error?.message || "nessuna risposta");
-    // llmProxy può rispondere con un altro modello a un nome che non conosce: non è una consulenza.
-    const served = reply.responseModel || reply.model;
-    if (bareModel(served) !== bareModel(model)) throw new Error(`chiesto ${model} ma ha risposto ${served}`);
-    return { advice: cut(advice, 8000), served, usage: { input: reply.usage?.input ?? 0, output: reply.usage?.output ?? 0 } };
+    for (let n = 1; n <= attempts; n++) {
+      const r = await exec(command, args, { cwd: dir, env, timeout: timeoutMs });
+      const reply = parseReply(r.stdout ?? "");
+      const advice = (reply?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n").replace(/^\s*\[llmp\] provider:[^\n]*\n/, "").trim();
+      // llmProxy può rispondere con un altro modello a un nome che non conosce: non è una consulenza.
+      const served = reply?.responseModel || reply?.model;
+      const wrongModel = !!advice && bareModel(served) !== bareModel(model);
+      const why = reply?.errorMessage || (wrongModel ? `chiesto ${model} ma ha risposto ${served}` : "") || stderrLines(r.stderr).at(-1) || "nessuna risposta";
+      if (advice && !wrongModel) return { advice: cut(advice, 8000), served, usage: { input: reply.usage?.input ?? 0, output: reply.usage?.output ?? 0 }, attempts: n, ms: Date.now() - start };
+      // Nessuna message_end, uscita ≠ 0, processo ucciso dal limite o testo vuoto: può succedere di nuovo.
+      const retry = !hopeless.test(reply?.errorMessage ?? "") && (r.error?.signal || r.error?.code !== undefined || !reply || wrongModel || !advice || transient.test(reply?.errorMessage ?? ""));
+      if (n === attempts || !retry) {
+        const code = `uscita ${r.error?.signal ? `segnale ${r.error.signal}` : (r.error?.code ?? 0)}`;
+        const secs = ((Date.now() - start) / 1000).toFixed(1).replace(".", ",");
+        throw new Error(`${why} (${code}, ${n} ${n === 1 ? "tentativo" : "tentativi"}, ${secs} s)`);
+      }
+      await sleep(retryDelayMs);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

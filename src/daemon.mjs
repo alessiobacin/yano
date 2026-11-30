@@ -721,7 +721,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // Perché no, se i limiti sono finiti: evita di annunciare consulenze che verrebbero rifiutate.
   const exhausted = (task, step) => {
     const { maxPerStep, maxPerTask } = task.advisor;
-    const done = task.consults ?? [];
+    // Una consulenza fallita non consuma il tetto: solo quelle riuscite (o ancora in corso) contano.
+    const done = (task.consults ?? []).filter((c) => c.ok !== false);
     if (done.length >= maxPerTask) return `finite le ${maxPerTask} consulenze del task`;
     if (done.filter((c) => c.step === step).length >= maxPerStep) return `finite le ${maxPerStep} consulenze di questo passo`;
   };
