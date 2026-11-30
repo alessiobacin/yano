@@ -107,6 +107,7 @@ export async function startBroker({
     const redact = makeRedactor(Object.entries(vaultNow.secrets).flatMap(([n, s]) => secretValues(n, s)));
     let client = 'unknown';
     let team;
+    let agent;
     let secretName;
     let task;
     let action;
@@ -115,7 +116,7 @@ export async function startBroker({
     const audit = (fields) => {
       if (audited) return;
       audited = true;
-      const entry = { ts: new Date().toISOString(), client, team, task, ...fields };
+      const entry = { ts: new Date().toISOString(), client, team, agent, task, ...fields };
       for (const [k, v] of Object.entries(entry)) if (typeof v === 'string') entry[k] = redact(v);
       appendAudit(
         Object.fromEntries(Object.entries(entry).filter(([, v]) => v !== undefined)),
@@ -128,7 +129,7 @@ export async function startBroker({
       const { level, why } = risk;
       if (level === 'safe') return;
       const key = digest(secretName, command);
-      const verdict = consumeApproval({ home: controlDir, secret: secretName, command });
+      const verdict = consumeApproval({ home: controlDir, secret: secretName, command, agent: agent ?? null });
       if (verdict === 'ok') {
         approved = key;
         return;
@@ -172,6 +173,7 @@ export async function startBroker({
       const id = policyId ?? { ...requireClient(vaultNow, token), web: true };
       client = id.client;
       team = id.team ?? undefined;
+      agent = id.agent ?? undefined;
 
       if (req.method === 'GET' && path === '/v1/health') {
         return json(res, 200, { ok: true, version: VERSION, rev: REV, engine, uptimeSec: Math.round((Date.now() - startedAt) / 1000), policy: true, vault: true });

@@ -25,7 +25,7 @@ test("broker: password nel formato di mosquitto e un ramo per team", async () =>
 });
 
 test("container: nessuna cartella del Mac, niente socket docker, niente privilegi; segreti solo all'avvio", async () => {
-  const { runArgs, boxEnv, APP, AGENT_DIR } = await import("../src/box.mjs");
+  const { runArgs, boxEnv, APP, agentIdentity } = await import("../src/box.mjs");
   const args = runArgs("dev", { tag: "img:1", config: "c", envFile: "/tmp/e", container: { cpus: 6, memory: "8g" } });
   const volumes = args.filter((_a, i) => args[i - 1] === "-v");
   assert.ok(volumes.every((v) => !v.startsWith("/")), volumes.join());
@@ -35,14 +35,30 @@ test("container: nessuna cartella del Mac, niente socket docker, niente privileg
   const env = boxEnv("dev", { mqtt: { dev: "m" }, gateway: { dev: "g" } });
   assert.equal(env.YANO_TOPICS, "yano/teams/dev");
   assert.ok(!args.join(" ").includes(env.YANO_MQTT_PASSWORD + " "));
+  // v27: il token del broker non sta più nell'ambiente del container (sarebbe di tutti)
+  assert.equal("YANO_VAULT_TOKEN" in env, false);
 
   const herdr = await import("../src/herdr.mjs");
-  const cmd = herdr.agentCommand({ id: "t1.qa", role: "qa", cwd: "/work/tasks/t1", team: "dev", spec: { skills: ["qa-and-release"] }, promptFile: "/home/node/yano-run/t1.qa.md", extensions: ["caveman"], box: { name: "yano-dev", root: APP, agentDir: AGENT_DIR } });
-  const text = fs.readFileSync(herdr.launchScript(cmd), "utf8");
-  assert.match(text, /exec docker exec -it .*-w '\/work\/tasks\/t1' 'yano-dev' pi-bolt/);
+  // slot = ordine alfabetico dei ruoli: backend, cto, frontend, qa -> uid 2004, home a4
+  const identity = agentIdentity("dev", "qa");
+  assert.deepEqual(identity, { uid: 2004, home: "/home/node/agents/a4", agentDir: "/home/node/agents/a4/pi", gitConfig: "/home/node/agents/.gitconfig" });
+  const cmd = herdr.agentCommand({ id: "t1.qa", role: "qa", cwd: "/work/tasks/t1", team: "dev", spec: { skills: ["qa-and-release"] }, promptFile: "/home/node/yano-run/t1.qa.md", extensions: ["caveman"], box: { name: "yano-dev", root: APP, agentDir: identity.agentDir, home: identity.home, user: identity.uid, gitConfig: identity.gitConfig } });
+  const script = herdr.launchScript({ ...cmd, secrets: { YANO_VAULT_URL: "http://broker", YANO_VAULT_TOKEN: "token-finto-A" } });
+  const text = fs.readFileSync(script, "utf8");
+  assert.match(text, /exec docker exec -it .*-w '\/work\/tasks\/t1' 'yano-dev' sh -c 'umask 0002; exec pi-bolt/);
   assert.ok(text.includes("'/opt/yano/teams/dev/skills/qa-and-release'"));
   assert.ok(!text.includes(path.resolve("teams")), "percorsi del Mac nel comando del container");
   assert.ok(!/PASSWORD|YANO_BROKER|YANO_HOME/.test(text));
+  // v27: uid, HOME e sessione dell'agente; il token viaggia solo nel file dei segreti di quell'exec
+  assert.match(text, /--env-file '[^']+' --user 2004 /);
+  assert.ok(text.includes(`'HOME=${identity.home}'`));
+  assert.ok(text.includes(`'PI_CODING_AGENT_DIR=${identity.agentDir}'`));
+  assert.ok(text.includes("'GIT_CONFIG_GLOBAL=/home/node/agents/.gitconfig'"));
+  assert.match(text, /sh -c 'umask 0002; exec pi-bolt "\$@"' pi-bolt/);
+  assert.ok(!text.includes("token-finto-A"), "il token non sta nel comando: solo nel file dei segreti");
+  const secretsFile = path.join(path.dirname(script), "t1.qa.secrets");
+  assert.equal(fs.statSync(secretsFile).mode & 0o777, 0o600);
+  assert.match(fs.readFileSync(secretsFile, "utf8"), /^YANO_VAULT_TOKEN=token-finto-A$/m);
 });
 
 test("un team in container consegna solo i propri task e non comanda il motore", { timeout: 20_000 }, async () => {

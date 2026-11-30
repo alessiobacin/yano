@@ -124,7 +124,7 @@ yano cli add dev backend jq "leggere JSON"
 ```bash
 yano vault                     # stato, segreti e permessi (mai i valori)
 yano vault init                # solo la prima volta
-yano vault list                # nomi, destinazioni, usabilità, team autorizzati
+yano vault list                # nomi, destinazioni, usabilità, agenti autorizzati
 
 # server SSH
 yano vault add prod-web --kind ssh --host deploy.example.com --user deploy --auth password
@@ -156,15 +156,17 @@ yano vault audit 20                    # chi ha usato cosa, dove, quando
 Permessi:
 
 ```bash
-yano vault allow remediation prod-web
-yano vault deny remediation prod-web
-yano vault web remediation on
-yano vault web remediation off
-yano vault token remediation --rotate  # nuovo token del team (poi riavvia il container)
-yano vault token --host                # token del Mac: non copiarlo altrove
+yano vault allow remediation/backend prod-web   # coppia team/agente, non il team
+yano vault deny remediation/backend prod-web
+yano vault web remediation/backend on
+yano vault web remediation/backend off
+yano vault token remediation/backend --rotate   # nuovo token dell'agente (poi riapri la sua tab)
+yano vault token --host                         # token del Mac: non copiarlo altrove
+yano vault list                                 # per ogni segreto: "agenti: team/agente, …"
 ```
 
-> Oggi i permessi sono **per team**. Il permesso per singolo agente è in coda (q44): fino ad allora conviene non concedere chiavi nuove.
+> Il permesso è **del singolo agente** (`<team>/<agente>`): `allow dev prod-web` è un errore e i
+> permessi v1 per team non valgono più (`yano vault status` lo segnala). Default: negato.
 
 ### Server per il deploy
 

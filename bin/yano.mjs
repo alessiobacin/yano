@@ -98,13 +98,13 @@ yano vault init              crea la cassaforte e il token del Mac
 yano vault add <nome> [--kind ssh|web|api|db|generic …]  aggiunge un segreto (valore chiesto di nascosto)
 yano vault use <nome> --program … --env VAR   come un generic usa il valore (mcp|exec)
 yano vault import-env <NOME>  sposta una variabile da .env alla cassaforte, senza mostrarla
-yano vault list              nomi, destinazioni, usabilità e team autorizzati
+yano vault list              nomi, destinazioni, usabilità e agenti autorizzati
 yano vault edit <nome> [opzioni] [--password-stdin]   modifica destinazione o credenziale
 yano vault rm <nome>         elimina
-yano vault allow <team> <segreto…|*>         concede (crea il token del container se manca)
-yano vault deny <team> <segreto…|*>          revoca
-yano vault web <team> on|off                 concede o nega il login web
-yano vault token <team> | --host | --rotate  mostra una volta il token del container
+yano vault allow <team>/<agente> <segreto…|*>  concede (crea il token dell'agente se manca)
+yano vault deny <team>/<agente> <segreto…|*>   revoca
+yano vault web <team>/<agente> on|off          concede o nega il login web
+yano vault token <team>/<agente> | --host      mostra una volta il token dell'agente
 yano vault hostkey add <host[:porta]>        host key da stdin (formato known_hosts)
 yano server add <nome> [--host …] [--user …] [--auth key|password] [--key-file …] [--sudo password|nopasswd]
                              prepara il server per gli agenti: utente deploy, chiave, sudo chiuso
@@ -1126,6 +1126,17 @@ const teamOrThrow = (team) => {
   return team;
 };
 
+// v27: il permesso è della coppia. Senza "/" la richiesta è quella vecchia per team: errore secco.
+const agentOrThrow = (key) => {
+  const agent = String(key ?? "");
+  if (!agent.includes("/")) throw new Error("il permesso è dell'agente: usa <team>/<agente>");
+  const [team, role] = agent.split("/");
+  if (!team || !role) throw new Error("il permesso è dell'agente: usa <team>/<agente>");
+  teamOrThrow(team);
+  if (!Object.hasOwn(loadTeam(team).agents ?? {}, role)) throw new Error(`ruolo ${role} non è nel team ${team}: yano team show ${team}`);
+  return agent;
+};
+
 async function vaultCommand(sub, ...rest) {
   if (sub === "init") {
     const pass = rest.includes("--passphrase") ? await readSecret("Passphrase della cassaforte (non viene mostrata)") : undefined;
@@ -1139,7 +1150,9 @@ async function vaultCommand(sub, ...rest) {
     console.log(`gestore segreti: ${running ? `attivo (pid ${running}) su ${vault.url()}` : "fermo (yano up)"}`);
     console.log(`permessi: ${path.join(vault.dir, "policy.json")}`);
     if (!vault.initialized()) return;
-    for (const [team, rules] of Object.entries(vault.loadPolicy(vault.dir).teams)) console.log(`  ${team.padEnd(16)} segreti: ${rules.secrets.join(", ") || "-"}${rules.web ? " · login web" : ""}`);
+    const policy = vault.loadPolicy(vault.dir);
+    for (const [agent, rules] of Object.entries(policy.agents)) console.log(`  ${agent.padEnd(24)} segreti: ${rules.secrets.join(", ") || "-"}${rules.web ? " · login web" : ""}`);
+    for (const warning of vault.legacyWarnings(policy)) console.log(`  avviso: ${warning}`);
     return;
   }
   if (sub === "add") {
@@ -1149,7 +1162,7 @@ async function vaultCommand(sub, ...rest) {
     const def = await secretDef(f);
     await vault.checkApiTarget(name, def);
     vault.addSecret(name, def);
-    console.log(`${name} salvato. Concedilo a un team: yano vault allow <team> ${name}`);
+    console.log(`${name} salvato. Concedilo a un agente: yano vault allow <team>/<agente> ${name}`);
     return;
   }
   if (sub === "use") {
@@ -1172,7 +1185,8 @@ async function vaultCommand(sub, ...rest) {
   if (sub === "list") {
     const items = vault.list();
     if (!items.length) return console.log("nessun segreto: yano vault add <nome>");
-    for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(7)} ${s.target.padEnd(38)} agents: ${s.agents ? "sì" : "no"}   team: ${s.teams.join(", ") || "-"}`);
+    for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(7)} ${s.target.padEnd(38)} agents: ${s.agents ? "sì" : "no"}   agenti: ${s.usedBy.join(", ") || "-"}`);
+    for (const warning of vault.legacyWarnings(vault.loadPolicy(vault.dir))) console.log(`avviso: ${warning}`);
     console.log(`\nCassaforte: ${vault.home} (i valori non vengono mai mostrati)`);
     return;
   }
@@ -1196,30 +1210,30 @@ async function vaultCommand(sub, ...rest) {
     return;
   }
   if (sub === "allow" || sub === "deny") {
-    const [team, ...names] = rest;
-    if (!team || !names.length) throw new Error(`uso: yano vault ${sub} <team> <segreto…|*>`);
-    teamOrThrow(team);
+    const [agent, ...names] = rest;
+    if (!agent || !names.length) throw new Error(`uso: yano vault ${sub} <team>/<agente> <segreto…|*>`);
+    agentOrThrow(agent);
     const existing = new Set(vault.list().map((s) => s.name));
     for (const name of names) if (name !== "*" && !existing.has(name)) throw new Error(`segreto sconosciuto: ${name} (yano vault list)`);
     if (sub === "allow") {
-      const policy = vault.grant(vault.dir, team, names);
-      console.log(`${team}: ${policy.teams[team].secrets.join(", ")}`);
-      if (!vault.agentToken(vault.dir, team)) {
-        const { token } = vault.addTeamToken(vault.dir, team);
-        console.log(`token del team ${team} (mostrato una volta, finisce nel container da solo):\n\n  ${token}\n`);
-        console.log("Riavvia il container del team (yano down e up) perché lo riceva.");
-      } else console.log("Il container riceve il permesso al prossimo avvio.");
+      const policy = vault.grant(vault.dir, agent, names);
+      console.log(`${agent}: ${policy.agents[agent].secrets.join(", ")}`);
+      if (!vault.agentToken(vault.dir, agent)) {
+        const { token } = vault.addAgentToken(vault.dir, agent);
+        console.log(`token dell'agente ${agent} (mostrato una volta, arriva solo al suo processo):\n\n  ${token}\n`);
+        console.log("Riapri la tab dell'agente (yano down e up) perché lo riceva.");
+      } else console.log("L'agente riceve il permesso al prossimo avvio.");
     } else {
-      const policy = vault.revoke(vault.dir, team, names);
-      console.log(`${team}: ${policy.teams[team]?.secrets.join(", ") || "-"}`);
+      const policy = vault.revoke(vault.dir, agent, names);
+      console.log(`${agent}: ${policy.agents[agent]?.secrets.join(", ") || "-"}`);
     }
     return;
   }
   if (sub === "web") {
-    const [team, value] = rest;
-    if (!/^(on|off)$/.test(value ?? "")) throw new Error("uso: yano vault web <team> on|off");
-    vault.setWeb(vault.dir, teamOrThrow(team), value === "on");
-    console.log(`${team}: login web ${value === "on" ? "concesso" : "negato"}`);
+    const [agent, value] = rest;
+    if (!/^(on|off)$/.test(value ?? "")) throw new Error("uso: yano vault web <team>/<agente> on|off");
+    vault.setWeb(vault.dir, agentOrThrow(agent), value === "on");
+    console.log(`${agent}: login web ${value === "on" ? "concesso" : "negato"}`);
     return;
   }
   if (sub === "token") {
@@ -1232,10 +1246,10 @@ async function vaultCommand(sub, ...rest) {
       return;
     }
     const f = { rotate: flags.includes("--rotate") };
-    const team = teamOrThrow(rest.find((a) => !a.startsWith("--")));
-    if (vault.agentToken(vault.dir, team) && !f.rotate) throw new Error(`il token di ${team} esiste già: per cambiarlo usa --rotate (il container va riavviato)`);
-    const { token } = vault.addTeamToken(vault.dir, team);
-    console.log(`token di ${team} (mostrato una volta sola):\n\n  ${token}\n\nRiavvia il container del team (yano down e up).`);
+    const agent = agentOrThrow(rest.find((a) => !a.startsWith("--")));
+    if (vault.agentToken(vault.dir, agent) && !f.rotate) throw new Error(`il token di ${agent} esiste già: per cambiarlo usa --rotate (la tab dell'agente va riaperta)`);
+    const { token } = vault.addAgentToken(vault.dir, agent);
+    console.log(`token dell'agente ${agent} (mostrato una volta sola):\n\n  ${token}\n\nRiapri la tab dell'agente (yano down e up).`);
     return;
   }
   if (sub === "hostkey") {
