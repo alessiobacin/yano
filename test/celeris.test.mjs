@@ -229,3 +229,26 @@ test("eval: l'etichetta manuale arriva solo alle decisioni vere (non ai ripieghi
   assert.equal(rep.uses.toolout.gate.pass, false, "2 casi non bastano: la soglia resta chiusa");
   assert.match(rep.uses.toolout.gate.reasons.join(" "), /casi 2 < 200/);
 });
+
+test("il registro ruota oltre il tetto, e l'hash non è calcolato su un segreto in chiaro", async () => {
+  reset();
+  // Rotazione: oltre il tetto il file diventa .1 e si riparte pulito (contratto §F).
+  fs.mkdirSync(process.env.YANO_HOME, { recursive: true });
+  fs.writeFileSync(celeris.rowFile, "x".repeat(200));
+  assert.equal(celeris.rotateIfBig(celeris.rowFile, 100), true);
+  assert.ok(!fs.existsSync(celeris.rowFile));
+  assert.equal(fs.readFileSync(`${celeris.rowFile}.1`, "utf8").length, 200);
+  assert.equal(celeris.rotateIfBig(celeris.rowFile, 100), false, "niente da ruotare");
+  // L'hash è dello stato oscurato: noto il secreto, il suo sha256 non deve combaciare con la riga.
+  withKey();
+  const crypto = await import("node:crypto");
+  const secret = fakeKey("hash-00");
+  env.set("ALTRA_API_KEY_FINTA", secret);
+  await ask("advisor", `errore con ${secret} nel testo`);
+  const row = JSON.parse(fs.readFileSync(celeris.rowFile, "utf8").trim().split("\n").at(-1));
+  const raw = crypto.createHash("sha256").update(`errore con ${secret} nel testo`).digest("hex").slice(0, 12);
+  const redacted = crypto.createHash("sha256").update(`errore con *** nel testo`).digest("hex").slice(0, 12);
+  assert.notEqual(row.stateHash, raw, "l'hash non è del testo con il segreto");
+  assert.equal(row.stateHash, redacted);
+  env.remove("ALTRA_API_KEY_FINTA");
+});

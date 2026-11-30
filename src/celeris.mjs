@@ -77,10 +77,23 @@ export function scrub(text) {
   return { text: out, scrubbed, tooBig };
 }
 
-const hash = (text) => crypto.createHash("sha256").update(String(text)).digest("hex").slice(0, 12);
+// L'hash è dello stato già oscurato: su un segreto in chiaro permetterebbe di confermarlo.
+const hash = (text) => crypto.createHash("sha256").update(redact(String(text))).digest("hex").slice(0, 12);
+
+// Contratto §F: oltre 50 MB il registro diventa `.1` (il precedente `.1` si butta).
+const ROTATE_BYTES = 50 * 1024 * 1024;
+export function rotateIfBig(file, maxBytes = ROTATE_BYTES) {
+  let size;
+  try { size = fs.statSync(file).size; } catch { return false; }
+  if (size <= maxBytes) return false;
+  fs.rmSync(`${file}.1`, { force: true });
+  fs.renameSync(file, `${file}.1`);
+  return true;
+}
 
 function append(file, row) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  rotateIfBig(file);
   fs.appendFileSync(file, JSON.stringify(row) + "\n", { mode: 0o600 });
   try { fs.chmodSync(file, 0o600); } catch { /* già a posto */ }
 }

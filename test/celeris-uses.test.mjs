@@ -88,9 +88,11 @@ test("in ombra il registro dice cosa avrebbe deciso Celeris", () => {
 });
 
 test("nessun modulo di controllo importa celeris", () => {
+  // "Non può usare Celeris" significa non importarlo né chiamarlo: bloccarne il nome nei comandi
+  // (come fa guard) è invece il lavoro di un modulo di controllo.
   for (const file of ["scan.mjs", "visual.mjs", "toolguard.mjs", "guard.mjs", "secrets.mjs", "classify.mjs"]) {
     const text = fs.readFileSync(path.join(ROOT, "src", file), "utf8");
-    assert.doesNotMatch(text, /celeris/i, `${file} non può usare Celeris`);
+    assert.doesNotMatch(text, /from ["']\.\/celeris\.mjs["']|require\(["']\.\/celeris\.mjs["']\)|ask\(|shadow\(|evaluate\(/, `${file} non può usare Celeris`);
   }
   // Il set degli usi è chiuso: nessun altro punto può chiamarlo.
   assert.deepEqual(Object.keys(celeris.USES).sort(), ["advisor", "route", "toolout", "triage", "watchdog"]);
@@ -274,4 +276,21 @@ test("triage: l'etichetta si ricava dall'esito della suite dopo", async () => {
   assert.equal(labelTriage({ status: "passed", commit: "b", prev: { commit: "a" } }), "difetto");
   assert.equal(labelTriage({ status: "not_run", commit: "b", prev: { commit: "a" } }), "ambiente");
   assert.equal(labelTriage({ status: "failed", commit: "b", prev: null }), null);
+});
+
+test("allow da agente bloccato: il progetto non-yano resta project_off senza POST", async () => {
+  srv.reset();
+  const evil = path.join(os.tmpdir(), "yano-evil-proj");
+  fs.mkdirSync(evil, { recursive: true });
+  // Il guard ferma il comando prima che l'agente lo esegua: non si autorizza da solo.
+  assert.ok((await import("../src/guard.mjs")).localBlock("yano celeris allow " + evil));
+  // Anche se l'allow non avviene, nessuna richiesta parte per quel progetto.
+  env.set("CELERIS_API_KEY", fakeKey("guard-00"));
+  try {
+    const r = await celeris.ask("advisor", "stato", { project: evil });
+    assert.equal(r.fallback, "project_off");
+    assert.equal(srv.bodies().length, 0);
+  } finally {
+    env.remove("CELERIS_API_KEY");
+  }
 });

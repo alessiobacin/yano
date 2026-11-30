@@ -4976,8 +4976,9 @@ Prima di serializzare `state`:
 3. Troncamento a 8 000 caratteri: se il testo resta più lungo, si taglia su un confine di riga e si
    dice `[… tagliato …]`; se dopo lo scrub resta un segreto riconoscibile dalla forma
    (`diary.secretLike`), la chiamata **non parte** (`too_big`, ripiego).
-4. Nel registro non entra mai `state`: solo `sha256` (prime 12 cifre esadecimali), lunghezza,
-   numero di righe rimosse dallo scrub.
+4. Nel registro non entra mai `state`: solo `sha256` **dello stato già oscurato** (prime 12 cifre
+   esadecimali, così non si può confermare un segreto indovinandolo), lunghezza, numero di righe
+   rimosse dallo scrub.
 
 **Conservazione dati (dichiarata, da leggere prima di attivare)**: secondo
 `docs.celeris.ai/security` Celeris conserva metadati (modello, regione, esito), record di
@@ -5134,11 +5135,17 @@ Client, registro, rapporto, CLI e ombra sono implementati (`src/celeris.mjs`, `b
    `runSuite()`: lo stato pendente è in `<progetto>/.yano/tests/celeris-triage.json`, mai in HOME.
    `ambiente` si riconosce dai metadati del lanciatore (`status: not_run` o `timeout`), non da
    ricerche nel testo dei test (un progetto che stampa `cannot find module` ha un difetto).
-10. **`src/engine.mjs` non è più a I/O zero**: la chiamata in ombra è fire-and-forget, non attesa e
+10. **Divieto agenti su `yano celeris`**: `src/guard.mjs` (`localBlock`) ferma qualunque
+    `yano celeris …` come già fa per `vault|server|approve|env|secrets`, quindi un agente non può
+    abilitare progetti (`allow`), forzare l'accensione (`on --force`), lanciare valutazioni a
+    pagamento (`eval`) né azzerare il registro (`clear`). Il test sui controlli vieta
+    import/chiamate a Celeris, non la menzione del nome (bloccarla è il loro lavoro).
+
+11. **`src/engine.mjs` non è più a I/O zero**: la chiamata in ombra è fire-and-forget, non attesa e
     senza chiave non fa nulla; è l'unica eccezione ed è commentata nel codice.
-11. **Verdetto «sopra soglia»**: la condizione sulla probabilità/confidenza minima si applica alle
+12. **Verdetto «sopra soglia»**: la condizione sulla probabilità/confidenza minima si applica alle
     decisioni positive (quelle che farebbero agire), non alle negative.
-12. **Progetto ammesso**: la regola di `selfupdate.isOwnRepo` è ripetuta in `src/celeris.mjs` con
+13. **Progetto ammesso: la regola di `selfupdate.isOwnRepo` è ripetuta in `src/celeris.mjs` con
     `git rev-parse --show-toplevel` (3 righe) invece di importare `selfupdate`, che tira dentro
     `health` → `broker` (ssh2): `toolout.mjs` gira anche nei container degli agenti, dove quelle
     dipendenze non ci sono. Stessa semantica, nessuna catena pesante.
