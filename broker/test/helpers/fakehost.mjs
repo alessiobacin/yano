@@ -21,6 +21,10 @@ export function createHost({
     visudoBroken: false, // per il test del sudoers rifiutato
     readBroken: false, // lettura dello stato non riuscita (passo -> unknown)
     finalCheckBroken: false, // solo la validazione finale (visudo -c) fallisce
+    cpBroken: false, // la copia di sicurezza del sudoers fallisce
+    mktempBroken: false, // niente cartella temporanea disponibile
+    tmpCounter: 0,
+    tmpDirs: [], // cartelle create da mktemp in questa vita dell'host
     writes: [], // comandi che modificano il server
   };
   if (deployMarker) addUser(state, deployUser, { marker: deployMarker, groups: ['deploy'] });
@@ -53,20 +57,24 @@ export function createHost({
     if (command.startsWith('sh -c ')) {
       if (!isRoot) return out('', 1);
       const body = command.slice(6).replace(/^'/, '').replace(/'$/, '');
-      const backup = /^test -f (\S+) && cp -p \1 (\S+) \|\| true$/.exec(body);
+      // copia condizionale di quello che c'è (fallisce se cp fallisce: niente `|| true`)
+      const backup = /^if \[ -e (\S+) \]; then cp -p \1 (\S+); fi$/.exec(body);
       if (backup) {
         const [, from, to] = backup;
         const file = read(from);
-        if (file) write(to, file.content, file.owner, file.mode);
+        if (!file) return out('');
+        if (state.cpBroken) return out('cp: impossibile copiare', 1);
+        write(to, file.content, file.owner, file.mode);
         return out('');
       }
-      const restore = /^if \[ -f (\S+) \]; then install -m 0440 -o root -g root \1 (\S+) && rm -f \1; else rm -f \2; fi$/.exec(body);
+      // ripristino: solo se in questa esecuzione si è installato (sentinella) e la copia è valida
+      const restore = /^d=(\S+); \[ -e \$d\/installed \] \|\| exit 0; if \[ -f \$d\/sudoers[.]bak \] && visudo -cf \$d\/sudoers[.]bak >\/dev\/null 2>&1; then install -m 0440 -o root -g root \$d\/sudoers[.]bak (\S+); else rm -f \2; fi$/.exec(body);
       if (restore) {
-        const [, bak, target] = restore;
-        const saved = read(bak);
-        if (saved) write(target, saved.content, 'root', '0440');
+        const [, dir, target] = restore;
+        if (!read(`${dir}/installed`)) return out('');
+        const saved = read(`${dir}/sudoers.bak`);
+        if (saved && sudoersValid(saved.content)) write(target, saved.content, 'root', '0440');
         else state.files.delete(target);
-        state.files.delete(bak);
         return out('');
       }
       return out('sh: frammento non gestito', 127);
@@ -74,6 +82,30 @@ export function createHost({
     if (!isRoot && PRIVILEGED.test(command)) return out('', 1);
     let m;
     if (command === 'true') return out('');
+    // cartella temporanea nuova a ogni chiamata, come mktemp -d (0700, di chi la crea)
+    if (command === 'mktemp -d /tmp/yano-deploy.XXXXXXXX') {
+      if (state.mktempBroken) return out('mktemp: nessuna cartella disponibile', 1);
+      const dir = `/tmp/yano-deploy.${String(state.tmpCounter++).padStart(8, '0')}`;
+      state.tmpDirs.push(dir);
+      return out(dir);
+    }
+    if ((m = /^cp -p (\S+) (\S+)$/.exec(command))) {
+      const from = read(m[1]);
+      if (!from || state.cpBroken) return out('cp: impossibile copiare', 1);
+      write(m[2], from.content, from.owner, from.mode);
+      state.writes.push(command);
+      return out('');
+    }
+    if ((m = /^touch (\S+)$/.exec(command))) {
+      write(m[1], '', 'root', '0644');
+      state.writes.push(command);
+      return out('');
+    }
+    if ((m = /^rm -rf (\S+)$/.exec(command))) {
+      for (const key of [...state.files.keys()]) if (key.startsWith(`${m[1]}/`)) state.files.delete(key);
+      state.writes.push(command);
+      return out('');
+    }
     if (command === 'id -u') return out(String(isRoot ? 0 : user(ctx.user)?.uid ?? 1));
     if ((m = /^id -u (\w+)$/.exec(command))) return user(m[1]) ? out(String(user(m[1]).uid)) : out('', 1);
     if ((m = /^getent passwd (\w+)$/.exec(command))) {

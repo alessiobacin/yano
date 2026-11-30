@@ -196,7 +196,11 @@ credenziale di amministrazione e crea il profilo deploy con la chiave custodita 
 codice (`broker/lib/broker/deploy.mjs`): utente `deploy` con shell `/bin/bash` e password bloccata,
 una chiave ed25519 generata e custodita dal broker (in `authorized_keys` solo **aggiunta**), la
 directory delle applicazioni di sua proprietà, e `/etc/sudoers.d/yano-deploy` (0440 `root:root`)
-validato con `visudo -cf` prima di installarlo e con `visudo -c` dopo. Il sudo concesso è un elenco
+validato con `visudo -cf` prima di installarlo e con `visudo -c` dopo. Il file nuovo e la copia di
+quello che c'era vivono in una cartella `mktemp -d` (0700) creata da root per **ogni** esecuzione:
+nessun nome fisso in `/tmp`, e se la copia di sicurezza non riesce ci si ferma prima di scrivere. In
+caso di guasto si ripristina **solo** una copia fatta in quella stessa esecuzione e che passa
+`visudo -cf`; alla fine la cartella viene rimossa, quindi non resta niente. Il sudo concesso è un elenco
 **chiuso**: `systemctl start|stop|restart|reload|status` e `journalctl -u` solo per unità
 `yano-*.service`. Niente `ALL`, niente shell, editor, `cp`/`mv`/`rm`, `chmod`/`chown`, nessun argomento
 libero: aggiungere un comando è una modifica al codice. `sshd_config`, `root` e gli altri utenti non
