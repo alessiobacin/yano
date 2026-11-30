@@ -5,8 +5,9 @@ import { spawn } from "node:child_process";
 import { ROOT } from "../config.mjs";
 import { code } from "./dom.js";
 import { createPw, shotsWith } from "../shots.mjs";
+import { MEASURES } from "./measures.mjs";
 
-const SIZES = { mobile: [390, 844], desktop: [1280, 800] };
+const TAP = { touch: 44, mouse: 24 };
 
 export const axeFile = (env = process.env) => env.YANO_VISUAL_AXE || path.join(ROOT, "node_modules", "axe-core", "axe.min.js");
 
@@ -17,26 +18,34 @@ function runCode(pw, snippet) {
   try { return JSON.parse(line); } catch { throw new Error("risposta del browser non leggibile"); }
 }
 
-export function createPage(pw) {
+// I controlli deterministici su una misura: la finestra si ridimensiona prima di ognuno.
+export function createPage(pw, { mobile = false } = {}) {
   const resize = (w, h) => pw("resize", String(w), String(h));
+  const at = (measure = MEASURES[0]) => resize(measure.width, measure.height);
   return {
+    mobile,
     resize,
     consoleErrors: async () => runCode(pw, code.console).count ?? 0,
-    async overflow() {
-      const found = [];
-      for (const [viewport, [w, h]] of Object.entries(SIZES)) {
-        resize(w, h);
-        for (const o of runCode(pw, code.overflow(w, h))) {
-          found.push({ ...o, viewport });
-          if (found.length >= 5) return found;
-        }
-      }
-      return found;
+    async overflow(measure = MEASURES[0]) {
+      at(measure);
+      return runCode(pw, code.overflow(measure.width, measure.height));
     },
-    async axe(file = axeFile()) {
-      if (!fs.existsSync(file)) return { status: "missing", violations: [] };
-      resize(1280, 800);
-      const violations = runCode(pw, code.axe(path.resolve(file)));
+    async hscroll(measure = MEASURES[0]) {
+      at(measure);
+      const r = runCode(pw, code.hscroll).hscroll ?? {};
+      return (r.scrollWidth ?? 0) > measure.width + 1;
+    },
+    async tapTargets(measure = MEASURES[0], min = TAP[measure.input] ?? TAP.mouse) {
+      at(measure);
+      return runCode(pw, code.taps(min));
+    },
+    // Accetta anche la sola pagina axe (misura desktop) per i chiamanti vecchi.
+    async axe(measureOrFile = MEASURES[0], file) {
+      const [measure, wanted] = typeof measureOrFile === "string" ? [MEASURES[0], measureOrFile] : [measureOrFile, file];
+      const axePath = wanted ?? axeFile();
+      if (!fs.existsSync(axePath)) return { status: "missing", violations: [] };
+      at(measure);
+      const violations = runCode(pw, code.axe(path.resolve(axePath)));
       return { status: "ok", violations: violations.map((v) => ({ rule: v.rule, impact: v.impact, selector: v.target })) };
     },
     async labelRect(label) {
@@ -48,15 +57,16 @@ export function createPage(pw) {
   };
 }
 
-// Una sessione browser (aperta) con pagina e screenshot sulla stessa finestra.
-export function newSession(url, { cwd = ROOT } = {}) {
+// Una sessione browser (aperta) con pagina e screenshot sulla stessa finestra. mobile = emulazione
+// touch (`open --mobile`): telefono e tablet vanno provati così, non con una finestra stretta.
+export function newSession(url, { cwd = ROOT, mobile = false } = {}) {
   fs.mkdirSync(cwd, { recursive: true });
-  const p = createPw(cwd, url);
+  const p = createPw(cwd, url, { mobile });
   p.open();
-  const page = createPage(p.pw);
+  const page = createPage(p.pw, { mobile });
   return {
     page,
-    shots: (outDir) => shotsWith(p.pw, outDir),
+    shots: (outDir, measures = MEASURES) => shotsWith(p.pw, outDir, { measures, schemes: ["light"] }),
     close: () => { try { p.close(); } catch {} },
   };
 }

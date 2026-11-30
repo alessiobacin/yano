@@ -3,7 +3,7 @@
 import http from "node:http";
 
 const PORT = Number(process.argv[2] || 3300);
-const PAGE = `<!doctype html><html lang="it"><head><title>t</title>
+const PAGE = `<!doctype html><html lang="it"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>t</title>
 <style>body{margin:0} #wide{width:2000px;height:4px} #s{display:block;width:80px;height:30px}</style></head>
 <body><div id="wide"></div><img src="/static/nope.png"><button id="s">Salva</button>
 <script>console.error("boom")</script></body></html>`;

@@ -64,7 +64,7 @@ yano model set orchestrator <modello>
 yano model set <team> advisor <modello|off>   consulente per i task che non si chiudono
 yano cli add <team> <ruolo> <comando> "a cosa serve"
 yano cli list [team]
-yano shots <url> [cartella]  screenshot desktop e mobile, chiaro e scuro
+yano shots <url> [cartella]  screenshot delle 9 misure (desktop, poi telefono e tablet in emulazione touch); chiaro per tutte, scuro per un campione per fase
 yano demo <cartella>         crea l'app di prova con errori
 yano build [team]            costruisce o aggiorna il container dei team
 yano cron                    richieste ricorrenti all'orchestratore

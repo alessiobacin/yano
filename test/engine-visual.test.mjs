@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as engine from "../src/engine.mjs";
 import { loadPlaybook, loadTeam, modelRuleErrors } from "../src/config.mjs";
+import { MEASURES } from "../src/visual/measures.mjs";
 
 const make = () => engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
 const send = (t, role, verdict, extra = {}) => {
@@ -29,8 +30,10 @@ const toVisual = (skip) => {
   }
   return t;
 };
+// Copertura completa: senza tutte le misure richieste superate un "ok" viene declassato.
+const measures = (statusOf = () => "passed") => MEASURES.map((m) => ({ id: m.id, phase: m.phase, size: m.size, input: m.input, status: statusOf(m) }));
 const clean = (t, extra = {}) => {
-  const r = engine.visualResult(t, "visual", { status: "ok", summary: "QA visuale superata", findings: [], probes: [], models: ["m1"], calls: 2, ...extra });
+  const r = engine.visualResult(t, "visual", { status: "ok", summary: "QA visuale superata", findings: [], probes: [], models: ["m1"], calls: 2, measures: measures(), scope: "full", engines: ["chromium"], ...extra });
   assert.ok(r.ok, r.error);
   return r;
 };
@@ -182,4 +185,50 @@ test("il playbook con la QA visuale è valido; un gate non la elenca in fixes", 
   const bad = JSON.parse(JSON.stringify(loadPlaybook("feature")));
   bad.steps.find((s) => s.id === "qa").fixes.push("visual");
   assert.ok(modelRuleErrors(team, bad).some((e) => /visual/.test(e)), modelRuleErrors(team, bad).join("\n"));
+});
+
+test("visualResult salva le misure; un ok senza copertura è declassato a partial", () => {
+  const t = toVisual();
+  clean(t);
+  assert.equal(t.steps.visual.measures.length, 9);
+  assert.equal(t.steps.visual.visualScope, "full");
+  assert.equal(t.steps.visual.visualStatus, "ok");
+
+  const b = toVisual();
+  const untried = measures((m) => (m.phase === "mobile" ? "not_run" : "passed"));
+  const r = engine.visualResult(b, "visual", { status: "ok", summary: "QA visuale superata", findings: [], measures: untried, scope: "full", notTried: [{ id: "phone-360x740", reason: "desktop non superato" }] });
+  assert.ok(r.ok, r.error);
+  assert.equal(b.steps.visual.visualStatus, "partial");
+  assert.match(b.steps.visual.summary, /non provate/i, b.steps.visual.summary);
+  assert.match(b.steps.visual.summary, /phone-360x740/);
+  const deliver = (b.history ?? []).find((h) => h.kind === "visual" && h.type === "deliver");
+  assert.equal(deliver.verdict, "partial");
+  // Il brief del gate non lo lascia passare per superato.
+  const brief = engine.brief(b, b.assignments.qa);
+  assert.doesNotMatch(brief, /QA visuale superata/i);
+});
+
+test("il brief del gate mostra la tabella delle misure, le non provate e l'emulazione", () => {
+  const t = toVisual();
+  clean(t, { measures: measures((m) => (m.phase === "mobile" ? "not_run" : "passed")) });
+  t.steps.visual.measures.find((m) => m.id === "phone-360x740").reason = "desktop non superato";
+  const brief = engine.brief(t, t.assignments.qa);
+  assert.match(brief, /desktop-1280x800/);
+  assert.match(brief, /phone-360x740/);
+  assert.match(brief, /una misura non provata non è superata/i);
+  assert.match(brief, /desktop non superato/);
+  assert.match(brief, /emulazione/i);
+  assert.match(brief, /WebKit/);
+
+  // Ambito ridotto: il brief lo dice, il telefono non è richiesto.
+  const d = toVisual();
+  clean(d, { measures: measures((m) => (m.phase === "desktop" ? "passed" : "not_required")), scope: "desktop" });
+  assert.match(engine.brief(d, d.assignments.qa), /solo desktop/i);
+});
+
+test("il brief del piano chiede di dichiarare l'ambito della QA visuale", () => {
+  const t = make();
+  const a = Object.values(t.assignments).find((x) => x.step === "plan");
+  assert.ok(a, JSON.stringify(t.assignments));
+  assert.match(engine.brief(t, a), /QA visuale: solo desktop/);
 });
