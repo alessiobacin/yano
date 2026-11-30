@@ -40,3 +40,19 @@ QA visuale: solo desktop.
 ## Controllo che dimostra risoluzione
 
 - Nel container (dipendenze installate): 0 fail, `vault-isolation` skippato per docker assente; sul Mac dopo merge sullo stesso main + fix commit: suite completa verde (658 test, 0 fail, skip solo preesistenti fuori ambito). Poi dopo `yano update retry` (operatore Mac): `phase=idle`, `lastGood` su commit fixato, servizi su nuovo commit, coda ripartita. Finché riga 116 usa `run` (root), rosso `1 !== 0` si riproduce a ogni suite e update resta `tests_failed`.
+
+## Log di verifica (passo repair, t46-5)
+
+- Patch applicata: `test/vault-isolation.test.mjs` riga 116 `run` → `asB` (+ commento riga 115).
+  Nessun'altra riga del test cambiata: `git diff` = 2 righe (1 commento, 1 chiamata).
+- Prerequisiti: `npm ci --silent` in radice e in `broker/` → ok (`aedes`/`ssh2` presenti).
+- `TMPDIR=/work/tmp/t46 node --import ./test/scrub-env.mjs --test --test-force-exit --test-timeout=60000 --test-concurrency=1 test/vault-isolation.test.mjs`
+  → `ℹ tests 2 | pass 1 | fail 0 | skipped 1` (skip `immagine yano-base:latest non disponibile`).
+- `docker` assente nel container di lavoro (`command -v docker` → assente, `/var/run/docker.sock`
+  inesistente) → test reale skippato per disegno, come previsto dal piano; il file si carica
+  senza `ERR_MODULE_NOT_FOUND`, gli altri test del file restano verdi.
+- Conferma del meccanismo atteso: con `run` (root) la riga 117 pretendeva `EXIT 0` su
+  `/proc/<pidB>/environ` letto come root senza `CAP_SYS_PTRACE` → `1 !== 0`; con `asB` (uid 2002,
+  owner del processo) l'environ è leggibile → `EXIT 0`.
+- Suite completa (658 test / 0 fail) la lancia il motore sul Mac dopo il merge, poi `yano update
+  retry` dell'operatore fino a `phase=idle` con `lastGood` sul commit fixato.

@@ -177,3 +177,80 @@ skip). Suite completa, come da incarico, la lancia il motore sul worktree fixato
 `yano update retry` lo lancia l'operatore sul Mac: qui `/Users` non esiste, `yano` non è nel
 `PATH` e `~/.yano/update.json` non c'è (in `/home/node/.yano` solo `run/`). Attesi: `phase=idle`,
 `lastGood` sul commit fixato, gateway+segreti sul nuovo commit, coda che riparte (una q dopo t43).
+
+# Intervento t46 — suite rossa su main 51c960d (`test/vault-isolation.test.mjs` legge `/proc/<pid>/environ` come root)
+
+Applicato il piano di `consegne/diagnosi.md`: **una riga** nel test, nessun cambio di comportamento.
+Nessuna modifica a `src/`, `broker/`, `teams/yano-base.Dockerfile`, contratto v27,
+`.yano-scan-ignore.json`, `~/.yano/update.json`. Nessuna immagine ricostruita, nessun tag docker.
+Nessun commit (li fa yano).
+
+## Modifica unica: `test/vault-isolation.test.mjs` (righe 115-116)
+
+```
+-    // il suo processo ha il token nell'environ solo per il suo uid
+-    const environB = run('cat', `/proc/${pidB}/environ`);
++    // l'owner legge il proprio environ (root senza CAP_SYS_PTRACE no: Yama blocca cross-uid)
++    const environB = asB('cat', `/proc/${pidB}/environ`);
+```
+
+Motivo: `run` è `docker exec` **senza** `--user`, quindi gira come root. L'immagine base non ha
+direttiva `USER` e su Docker Desktop il container di default non ha `CAP_SYS_PTRACE`: con Yama
+`ptrace_scope` root **non** legge l'environ di un processo di uid diverso → `EXIT 1` →
+`AssertionError 1 !== 0` a riga 117. La proprietà di sicurezza che il test dimostra tiene
+(era già verificata a mano: A uid 2001 negato su environ/home/token di B uid 2002, B legge il
+proprio environ). Il preliminare assumeva "root legge tutto", assunto falso. Ora environ lo legge
+l'owner (`asB`) e la prova resta "l'environ è leggibile da chi lo possiede".
+
+Invariato: le tre asserzioni `A non deve leggere …` (`/proc/<pidB>/environ`, `homeB`,
+`homeB/b.token`, con `Permission denied|EACCES`), il `grep -rq` "nessuna traccia del token di B",
+HOME/sessione di A, worktree condiviso `g+rwX`+setgid. `run` resta usato dalle asserzioni sul
+worktree (`mkdir`/`chmod`), quindi nessun helper orfano.
+
+Annullare: `git checkout -- test/vault-isolation.test.mjs`.
+
+## Prerequisiti (fuori dal repo, `.gitignore`)
+
+- radice: `npm ci --silent` → ok (`aedes` presente);
+- `broker/`: `npm ci --silent` → ok (`ssh2` presente).
+
+Senza dipendenze `vault-isolation` muore all'import (`src/vault.mjs` → `broker/lib/model.mjs`
+importa `ssh2` → `ERR_MODULE_NOT_FOUND`), non skippa.
+Annullare: `rm -rf node_modules broker/node_modules`.
+
+## Verifica (container, solo il file toccato, env del motore)
+
+```
+cd /work/tasks/t46
+TMPDIR=/work/tmp/t46 node --import ./test/scrub-env.mjs --test --test-force-exit \
+  --test-timeout=60000 --test-concurrency=1 test/vault-isolation.test.mjs
+✔ il lancio di A porta solo il token di A, con uid, HOME e sessione propri (168 ms)
+﹣ nel container A non legge il token di B: /proc, home e file del fratello # immagine yano-base:latest non disponibile: prova di isolamento reale saltata (docker assente o immagine non costruita)
+ℹ tests 2 | pass 1 | fail 0 | skipped 1
+```
+
+Atteso e coerente con il piano: nel container di lavoro `docker` è assente (nessun socket
+`/var/run/docker.sock`), `hasBaseImage()` è falso e il test reale è skippato **per disegno**.
+Prova che il file si carica (nessun `ERR_MODULE_NOT_FOUND`) e che il resto dei test resta verde.
+La prova vera del fix è la suite completa del motore sul Mac dopo il merge (self-update):
+658 test, 0 fail, `vault-isolation` non più skippato.
+
+## Pulizia
+
+- copia di sicurezza del test prima della patch: `/work/tmp/t46/vault-isolation.test.mjs.orig-20261130T165225`
+  (rimossa a fine task insieme alla TMPDIR del task);
+- `/tmp` non usato dalla suite (TMPDIR del task), nessun file lasciato lì;
+- `~/.yano/update.json` mai aperto; nessuna chiave/password in chat o nei documenti.
+
+## Rollback completo
+
+- `git checkout -- test/vault-isolation.test.mjs`;
+- `rm -rf node_modules broker/node_modules`;
+- `rm -rf /work/tmp/t46` (artefatti del task).
+
+## Resta da fare (fuori dal container)
+
+`yano update retry` lo lancia l'operatore sul Mac: qui `/Users/alessiobacin/Development/testCode/yano`
+non esiste, `yano` non è nel `PATH` e `~/.yano/update.json` non c'è. Attesi dopo il retry su main
+fixato: `phase=idle`, `lastGood` sul commit del fix, gateway+segreti sul commit nuovo, coda che
+riparte da sola.

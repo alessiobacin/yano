@@ -112,8 +112,8 @@ test('nel container A non legge il token di B: /proc, home e file del fratello',
     assert.equal(started.status, 0, started.stderr);
     const pidB = asB('cat', `${homeB}/b.pid`).stdout.trim();
     assert.match(pidB, /^\d+$/);
-    // il suo processo ha il token nell'environ solo per il suo uid
-    const environB = run('cat', `/proc/${pidB}/environ`);
+    // l'owner legge il proprio environ (root senza CAP_SYS_PTRACE no: Yama blocca cross-uid)
+    const environB = asB('cat', `/proc/${pidB}/environ`);
     assert.equal(environB.status, 0);
 
     // A non legge l'environ di B, né la home di B, né il suo file del token
