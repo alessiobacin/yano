@@ -95,8 +95,9 @@ const drain = async () => {
   }
 };
 
-// Avvisi "queue_stopped" che arrivano all'orchestratore.
+// Avvisi che arrivano all'orchestratore: fermo/ripresa di una voce e "motore fermo".
 const notices = [];
+const idleAlerts = [];
 const spy = connect();
 clients.push(spy);
 await new Promise((r) => spy.once("connect", r));
@@ -106,7 +107,21 @@ spy.on("message", (topic, payload) => {
   if (topic !== ORCH_INBOX) return;
   const msg = JSON.parse(payload);
   if (msg.event === "queue_stopped") notices.push(msg);
+  if (msg.event === "queue_idle") idleAlerts.push(msg);
 });
+const waitFor = async (find, ms = 5000) => {
+  for (const end = Date.now() + ms; Date.now() < end; ) {
+    const found = find();
+    if (found) return found;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+};
+// Coda pulita: task finiti e voci tolte, per contare gli avvisi da zero.
+const clearQueue = async () => {
+  await drain();
+  for (const entry of items()) assert.equal((await call({ op: "queue", action: "remove", id: entry.id })).removed, entry.id);
+  await daemon.promote();
+};
 
 await open();
 
@@ -271,6 +286,57 @@ test("chiuso il task, la voce si toglie dalla coda", async () => {
   await daemon.promote();
   assert.equal(item(id).status, "stopped");
   assert.equal((await call({ op: "queue", action: "remove", id })).removed, id, "il task chiuso non tiene più la voce");
+});
+
+test("l'orchestratore legge la coda: la voce di un progetto occupato dice perché aspetta", async () => {
+  await clearQueue();
+  const project = mkProject("occupato");
+  const live = (await add(project, "il task in corso")).item.id;
+  await daemon.promote();
+  assert.equal(item(live).status, "started");
+  const queued = (await add(project, "la seconda richiesta")).item.id;
+
+  const list = await call({ op: "queue", action: "list" });
+  assert.equal(list.max, 2);
+  const entry = list.items.find((i) => i.id === queued);
+  assert.equal(entry.status, "pending");
+  assert.equal(entry.taskId, null);
+  assert.equal(entry.waiting.reason, "progetto occupato");
+  assert.equal(entry.waiting.by, item(live).taskId, "dice da chi è occupato");
+  await clearQueue();
+});
+
+test("motore fermo con voci che aspettano te: un avviso solo, aggiornato quando la coda cambia", async () => {
+  await clearQueue();
+  const a = mkProject("fermo-a");
+  const b = mkProject("fermo-b");
+  const q1 = (await add(a, "serve una scelta", { needsUser: true })).item.id;
+  await daemon.promote();
+  assert.equal(item(q1).status, "waiting_user");
+
+  const first = await waitFor(() => idleAlerts.find((m) => (m.queueIds ?? []).includes(q1)));
+  assert.ok(first, "avviso queue_idle all'orchestratore");
+  assert.deepEqual(first.queueIds, [q1]);
+  assert.equal(first.command, `yano queue start ${q1}`, "il comando per sbloccare la coda");
+  assert.equal(item(q1).notifiedIdle, true, "l'avviso è segnato su file");
+
+  await daemon.promote();
+  await daemon.promote();
+  assert.equal(idleAlerts.filter((m) => (m.queueIds ?? []).includes(q1)).length, 1, "un avviso solo, non uno per giro");
+
+  // Una nuova voce in attesa: il messaggio arriva aggiornato con tutte le voci ferme.
+  const q2 = (await add(b, "altra scelta", { needsUser: true })).item.id;
+  await daemon.promote();
+  const second = await waitFor(() => idleAlerts.find((m) => (m.queueIds ?? []).includes(q2)));
+  assert.deepEqual([...second.queueIds].sort(), [q1, q2].sort());
+  assert.equal(second.command, `yano queue start ${q1}; yano queue start ${q2}`);
+
+  // Rilasciata una voce il motore non è più fermo: la voce riparte e l'avviso non resta acceso.
+  assert.equal((await call({ op: "queue", action: "start", id: q1 })).item.status, "pending");
+  await daemon.promote();
+  assert.equal(item(q1).status, "started");
+  assert.equal(item(q1).notifiedIdle, false, "la voce non aspetta più: avviso azzerato");
+  await clearQueue();
 });
 
 test("riavvio: voci tutte presenti, nessuna avviata due volte", async () => {

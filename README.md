@@ -585,6 +585,16 @@ yano queue start q3         # rilascia una voce che aspetta te
 - Lo stato sta in `~/.yano/queue.json`, leggibile solo da te. Riavviare il motore non perde voci e non
   ne avvia due volte: un id di task riservato senza task viene ritentato con lo stesso id.
 - La coda non è raggiungibile dai team in container: la comandi solo tu.
+- **L'orchestratore la vede e la segue**: ha lo strumento `yano_queue` (`list`, `add`, `start`, `remove`),
+  quindi puoi chiederglielo anche a parole, in chat o da Telegram. Mette una voce in coda quando glielo
+  chiedi o quando c'è già un task in corso sullo stesso progetto (senza creare un secondo task); `start`
+  e `remove` li usa **solo** se glielo chiedi esplicitamente. A "a che punto siamo" risponde con i task
+  in corso e la coda, con il motivo di ogni attesa.
+- **Avviso di motore fermo**: se non gira niente, nessuna voce è avviabile e almeno una aspetta te,
+  ricevi **un** avviso (Telegram se sei via, avviso locale, più l'orchestratore) con il comando da
+  lanciare (`yano queue start q1; yano queue start q2`). Non si ripete a ogni giro né a ogni riavvio del
+  motore; arriva aggiornato quando la coda cambia. Se restano solo voci ferme per un guasto, vale
+  l'avviso per voce (`queue_stopped`) di cui sopra.
 - Se c'è un **aggiornamento del motore in sospeso** (vedi sotto) la coda non avvia niente: le voci
   restano `pending` e partono quando il motore gira sul codice nuovo. `yano queue list` lo dice.
 
