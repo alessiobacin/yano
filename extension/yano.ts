@@ -183,7 +183,7 @@ export default async function (pi: ExtensionAPI) {
         await done({ ok: true, used, model: r.served, usage: r.usage, advice: r.advice });
         return used ? { advice: adviceText(r.advice) } : { why: "incarico già consegnato" };
       } catch (err: any) {
-        await done({ ok: false, error: String(err.message).slice(0, 300) });
+        await done({ ok: false, error: String(err.message).slice(0, 500) });
         return { why: err.message };
       }
     } catch (err: any) {
