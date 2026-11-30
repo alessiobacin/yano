@@ -4841,6 +4841,408 @@ provato.
 Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t33`. Database di
 prova: `yano_t33`.
 
+# Contratto v22 — importatore deterministico da Paperclip (task t35)
+
+Versione: **22** (task t35, fase piano). Le v1–v21 restano **vincolanti e invariate** dove non
+toccate qui. **Nessuna API HTTP nuova**: tutto il lavoro è CLI (`yano import paperclip`), lettore
+remoto in sola lettura, cassaforte e file dei team. Nessun frontend: nessuna interfaccia nuova.
+
+## A. Invarianti (non negoziabili)
+
+1. **Nessun valore è leggibile da un agente, da un modello o da un log.** I valori esistono solo in
+   memoria: nel processo del lettore remoto (che li decifra) e nel processo dell'importatore (che li
+   scrive nella cassaforte). Mai in `argv`, stdout, stderr, file temporanei, diario, rapporto, nomi
+   di file.
+2. **Cifratura in transito = il canale SSH** fra il Mac (cassaforte) e il server Paperclip. Nessun
+   livello aggiuntivo: lo script remoto è passato su **stdin** (mai un file sul server, mai un
+   comando con dentro dei valori) e i valori tornano sullo **stdout del canale SSH**, che è cifrato
+   end-to-end. Il nostro codice non scrive mai un frame in un log: i frame si contano, non si
+   stampano (test: `paperclip-reader`).
+3. **Paperclip è sola lettura.** Il lettore apre la connessione con `default_transaction_read_only
+   = on` e manda **solo** `SELECT` su `information_schema` e sulle tabelle dei segreti. Nessun
+   `INSERT/UPDATE/DELETE/DDL`, nessuna scrittura su file remoti. Test: le query generate sono
+   `SELECT`/`SET default_transaction_read_only`; qualunque altra forma fa fallire il test.
+4. **Niente `.env`.** I segreti vanno in cassaforte (`vault.addSecret`, `kind: "generic"`); un
+   segreto che non si può usare senza consegnarlo all'agente **resta custodito** (`use: null`) ed è
+   elencato nel rapporto con il motivo. Decide l'utente.
+5. **Nessun permesso concesso in automatico.** `policy.json` non viene toccato se non con
+   `--apply-permissions` esplicito. Il default produce solo una **proposta** nel rapporto.
+6. **Non sovrascrivere.** Un segreto già in cassaforte non si modifica mai: conflitto → segnalato,
+   cassaforte invariata, uscita 1.
+7. **Idempotenza.** Una seconda esecuzione dopo `--apply` non scrive nulla e riporta tutto
+   `already_present`.
+
+## B. Comando
+
+```bash
+yano import paperclip --source <segreto-ssh> [--team <team>] [--paperclip-home <dir>]
+    [--pg-url <url>] [--remote-node <percorso>] [--apply] [--apply-permissions]
+    [--timeout <secondi>] [--json <file>]
+```
+
+| flag | significato |
+|---|---|
+| `--source <nome>` | nome di un segreto **ssh già in cassaforte** (`yano server add`), probabilmente l'istanza OTOMATIK. Obbligatorio: nessuna password in `argv`, la sessione la apre il broker con il segreto custodito (`openSession`, identità `admin`) |
+| `--apply` | scrive davvero (cassaforte + eventuale `team.json`). **Assente = prova a vuoto**: nessuna scrittura, né cassaforte né policy né team |
+| `--team <nome>` | team che riceve gli MCP importati in `mcpAvailable` (spenti). Obbligatorio con `--apply`; senza, gli MCP finiscono solo nel rapporto |
+| `--apply-permissions` | applica la proposta di permessi (`vault.grant`) **solo** per i team elencati nel rapporto. Richiede `--apply` |
+| `--paperclip-home <dir>` | default: `PAPERCLIP_HOME` del processo server letto sul remoto |
+| `--pg-url <url>` | solo se il client incorporato non si trova: stringa di connessione (mai stampata; i `:password@` sono redatti se compare in un errore) |
+| `--timeout <s>` | default 180; oltre → errore `PC_TIMEOUT`, nessuna scrittura |
+| `--json <file>` | dove scrivere il rapporto JSON (default `~/.yano/paperclip-report.json`; il Markdown va su stdout) |
+
+`yano import` è un comando **solo host**. `src/guard.mjs` lo blocca nel bash degli agenti insieme a
+`vault|server|approve|env|secrets`, e la CLI rifiuta l'avvio se `YANO_AGENT` è impostato
+(`PC_NOT_ON_HOST`), come difesa in profondità. Motivo: i valori attraversano questo processo.
+
+Porta `3100` riservata a questo task; `TMPDIR=/work/tmp/t35`; database `yano_t35` **non usato**:
+nell'ambiente di sviluppo non esiste un client Postgres e i test non ne hanno bisogno (vedi L).
+
+## C. Protocollo con il lettore remoto
+
+Lo script `src/paperclip/reader.mjs` è letto dal disco e passato su **stdin**:
+
+```
+node - --home=<PAPERCLIP_HOME> [--pg-url=<url>] [--key-file=<file>]
+```
+
+- Solo opzioni di percorso/schema: nessun valore in `argv`. Se lo script remoto non parte
+  (`node` assente o versione < 20) → `PC_NO_NODE` con il percorso da passare a `--remote-node`.
+- Uscita: **NDJSON**, un frame per riga, solo codici e nomi (i valori sono dentro il frame, mai
+  stampati altrove):
+  `{"type":"meta","paperclipHome":…,"schema":{…soli nomi di tabelle e colonne…},"client":"psql|x"}`,
+  `{"type":"secret","record":{…}}`, `{"type":"mcp","record":{…}}`,
+  `{"type":"assignment","record":{…}}`, `{"type":"warn","code":…,"message":…}`,
+  `{"type":"error","code":…,"message":…}`, `{"type":"end","counts":{…}}`.
+- L'importatore legge i frame in streaming (riga per riga) e non li logga mai: registra solo
+  `count` per tipo. Frame malformato → `PC_BAD_FRAME` (nessuna scrittura).
+- Il canale SSH è chiuso in `finally`; nessun file scritto né sul Mac né sul remoto.
+
+### Record canonico (il lettore normalizza i nomi di colonna, non i valori)
+
+```json
+{"type":"secret","record":{"id":"…","name":"NOTION_TOKEN","provider":"notion","version":3,
+  "updatedAt":"2026-11-20T…","expiresAt":null,"internal":false,"oauth":false,
+  "value":"<decifrato, in memoria>"}}
+{"type":"mcp","record":{"name":"notion","transport":"stdio","command":"npx","args":["-y","@x/y"],
+  "envKeys":["NOTION_TOKEN"],"argSecretRefs":[],"url":null,"headerKeys":[],
+  "roles":["cto"],"agents":["cto"]}}
+{"type":"assignment","record":{"secret":"NOTION_TOKEN","target":"role:cto","targetKind":"role"}}
+```
+
+La corrispondenza colonna→campo è una **tabella dichiarata** in `src/paperclip/reader.mjs` (candidati
+per nome, es. nome: `name|key|label|slug`; valore: `value|secret|encrypted_value|ciphertext`;
+scadenza: `expires_at|expiresAt|expiry`; versione: `version|revision`). Tabelle cercate:
+`company_secrets%` (schema di `packages/db`) e quelle citate dal plugin `mcp-import`. Colonne
+obbligatorie mancanti → `PC_SCHEMA_UNSUPPORTED` con l'elenco dei nomi trovati (mai valori), nessuna
+scrittura: si adatta la tabella in un punto solo e si rilancia. Il primo giro reale può richiedere
+`--pg-url`: è dichiarato, non indovinato.
+
+### Formati di busta accettati per la decifratura
+
+Uno per prefisso esplicito; prefisso sconosciuto → il record viene **escluso** con
+`format_unknown` (il valore non si tocca, non si prova a indovinare):
+
+| prefisso | formato |
+|---|---|
+| `aes-256-gcm:` | `iv(12) ‖ tag(16) ‖ ct` in base64, chiave = 32 byte da `PAPERCLIP_SECRETS_MASTER_KEY_FILE` (base64 o hex, 32 byte) |
+| `gcm:` | come sopra, senza AAD |
+| `plain:` | nessuna busta (solo sviluppo/istanze di prova) |
+| *(nessuno)* | testo semplice: vale come `plain:`, riportato nel rapporto come `not_encrypted` |
+
+La master key si legge **solo** dal file indicato da `PAPERCLIP_SECRETS_MASTER_KEY_FILE` del
+processo server (non `~/.paperclip`), e non compare in nessun frame.
+
+## D. Regole di selezione: cosa NON si importa
+
+Esclusi con motivo nel rapporto (conteggio + nomi, mai valori):
+
+| regola | motivo |
+|---|---|
+| provider OAuth / refresh token (`oauth*`, `google_*`, `*_oauth`, `refresh_token`, `access_token` di un provider oauth) | `oauth_token` — si rigenerano da soli, non sono materiale da custodire |
+| identità interne di Paperclip (token di agente/runtime, `internal: true`, nomi `paperclip-*`, sessioni) | `paperclip_internal` |
+| versioni vecchie dello stesso `(company, name)` | `old_version` — vince la `version` massima (a pari versione, l'`updatedAt` più recente) |
+| doppioni: stesso valore già visto in questa esecuzione sotto un altro nome | `duplicate` (vince il record con nome più breve, poi alfabetico: deterministico) |
+| valore vuoto o busta illeggibile | `unreadable` |
+
+Nomi: il nome in cassaforte è `pcName(record.name)` — maiuscole, `[A-Za-z0-9._-]`, prefisso `PC_`
+se inizia con una cifra, massimo 64 caratteri. Per un segreto usato come variabile d'ambiente di un
+MCP il nome **deve** essere un nome di variabile (`^[A-Z][A-Z0-9_]*$`): se `pcName` non lo è si usa
+la forma MAIUSCOLA con `_`, e la sostituzione è dichiarata nel rapporto.
+
+### Già presente e conflitti (riconoscere l'import manuale già fatto)
+
+Per ogni record, nell'ordine:
+
+1. **nome uguale** in cassaforte → si confronta il valore **in memoria** (tempo costante,
+   `sha256` + `timingSafeEqual`): uguale → `already_present`; diverso → **`conflict`**, nessuna
+   scrittura, cassaforte invariata, uscita 1.
+2. **valore uguale** a un segreto già in cassaforte con un altro nome (è il caso del primo import
+   una tantum fatto a mano) → `already_present` con il nome esistente; gli MCP che lo usano
+   puntano al nome e alla variabile **esistenti** (`use.env` se c'è, altrimenti il nome).
+3. altrimenti → `import`.
+
+Il confronto per valore è il meccanismo che rende l'importatore riconoscente verso l'import
+manuale, qualunque nome sia stato scelto allora. Le impronte non finiscono nel rapporto (solo il
+nome esistente).
+
+## E. Traduzione degli MCP
+
+Tutti i segreti importati sono `generic`. Un MCP diventa usabile dagli agenti **solo** con il modo
+già esistente: segreto `generic` con `use = {type:"program", mode:"mcp", command, args, env}` e
+instradamento al broker (`usableMcp`, contratto v16 punto F). Niente codice nuovo nel broker.
+
+| caso Paperclip | esito | dove finisce |
+|---|---|---|
+| stdio, **una** variabile d'ambiente segreta, `command` risolvibile sul Mac (`resolveCommand` di `src/vault.mjs`, esportata), nessun segreto in `args` | **instradato** | segreto `generic` con `use.mode="mcp"` + voce in `team.mcpAvailable` `{config:{command,args,env:{"VAR":"${VAR}"},exposure:"deferred"}, needs:["VAR"], roles:[…]}` — **spento** (nessun `agent.mcp`) |
+| stdio con **2+** variabili segrete | **custodito** | segreto `use: null`; motivo `needs_two_env` |
+| stdio con segreto dentro `args` | **custodito** | motivo `secret_in_args` (il broker passa solo `PATH` + una variabile) |
+| stdio con `command` non presente sul Mac | **custodito** | motivo `command_not_local` (l'MCP deve girare dal lato che ha il segreto: il Mac) |
+| `url` + `headers` (MCP HTTP) | **custodito** | motivo `header_requires_value` (in v22 non esiste un proxy MCP con header: **non si aggiunge**, decide l'utente) |
+| nessun segreto richiesto | **nessun segreto da importare** | la voce MCP è elencata nel rapporto come `no_secret` e **non** aggiunta ai team (config MCP senza credenziali si importa a mano, è compito del team) |
+
+Un MCP `custodito` non entra in `mcpAvailable`: non è usabile senza consegnare il valore, quindi
+nessun agente lo vede. Il rapporto dice nome, motivo, variabili coinvolte (solo nomi).
+
+## F. Permessi: proposta, mai automatica
+
+Le assegnazioni Paperclip (`company_secrets` ↔ agente/ruolo) diventano **proposte**:
+
+```json
+{"team":"dev","target":"role:cto","yanoRoles":["cto"],"secrets":["NOTION_TOKEN"],
+ "grant":"yano vault allow dev NOTION_TOKEN","applicable":true,"reason":null}
+```
+
+- `applicable: false` con motivo quando l'agente/ruolo Paperclip non esiste nel team indicato
+  (`role_unknown`), il segreto è custodito (`custodied`) o **il team non è indicato/non esiste**
+  (`team_unknown`): la proposta si stampa, non si applica. Senza team `grant` è `null` (non
+  `yano vault allow <team> …`, che non è un comando eseguibile) e il Markdown dice "nessun comando
+  senza --team".
+- Senza `--apply-permissions` **nessun** `grant`. Con il flag si concedono solo le voci
+  `applicable: true`, e ogni concessione compare nel rapporto.
+- `default: "deny"` resta com'è: un team nuovo nasce senza permessi.
+
+## G. Prova di connessione (handshake) e chiavi
+
+Dopo un `--apply` (e, in sola lettura, se i segreti esistono già) per ogni MCP **instradato**:
+
+1. `POST <vault>/v1/mcp/<nome>` con il token `__host`, body `{"jsonrpc":"2.0","id":1,
+   "method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"yano-import"}}}`,
+   timeout 20 s → `{handshake:"ok"| "fail" | "not_run", error?, ms?}`.
+2. `fail`/`not_run` non annullano l'import (i segreti sono già in cassaforte) ma portano l'uscita a 1
+   e finiscono nel rapporto con il codice dell'errore (`SSH…`, `TIMEOUT`, `UPSTREAM_ERROR`,
+   `BROKER_DOWN`, …). Mai il valore, mai l'ambiente del figlio.
+
+Chiavi, sempre solo nomi:
+- **scadute**: `expiresAt` nel passato (o assente perché lo schema non ha la colonna →
+  `expiry_unknown`, dichiarato una volta per schema, non per segreto);
+- **mancanti**: una variabile d'ambiente o un header citato da un MCP senza alcun record di segreto
+  corrispondente (o escluso come `oauth_token`/`old_version`) → riga `missing_key` con l'MCP e la
+  variabile.
+
+## H. Rapporto
+
+`~/.yano/paperclip-report.json` (0600) + Markdown su stdout. Nomi, conteggi, motivi: **nessun
+valore, nessuna impronta, nessun percorso assoluto oltre la home Paperclip**.
+
+```json
+{ "version": 1, "ok": true, "dryRun": true, "exit": 0,
+  "source": {"host":"…","port":22,"paperclipHome":"…","secret":"otomatik"},
+  "counts": {"records":12,"import":5,"alreadyPresent":4,"conflict":1,"excluded":2,
+             "mcp":{"routed":3,"custodied":2,"noSecret":1,"handshakeOk":2,"handshakeFail":1},
+             "missingKeys":1,"expiredKeys":0},
+  "secrets": [{"name":"NOTION_TOKEN","paperclipName":"notion_token","action":"import",
+               "vaultName":"NOTION_TOKEN","agents":true,"reason":null,"expiresAt":null}],
+  "mcp": [{"name":"notion","transport":"stdio","yano":"routed","reason":null,
+           "secrets":["NOTION_TOKEN"],"handshake":"ok"}],
+  "permissions": [{"team":"dev","target":"role:cto","secrets":["NOTION_TOKEN"],
+                   "applicable":true,"grant":"yano vault allow dev NOTION_TOKEN","applied":false}],
+  "problems": [{"code":"conflict","name":"GITHUB_TOKEN","message":"già in cassaforte con valore diverso: non toccato"}]}
+```
+
+Uscita: `0` tutto a posto; `1` ci sono cose da decidere (conflitti, MCP custoditi, handshake
+falliti, chiavi mancanti/scadute); `2` errore bloccante, **niente scritto** (`PC_NO_PSQL`,
+`PC_SCHEMA_UNSUPPORTED`, `PC_BAD_FRAME`, `PC_TIMEOUT`, `PC_NO_NODE`, `PC_NOT_ON_HOST`, `SSH_*`).
+
+## I. Moduli e file toccati
+
+| file | cosa cambia |
+|---|---|
+| `src/paperclip.mjs` (nuovo) | logica pura: selezione/esclusi, naming, dedupe/conflitti, traduzione MCP, proposta permessi, rapporto, orchestrazione con dipendenze iniettate (`source`, `vault`, `teams`, `broker`, `now`) |
+| `src/paperclip/source.mjs` (nuovo) | trasporto SSH con `openSession` del broker, `node -` con lo script su stdin, parsing NDJSON, nessun frame nei log |
+| `src/paperclip/reader.mjs` (nuovo) | script remoto: tabella colonna→campo, `SELECT` su `information_schema` e `company_secrets*`, decifratura, frame; funzioni pure esportate per i test |
+| `src/vault.mjs` | esporta `resolveCommand` (una riga) e aggiunge `addSecrets(list)` che scrive la cassaforte **una volta sola** per un lotto, riusando `normalizeSecret`, più `snapshot()` (nomi **e valori** di tutti i segreti, un solo `scrypt`: servono all'importatore per il confronto in memoria) |
+| `src/guard.mjs` | `import` fra i comandi bloccati agli agenti |
+| `bin/yano.mjs` | dispatch `yano import paperclip …`, riga di `USAGE` |
+| `docs/api-contract.md` | questa sezione |
+| `test/paperclip-import.test.mjs`, `test/paperclip-reader.test.mjs` (nuovi), `test/guard.test.mjs` (una riga) | vedi L |
+
+Nulla da toccare lato Paperclip, `broker/**` invariato, `~/.yano/.env` mai scritto.
+
+## J. Frontend
+
+Nessun frontend: nessuna UI, nessuna API HTTP. `yano_submit(frontend: "nessuna")`, passo
+`frontend` saltato.
+
+QA visuale: solo desktop
+
+(La riga è quella imposta dal motore, ma non c'è nulla da misurare: questo passo è solo CLI, quindi
+il piano non fissa misure né schermate.)
+
+## K. Criteri di accettazione (verificabili)
+
+1. Prova a vuoto: `yano import paperclip --source fake` (default) → uscita 0, elenca nomi/conteggi,
+   **zero** scritture (hash di `vault.enc`, `policy.json` e `team.json` invariati).
+2. Nessun valore finto (sentinelle tipo `FAKE-PC-SECRET-1`) compare in stdout/stderr/rapporto JSON e
+   nessun file nuovo contiene la sentinella: grep su tutto `YANO_HOME` dopo `--apply`.
+3. Seconda esecuzione dopo `--apply` → tutti `already_present`, zero scritture, uscita 0.
+4. Segreto con stesso nome e valore diverso → `conflict`, cassaforte **byte-identica**, uscita 1.
+5. Segreto con valore già in cassaforte sotto altro nome (import manuale) → `already_present` con il
+   nome esistente e nessun doppione.
+6. Esclusi OAuth, identità interne, versioni vecchie e doppioni: conteggi e motivi esatti.
+7. MCP stdio con una variabile → segreto `use.mode="mcp"` e voce in `mcpAvailable` (spento,
+   `needs`, `roles`); handshake `ok` riportato.
+8. MCP con 2 variabili / segreto in `args` / command non locale / url+header → `custodito`
+   (`use: null`), `yano vault list` dice `agents: no`, motivo nel rapporto, assente da `mcpAvailable`.
+9. `policy.json` invariato senza `--apply-permissions`; con il flag solo le voci `applicable` e ogni
+   concessione nel rapporto.
+10. Schema senza le colonne attese → `PC_SCHEMA_UNSUPPORTED`, nessuna scrittura, elenco dei soli
+    nomi trovati; prefisso di busta sconosciuto → record escluso `format_unknown`.
+11. Nessuna query diversa da `SELECT`/`SET default_transaction_read_only` (test sulle funzioni che
+    generano l'SQL).
+12. `yano import paperclip` dal bash di un agente → bloccato da `guard.localBlock`; con
+    `YANO_AGENT` impostato → `PC_NOT_ON_HOST`.
+
+## L. Test che saranno scritti (prima rossi)
+
+| file | cosa copre |
+|---|---|
+| `test/paperclip-import.test.mjs` | criteri 1–11 con sorgente finta in memoria (record canonici) e cassaforte temporanea (`YANO_HOME` in `mkdtemp`, nessun `psql`): dry-run senza scritture, sentinelle assenti ovunque, idempotenza, conflitto, dedupe per valore, esclusi (oauth/internal/old_version/duplicate), traduzione MCP (routed/custodied con i quattro motivi), `mcpAvailable` scritto e MCP spento, proposta permessi e `--apply-permissions`, handshake con broker finto (ok/fail/timeout: nessun valore nei messaggi), schema non supportato, uscite 0/1/2, rapporto JSON con forma e ordine deterministici |
+| `test/paperclip-reader.test.mjs` | funzioni pure del lettore: tabella colonna→campo, SQL solo `SELECT` + `default_transaction_read_only`, decifratura `aes-256-gcm`/`gcm`/`plain`/sconosciuta, frame NDJSON (tipi, `end` con conteggi), nessuna scrittura su disco, nessun valore in `meta`/`warn`/`error` |
+| `test/guard.test.mjs` | una riga in più: `yano import paperclip …` bloccato |
+
+Nessun test richiede Postgres: la sorgente reale si prova solo quando lo lancia chi coordina (non un
+agente), con `--source` vero.
+
+## M. Cosa NON cambia
+
+- `broker/**` e le rotte `/v1/*`: gli MCP instradati usano `POST /v1/mcp/<secret>` già esistente.
+- `~/.yano/.env`, `yano env`, `yano vault import-env`: invariati; l'importatore non scrive `.env`.
+- `policy.json`: `default: "deny"`, nessun permesso implicito.
+- Conversione dei **pacchetti** Paperclip (`yano team import`, `src/teams.mjs`): invariata. Questa v22
+  riguarda l'**istanza viva**, che è un'altra cosa.
+- Nessuna dipendenza nuova, nessun file scritto fuori da `~/.yano/` e dai `team.json` indicati.
+
+Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t35`. Database di
+prova: `yano_t35` (non usato: nessun client Postgres in questo ambiente, i test usano sorgenti finte).
+
+## N. Implementazione (fase backend di t35): scostamenti dichiarati
+
+Il codice sta dove dice la sezione I. Queste sono le uniche libertà prese rispetto a C–H, tutte
+additive (nessun criterio di K è stato tolto o ammorbidito).
+
+1. **`src/paperclip.mjs` non importa `src/vault.mjs`, `src/teams.mjs` né il broker.** `run()` riceve
+   `source`, `vault` (`list`/`snapshot`/`addSecrets`/`useSecret`/`grant`), `teams` (`load`/`save`),
+   `broker` (`handshake`), `now` e `resolveCommand` iniettati; `command()` costruisce le dipendenze
+   vere solo quando il comando gira davvero (`realDeps`). Motivo: i test girano senza `ssh2` e senza
+   Postgres, come richiede la sezione L.
+2. **Motivi di custodia in più** (oltre ai quattro di E), stesso trattamento: `missing_key` (la
+   variabile citata non ha alcun record di segreto), `conflict` (il segreto esiste ma con un valore
+   diverso: instradarlo darebbe all'agente una credenziale sbagliata), `transport_not_local` (MCP
+   `url` senza header: il broker non fa da proxy HTTP), `use_conflict` (due MCP vogliono lo stesso
+   segreto con nomi di variabile diversi). Tutti finiscono in `report.mcp[].reason` e nei `problems`.
+3. **`applicable: false` con motivo `custodied`** anche quando il segreto esiste ma non è instradato
+   (nessun `use`): un `grant` su un generic senza modo d'uso non è usabile da nessun agente, quindi
+   la proposta si stampa e non si applica.
+4. **Uscita**: `1` anche in prova a vuoto **se** ci sono cose da decidere (conflitti, MCP custoditi,
+   chiavi scadute/mancanti); un import pulito esce `0`. Resta `0` il caso del criterio K1, che non ha
+   decisioni aperte. `2` = bloccante, niente scritto (nessun rapporto su file, come da K10).
+5. **La sola lettura è per sessione**: ogni query `psql` parte con
+   `-c 'SET default_transaction_read_only = on' -c '<SELECT>'` nella **stessa** invocazione, così il
+   SET vale per il SELECT che segue. `statements()` continua a dichiarare la coppia per il test K11.
+   Client assente → `PC_NO_PSQL` (frame `error`, nessuna scrittura).
+6. **`snapshot()` in `src/vault.mjs`**: una sola decifratura della cassaforte per l'intero import
+   (senza, ogni confronto per nome costerebbe uno `scrypt`). Vive nel processo dell'importatore, che è
+   già quello che scrive la cassaforte.
+7. **Aggiornamento 29/11 rispettato**: la fonte è il server registrato con `yano server add`
+   (`--source`), i dati stanno sotto `PAPERCLIP_HOME` del processo server e la master key si legge
+   **solo** da `PAPERCLIP_SECRETS_MASTER_KEY_FILE`; l'import manuale una tantum già fatto è
+   riconosciuto dal confronto per valore (D3), quindi i segreti esistenti escono `already_present`.
+8. **Due difese in più nel lettore**: su un terminale (`isTTY`) rifiuta di emettere frame
+   (`PC_NO_TTY`, perché i frame contengono valori); un timeout del canale SSH diventa `PC_TIMEOUT`
+   invece del generico `TIMEOUT`. Entrambi sono bloccanti (uscita 2, niente scritto).
+9. **Correzioni dalla review backend** (stessa v22, nessun cambio di comportamento richiesto):
+   - ogni query torna **una sola colonna JSON** (`SELECT coalesce(json_agg(t), '[]'::json)::text AS
+     rows FROM (…) t`), anche la discovery su `information_schema`: `psql -A -t` stampa testo, e
+     `JSON.parse` dell'output nudo non avrebbe mai funzionato sul server vero;
+   - la password di `--pg-url` **non sta in nessun `argv`**, nemmeno in quello del comando ssh: si
+     toglie dall'URL **sul Mac** (`splitPgUrl`) e viaggia come prima riga dello **stdin cifrato** del
+     canale (`process.env.PGPASSWORD = …`), da cui il figlio `psql` la eredita. `psqlArgs()` continua
+     a ripulire l'URL anche quando il lettore è invocato a mano con una stringa di connessione.
+     Vietato `PGPASSWORD=… node …`, Base64 o variabili nel comando: resterebbero in argv;
+   - il `--timeout` vale per **tutta** la sessione SSH: era passato un 30 s fisso all'apertura del
+     canale e il timeout vero veniva ignorato;
+   - i segreti si contano per **`(company, nome)`**: due company con lo stesso nome non si
+     sovrascrivono più a vicenda. Vince la company più piccola (poi il nome), l'altra finisce negli
+     esclusi come `name_collision`, e un MCP che cita quel nome resta custodito con `ambiguous_key`;
+   - i nomi generati rispettano **le regole reali del broker**: `pcName()` produce
+     `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (prefisso `PC_` se non inizia con una lettera) e
+     `envName()` produce `^[A-Z][A-Z0-9_]{1,80}$` (≥2 caratteri). Prima un nome come `.hidden` o
+     `A` avrebbe fatto fallire la scrittura in cassaforte a metà lotto.
+10. **`source.open()` accetta `openSession`/`loadSecret`/`vaultHome` iniettati** (default: le
+    dipendenze vere, importate solo quando serve): è così che il timeout e il contenuto di `argv`
+    sono verificabili senza `ssh2`.
+11. **`--key-file` è davvero collegato**: una sessione SSH non eredita `PAPERCLIP_SECRETS_MASTER_KEY_FILE`,
+    quindi il percorso della master key viaggia in `argv` come *percorso* (`--key-file=…`, mai il
+    contenuto) e il lettore lo preferisce all'ambiente (`keyPath()`); resta il fallback all'ambiente
+    quando il server lo passa già.
+12. **Gli scarti del lettore entrano nel rapporto**, e per farlo i frame attraversano **due** moduli:
+    il lettore mette il `name` nel frame `warn` (il valore no) e `source.collect()` ne copia solo
+    `{code, name, message}` — una whitelist, mai il frame intero, così un `record`/`value` non può
+    finire negli avvisi. Il rapporto elenca quegli scarti in `excluded` con il motivo
+    (`format_unknown`/`unreadable`) e li conta in `counts.records`. Le due regressioni che coprono
+    il percorso reale stanno in `test/paperclip-import.test.mjs`: `source.open()` con una sessione
+    finta che esegue davvero `node -` (password sentinella fuori dal comando, dentro lo stdin, `psql`
+    finto che fallisce se la vede in argv o se non la riceve per ambiente) e il giro
+    frame `warn` → `collect` → `run` → `report.excluded`.
+
+## O. Interfaccia CLI (fase frontend di t35): solo testo, nessuna UI
+
+Non c'è interfaccia grafica: la superficie per l'utente è `yano import paperclip` con il suo
+Markdown. Le scelte di copy, tutte additive (il JSON del rapporto non cambia, i codici restano
+codici):
+
+1. **Nessun `null` stampato**: senza `--team` il comando proposto è
+   `yano vault allow <team> NOTION_TOKEN`, non `allow null …`. Il JSON mantiene `"team": null` e
+   `applicable: false` con motivo `team_unknown`.
+2. **Le proposte dicono da dove arrivano**: riga `- ruolo backend: yano vault allow dev NOTION_TOKEN
+   — proposto`. Due assegnazioni diverse che chiedono la stessa concessione non sembrano più un
+   doppione.
+3. **Markdown in italiano**, JSON in codici: `import|already_present|conflict` diventano
+   `da importare|già presente|conflitto`; i motivi (`secret_in_args`, `role_unknown`, …) restano i
+   codici del contratto, perché sono quelli che si cercano nei documenti.
+4. **Contatori con l'etichetta davanti** (`segreti letti: 8 · da importare: 4 · …`,
+   `MCP: instradati 1, …`): niente più «1 già presenti» né «1 instradati».
+5. **Il passo successivo è scritto**: in prova a vuoto l'ultima riga dice che niente è stato scritto,
+   come applicare (`--apply`, e `--team` se manca) e che i permessi vogliono
+   `--apply-permissions`; `PC_SCHEMA_UNSUPPORTED` aggiunge la nota su `--pg-url`. L'handshake in prova
+   a vuoto si legge `non eseguito`, non `ok 0`.
+13. **Nessun `use:null` silenzioso** (review t35-12): un segreto importato che nessun MCP instrada
+    resta **custodito** (`use: null`), ma il rapporto lo dice — `secrets[].reason = "no_program"`,
+    una riga `problems[]` con codice `custodied_secret` e l'uscita a `1`. Il motivo è tecnico, non
+    una svista: senza un programma dichiarato non esiste un modo di usare il valore senza consegnarlo
+    a un agente, e la scelta è dell'utente (`yano vault use <nome> --program … --env VAR`). La
+    proposta di permesso per quel segreto resta `applicable: false (custodied)`, perché concederla
+    non lo renderebbe usabile.
+14. **I nomi che arrivano da Paperclip non sono fidati** (QA t35-15): un MCP con nome fuori da
+    `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` viene **escluso** (`report.mcp[].yano = "excluded"`,
+    `reason = "bad_name"`, un `problems[]` con lo stesso codice, `counts.mcp.excluded`, uscita 1).
+    Motivo: `team.mcpAvailable[nome] = voce` con `nome = "__proto__"` non creava la voce e inquinava
+    `Object.prototype` dell'intero processo. Le chiavi di `mcpAvailable` si leggono con
+    `Object.hasOwn` (un `constructor` omonimo non deve restituire quella ereditata) e i ruoli si
+    verificano con `Object.hasOwn(team.agents, ruolo)` — `agents["__proto__"]` è *truthy* e
+    diventava un ruolo valido. Test: `test/paperclip-import.test.mjs`, "nome MCP ostile".
+
 # Celeris nel motore — contratto interno (task t34, fase piano)
 
 Versione: **1**. Non è un'API per il frontend (nessuna pagina, nessuna rotta nuova in ingresso):

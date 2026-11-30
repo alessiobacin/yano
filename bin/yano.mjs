@@ -21,6 +21,7 @@ import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
 import * as serverCli from "../src/server.mjs";
 import * as teams from "../src/teams.mjs";
+import * as paperclip from "../src/paperclip.mjs";
 import * as diary from "../src/diary.mjs";
 import * as memory from "../src/memory.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
@@ -108,6 +109,7 @@ yano vault hostkey add <host[:porta]>        host key da stdin (formato known_ho
 yano server add <nome> [--host …] [--user …] [--auth key|password] [--key-file …] [--sudo password|nopasswd]
                              prepara il server per gli agenti: utente deploy, chiave, sudo chiuso
 yano server check <nome>     riparazione e controllo ripetibili (mostra le differenze, chiede conferma)
+yano import paperclip --source <segreto-ssh> [--team <team>] [--apply] [--apply-permissions]   segreti, MCP e permessi da Paperclip nella cassaforte (solo host)
 yano vault audit [n]         ultime righe del registro del broker
 yano approve <task> [--no]   autorizza o nega un comando che può perdere dati
 yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
@@ -1363,6 +1365,10 @@ try {
     await envCommand(...args);
   }
   else if (cmd === "vault") await vaultCommand(...args);
+  else if (cmd === "import") {
+    if (a !== "paperclip") throw new Error("uso: yano import paperclip --source <segreto-ssh> [--team <team>] [--apply] [--apply-permissions]");
+    process.exitCode = (await paperclip.command(args.slice(1))).exit;
+  }
   else if (cmd === "server") {
     process.exitCode = await serverCli.serverCommand(a, args.slice(1), {
       ask, log: console.log, error: console.error, tty: () => process.stdin.isTTY === true,
