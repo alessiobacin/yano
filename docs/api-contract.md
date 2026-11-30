@@ -4684,3 +4684,159 @@ Risposte, riconosciute **prima** di passarle all'orchestratore, solo dalla tua c
   finché non rispondi `accetta` (A2).
 
 Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t32`.
+
+# Contratto v21 — QA visuale desktop e mobile con copertura imposta (task t33)
+
+Nessuna API HTTP nuova: contratto interno fra motore, daemon, CLI e rapporto. Vale per la QA
+visuale del motore e per `yano shots`.
+
+## A. Misure e ordine (vincolante)
+
+Nove misure, in due fasi. L'ordine è quello in cui si eseguono, non una preferenza.
+
+| id | fase | misura | input |
+|---|---|---|---|
+| `desktop-1280x800` | desktop | 1280×800 | mouse |
+| `desktop-1440x900` | desktop | 1440×900 | mouse |
+| `desktop-1920x1080` | desktop | 1920×1080 | mouse |
+| `phone-360x740` | mobile | 360×740 | touch |
+| `phone-390x844` | mobile | 390×844 | touch |
+| `phone-430x932` | mobile | 430×932 | touch |
+| `phone-844x390` | mobile | 844×390 (orizzontale) | touch |
+| `tablet-820x1180` | mobile | 820×1180 | touch |
+| `tablet-1180x820` | mobile | 1180×820 | touch |
+
+Regole imposte dal codice (`src/visual/measures.mjs`):
+
+1. La fase desktop gira sempre per prima, in sessione normale (mouse).
+2. Le misure touch girano **solo se tutte** le desktop sono `passed`: sessione aperta con
+   `playwright-cli open --mobile` (emulazione touch, `hover: none`), non una finestra stretta.
+3. Se una desktop non passa, le misure touch restano `not_run` con motivo `desktop non superato`;
+   nessuna sessione mobile viene aperta.
+4. Una seconda esecuzione dopo correzioni (`recheck`) rifà comunque tutte le misure desktop, che è
+   il controllo delle regressioni dopo una correzione fatta per il mobile.
+5. Ambito dichiarato dal piano, riga macchina nel `summary` del passo `plan`:
+   `QA visuale: solo desktop` | `QA visuale: solo mobile` | `QA visuale: completo` (default).
+   Le misure fuori ambito sono `not_required`, non si eseguono e il rapporto lo scrive. `solo mobile`
+   non apre nessuna sessione desktop; `solo desktop` nessuna sessione mobile.
+
+## B. `report.json` versione 2 (deterministico)
+
+Niente percorsi assoluti, niente testo della pagina: solo id, dimensioni, selettori brevi.
+
+```json
+{ "version": 2, "status": "partial", "scope": "full", "recheck": false,
+  "engines": ["chromium"], "emulation": true,
+  "measures": [
+    { "id": "desktop-1440x900", "phase": "desktop", "size": "1440×900", "input": "mouse",
+      "status": "passed",
+      "checks": { "console": 0, "overflow": 0, "hscroll": 0, "axe": 0, "tapTargets": 0 },
+      "screenshot": "desktop-1440x900-light.png", "probes": 0 },
+    { "id": "phone-360x740", "phase": "mobile", "size": "360×740", "input": "touch",
+      "status": "not_run", "reason": "desktop non superato", "checks": {}, "screenshot": null, "probes": 0 }
+  ],
+  "notTried": [ { "id": "phone-360x740", "reason": "desktop non superato" } ],
+  "checks": [ { "name": "console", "status": "ok", "found": 0 } ],
+  "findings": [ { "id": "f1", "measure": "desktop-1440x900", "kind": "dom", "check": "overflow", "text": "…" } ],
+  "probes": [], "models": [], "calls": 0, "screenshots": [], "errors": [] }
+```
+
+- Stati della misura: `passed` (tutti i controlli girati, zero rilievi), `failed` (almeno un
+  rilievo, anche del modello), `not_run` (con `reason`), `not_required` (fuori dall'ambito).
+- Stato del rapporto: `ok` solo con **tutte** le misure richieste `passed` e axe non `missing`;
+  `partial` se una misura non è provata o un controllo non è girato; `unavailable` se nessun
+  modello risponde o il tetto è già esaurito (i controlli deterministici restano nel rapporto);
+  `failed` se l'app non parte.
+- `checks` è l'aggregato per compatibilità (somma dei controlli su tutte le misure eseguite).
+- `notTried` elenca le misure con un motivo (`desktop non superato`, `axe-core non trovato`,
+  `tetto di chiamate raggiunto`, `fuori dall'ambito dichiarato dal piano`). Una misura non provata
+  non è mai superata.
+
+## C. Costi (senza modello su tutto, modello su poco)
+
+- Controlli deterministici (console, overflow, scorrimento orizzontale, axe, aree toccabili):
+  su **tutte** le misure eseguite. Nessun modello, nessun token.
+- Screenshot: chiaro per ogni misura eseguita, in `.yano/visual/shots/<misura>-light.png`.
+- Modello di visione: **un** campione (`desktop-1280x800`, oppure `phone-390x844` con ambito solo
+  mobile) con etichette del piano (max 6) più 2 controlli negativi, e al massimo **due** misure con
+  rilievi (etichette senza negativi). Zero immagini per le misure pulite. Tetto `maxCalls` invariato
+  (16); quello che non entra va in `notTried` e lo stato è `partial`.
+- `yano shots` apre due sessioni (desktop, poi `--mobile`) e produce 11 file: chiaro per le nove
+  misure, scuro per i due campioni.
+
+## D. Motore e daemon
+
+- `engine.visualResult(task, step, {status, summary, findings, probes, models, calls, measures, scope, notTried, engines, recheck, report})`:
+  salva `step.measures`, `step.visualScope`, `step.notTried`, `step.visualEngines`, `step.visualRecheck`.
+  Un `status: "ok"` senza tutte le misure richieste `passed` (secondo `scope`) viene **declassato a
+  `partial`**: la riga che dichiarava «superata» sparisce e al suo posto compare l'elenco delle misure
+  non provate. Verdetti del diario invariati per i casi esistenti (`passed`, `found`, `partial`,
+  `not_run`, `skipped`).
+- Brief del gate (dopo il passo `visual`): tabella per misura con esito, elenco delle non superate con
+  motivo, riga «una misura non provata non è superata», riga «Chromium `--mobile` è un'emulazione, non
+  un dispositivo reale; WebKit/Safari non è provato», e con ambito ridotto «telefono e tablet non
+  richiesti» / «desktop non richiesto».
+- Brief del passo di piano: riga che chiede di dichiarare `QA visuale: solo desktop | solo mobile | completo`.
+- `src/daemon.mjs`: `visualResultOf` inoltra `measures/scope/notTried/engines/recheck`; `runVisualTask`
+  passa `recheck` (vero se c'è già una consegna del passo visual) e, nel container, `--recheck`.
+
+## E. Prompt, skill, playbook, CLI
+
+- `teams/dev/prompts/qa.md`: desktop prima (1280×800, 1440×900, 1920×1080), poi telefono e tablet in
+  emulazione `--mobile`; su mobile prova anche le funzioni dei criteri; una misura non provata non è
+  superata; dopo una correzione mobile ricontrolla il desktop; Safari/iPhone è emulazione, oggi non
+  disponibile.
+- `teams/dev/skills/visual-ux-audit/SKILL.md`: nove misure con ordine e fasi, tabella misure/esito/non
+  provate, controlli specifici del touch, avvertenza emulazione vs dispositivo reale.
+- `playbooks/feature.json`, goal del passo `qa`: fasi e funzioni da provare su touch.
+- `bin/yano.mjs`: help di `yano shots` aggiornato alle nove misure.
+
+## F. WebKit / Safari: valutazione, non aggiunto
+
+`playwright-cli open --browser webkit` risponde «Browser webkit is not installed»: nell'immagine c'è
+solo Chromium. Peso del download misurato dal CDN: `webkit-debian-12-arm64.zip` (WebKit 26.5 build
+2342) = **101.124.637 byte ≈ 96 MiB**, più le dipendenze apt (peso non misurato). È una spesa e un
+download: **non si aggiunge senza il tuo ok**. Finché non c'è, il rapporto e il README dicono che
+telefono e tablet sono emulazione Chromium, non un dispositivo reale, e che Safari/iPhone non è
+provato.
+
+## G. Criteri di accettazione (verificabili)
+
+1. Le tre misure desktop girano nell'ordine 1280×800 → 1440×900 → 1920×1080, ognuna con console,
+   overflow, scorrimento orizzontale, axe e aree toccabili.
+2. Le sei misure telefono/tablet girano solo dopo che tutte le desktop sono `passed`, in sessione
+   `open --mobile`, riportate `input: "touch"`.
+3. Un rilievo desktop ⇒ sei misure touch `not_run` con motivo «desktop non superato», stato `partial`,
+   mai `ok`.
+4. Il rapporto elenca ogni misura con esito e `notTried` con i motivi; il motore declassa un `ok`
+   senza copertura.
+5. Al modello arrivano solo il campione e al massimo due misure con rilievi; tetto rispettato,
+   eccedenza in `notTried`.
+6. `QA visuale: solo desktop` ⇒ 3 misure, 6 `not_required`, nessuna sessione mobile; `solo mobile` ⇒
+   il contrario; il rapporto dice l'ambito.
+7. Seconda esecuzione dopo correzioni ⇒ `recheck: true` e tutte le desktop rieseguite.
+8. `yano shots` produce 11 file nell'ordine atteso, con sessione touch per telefono e tablet.
+9. Prompt QA, skill e goal del playbook chiedono le funzioni su mobile con emulazione, nell'ordine.
+10. README e rapporto dichiarano emulazione Chromium e WebKit non installato (peso e richiesta di ok).
+11. Nessuna dipendenza nuova, nessuna API HTTP, nessun file fuori da `.yano/` scritto dal motore.
+
+## H. Test (prima rossi, poi verdi)
+
+| file | cosa copre |
+|---|---|
+| `test/visual-measures.test.mjs` (nuovo) | nove misure, ordine, dimensioni, input; `scopeFromPlan` (default, solo desktop, solo mobile, maiuscole/spazi); `measuresFor` |
+| `test/visual.test.mjs` | tutte passano → `ok` con 9 `passed`; rilievo desktop → 6 touch `not_run` + `notTried` + `partial`; soglie 44/24 sulle aree toccabili; scorrimento orizzontale con la misura nel testo; axe `missing` → `partial`; immagini al modello solo campione + max 2 misure con rilievi; tetto → `partial` con «non provato»; ambito solo desktop / solo mobile con le sessioni giuste; `recheck`; determinismo e tabella in `report.md`; sicurezza (`NODE_ENV=production`, `YANO_VISUAL=off`, app non avviata); sonde DOM (hscroll, tap targets, link inline) |
+| `test/shots.test.mjs` | `createPw({mobile:true})` passa `--mobile`; 11 nomi nell'ordine; due sessioni aperte e chiuse; url non http rifiutato |
+| `test/engine-visual.test.mjs` | `visualResult` salva le misure; `ok` con misura `not_run` → `partial` con le misure nel summary; brief del gate con tabella, non provate, emulazione, ambito ridotto; brief del piano con la riga dell'ambito |
+
+## I. Cosa NON cambia
+
+- Nessuna API HTTP, nessuna dipendenza nuova, nessun file scritto fuori da `.yano/`.
+- Blocco di sicurezza invariato: screenshot solo a un'app su `127.0.0.1`/`localhost` avviata dal
+  motore, `NODE_ENV` diverso da `production`, `YANO_VISUAL` diverso da `off`; nessuna cattura di
+  cookie o `localStorage`; nessun testo della pagina nel rapporto.
+- `yano shots <url>` resta un comando esplicito; `unavailable` e `failed` restano come in v8.
+- Il passo `frontend` non cambia: cambia solo ciò che racconta `yano shots`.
+
+Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t33`. Database di
+prova: `yano_t33`.

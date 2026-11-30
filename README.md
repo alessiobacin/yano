@@ -743,15 +743,35 @@ yano cron run r1                     # subito; rm per eliminare
 
 ## QA visuale
 
-Quando il task tocca una pagina (frontend non saltato, oppure file di interfaccia consegnati), il motore esegue **da solo** una QA visuale **prima** della QA, come la scansione: nessun agente, nessun token.
+Quando il task tocca una pagina (frontend non saltato, oppure file di interfaccia consegnati), il motore esegue **da solo** una QA visuale **prima** della QA, come la scansione: nessun agente per i controlli.
 
-Cosa controlla, in ordine e senza modello: errori in console, elementi più larghi della finestra (390×844 e 1280×800), violazioni `serious`/`critical` di axe-core; poi quattro screenshot (desktop/mobile × chiaro/scuro) e poche domande a un modello di visione.
+**Nove misure, in ordine, e due fasi.**
 
-- **Domande**: per ogni etichetta fra virgolette nei criteri di accettazione del piano (massimo 6) chiede «dove clicco per …?» e confronta le coordinate con il rettangolo misurato dal browser. Ci sono sempre almeno due controlli negativi (elementi assenti). L'esito non lo decide il modello: lo decide il DOM.
-- **Modelli** via llmProxy, in ordine (`src/visual/models.json`), header `x-llmproxy-strict-model: true`, 30 s per chiamata, tetto di 16 chiamate per task. Il formato delle coordinate (normalizzate o pixel) è una proprietà del modello, non del codice.
-- **NON ESEGUITA**: se nessun modello risponde (o si raggiunge il tetto), la QA visuale risulta non eseguita in rapporto, diario e notifica, e la QA prosegue; non è mai “superata”. La QA deve dare un verdetto vero/falso motivato per ogni rilievo; un rilievo vero è un difetto da correggere.
+1. **Fase desktop**, sempre per prima: 1280×800, 1440×900, 1920×1080, finestra normale (mouse).
+2. **Fase telefono e tablet**, solo quando **tutte** le misure desktop sono superate: 360×740, 390×844, 430×932, 844×390 (orizzontale), tablet 820×1180 e 1180×820, con `playwright-cli open --mobile` (emulazione touch, `hover: none`), non una finestra stretta. Se il desktop non passa, le sei misure touch sono `not_run` con motivo "desktop non superato" e il rapporto non è mai `ok`.
+3. Dopo una correzione fatta per il mobile, la QA visuale rifà **tutte** le misure desktop: è il controllo delle regressioni, e il rapporto lo dice (`recheck`).
 
-Rapporto in `.yano/visual/<passo>.json` e `.md`, fuori da git.
+**Cosa controlla, senza modello e su ogni misura**: errori in console, elementi più larghi della finestra, scorrimento orizzontale della pagina, violazioni `serious`/`critical` di axe-core, aree toccabili più piccole del minimo (44 px su touch, 24 px col mouse, link nel testo esclusi). Per ogni misura uno screenshot chiaro.
+
+**Il modello di visione guarda poco, di proposito**: un solo campione (`desktop-1280x800`, oppure `phone-390x844` se il piano chiede solo mobile) con le etichette del piano (massimo 6) più due controlli negativi, e al massimo **due** misure con rilievi (etichette senza negativi). Zero immagini per le misure pulite: gli screenshot delle altre non si inviano a nessuno.
+
+- **Domande**: per ogni etichetta fra virgolette nei criteri di accettazione del piano chiede «dove clicco per …?» e confronta le coordinate con il rettangolo misurato dal browser. L'esito non lo decide il modello: lo decide il DOM.
+- **Modelli** via llmProxy, in ordine (`src/visual/models.json`), header `x-llmproxy-strict-model: true`, 30 s per chiamata, tetto di 16 chiamate per task (quel che non entra è `notTried` e lo stato è `partial`). Il formato delle coordinate (normalizzate o pixel) è una proprietà del modello, non del codice.
+- **Ambito dichiarato dal piano**: una riga `QA visuale: solo desktop`, `solo mobile` o `completo` (default). Fuori ambito le misure sono `not_required` e il rapporto lo scrive.
+- **Mai superata per omissione**: una misura `not_run`/`not_required` non conta come superata. Il motore declassa a `partial` un `ok` che non abbia tutte le misure richieste `passed`, e nel brief della QA scrive la tabella delle misure, le non provate e che una misura non provata non è superata.
+- **NON ESEGUITA**: se nessun modello risponde (o il tetto è già esaurito), la QA visuale risulta non eseguita in rapporto, diario e notifica, e la QA prosegue; i controlli deterministici restano nel rapporto. La QA deve dare un verdetto vero/falso motivato per ogni rilievo; un rilievo vero è un difetto da correggere.
+
+Rapporto in `.yano/visual/<passo>.json` (versione 2: `scope`, `recheck`, `measures` con esito e controlli, `notTried` con i motivi, `findings` con la misura) e `.md` con la tabella delle misure, fuori da git.
+
+**Screenshot su richiesta**: `yano shots <url> [cartella]` apre due sessioni (desktop normale, poi `--mobile`) e produce 11 file: chiaro per tutte e nove le misure, scuro per i due campioni (`desktop-1280x800`, `phone-390x844`).
+
+**Emulazione, non un dispositivo reale.** Telefono e tablet sono Chromium in emulazione `--mobile`: touch, `hover: none`, UA mobile e `devicePixelRatio 3` per tutte le misure touch (tablet compreso). Non è la resa di Safari né un telefono vero.
+
+| WebKit / Safari | oggi **non provato** |
+|---|---|
+| Perché | nell'immagine c'è solo Chromium; `playwright-cli open --browser webkit` risponde "Browser webkit is not installed" |
+| Peso del download | `webkit-debian-12-arm64.zip` (WebKit 26.5 build 2342): **101.124.637 byte ≈ 96 MiB** (Content-Length dal CDN), più le dipendenze apt (peso non misurato) |
+| Decisione | non aggiunto: è una spesa e un download, si chiede prima il tuo ok |
 
 **Solo dati finti.** Gli endpoint gratuiti registrano i contenuti: gli screenshot si inviano solo a un'app avviata dal motore su `127.0.0.1`/`localhost`, con `NODE_ENV` diverso da `production` e `YANO_VISUAL` diverso da `off`. Altrimenti zero richieste e stato `unavailable`.
 

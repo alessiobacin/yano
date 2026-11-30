@@ -1,4 +1,5 @@
 import { bareModel } from "./config.mjs";
+import { measuresFor } from "./visual/measures.mjs";
 import { addUsage } from "./usage.mjs";
 import { normalizeMany, overlap } from "./paths.mjs";
 import { entries as memoryEntries, section as memorySection } from "./memory.mjs";
@@ -555,14 +556,31 @@ export function credentialsMissing(task, { step, names = [], server, why = "" } 
 
 // Esito della QA visuale fatta dal motore. Solo "ok" senza rilievi si può dire superata; senza
 // modello risponde "NON ESEGUITA" e la QA prosegue col brief, mai "superata".
-export function visualResult(task, stepId, { status = "ok", summary = "", findings = [], probes = [], models = [], calls = 0, report } = {}) {
+// Un rapporto non può autodichiararsi completo: "ok" senza tutte le misure richieste superate
+// viene declassato a "partial", e le misure mancanti finiscono nel summary.
+export function visualResult(task, stepId, { status = "ok", summary = "", findings = [], probes = [], models = [], calls = 0, measures = [], scope = "full", notTried = [], engines = [], recheck = false, report } = {}) {
   const step = task.steps[stepId];
   if (step?.status !== "visual_qa") return { ok: false, error: "nessuna QA visuale in corso", effects: [] };
   step.calls = (step.calls ?? 0) + (calls ?? 0);
   step.models = models;
   step.probes = probes;
-  step.visualStatus = status;
+  step.measures = measures;
+  step.visualScope = scope;
+  step.visualEngines = engines;
+  step.visualRecheck = !!recheck;
+  step.notTried = notTried;
   if (report) step.report = report;
+  if (status === "ok") {
+    const byId = new Map(measures.map((m) => [m.id, m]));
+    const missing = measuresFor(scope).filter((m) => byId.get(m.id)?.status !== "passed");
+    if (missing.length) {
+      // La riga che dichiarava "superata" sparisce: al suo posto la copertura vera.
+      const [, ...rest] = String(summary ?? "").split("\n");
+      status = "partial";
+      summary = [`QA visuale parziale: misure richieste non provate o non superate: ${missing.map((m) => m.id).join(", ")}`, ...rest].join("\n");
+    }
+  }
+  step.visualStatus = status;
   if (status === "skipped") {
     step.status = "done";
     step.skipped = true;
@@ -845,11 +863,23 @@ export function brief(task, a, pkg, mems = []) {
   // La QA visuale la giudica il gate: ogni rilievo ha bisogno di un verdetto vero/falso motivato.
   for (const n of (d.needs ?? []).filter((id) => def(task, id)?.type === "visual")) {
     lines.push(``, `Rapporto completo della QA visuale: .yano/visual/${n}.json`);
+    const measures = task.steps[n].measures ?? [];
+    if (measures.length) {
+      // Una misura non provata non è superata: si legge la tabella, non la parola "ok".
+      lines.push(`Misure provate, una riga per misura (una misura non provata non è superata):`, `| misura | input | esito |`, `|---|---|---|`, ...measures.map((m) => `| ${m.id}${m.size ? ` (${m.size})` : ""} | ${m.input ?? "?"} | ${m.status} |`));
+      const untried = measures.filter((m) => m.status !== "passed");
+      if (untried.length) lines.push(`Non superate: ${untried.map((m) => `${m.id} (${m.status}${m.reason ? `: ${m.reason}` : ""})`).join(", ")}`);
+    }
+    if (task.steps[n].visualScope && task.steps[n].visualScope !== "full") {
+      lines.push(task.steps[n].visualScope === "desktop" ? `Ambito ridotto dichiarato dal piano: solo desktop, telefono e tablet non richiesti.` : `Ambito ridotto dichiarato dal piano: solo mobile, desktop non richiesto.`);
+    }
+    lines.push(`Telefono e tablet sono provati con Chromium \`--mobile\`: è un'emulazione, non un dispositivo reale; WebKit/Safari non è provato.`);
     const findings = task.steps[n].findings ?? [];
     if (findings.length) lines.push(`Per ogni rilievo rispondi in visual: [{id, verdict: "true"|"false", reason}]: un rilievo vero è un difetto da indicare anche in defects, con lo step da correggere. Rilievi: ${findings.map((f) => f.id).join(", ")}`);
     if (task.steps[n].visualStatus === "unavailable") lines.push(`La QA visuale NON è stata eseguita (${task.steps[n].summary}): dillo in summary e prova tu i criteri nel browser, non dichiararla superata.`);
   }
   // In sviluppo solo i test dei file toccati; il pacchetto lo riceve chi controlla.
+  if (a.kind === "work" && a.step === task.playbook.steps[0]?.id) lines.push(`Nel piano dichiara l'ambito della QA visuale in una riga: "QA visuale: solo desktop", "QA visuale: solo mobile" oppure "QA visuale: completo".`);
   if (a.kind === "work") lines.push(`Esegui solo i test dei file che tocchi: la suite intera la esegue il motore.`);
   // Un task senza interfaccia non si prova col browser: la QA usa script, comandi o API.
   if (a.kind === "gate" && !visualApplicable(task)) lines.push(`Questo task non ha interfaccia: prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.`);

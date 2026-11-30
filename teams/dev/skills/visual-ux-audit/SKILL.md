@@ -5,7 +5,15 @@ description: Use when judging how an interface looks and feels from screenshots:
 
 # Visual and UX audit from screenshots
 
-Walk every screen reachable by a user, at three sizes: desktop (1440×900), tablet (820×1180) and phone (390×844). Look at the screenshot, not at the code. For each screen go through the list and write only what is wrong.
+Walk every screen reachable by a user. Nine measures, in this order, and the second group only when the whole first group passes. Look at the screenshot, not at the code. For each screen go through the list and write only what is wrong.
+
+1. Desktop first: 1280×800, 1440×900, 1920×1080.
+2. Then phone and tablet, opened with mobile emulation (`playwright-cli open --mobile`: touch, `hover: none`), never a narrow window: 360×740, 390×844, 430×932, 844×390 (landscape), tablet 820×1180 and 1180×820.
+3. A measure you did not try is **not** passed. Put a table in the report: every measure, its outcome (passed / failed / not tried and why), and what you did not try at all. After a fix made for the phone, check the desktop again: regressions live there.
+
+Mobile means functions too, not only looks: the menu opens and closes, the keyboard does not cover a field, modals fit, fixed bars do not cover content, there is no horizontal scrolling, and anything that only worked on hover has a touch equivalent or is hidden on purpose.
+
+`--mobile` is Chromium emulation (touch, `hover: none`, device pixel ratio 3 for every phone and tablet measure), **not a real device** and not WebKit. Safari and iPhone are not proved: say so in the report instead of implying it.
 
 ## Layout and rendering
 - Overlapping, cut-off or hidden elements; text running out of its box; horizontal scrollbar that should not be there.
@@ -21,7 +29,8 @@ Walk every screen reachable by a user, at three sizes: desktop (1440×900), tabl
 ## Colour and readability
 - Low contrast text, light grey on white, text on photos; links not recognisable as links.
 - Colour as the only signal (red/green only). Disabled and active states that look the same.
-- Small tap targets on the phone (under about 44 px), items too close to each other.
+- Small tap targets on the phone (under 44 px), items too close to each other, text or bars covered by the virtual keyboard.
+- Hover-only affordances (tooltips, menus, revealed actions) that do not exist on touch.
 
 ## Interaction states
 - Hover, focus (visible ring when using the keyboard), pressed, disabled, loading (spinner or skeleton, not a frozen screen), empty state (says what to do), error state.

@@ -68,14 +68,17 @@ export function credentialsRecheckMs(env = process.env) {
 // La validazione dei nomi sta nel motore (puro): qui si usa quella, una sola definizione.
 const normalizeCredentials = engine.normalizeCredentials;
 
-// Dà al motore solo ciò che serve a decidere: stato, motivo, rilievi, modelli, chiamate.
+// Dà al motore solo ciò che serve a decidere: stato, motivo, rilievi, modelli, chiamate, copertura.
 function visualResultOf(report) {
   const status = report.status ?? "failed";
   const errors = report.errors ?? [];
   const summary = status === "ok" || status === "partial"
     ? summaryLines(report).join("\n")
     : errors[0] ?? (status === "unavailable" ? "nessun modello ha risposto" : "QA visuale non eseguita");
-  return { status, summary, findings: report.findings ?? [], probes: report.probes ?? [], models: report.models ?? [], calls: report.calls ?? 0 };
+  return {
+    status, summary, findings: report.findings ?? [], probes: report.probes ?? [], models: report.models ?? [], calls: report.calls ?? 0,
+    measures: report.measures ?? [], scope: report.scope ?? "full", notTried: report.notTried ?? [], engines: report.engines ?? [], recheck: !!report.recheck,
+  };
 }
 
 export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, credentials = { missing: vault.missingCredentials }, analyst = {} } = {}) {
@@ -492,11 +495,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const dir = task.worktree ?? task.root;
     const remaining = Math.max(0, loadModels().maxCalls - (task.steps[step].calls ?? 0));
     const plan = task.steps.plan?.summary ?? "";
-    if (!task.box) return runVisual({ dir, port: task.port, plan, remaining });
+    // Il passo è già girato (correzioni dopo un rilievo): si rifà tutto il desktop per le regressioni.
+    const recheck = (task.history ?? []).some((h) => h.type === "deliver" && h.kind === "visual" && h.verdict !== "skipped");
+    if (!task.box) return runVisual({ dir, port: task.port, plan, remaining, recheck });
     // Nel container gira la stessa CLI e stampa il rapporto in JSON; anche un'uscita 2 porta il rapporto.
     const planFile = path.join(dir, ".yano", "visual", "plan.txt");
     boxes.writeFile(task.team, planFile, plan);
-    const args = ["node", path.join(boxes.APP, "src", "visual.mjs"), dir, String(task.port), "--json", "--plan", planFile, "--remaining", String(remaining)];
+    const args = ["node", path.join(boxes.APP, "src", "visual.mjs"), dir, String(task.port), "--json", "--plan", planFile, "--remaining", String(remaining), ...(recheck ? ["--recheck"] : [])];
     try { return JSON.parse(boxes.exec(task.team, args)); }
     catch (err) { if (err.stdout) { try { return JSON.parse(err.stdout); } catch {} } throw err; }
   }

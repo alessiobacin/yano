@@ -1,13 +1,16 @@
-// QA visuale obbligatoria: controlli deterministici (console, overflow, axe), screenshot e poche
-// domande a un modello di visione. La esegue il motore, non un agente. Rapporto deterministico.
+// QA visuale obbligatoria a misure: controlli deterministici (console, overflow, scorrimento
+// orizzontale, axe, aree toccabili) su ogni misura, screenshot e poche domande a un modello di
+// visione. Desktop prima, poi telefono e tablet in emulazione touch, solo se il desktop passa.
+// La esegue il motore, non un agente. Rapporto deterministico.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { askOne, loadModels, llmTarget, toPixels } from "./visual/ask.mjs";
 import { newSession, startApp, waitForApp, axeFile } from "./visual/checks.mjs";
+import { MEASURES, SAMPLE, measuresFor, scopeFromPlan } from "./visual/measures.mjs";
 
-const DESKTOP = { width: 1280, height: 800 };
 const MAX_LABELS = 6;
+const CHECKS = ["console", "overflow", "hscroll", "axe", "tapTargets"];
 const QUOTED = /«([^»]{1,60})»|"([^"]{1,60})"|'([^']{1,60})'|`([^`]{1,60})`|“([^”]{1,60})”/g;
 
 // Etichette da provare: le porzioni fra virgolette nei criteri di accettazione del piano.
@@ -53,12 +56,30 @@ async function askProbes({ labels, models, base, key, timeoutMs, remaining, imag
   return { results, calls, used, errors };
 }
 
-const lines = (report) => [
-  `QA visuale ${report.status === "ok" ? "superata" : report.status === "partial" ? "parziale" : report.status === "unavailable" ? "NON ESEGUITA" : report.status}: ${report.checks.map((c) => `${c.name} ${c.found}`).join(", ")}; ${report.findings.length} rilievi`,
-  `Modelli: ${report.models.join(", ") || "nessuno"}; chiamate: ${report.calls}`,
-  ...report.findings.slice(0, 10).map((f) => `- ${f.id}: ${f.text}`),
-  ...report.errors.map((e) => `! ${e}`),
-];
+const scopeText = (scope) => (scope === "desktop" ? "solo desktop" : scope === "mobile" ? "solo mobile" : "completo (desktop + telefono e tablet)");
+const statusText = (status) => (status === "ok" ? "superata" : status === "partial" ? "parziale" : status === "unavailable" ? "NON ESEGUITA" : status);
+
+// Righe del rapporto: una tabella per misura, le non provate, l'emulazione dichiarata.
+const lines = (report) => {
+  const measures = report.measures ?? [];
+  const required = measures.filter((m) => m.status !== "not_required");
+  const passed = required.filter((m) => m.status === "passed").length;
+  const untried = measures.filter((m) => m.status === "not_run" || m.status === "not_required");
+  return [
+    `QA visuale ${statusText(report.status)}: ${passed}/${required.length} misure superate, ${report.findings.length} rilievi`,
+    `Ambito: ${scopeText(report.scope)}${report.recheck ? "; riesame dopo correzioni: tutte le misure desktop rieseguite" : ""}`,
+    ``,
+    `| misura | fase | input | esito | screenshot |`,
+    `|---|---|---|---|---|`,
+    ...measures.map((m) => `| ${m.id} | ${m.phase} | ${m.input} | ${m.status} | ${m.screenshot ?? "—"} |`),
+    ...(untried.length ? [``, `Non provate (una misura non provata non è superata):`, ...untried.map((m) => `- ${m.id}: ${m.reason ?? m.status}`)] : []),
+    ``,
+    `Emulazione Chromium${report.emulation ? " (telefono e tablet con open --mobile: touch e hover:none)" : ""}: è un'emulazione, non un dispositivo reale. WebKit/Safari non è provato.`,
+    `Modelli: ${report.models.join(", ") || "nessuno"}; chiamate: ${report.calls}`,
+    ...report.findings.slice(0, 10).map((f) => `- ${f.id}${f.measure ? ` (${f.measure})` : ""}: ${f.text}`),
+    ...report.errors.map((e) => `! ${e}`),
+  ];
+};
 export const summaryLines = lines;
 
 export function writeVisual(dir, report, name = "report") {
@@ -73,106 +94,196 @@ export function writeVisual(dir, report, name = "report") {
 
 const inside = (px, py, r) => px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
 
-export async function runVisual({ dir, port, plan = "", remaining = 16, deps = {} } = {}) {
+export async function runVisual({ dir, port, plan = "", remaining = 16, recheck = false, deps = {} } = {}) {
   const env = deps.env ?? process.env;
   const models = deps.models ?? loadModels();
   const timeoutMs = deps.timeoutMs ?? models.timeoutMs;
   const budget = Math.min(remaining, deps.maxCalls ?? models.maxCalls);
   const url = `http://127.0.0.1:${port}/`;
+  const shotsDir = path.join(dir, ".yano", "visual", "shots");
+  const scope = scopeFromPlan(plan);
+  const required = measuresFor(scope);
   const errors = [];
-  const checks = [
-    { name: "console", status: "ok", found: 0 },
-    { name: "overflow", status: "ok", found: 0 },
-    { name: "axe", status: "ok", found: 0 },
-  ];
-  const report = { version: 1, status: "ok", url, checks, findings: [], probes: [], models: [], calls: 0, screenshots: [], errors };
-  const unavailable = (reason) => ({ ...report, status: "unavailable", errors: [...errors, reason] });
+  const entry = (m) => ({ id: m.id, phase: m.phase, size: m.size, input: m.input, status: "not_run", checks: {}, screenshot: null, probes: 0 });
+  const report = {
+    version: 2, status: "ok", url, scope, recheck: !!recheck, engines: ["chromium"], emulation: true,
+    measures: MEASURES.map((m) => entry(m)),
+    notTried: [],
+    checks: CHECKS.map((name) => ({ name, status: "ok", found: 0 })),
+    findings: [], probes: [], models: [], calls: 0, screenshots: [], errors,
+  };
+  const byId = new Map(report.measures.map((m) => [m.id, m]));
+  const add = (finding) => report.findings.push({ id: `f${report.findings.length + 1}`, ...finding });
+  const axe = deps.axePath ?? axeFile(env);
+  const notTried = (id, reason) => report.notTried.push({ id, reason });
+
+  // Fuori dall'ambito dichiarato dal piano: mai contate come superate, mai eseguite.
+  for (const m of MEASURES) {
+    if (required.some((r) => r.id === m.id)) continue;
+    Object.assign(byId.get(m.id), { status: "not_required", reason: `fuori dall'ambito dichiarato dal piano (${scope})` });
+    notTried(m.id, `fuori dall'ambito dichiarato dal piano (${scope})`);
+  }
 
   // Solo un'app nostrana e un ambiente di sviluppo: gli endpoint gratuiti registrano i contenuti.
   const local = /^http:\/\/(127\.0\.0\.1|localhost):/.test(url);
   const canSend = local && env.NODE_ENV !== "production" && env.YANO_VISUAL !== "off";
+  const unavailable = (reason) => ({ ...report, status: "unavailable", errors: [...errors, reason] });
 
+  // I controlli deterministici di una misura: la finestra è a quella misura, poi screenshot chiaro.
+  const check = async (m, session) => {
+    const e = byId.get(m.id);
+    const tapsMin = m.input === "touch" ? 44 : 24;
+    const consoleErrors = await session.page.consoleErrors();
+    const overflow = await session.page.overflow(m);
+    const hscroll = await session.page.hscroll(m);
+    const taps = await session.page.tapTargets(m, tapsMin);
+    const axeResult = await session.page.axe(m, axe);
+    e.checks = { console: consoleErrors, overflow: overflow.length, hscroll: hscroll ? 1 : 0, axe: axeResult.violations.length, tapTargets: taps.length };
+    e.screenshot = session.shots(shotsDir, [m])[0] ?? null;
+    if (e.screenshot) report.screenshots.push(e.screenshot);
+    const before = report.findings.length;
+    if (consoleErrors) add({ measure: m.id, kind: "dom", check: "console", text: `${consoleErrors} errori JavaScript in console` });
+    for (const o of overflow) add({ measure: m.id, kind: "dom", check: "overflow", text: `elemento più largo della finestra (${m.size}): ${o.selector}` });
+    if (hscroll) add({ measure: m.id, kind: "dom", check: "hscroll", text: `scorrimento orizzontale (${m.size}): la pagina è più larga della finestra` });
+    for (const v of axeResult.violations) add({ measure: m.id, kind: "dom", check: "axe", text: `violazione ${v.rule} (${v.impact}) (${m.size}): ${v.selector}` });
+    for (const t of taps) add({ measure: m.id, kind: "dom", check: "tapTargets", text: `area toccabile ${t.w}×${t.h} sotto ${tapsMin} px (${m.size}): ${t.selector}` });
+    if (axeResult.status !== "ok") {
+      e.status = "not_run";
+      e.reason = `axe-core non trovato: controllo non eseguito (${m.size})`;
+      notTried(m.id, e.reason);
+      errors.push("axe: axe-core non trovato");
+    } else {
+      e.status = report.findings.length > before ? "failed" : "passed";
+    }
+  };
+
+  const sessions = [];
+  const open = (mobile) => {
+    const s = (deps.session ?? newSession)(url, { cwd: shotsDir, mobile });
+    sessions.push(s);
+    return s;
+  };
+  const sessionOf = (phase) => (phase === "mobile" ? mobileSession : desktopSession);
+  // L'app non parte: ogni misura richiesta dice perché non è stata provata.
+  const appFailed = (reason) => {
+    for (const m of required) {
+      Object.assign(byId.get(m.id), { status: "not_run", reason: "app non avviata" });
+      notTried(m.id, "app non avviata");
+    }
+    return { ...report, status: "failed", errors: [...errors, reason] };
+  };
+
+  let desktopSession = null;
+  let mobileSession = null;
   let app;
   try {
     app = (deps.launch ?? startApp)(dir, port);
   } catch (err) {
-    return { ...report, status: "failed", errors: [`app non avviata: ${err.message}`] };
+    return appFailed(`app non avviata: ${err.message}`);
   }
   try {
     if (!(await (deps.waitReady ?? waitForApp)(url, deps.readyMs ?? 60_000))) {
-      return { ...report, status: "failed", errors: ["app non avviata: nessuna risposta HTTP 200"] };
+      return appFailed("app non avviata: nessuna risposta HTTP 200");
     }
-    const session = (deps.session ?? newSession)(url, { cwd: path.join(dir, ".yano", "visual", "shots") });
-    let page;
-    try {
-      page = session.page;
-      checks.find((c) => c.name === "console").found = await page.consoleErrors();
-      const overflow = await page.overflow();
-      checks.find((c) => c.name === "overflow").found = overflow.length;
-      const axe = await page.axe(deps.axePath ?? axeFile(env));
-      Object.assign(checks.find((c) => c.name === "axe"), { status: axe.status, found: axe.violations.length });
-      if (axe.status === "missing") errors.push("axe: axe-core non trovato");
-      // Rilievi deterministici: selettori brevi, mai il testo della pagina.
-      const add = (finding) => report.findings.push({ id: `f${report.findings.length + 1}`, ...finding });
-      const consoleFound = checks.find((c) => c.name === "console").found;
-      if (consoleFound) add({ kind: "dom", check: "console", text: `${consoleFound} errori JavaScript in console` });
-      for (const o of overflow) add({ kind: "dom", check: "overflow", text: `elemento più largo della finestra (${o.viewport}): ${o.selector}` });
-      for (const v of axe.violations) add({ kind: "dom", check: "axe", text: `violazione ${v.rule} (${v.impact}): ${v.selector}` });
+    // Fase 1: desktop, con la finestra normale.
+    let desktopOk = true;
+    if (required.some((m) => m.phase === "desktop")) {
+      desktopSession = open(false);
+      for (const m of required.filter((x) => x.phase === "desktop")) await check(m, desktopSession);
+      desktopOk = required.filter((x) => x.phase === "desktop").every((m) => byId.get(m.id).status === "passed");
+    }
+    // Fase 2: telefono e tablet in emulazione touch, solo quando tutto il desktop è passato.
+    if (required.some((m) => m.phase === "mobile")) {
+      if (!desktopOk) {
+        for (const m of required.filter((x) => x.phase === "mobile")) {
+          Object.assign(byId.get(m.id), { status: "not_run", reason: "desktop non superato" });
+          notTried(m.id, "desktop non superato");
+        }
+      } else {
+        mobileSession = open(true);
+        for (const m of required.filter((x) => x.phase === "mobile")) await check(m, mobileSession);
+      }
+    }
 
-      // Etichette del piano: rettangolo vero misurato dal browser, e due controlli negativi.
+    // Aggregato per compatibilità: somma dei controlli su tutte le misure eseguite.
+    for (const c of report.checks) {
+      c.found = report.measures.reduce((n, m) => n + (m.checks[c.name] ?? 0), 0);
+      if (c.name === "axe" && report.measures.some((m) => m.checks.axe === undefined && m.status !== "not_required")) c.status = "missing";
+      if (c.name === "axe" && report.errors.some((e) => /axe/.test(e))) c.status = "missing";
+    }
+
+    if (!canSend) return unavailable("screenshot non inviati: ambiente non di sviluppo o URL non locale");
+    if (budget <= 0) return unavailable("tetto di chiamate raggiunto");
+    report.screenshots = [...new Set(report.screenshots)];
+
+    // Fase 3, modello di visione: un campione, più al massimo due misure con rilievi.
+    const sampleId = scope === "mobile" ? SAMPLE.mobile : SAMPLE.desktop;
+    const vision = [];
+    if (byId.get(sampleId).status === "passed" || byId.get(sampleId).status === "failed") vision.push({ id: sampleId, negatives: true });
+    for (const m of report.measures.filter((x) => x.status === "failed" && x.id !== sampleId).slice(0, 2)) vision.push({ id: m.id, negatives: false });
+
+    let partial = false;
+    const target = (deps.target ?? llmTarget)(env);
+    for (const task of vision) {
+      const image = path.join(shotsDir, `${task.id}-light.png`);
+      if (!fs.existsSync(image)) { partial = true; notTried(task.id, "screenshot non disponibile"); continue; }
+      const session = sessionOf(MEASURES.find((m) => m.id === task.id).phase);
+      session.page.resize(MEASURES.find((m) => m.id === task.id).width, MEASURES.find((m) => m.id === task.id).height);
       const resolved = [];
-      page.resize(DESKTOP.width, DESKTOP.height);
-      for (const label of extractLabels(plan)) resolved.push({ label, ...(await page.labelRect(label)) });
-      const absent = resolved.filter((r) => !r.present).length;
-      for (let i = absent; i < 2; i++) resolved.push({ label: `zzz-controllo-assente-${i + 1}`, present: false });
-
-      report.screenshots = session.shots(path.join(dir, ".yano", "visual", "shots"));
-
-      if (!canSend) return unavailable("screenshot non inviati: ambiente non di sviluppo o URL non locale");
-      if (budget <= 0) return unavailable("tetto di chiamate raggiunto");
-
-      // Una sola immagine al modello: desktop chiaro.
-      const shotsDir = path.join(dir, ".yano", "visual", "shots");
-      const image = fs.readFileSync(path.join(shotsDir, "desktop-light.png")).toString("base64");
-      const target = (deps.target ?? llmTarget)(env);
-      const asked = await (deps.ask ?? askProbes)({ labels: resolved.map((r) => r.label), models: models.models, base: target.base, key: target.key, timeoutMs, remaining: budget, image, fetch: deps.fetch ?? globalThis.fetch });
-      report.calls = asked.calls;
-      report.models = asked.used;
+      for (const label of extractLabels(plan)) resolved.push({ label, ...(await session.page.labelRect(label)) });
+      if (task.negatives) {
+        const absent = resolved.filter((r) => !r.present).length;
+        for (let i = absent; i < 2; i++) resolved.push({ label: `zzz-controllo-assente-${i + 1}`, present: false });
+      }
+      if (!resolved.length) continue;
+      const left = Math.min(budget - report.calls, 16);
+      if (left <= 0) { partial = true; notTried(task.id, "tetto di chiamate raggiunto"); continue; }
+      const asked = await (deps.ask ?? askProbes)({ labels: resolved.map((r) => r.label), models: models.models, base: target.base, key: target.key, timeoutMs, remaining: left, image: fs.readFileSync(image).toString("base64"), fetch: deps.fetch ?? globalThis.fetch });
+      report.calls += asked.calls;
+      for (const m of asked.used) if (!report.models.includes(m)) report.models.push(m);
       report.errors.push(...asked.errors);
       if (!asked.used.length) return unavailable("nessun modello ha risposto");
+      if (asked.results.length < resolved.length) {
+        partial = true;
+        notTried(task.id, report.calls >= budget ? "tetto di chiamate raggiunto: controlli del modello non completati" : "risposte del modello incomplete");
+      }
 
       const byLabel = new Map(resolved.map((r) => [r.label, r]));
-      let partial = asked.results.length < resolved.length;
       for (const r of asked.results) {
         const found = byLabel.get(r.label) ?? { present: false };
-        const probe = { label: r.label, present: !!found.present, answer: r.answer ?? null, hit: null, model: r.model ?? null };
+        const probe = { measure: task.id, label: r.label, present: !!found.present, answer: r.answer ?? null, hit: null, model: r.model ?? null };
+        byId.get(task.id).probes += 1;
         if (!r.answer) { partial = true; report.probes.push(probe); continue; }
         if (found.present) {
           if (r.answer.absent) {
             probe.hit = false;
-            add({ kind: "model", probe: r.label, text: `il modello non vede «${r.label}»` });
+            add({ measure: task.id, kind: "model", probe: r.label, text: `il modello non vede «${r.label}»` });
           } else {
-            const px = toPixels(r.answer, r.coords, DESKTOP);
+            const measure = MEASURES.find((m) => m.id === task.id);
+            const px = toPixels(r.answer, r.coords, measure);
             if (!px) { partial = true; report.probes.push(probe); continue; }
             probe.answer = px;
-            const hit = await page.hitTest(px.x, px.y);
+            const hit = await session.page.hitTest(px.x, px.y);
             probe.hit = !!hit.hit && inside(px.x, px.y, found.rect ?? { x: 0, y: 0, w: -1, h: -1 });
-            if (!probe.hit) add({ kind: "model", probe: r.label, text: `il punto (${px.x},${px.y}) non cade dentro «${r.label}»` });
+            if (!probe.hit) add({ measure: task.id, kind: "model", probe: r.label, text: `il punto (${px.x},${px.y}) non cade dentro «${r.label}»` });
           }
         } else {
           probe.hit = false;
-          if (!r.answer.absent) add({ kind: "model", probe: r.label, text: `coordinate per un elemento assente: «${r.label}»` });
+          if (!r.answer.absent) add({ measure: task.id, kind: "model", probe: r.label, text: `coordinate per un elemento assente: «${r.label}»` });
         }
         report.probes.push(probe);
       }
-      const axeMissing = checks.find((c) => c.name === "axe").status !== "ok";
-      report.status = partial || axeMissing ? "partial" : "ok";
-      return report;
-    } finally {
-      session.close();
     }
+
+    // Un rilievo del modello boccia anche la misura, non solo la pagina.
+    const failing = new Set(report.findings.map((f) => f.measure));
+    for (const m of report.measures) if (m.status === "passed" && failing.has(m.id)) m.status = "failed";
+    const untriedRun = report.measures.some((m) => m.status === "not_run");
+    report.status = untriedRun || partial || report.measures.some((m) => m.status === "failed") ? "partial" : "ok";
+    return report;
   } finally {
-    app.stop?.();
+    for (const s of sessions) { try { s.close(); } catch {} }
+    app?.stop?.();
   }
 }
 
@@ -180,14 +291,14 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, deps = {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const [dir, portArg, ...rest] = process.argv.slice(2);
   if (!dir || !portArg) {
-    console.error("uso: node src/visual.mjs <cartella> <porta> [--json] [--plan <file>]");
+    console.error("uso: node src/visual.mjs <cartella> <porta> [--json] [--plan <file>] [--remaining <n>] [--recheck]");
     process.exit(2);
   }
   const planAt = rest.indexOf("--plan");
   const plan = planAt >= 0 ? fs.readFileSync(rest[planAt + 1], "utf8") : process.env.YANO_VISUAL_PLAN ?? "";
   const remAt = rest.indexOf("--remaining");
   const remaining = remAt >= 0 ? Number(rest[remAt + 1]) : Number(process.env.YANO_VISUAL_REMAINING ?? loadModels().maxCalls);
-  const report = await runVisual({ dir, port: Number(portArg), plan, remaining });
+  const report = await runVisual({ dir, port: Number(portArg), plan, remaining, recheck: rest.includes("--recheck") });
   writeVisual(dir, report, "report");
   if (rest.includes("--json")) process.stdout.write(JSON.stringify(report) + "\n");
   else process.stdout.write(summaryLines(report).join("\n") + "\n");

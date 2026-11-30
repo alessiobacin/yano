@@ -1,28 +1,28 @@
-// Screenshot desktop e mobile, chiaro e scuro, con playwright-cli.
+// Screenshot delle misure della QA visuale: chiaro per tutte, scuro per i due campioni.
+// Telefono e tablet vanno in una sessione in emulazione mobile (`open --mobile`): touch vero.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-
-const SIZES = { desktop: [1280, 800], mobile: [390, 844] };
+import { MEASURES, SAMPLE } from "./visual/measures.mjs";
 
 // Una sessione playwright-cli in cui si apre il browser: la riusano QA visuale e screenshot.
-export function createPw(cwd, url) {
+export function createPw(cwd, url, { mobile = false, exec = execFileSync } = {}) {
   const session = `-s=yano-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-  const pw = (...args) => execFileSync("playwright-cli", [session, ...args], { cwd, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
-  return { pw, open: () => pw("open", url), close: () => pw("close") };
+  const pw = (...args) => exec("playwright-cli", [session, ...args], { cwd, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
+  return { pw, open: () => (mobile ? pw("open", "--mobile", url) : pw("open", url)), close: () => pw("close") };
 }
 
-// I quattro screenshot sulla pagina già aperta (sessione condivisa).
-export function shotsWith(pw, dir) {
+// Gli screenshot della pagina già aperta, un file per misura e tema.
+export function shotsWith(pw, dir, { measures = MEASURES, schemes = ["light"] } = {}) {
   const out = path.resolve(dir);
   fs.mkdirSync(out, { recursive: true });
   const files = [];
-  for (const scheme of ["light", "dark"]) {
+  for (const scheme of schemes) {
     pw("run-code", `async page => { await page.emulateMedia({ colorScheme: '${scheme}' }); await page.reload({ waitUntil: 'networkidle' }) }`);
-    for (const [name, [w, h]] of Object.entries(SIZES)) {
-      pw("resize", String(w), String(h));
-      const file = `${name}-${scheme}.png`;
+    for (const m of measures) {
+      pw("resize", String(m.width), String(m.height));
+      const file = `${m.id}-${scheme}.png`;
       pw("screenshot", `--filename=${file}`);
       files.push(file);
     }
@@ -30,14 +30,22 @@ export function shotsWith(pw, dir) {
   return files;
 }
 
-export function shots(url, dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-shots-"))) {
+export function shots(url, dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-shots-")), { createPw: create = createPw } = {}) {
   if (!/^https?:\/\//.test(url ?? "")) throw new Error("uso: yano shots <url> [cartella]");
   const out = path.resolve(dir);
-  const p = createPw(out, url);
-  p.open();
-  try {
-    return shotsWith(p.pw, out).map((f) => path.join(out, f));
-  } finally {
-    p.close();
+  fs.mkdirSync(out, { recursive: true });
+  const files = [];
+  // Desktop con la finestra normale, telefono e tablet in emulazione mobile: due browser.
+  for (const phase of ["desktop", "mobile"]) {
+    const p = create(out, url, { mobile: phase === "mobile" });
+    p.open();
+    try {
+      const light = MEASURES.filter((m) => m.phase === phase);
+      const dark = light.filter((m) => m.id === SAMPLE[phase]);
+      files.push(...shotsWith(p.pw, out, { measures: light, schemes: ["light"] }), ...shotsWith(p.pw, out, { measures: dark, schemes: ["dark"] }));
+    } finally {
+      p.close();
+    }
   }
+  return files.map((f) => path.join(out, f));
 }
