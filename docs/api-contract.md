@@ -5068,7 +5068,7 @@ falliti, chiavi mancanti/scadute); `2` errore bloccante, **niente scritto** (`PC
 | `src/paperclip.mjs` (nuovo) | logica pura: selezione/esclusi, naming, dedupe/conflitti, traduzione MCP, proposta permessi, rapporto, orchestrazione con dipendenze iniettate (`source`, `vault`, `teams`, `broker`, `now`) |
 | `src/paperclip/source.mjs` (nuovo) | trasporto SSH con `openSession` del broker, `node -` con lo script su stdin, parsing NDJSON, nessun frame nei log |
 | `src/paperclip/reader.mjs` (nuovo) | script remoto: tabella colonna→campo, `SELECT` su `information_schema` e `company_secrets*`, decifratura, frame; funzioni pure esportate per i test |
-| `src/vault.mjs` | esporta `resolveCommand` (una riga) e aggiunge `addSecrets(list)` che scrive la cassaforte **una volta sola** per un lotto, riusando `normalizeSecret` |
+| `src/vault.mjs` | esporta `resolveCommand` (una riga) e aggiunge `addSecrets(list)` che scrive la cassaforte **una volta sola** per un lotto, riusando `normalizeSecret`, più `snapshot()` (nomi **e valori** di tutti i segreti, un solo `scrypt`: servono all'importatore per il confronto in memoria) |
 | `src/guard.mjs` | `import` fra i comandi bloccati agli agenti |
 | `bin/yano.mjs` | dispatch `yano import paperclip …`, riga di `USAGE` |
 | `docs/api-contract.md` | questa sezione |
@@ -5132,3 +5132,73 @@ agente), con `--source` vero.
 
 Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t35`. Database di
 prova: `yano_t35` (non usato: nessun client Postgres in questo ambiente, i test usano sorgenti finte).
+
+## N. Implementazione (fase backend di t35): scostamenti dichiarati
+
+Il codice sta dove dice la sezione I. Queste sono le uniche libertà prese rispetto a C–H, tutte
+additive (nessun criterio di K è stato tolto o ammorbidito).
+
+1. **`src/paperclip.mjs` non importa `src/vault.mjs`, `src/teams.mjs` né il broker.** `run()` riceve
+   `source`, `vault` (`list`/`snapshot`/`addSecrets`/`useSecret`/`grant`), `teams` (`load`/`save`),
+   `broker` (`handshake`), `now` e `resolveCommand` iniettati; `command()` costruisce le dipendenze
+   vere solo quando il comando gira davvero (`realDeps`). Motivo: i test girano senza `ssh2` e senza
+   Postgres, come richiede la sezione L.
+2. **Motivi di custodia in più** (oltre ai quattro di E), stesso trattamento: `missing_key` (la
+   variabile citata non ha alcun record di segreto), `conflict` (il segreto esiste ma con un valore
+   diverso: instradarlo darebbe all'agente una credenziale sbagliata), `transport_not_local` (MCP
+   `url` senza header: il broker non fa da proxy HTTP), `use_conflict` (due MCP vogliono lo stesso
+   segreto con nomi di variabile diversi). Tutti finiscono in `report.mcp[].reason` e nei `problems`.
+3. **`applicable: false` con motivo `custodied`** anche quando il segreto esiste ma non è instradato
+   (nessun `use`): un `grant` su un generic senza modo d'uso non è usabile da nessun agente, quindi
+   la proposta si stampa e non si applica.
+4. **Uscita**: `1` anche in prova a vuoto **se** ci sono cose da decidere (conflitti, MCP custoditi,
+   chiavi scadute/mancanti); un import pulito esce `0`. Resta `0` il caso del criterio K1, che non ha
+   decisioni aperte. `2` = bloccante, niente scritto (nessun rapporto su file, come da K10).
+5. **La sola lettura è per sessione**: ogni query `psql` parte con
+   `-c 'SET default_transaction_read_only = on' -c '<SELECT>'` nella **stessa** invocazione, così il
+   SET vale per il SELECT che segue. `statements()` continua a dichiarare la coppia per il test K11.
+   Client assente → `PC_NO_PSQL` (frame `error`, nessuna scrittura).
+6. **`snapshot()` in `src/vault.mjs`**: una sola decifratura della cassaforte per l'intero import
+   (senza, ogni confronto per nome costerebbe uno `scrypt`). Vive nel processo dell'importatore, che è
+   già quello che scrive la cassaforte.
+7. **Aggiornamento 29/11 rispettato**: la fonte è il server registrato con `yano server add`
+   (`--source`), i dati stanno sotto `PAPERCLIP_HOME` del processo server e la master key si legge
+   **solo** da `PAPERCLIP_SECRETS_MASTER_KEY_FILE`; l'import manuale una tantum già fatto è
+   riconosciuto dal confronto per valore (D3), quindi i segreti esistenti escono `already_present`.
+8. **Due difese in più nel lettore**: su un terminale (`isTTY`) rifiuta di emettere frame
+   (`PC_NO_TTY`, perché i frame contengono valori); un timeout del canale SSH diventa `PC_TIMEOUT`
+   invece del generico `TIMEOUT`. Entrambi sono bloccanti (uscita 2, niente scritto).
+9. **Correzioni dalla review backend** (stessa v22, nessun cambio di comportamento richiesto):
+   - ogni query torna **una sola colonna JSON** (`SELECT coalesce(json_agg(t), '[]'::json)::text AS
+     rows FROM (…) t`), anche la discovery su `information_schema`: `psql -A -t` stampa testo, e
+     `JSON.parse` dell'output nudo non avrebbe mai funzionato sul server vero;
+   - la password di `--pg-url` **non sta in nessun `argv`**, nemmeno in quello del comando ssh: si
+     toglie dall'URL **sul Mac** (`splitPgUrl`) e viaggia come prima riga dello **stdin cifrato** del
+     canale (`process.env.PGPASSWORD = …`), da cui il figlio `psql` la eredita. `psqlArgs()` continua
+     a ripulire l'URL anche quando il lettore è invocato a mano con una stringa di connessione.
+     Vietato `PGPASSWORD=… node …`, Base64 o variabili nel comando: resterebbero in argv;
+   - il `--timeout` vale per **tutta** la sessione SSH: era passato un 30 s fisso all'apertura del
+     canale e il timeout vero veniva ignorato;
+   - i segreti si contano per **`(company, nome)`**: due company con lo stesso nome non si
+     sovrascrivono più a vicenda. Vince la company più piccola (poi il nome), l'altra finisce negli
+     esclusi come `name_collision`, e un MCP che cita quel nome resta custodito con `ambiguous_key`;
+   - i nomi generati rispettano **le regole reali del broker**: `pcName()` produce
+     `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (prefisso `PC_` se non inizia con una lettera) e
+     `envName()` produce `^[A-Z][A-Z0-9_]{1,80}$` (≥2 caratteri). Prima un nome come `.hidden` o
+     `A` avrebbe fatto fallire la scrittura in cassaforte a metà lotto.
+10. **`source.open()` accetta `openSession`/`loadSecret`/`vaultHome` iniettati** (default: le
+    dipendenze vere, importate solo quando serve): è così che il timeout e il contenuto di `argv`
+    sono verificabili senza `ssh2`.
+11. **`--key-file` è davvero collegato**: una sessione SSH non eredita `PAPERCLIP_SECRETS_MASTER_KEY_FILE`,
+    quindi il percorso della master key viaggia in `argv` come *percorso* (`--key-file=…`, mai il
+    contenuto) e il lettore lo preferisce all'ambiente (`keyPath()`); resta il fallback all'ambiente
+    quando il server lo passa già.
+12. **Gli scarti del lettore entrano nel rapporto**, e per farlo i frame attraversano **due** moduli:
+    il lettore mette il `name` nel frame `warn` (il valore no) e `source.collect()` ne copia solo
+    `{code, name, message}` — una whitelist, mai il frame intero, così un `record`/`value` non può
+    finire negli avvisi. Il rapporto elenca quegli scarti in `excluded` con il motivo
+    (`format_unknown`/`unreadable`) e li conta in `counts.records`. Le due regressioni che coprono
+    il percorso reale stanno in `test/paperclip-import.test.mjs`: `source.open()` con una sessione
+    finta che esegue davvero `node -` (password sentinella fuori dal comando, dentro lo stdin, `psql`
+    finto che fallisce se la vede in argv o se non la riceve per ambiente) e il giro
+    frame `warn` → `collect` → `run` → `report.excluded`.

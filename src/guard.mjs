@@ -74,6 +74,6 @@ export function localBlock(command) {
     return "la memoria si raggiunge solo dal gateway (yano_memory), non direttamente";
   }
   if (text.includes(".yano-scan-ignore.json")) return "le eccezioni alla scansione le approva l'utente: proponile in yano_submit";
-  if (/yano(\.mjs)?\s+(vault|server|approve|env|secrets?)\b|\.yano\/(\.env|secrets\/|secrets\.json|broker\/|tasks\/)/.test(text)) return "autorizzazioni, segreti e stato di yano non si toccano";
+  if (/yano(\.mjs)?\s+(vault|server|approve|env|secrets?|import)\b|\.yano\/(\.env|secrets\/|secrets\.json|broker\/|tasks\/)/.test(text)) return "autorizzazioni, segreti e stato di yano non si toccano";
   return null;
 }
