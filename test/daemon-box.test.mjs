@@ -19,7 +19,7 @@ process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 const { startDaemon } = await import("../src/daemon.mjs");
 const { connect, request, T } = await import("../src/bus.mjs");
 const real = await import("../src/herdr.mjs");
-const { HOME, loadTeam } = await import("../src/config.mjs");
+const { HOME } = await import("../src/config.mjs");
 
 // Tutto ciò che il motore chiede al container passa di qui: si registra, non si esegue.
 const calls = [];
@@ -28,11 +28,6 @@ const boxes = {
   AGENT_DIR: "/home/node/yano-agent",
   RUN_DIR: "/home/node/yano-run",
   boxName: (team) => `yano-${team}`,
-  // v27: un uid e una home per agente (qui basta la mappa, il container non c'è)
-  agentIdentity: (team, role) => {
-    const slot = Object.keys(loadTeam(team).agents).sort().indexOf(role);
-    return slot < 0 ? null : { uid: 2001 + slot, home: `/home/node/agents/a${slot + 1}`, agentDir: `/home/node/agents/a${slot + 1}/pi`, gitConfig: "/home/node/agents/.gitconfig" };
-  },
   tmpDir: (id) => `/work/tmp/${id}`,
   ensureBox: () => {},
   createBoxWorktree: (_team, project, id) => ({ team: "dev", root: project, base: "main", worktree: `/work/tasks/${id}`, branch: `yano/${id}` }),

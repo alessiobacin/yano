@@ -122,7 +122,7 @@ test('prova a vuoto: elenca cosa importa, zero scritture, uscita 0', async () =>
   assert.deepEqual(r.teams.writes, []);
   // il Markdown è ciò che l'utente copia: nessun `null` al posto del team, comando eseguibile
   assert.ok(!r.markdown.includes("allow null"), "nessun 'null' nel comando proposto");
-  assert.ok(r.markdown.includes("yano vault allow dev/backend NOTION-TOKEN"), "comando copiabile nel Markdown");
+  assert.ok(r.markdown.includes("yano vault allow dev NOTION-TOKEN"), "comando copiabile nel Markdown");
   assert.ok(r.markdown.includes("NOTION-TOKEN ← notion-token: da importare"), "azioni in italiano nel Markdown");
   assert.ok(r.markdown.includes("prova a vuoto: niente è stato scritto"), "la prova a vuoto lo dice");
   noSentinels(plain(r.report) + r.markdown);
@@ -234,7 +234,7 @@ test('permessi: solo proposti, applicati solo con --apply-permissions e solo se 
   const vault = fakeVault();
   const applied = await run({ vault, flags: { apply: true, applyPermissions: true } });
   const grants = vault.writes.filter((w) => w.grant);
-  assert.deepEqual(grants.map((g) => [g.grant.team, g.grant.names]), [["dev/backend", ["NOTION_TOKEN"]]]);
+  assert.deepEqual(grants.map((g) => [g.grant.team, g.grant.names]), [["dev", ["NOTION_TOKEN"]]]);
   assert.equal(applied.report.permissions.find((p) => p.target === "role:backend").applied, true);
   assert.ok(!applied.report.permissions.find((p) => p.target === "role:frontend").applied);
   assert.ok(!applied.report.permissions.find((p) => p.target === "agent:backend").applied);
