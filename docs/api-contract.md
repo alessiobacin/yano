@@ -4840,3 +4840,139 @@ provato.
 
 Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t33`. Database di
 prova: `yano_t33`.
+
+---
+
+# Contratto v22 — advisor: l'errore vero e un secondo tentativo (task t39)
+
+Versione: **22** (task t39, fase piano). Le v2–v21 restano **vincolanti e invariate** dove non
+toccate qui. Nessuna implementazione in questo passo.
+
+Perimetro: contratto **interno** fra `src/advisor.mjs` (che lancia `pi-bolt`), l'estensione yano
+(`ops.consult` / `ops.consulted`, `yano_advisor`) e il daemon. Nessuna rotta HTTP, nessun campo
+nuovo in `task.json`, niente frontend. `src/analystrun.mjs` ha la stessa forma di chiamata ma
+**resta com'è**: qui si tocca l'advisor.
+
+## A. Il difetto, riprodotto (numeri veri)
+
+`pi-bolt` scrive su stderr un avviso sui modelli di gruppo che è **innocuo**: il gruppo esiste e
+risponde, cambia solo l'id mandato sul filo. `askAdvisor` usa `stderr` come ripiego quando manca il
+consiglio, quindi quell'avviso finisce al posto dell'errore.
+
+| caso (stesso comando di `askAdvisor`) | uscita | durata | stderr | dov'è l'errore vero |
+|---|---|---|---|---|
+| `group:kimi-k3.1-pro`, risposta regolare | 0 | 2475 ms | solo `Warning: Model "group:kimi-k3.1-pro" not found for provider "llmproxy". Using custom model id.` (95 byte) | non c'è: la consulenza riesce (l'avviso si ignora) |
+| `group:non-esiste-xyz` | 0 | 85 ms | lo stesso avviso | `message_end` con `stopReason:"error"` ed `errorMessage` = `404 {"error":{"code":"UNKNOWN_MODEL_GROUP",…}}` |
+| processo interrotto a metà (limite di tempo) | 124 | 2010 ms | lo stesso avviso | **nessun `assistant` `message_end`**: in chiaro resta solo l'avviso |
+
+Caso t29 = terza riga: nel registro è comparso `advisor non disponibile: Warning: Model
+"group:kimi-k3.1-pro" not found…`, la stessa consulenza poco dopo ha risposto, e il codice di
+uscita, l'errore di llmProxy e la durata non li ha visti nessuno.
+
+## B. `askAdvisor`: errore vero, avvisi filtrati, secondo tentativo
+
+Firma invariata (`{ model, text, images, agentDir, command, timeoutMs }`), due opzioni nuove:
+`attempts = 2`, `retryDelayMs = 1500`. In uscita il risultato porta anche
+`attempts` (numero di tentativi usati) e `ms` (durata totale). `advice`, `served`, `usage` invariati.
+
+**B1. Da dove viene il motivo del fallimento**, in quest'ordine:
+
+1. `errorMessage` dell'ultimo `assistant` `message_end` (copre `stopReason:"error"`, i 4xx/5xx di
+   llmProxy e il caso «chiesto X ma ha risposto Y»);
+2. altrimenti l'ultima riga non vuota di `stderr` **dopo il filtro** B2;
+3. altrimenti `nessuna risposta`.
+
+**B2. Filtro degli avvisi innocui.** Le righe di `stderr` che corrispondono a
+
+```
+/^Warning: Model ".*" not found for provider "llmproxy"\. Using custom model id\.$/
+```
+
+sono scartate: non sono errori (A, prima riga) e non devono mai comparire in un messaggio, in un
+log o in un avviso di yano. Se dopo il filtro non resta niente, il motivo è quello di B1.3.
+
+**B3. Messaggio d'errore (una riga, deterministico).**
+
+```
+<motivo> (uscita <codice|segnale>, <n> tentativ[o|i], <s> s)
+```
+
+`<motivo>` = B1; `<codice>` = codice di uscita del
+processo, oppure `segnale <SIGTERM|…>` se è stato ucciso; `<s>` = durata con una cifra decimale e la
+virgola (`2,0 s`). Esempi: `404 {"error":{"code":"UNKNOWN_MODEL_GROUP",…}} (uscita 0, 1 tentativo, 0,1 s)`,
+`nessuna risposta (uscita segnale SIGTERM, 2 tentativi, 600,0 s)`.
+
+**B4. Quando si ritenta** (stesso `consultId`: il tetto non si consuma due volte). Un secondo
+tentativo **solo** per errori temporanei:
+
+| ritenta | non ritenta (decisione presa: inutile insistere) |
+|---|---|
+| nessun `assistant` `message_end`, o uscita ≠ 0, o processo ucciso dal limite di tempo | `errorMessage` con `UNKNOWN_MODEL_GROUP`, `invalid api key`, `400`, `401`, `403`, `404` |
+| `errorMessage` con `429`, `5xx`, `overloaded`, `rate limit`, `timeout`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `socket hang up`, `fetch failed`, `network` | |
+| ha risposto un modello diverso da quello chiesto (ripiego di llmProxy) | |
+| modello giusto ma testo vuoto (risposta troncata o rifiutata) | |
+
+Le regole «non ritenta» si valutano **prima** di quelle «ritenta» (un `404` non è un `5xx`).
+Attesa fra i due tentativi: `retryDelayMs` (default 1,5 s). Budget: `timeoutMs` per tentativo, come
+oggi (300 s).
+
+## C. `ops.consulted`: forma invariata, testo più ricco
+
+Nessun campo nuovo, nessun cambio di tipo. `error` è il messaggio di B3, al massimo **500**
+caratteri (era 300: bastava a troncare il messaggio di llmProxy e con esso i numeri). Il daemon lo
+registra com'è:
+
+- `task.log`: `advisor non disponibile: <error>` (forma invariata della riga);
+- avviso: `herdr.alert("yano: advisor non risponde", <error>)` (forma invariata);
+- `ops.consulted` resta `{ taskId, consultId, ok, used, model, usage, error, advice }`.
+
+Ciò che l'agente legge da `yano_advisor` non cambia: `Consulenza non disponibile: <why>. Prosegui da
+solo.`, con `why` = messaggio di B3.
+
+## D. Una consulenza fallita non conta come fatta
+
+`exhausted(task, step)` (daemon) conta solo le consulenze con `ok !== false`:
+
+- `ok: false` (fallita o non ritentata) **libera** il posto: `maxPerStep` / `maxPerTask` non si
+  consumano, e la stessa consulenza si può richiedere subito;
+- `ok` assente (in corso) conta, così due `ops.consult` in volo non passano entrambi;
+- `ok: true` conta, anche con `used: false` (la chiamata al modello è stata pagata).
+
+`task.consults` conserva comunque la voce fallita (`ok: false`, `error`) per il registro e per le
+statistiche dell'analista, che non cambiano.
+
+## E. Criteri di accettazione (verificabili)
+
+1. Consulenza fallita con `stopReason:"error"` → la riga di registro contiene il codice di llmProxy
+   (`UNKNOWN_MODEL_GROUP`, `429`, `503`, …), `uscita`, `tentativ…` e la durata.
+2. In nessun messaggio, log o avviso compare la riga `Warning: Model "…" not found for provider
+   "llmproxy". Using custom model id.` — nemmeno quando è l'unica cosa su `stderr`.
+3. Consulenza che riesce al primo colpo con quell'avviso su `stderr` → consiglio pulito,
+   `attempts: 1`, nessun errore.
+4. Errore temporaneo al primo tentativo e successo al secondo → consiglio restituito,
+   `attempts: 2`, **una sola** voce in `task.consults`, tetto consumato una volta.
+5. Errore non temporaneo (4xx / `UNKNOWN_MODEL_GROUP` / chiave) → **un** tentativo, nessuna attesa.
+6. Due consulenze fallite sullo stesso passo → la terza è concessa (`maxPerStep: 2`), e così per
+   `maxPerTask`; una consulenza riuscita conta ancora.
+7. `ops.consulted` accetta chiamate senza i campi nuovi (compatibilità: nessun campo nuovo c'è).
+8. Nessuna rotta HTTP nuova, nessuna variabile d'ambiente nuova, nessun file fuori da `$YANO_HOME`
+   (l'advisor scrive solo nella sua cartella temporanea, già cancellata in `finally`).
+
+## F. Test (prima rossi, poi verdi)
+
+| file | cosa copre |
+|---|---|
+| `test/advisor.test.mjs` (aggiornato) | 1, 2, 3, 4, 5, 6 sui casi di B: `pi-bolt` finto (script eseguibile) che risponde con avviso su `stderr` → consiglio pulito e `attempts:1`; che falla una volta (nessuna `message_end`) e poi risponde → `attempts:2`; che falla due volte con `503` → errore con `503`, `uscita 0`, `2 tentativi`, durata e **senza** `Warning:`; `404 UNKNOWN_MODEL_GROUP` → **un** tentativo (contatore nel file toccato dallo script) e nessuna attesa; processo che dorme oltre `timeoutMs` → `uscita segnale SIGTERM`, due tentativi; `stderr` con il solo avviso e nessuna risposta → `nessuna risposta (uscita …)` |
+| `test/stall.test.mjs` (aggiornato) | 6, 7 con motore, MQTT e daemon veri: `consult`+`consulted(ok:false)` due volte → terza concessa (per passo e per task); `ok:false` non aggiunge `advisorModels` e non scrive consigli in memoria, `ok:true` sì; riga di registro `advisor non disponibile: <errore> (uscita …, …, s)` e avviso con lo stesso testo |
+
+## G. Cosa NON cambia
+
+- `ops.consult` (concessione, `brief`, `consultId`), `ops.consulted` nella forma, il tetto
+  `maxPerStep`/`maxPerTask` e il loro significato per le consulenze riuscite.
+- Prompt `teams/advisor.md`, comando `pi-bolt` (stesse opzioni, stesso `YANO_CACHE_SESSION`), il
+  controllo «ha risposto un altro modello», la memoria (solo `ok && used`), `yano model set`.
+- `src/analystrun.mjs`, `src/health.mjs` (`probeModel`), il gateway, il broker, il playbook e il
+  passo `security`. Nessun frontend.
+
+Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t39`. Database di
+prova: `yano_t39`.
