@@ -8089,8 +8089,8 @@ trasforma `error` in un'eccezione: il testo arriva all'agente così com'è.
 | campo | tipo | obbligatorio | regola |
 |---|---|---|---|
 | `taskId` | stringa | sì | task esistente (`task sconosciuto: …` altrimenti) |
-| `role` | stringa non vuota | sì | ruolo presente in `task.assignments` per la via `missing`; per l'autorizzazione basta che sia una stringa |
-| `server` | stringa non vuota | no | nome del server della cassaforte oppure `"locale"`; se c'è deve essere una stringa non vuota |
+| `role` | stringa non vuota | sì | ruolo presente in `task.assignments` per la via `missing`; per l'autorizzazione basta che sia una stringa. Una riga sola, senza caratteri di controllo, massimo 64 caratteri |
+| `server` | stringa non vuota | no | nome del server della cassaforte oppure `"locale"`; se c'è deve essere una stringa non vuota, una riga sola, senza caratteri di controllo, massimo 64 caratteri (finisce nella `label`, nel pending e in coda) |
 | `command` | stringa non vuota | sì, **salvo** via `missing` | spazi ai bordi ignorati; vuota, di soli spazi o di tipo diverso → errore; massimo 2000 caratteri (arriva da un container: non è un campo libero) |
 | `why` | stringa non vuota | sì, **salvo** via `missing` | motivo del fermo, **ripulito prima di essere salvato** con lo stesso `cleanWhy` delle credenziali (una riga, senza caratteri di controllo, max 120); vuoto dopo la pulizia → errore |
 | `missing` | stringa o array di stringhe | no | via «credenziali mancanti»: nomi validati con `normalizeCredentials` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, max 20), almeno uno |
@@ -8108,6 +8108,7 @@ trasforma `error` in un'eccezione: il testo arriva all'agente così com'è.
 | `command` più lungo di 2000 caratteri | `richiesta non valida: comando troppo lungo (massimo 2000 caratteri)` | intatto |
 | `role` non stringa o vuota | `richiesta non valida: role deve essere una stringa non vuota` | intatto |
 | `server` non stringa, o vuota quando c'è | `richiesta non valida: server deve essere una stringa non vuota` | intatto |
+| `role`/`server` su più righe, con caratteri di controllo o oltre 64 caratteri | `richiesta non valida: role deve essere un nome di una riga sola (massimo 64 caratteri)` (idem per `server`) | intatto |
 | via `missing` senza ruoli validi | `richiesta di credenziali senza ruolo valido: <role> non è un ruolo del task` | intatto |
 | via `missing` con nomi non validi | `nome di credenziale non valido: …` (invariato, engine) | intatto |
 | via `missing` senza nomi utili | `serve almeno un nome di credenziale` (invariato, engine) | intatto |
@@ -8185,7 +8186,8 @@ sicurezza ha qualcosa da guardare, non è una formalità:
 1. **Nessun pending senza contenuto**: dopo la correzione non può nascere un pending senza comando,
    motivo o nomi validi; nessun `label` vuoto finisce in coda o in un avviso.
 2. **Testo del container dentro i limiti**: `why` passa da `cleanWhy` (una riga, no caratteri di
-   controllo, max 120) e `command` ha un tetto di 2000 caratteri; non c'è modo di gonfiare il file del
+   controllo, max 120), `command` ha un tetto di 2000 caratteri e `role`/`server` sono nomi di una riga
+   sola, senza caratteri di controllo, massimo 64 caratteri; non c'è modo di gonfiare il file del
    task, il diario o il messaggio della coda con un payload arbitrario.
 3. **Nessuna nuova superficie**: nessuna rotta HTTP, nessun campo nuovo, nessun percorso che scriva
    segreti; gli errori tornano solo a chi ha fatto la richiesta e contengono solo testo già suo più i

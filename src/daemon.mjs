@@ -1489,14 +1489,21 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const task = need(taskId);
       if (typeof role !== "string" || !role.trim()) throw new Error("richiesta non valida: role deve essere una stringa non vuota");
       if (server != null && (typeof server !== "string" || !server.trim())) throw new Error("richiesta non valida: server deve essere una stringa non vuota");
-      const srv = server?.trim() || undefined;
+      // Ruolo e server arrivano dal container e finiscono in label, pending e coda: una riga sola e corti.
+      const name = (value, field) => {
+        const v = value?.trim() ?? "";
+        if (v.length > 64 || /[\p{Cc}\p{Cf}]/u.test(v)) throw new Error(`richiesta non valida: ${field} deve essere un nome di una riga sola (massimo 64 caratteri)`);
+        return v;
+      };
+      const roleName = name(role, "role");
+      const srv = name(server, "server") || undefined;
       // C'è già una decisione in attesa: la stessa richiesta è idempotente, una diversa è un errore.
       // Un pending senza niente da autorizzare (quello che creava il bug di t53) non conta: si sostituisce.
       const open = task.pending?.command || task.pending?.names?.length || task.pending?.entries?.length ? task.pending : undefined;
       const busy = () => new Error(`c'è già una richiesta in attesa (${open.label ?? open.kind ?? "richiesta"}): va risolta prima di chiederne un'altra`);
       // Credenziale mancante: non c'è niente da autorizzare, il task va in pausa e riprende da solo.
       if (missing != null && (Array.isArray(missing) ? missing.length : String(missing).trim() !== "")) {
-        if (!task.assignments[role]) throw new Error(`richiesta di credenziali senza ruolo valido: ${role} non è un ruolo del task`);
+        if (!task.assignments[roleName]) throw new Error(`richiesta di credenziali senza ruolo valido: ${roleName} non è un ruolo del task`);
         // il testo dell'agente non deve arrivare all'utente come comando: solo nomi validi
         const names = normalizeCredentials([].concat(missing).map((x) => String(x).trim()).filter(Boolean));
         if (open) {
@@ -1504,7 +1511,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           if (open.kind === "credentials" && key(open.names) === key(names)) return { allowed: false, missing: names };
           throw busy();
         }
-        const step = task.assignments[role].step;
+        const step = task.assignments[roleName].step;
         const r = engine.credentialsMissing(task, { step, names, server: srv, why });
         if (!r.ok) throw new Error(r.error);
         save(task);
@@ -1526,8 +1533,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if ((!open.kind || open.kind === "command") && (open.server ?? null) === (srv ?? null) && open.command === cmd) return { allowed: false };
         throw busy();
       }
-      task.pending = { kind: "command", label, server: srv, command: cmd, why: motivo, role, at: new Date().toISOString() };
-      engine.record(task, { type: "watchdog", role, text: `Comando fermato in attesa di autorizzazione (${motivo}): ${label}` });
+      task.pending = { kind: "command", label, server: srv, command: cmd, why: motivo, role: roleName, at: new Date().toISOString() };
+      engine.record(task, { type: "watchdog", role: roleName, text: `Comando fermato in attesa di autorizzazione (${motivo}): ${label}` });
       save(task);
       return { allowed: false };
     },
