@@ -9,7 +9,7 @@ import * as celeris from "./celeris.mjs";
 // Ogni operazione muta il task e restituisce gli effetti da eseguire.
 // Stati di un passo: pending, queued, working, review_queued, reviewing,
 // escalate_queued, escalating, merging, fix_queued, fixing, judgment_queued, judging,
-// approval, done, blocked.
+// approval, gate_failed, done, blocked.
 // Nessuna conferma a metà strada: l'accordo con l'utente avviene prima di creare il task.
 
 const BUSY = new Set(["working", "reviewing", "escalating", "fixing", "judging"]);
@@ -32,6 +32,12 @@ export function createTask(playbook, meta) {
 
 const def = (task, id) => task.playbook.steps.find((s) => s.id === id);
 const maxRounds = (task) => task.playbook.maxRounds ?? 3;
+const gatesOf = (task) => task.playbook.steps.filter((d) => d.kind === "gate");
+// Ogni gate ha la sua porta: i gate del playbook sono indici del task (i task occupano slot da 10).
+export const portFor = (task, id) => {
+  const i = gatesOf(task).findIndex((g) => g.id === id);
+  return i < 0 ? task.port : task.port + i;
+};
 // Un passo saltato regge solo se reggono le sue dipendenze: altrimenti non sblocca chi sta a valle.
 const satisfied = (task, id) =>
   task.steps[id].status === "done" && (!task.steps[id].skipped || (def(task, id).needs ?? []).every((n) => satisfied(task, n)));
@@ -126,6 +132,8 @@ function resetDownstream(task, ids) {
     const step = task.steps[d.id];
     // Un passo già saltato non torna a lavorare, ma resta dirty per chi sta a valle.
     if (step.skipped) continue;
+    // Un gate bocciato aspetta la barriera: il suo esito (e i difetti) non si perde qui.
+    if (step.status === "gate_failed") continue;
     for (const [role, a] of Object.entries(task.assignments)) {
       if (a.step === d.id) {
         delete task.assignments[role];
@@ -180,6 +188,34 @@ function sendBack(task, id, feedback) {
   }
   step.status = "blocked";
   return [{ type: "notify", event: "blocked", step: id, reason: `giri di correzione esauriti: ${feedback}` }];
+}
+
+// Barriera dei gate (contratto v30): i difetti tornano allo sviluppatore in un solo giro, e solo
+// quando OGNI gate non saltato ha un esito definitivo (done o gate_failed) e nessuno ha un incarico
+// attivo. Un gate che boccia mentre il fratello è ancora pending non rilascia niente: si aspetta.
+export function gateRelease(task) {
+  const gates = gatesOf(task);
+  if (!gates.length) return [];
+  const busy = Object.values(task.assignments ?? {}).some((a) => gates.some((g) => g.id === a.step));
+  const settled = gates.every((g) => task.steps[g.id].skipped || ["done", "gate_failed"].includes(task.steps[g.id].status));
+  if (busy || !settled) return [];
+  const failed = gates.filter((g) => task.steps[g.id].status === "gate_failed");
+  if (!failed.length) return [];
+  const byStep = new Map();
+  const memo = [];
+  for (const g of failed) {
+    const step = task.steps[g.id];
+    const defects = step.defects ?? [];
+    memo.push(...memoryEntries.defects(task, defects.map((x) => ({ ...x, role: def(task, x.step)?.role }))));
+    for (const x of defects) byStep.set(x.step, [...(byStep.get(x.step) ?? []), `${g.title ?? g.id.toUpperCase()}: ${x.text}`]);
+    step.defects = [];
+    step.status = "pending";
+  }
+  const effects = resetDownstream(task, [...byStep.keys()]);
+  // Un solo sendBack per passo da correggere, con il testo di ogni controllo.
+  for (const [target, texts] of byStep) effects.push(...sendBack(task, target, texts.join("; ")));
+  log(task, `difetti dei gate in un solo giro: ${failed.map((g) => g.id).join(", ")}`);
+  return memo.length && task.memory?.enabled === true ? [{ type: "memory", entries: memo }, ...effects] : effects;
 }
 
 // Chi controlla deve essere un altro modello: si confrontano quelli che hanno risposto davvero.
@@ -397,14 +433,14 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
       step.status = "done";
       effects.push({ type: "commit", step: id, files: [...new Set([...step.files, ...files, ...(d.keep ?? [])])] });
     } else {
+      // Bocciatura: i difetti restano sul gate finché la barriera non può rilasciarli.
       step.round += 1;
-      const byStep = new Map();
-      for (const x of defects) byStep.set(x.step, [...(byStep.get(x.step) ?? []), x.text]);
-      step.status = "pending";
-      memo.push(...memoryEntries.defects(task, defects.map((x) => ({ ...x, role: def(task, x.step)?.role }))));
-      effects.push(...resetDownstream(task, [...byStep.keys()]));
-      for (const [target, texts] of byStep) effects.push(...sendBack(task, target, `QA: ${texts.join("; ")}`));
+      step.defects = defects;
+      step.status = "gate_failed";
+      log(task, `${id} bocciato: ${defects.length} difetti in attesa degli altri controlli`);
     }
+    // Il rilascio si tenta a ogni esito definitivo, così i casi asimmetrici finiscono in un solo giro.
+    effects.push(...gateRelease(task));
   } else if (a.kind === "cleanup" || a.kind === "conflict") {
     step.summary = summary;
     step.status = "review_queued";
@@ -1005,7 +1041,7 @@ export function brief(task, a, pkg, mems = []) {
     `Task: ${task.title}`,
     task.description,
     ``,
-    `Cartella di lavoro: ${task.worktree}. Porta riservata a questo task: ${task.port}.`,
+    `Cartella di lavoro: ${task.worktree}. Porta riservata a questo incarico: ${portFor(task, a.step)}.`,
     task.tmp ? `Cartella temporanea del task (TMPDIR della suite): ${task.tmp}. Database di prova: yano_${task.id}.` : ``,
     task.paths ? `Percorsi dichiarati dal piano: ${task.paths.join(", ")}.` : ``,
     a.kind === "cleanup" ? `Prima del merge nel worktree ci sono file non committati:\n${step.fix.detail}\nOccupatene tu: i file che servono al progetto elencali in files (li committa yano); gli altri cancellali oppure aggiungili a .gitignore (ed elenca .gitignore in files). Ciò che sta in consegne/ sono risultati del task: non si cancella mai, anche se si può rigenerare.`
@@ -1071,6 +1107,8 @@ export function brief(task, a, pkg, mems = []) {
   lines.push(`In summary scrivi cosa hai fatto, i problemi incontrati e come li hai risolti: finisce nel diario del progetto.`);
   lines.push(``, `Quando hai finito chiama lo strumento yano_submit con assignmentId="${a.id}" e verdict ${VERDICTS[a.kind].map((v) => `"${v}"`).join(" oppure ")}.`);
   if (a.kind === "gate") lines.push(`Se hai scritto file da conservare (rapporti) elencali in files: li committa yano.`);
+  // I gate del playbook lavorano insieme sullo stesso commit: nessuno modifica i file.
+  if (a.kind === "gate" && gatesOf(task).length > 1) lines.push(`Gira in parallelo ad altri controlli sullo stesso commit: non modificare i file, non fare commit.`);
   if (a.kind === "gate") lines.push(`Se fallisce, in defects indica per ogni errore step (${d.fixes?.join(", ")}) e text (come riprodurlo).`);
   if (d.allowSkip && a.kind === "work") {
     const optional = task.playbook.steps.filter((s) => s.optional);

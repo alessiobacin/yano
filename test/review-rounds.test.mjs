@@ -118,6 +118,9 @@ test("ritocchi approvati poi QA failed: la correzione li porta con sé e si svuo
   toGate(t, { findings: [{ text: "ritocco al backend", blocking: false }] });
   assert.equal(t.steps.qa.status, "working");
   send(t, "qa", "failed", { defects: [{ step: "backend", text: "il totale è sbagliato" }] });
+  assert.equal(t.steps.backend.status, "done", "il rilascio aspetta l'esito di security");
+  assert.ok(engine.scanResult(t, "scan", { status: "ok", clean: true, grave: false, summary: "Scansione pulita" }).ok);
+  send(t, "security", "passed");
   assert.equal(t.steps.backend.status, "working");
   const fb = t.steps.backend.feedback.at(-1);
   assert.match(fb, /ritocco al backend/);
