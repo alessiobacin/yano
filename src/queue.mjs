@@ -214,10 +214,14 @@ export function pick(state, occupants = []) {
 }
 
 // Perché un task in corso non tiene il posto: un passo bloccato o una domanda aperta.
+// Il motivo dice cosa si aspetta davvero: comando da autorizzare, credenziali, eccezioni alla scansione.
 const halted = (task) => {
+  const p = task.pending;
+  if (p?.kind === "credentials") return `in attesa delle credenziali: ${p.label ?? "servono credenziali"}`;
+  if (p?.kind === "scan") return `in attesa della tua decisione sulle eccezioni alla scansione: ${p.label ?? "eccezioni alla scansione"}`;
+  if (p) return `in attesa della tua autorizzazione: ${p.label ?? p.command ?? "comando"}`;
   const step = Object.entries(task.steps ?? {}).find(([, s]) => s.status === "blocked");
   if (step) return `passo ${step[0]} bloccato: ${step[1].blockReason ?? "serve il tuo intervento"}`;
-  if (task.pending) return `in attesa di una tua risposta: ${task.pending.label ?? "domanda aperta"}`;
 };
 
 // Riavvio del motore: nessuna voce persa, nessuna avviata due volte (contratto v12, D).

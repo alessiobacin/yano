@@ -607,7 +607,7 @@ export function normalizeCredentials(list) {
 
 /** Il motivo arriva dall'agente: una riga sola, corto, senza caratteri di controllo. */
 const WHY_MAX = 120;
-function cleanWhy(why, max = WHY_MAX) {
+export function cleanWhy(why, max = WHY_MAX) {
   return String(why ?? "")
     .replace(/[\p{Cc}\p{Cf}]+/gu, " ")
     .replace(/\s+/g, " ")

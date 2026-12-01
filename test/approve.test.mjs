@@ -72,7 +72,12 @@ test('autorizzazione: solo il comando identico approvato passa, e il broker la r
   assert.equal(live.steps.diagnose.status, 'working');
   assert.deepEqual(await guard('comando A'), { allowed: true, denied: false });
   assert.deepEqual(await guard('comando A', 'web2'), { allowed: false }, 'lo stesso comando su un altro server non è approvato');
+  // Una richiesta diversa non sostituisce quella in attesa: prima si decide quella.
+  await assert.rejects(guard('comando A --altro'), /già una richiesta in attesa/);
+  assert.equal((await call({ op: 'status', taskId: task.id })).pending.label, '[web2] comando A');
+  await call({ op: 'approve', taskId: task.id, ok: false, by: 'MCP monitor' });
   assert.deepEqual(await guard('comando A --altro'), { allowed: false });
+  await call({ op: 'approve', taskId: task.id, ok: true, by: 'MCP monitor' });
 
   // la decisione sta dove la legge il broker: comando + server, monouso
   const approvals = JSON.parse(fs.readFileSync(path.join(vault.dir, 'approvals.json'), 'utf8')).requests;
