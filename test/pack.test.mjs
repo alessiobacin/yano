@@ -119,6 +119,25 @@ test("pacchetto con soli livelli: passa, arriva al merge e non porta il modello 
   assert.ok(validateTeam(dir).errors.some((e) => /servono più di 2 modelli lavoratori/.test(e)), JSON.stringify(validateTeam(dir).errors));
 });
 
+test("pacchetto: un capo o un advisor gratuito è rifiutato, anche con il suffisso @account", () => {
+  // Un pacchetto di terzi non può imporre una supervisione gratuita (contratto v32, §E4 e §J5).
+  const dir = path.join(tmp, "a-gratis");
+  const build = (boss, advisor) => {
+    write(path.join(dir, "team.json"), { name: "a-gratis", description: "gratis", playbook: "p", ...(advisor ? { advisor } : {}), agents: { autore: { level: "worker", prompt: "autore.md" }, critico: { model: boss, prompt: "critico.md" } } });
+    write(path.join(dir, "playbooks", "p.json"), playbook);
+    for (const f of ["prompts/autore.md", "prompts/critico.md"]) write(path.join(dir, f), "testo");
+    return validateTeam(dir).errors;
+  };
+  for (const boss of ["group:gratis:free", "group:gratis:free@evilacct"]) {
+    const errors = build(boss);
+    assert.ok(errors.some((e) => new RegExp(`il modello ${boss} è gratuito`).test(e)), `${boss}: ${errors}`);
+  }
+  const advisor = build("group:kimi-k3.1-pro", { model: "group:altra:free@acct" });
+  assert.ok(advisor.some((e) => /il modello group:altra:free@acct è gratuito/.test(e)), advisor.join("; "));
+  // Un advisor spento non è un modello gratuito: il pacchetto passa.
+  assert.deepEqual(build("group:kimi-k3.1-pro", { model: null }), []);
+});
+
 test("agente: il livello basta, il modello è un'eccezione, senza né l'uno né l'altro no", () => {
   const base = { format: AGENT_FORMAT, role: "scrittore", agent: { level: "worker", prompt: "s.md", skills: [] }, files: { "prompts/s.md": "testo" } };
   assert.deepEqual(validateAgent(base), []);

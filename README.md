@@ -1002,8 +1002,10 @@ controllore, la risoluzione lo dice e il task non parte (`servono più di N mode
 **Le regole non si allentano:** l'autore e chi lo controlla non hanno **mai** lo stesso modello (sulla
 configurazione il task non parte, sul modello che ha risposto davvero il passo si blocca); il capo del team
 può avere lo stesso modello dell'advisor; l'advisor non ha il modello di un controllore che non sia il capo;
-orchestratore, manager e advisor non usano modelli gratuiti (`:free`), nemmeno con un'eccezione: `yano model set
-dev cto <modello:free>` e `yano model set dev advisor <modello:free>` vengono rifiutati. I lavoratori possono.
+orchestratore, manager e advisor non usano modelli gratuiti (`:free`), nemmeno con un'eccezione o con un
+`model` scritto a mano nel `team.json` o in un pacchetto importato: `yano model set dev cto <modello:free>` e
+`yano model set dev advisor <modello:free>` sono rifiutati, `yano team pack`/`team import` bocciano il pacchetto
+e il task non parte. Il suffisso `@account` non cambia niente (`x:free@acct` è gratuito). I lavoratori possono.
 
 **I modelli si congelano alla creazione del task.** `task.models` tiene i modelli risolti di ogni ruolo più
 manager e advisor: spawn, retry, ripresa e riavvio degli agenti leggono solo quello, quindi un `yano model set`

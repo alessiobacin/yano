@@ -8549,10 +8549,17 @@ differenze osservative trovate implementandolo. Nessun comportamento del §A–�
 7. **Nuovo controllo `livelli dei modelli`** in `yano health` (`checkLevels`): dice se `levels.json` è
    leggibile, se gli id sono validi e se orchestratore/manager/advisor sono gratuiti. Non è vitale: senza
    livelli validi i task nuovi non partono, con l'errore della risoluzione (come §F).
-8. **Il divieto di gratuiti vale anche per l'eccezione** (`yano model set <team> <ruolo> <modello>`): un `model`
+8. **Il divieto di gratuiti vale sulla vista risolta, non solo sulla CLI.** `isFreeModel` confronta il nome
+   senza provider né `@account` (`bareModel`): `group:x:free@account` è lo stesso modello gratuito di
+   `group:x:free`, e lo rifiutano `levelsErrors`, `setModel` e `checkLevels`. `freeOversightErrors(view,
+   playbook)` controlla `view.manager` (l'`escalateTo`) e `view.advisor` **dentro `modelRuleErrors`**, quindi
+   copre anche un `model` esplicito già scritto a mano in `team.json` o arrivato con un pacchetto: `validateTeam`
+   rifiuta l'import e il daemon non crea il task, con lo stesso testo del §C. Un advisor `null` (spento) e i
+   lavoratori gratuiti restano ammessi.
+9. **Il divieto vale anche per l'eccezione** (`yano model set <team> <ruolo> <modello>`): un `model`
    esplicito su un ruolo che è `escalateTo` del playbook (o che dichiara `level: "manager"`), e su
    `advisor`, viene rifiutato con il messaggio del §C — altrimenti l'eccezione sarebbe una scorciatoia per
    aggirare §E4. Un ruolo lavoratore può invece usare un modello gratuito: il divieto riguarda orchestrazione
    e consulenza, non il lavoro ordinario.
-9. **`resolvedAgents` in `health.mjs`**: `checkTeamModels` e le sonde dei ruoli leggono i modelli dalla vista
+10. **`resolvedAgents` in `health.mjs`**: `checkTeamModels` e le sonde dei ruoli leggono i modelli dalla vista
    risolta per **ogni** playbook del team, non da `agents[ruolo].model` (§B-bis, criterio 14).

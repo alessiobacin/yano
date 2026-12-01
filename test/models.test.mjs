@@ -24,7 +24,7 @@ const outside = (name, team, playbook = "feature") => {
   write(path.join(tmp, "work", "teams", name, "team.json"), JSON.stringify({ name, label: name, playbook, ...team }));
 };
 // Lista e sonda finte: i test non chiamano la rete (contratto v32, C).
-const served = ["group:kimi-k3.1-pro", "opencode-go:muse-spark-1.3-contributor", "opencode-go:deepseek-v4.1-flash", "group:altro", "group:gratis:free"];
+const served = ["group:kimi-k3.1-pro", "opencode-go:muse-spark-1.3-contributor", "opencode-go:deepseek-v4.1-flash", "group:altro", "group:gratis:free", "group:gratis:free@evilacct"];
 const deps = (extra = {}) => ({ listModels: async () => served, probeModel: async () => ({ ok: true, name: "modello", detail: "risponde" }), ...extra });
 
 test("loadLevels: file assente o chiave mancante → valori di partenza; version o JSON rotto → errore", () => {
@@ -87,6 +87,15 @@ test("livelli: gratuiti vietati a orchestratore, manager e advisor; lavoratori d
   assert.deepEqual(levelsErrors(DEFAULT_LEVELS), []);
   const free = { ...DEFAULT_LEVELS, manager: "group:gratis:free" };
   assert.deepEqual(levelsErrors(free), ["il modello group:gratis:free è gratuito: orchestratore, manager e advisor vogliono un modello più capace"]);
+  // Lo stesso modello gratuito con il suffisso @account: `bareModel` lo toglie, quindi è sempre gratuito.
+  for (const k of ["orchestrator", "manager", "advisor"]) {
+    for (const spell of ["group:gratis:free", "group:gratis:free@evilacct"]) {
+      const errors = levelsErrors({ ...DEFAULT_LEVELS, [k]: spell });
+      assert.deepEqual(errors, [`il modello ${spell} è gratuito: orchestratore, manager e advisor vogliono un modello più capace`], `${k} ${spell}`);
+    }
+  }
+  // Un lavoratore gratuito resta ammesso.
+  assert.deepEqual(levelsErrors({ ...DEFAULT_LEVELS, workers: ["group:gratis:free"] }), []);
   assert.ok(levelsErrors({ ...DEFAULT_LEVELS, orchestrator: "llmproxy" }).some((e) => /serve un modello esplicito/.test(e)));
   assert.deepEqual(levelsErrors({ ...DEFAULT_LEVELS, workers: [DEFAULT_LEVELS.workers[0], DEFAULT_LEVELS.workers[0]] }), ["servono almeno un modello lavoratore, senza doppioni"]);
   assert.deepEqual(levelsErrors({ ...DEFAULT_LEVELS, workers: [] }), ["servono almeno un modello lavoratore, senza doppioni"]);
@@ -100,6 +109,9 @@ test("yano model set manager: tutto o niente, e la sonda solo sui valori cambiat
     assert.equal(fs.readFileSync(levelsFile, "utf8"), before, `nessuna scrittura dopo ${args.join(" ")}`);
   };
   await fail(["manager", "group:gratis:free"], /è gratuito/);
+  await fail(["manager", "group:gratis:free@evilacct"], /il modello group:gratis:free@evilacct è gratuito/);
+  await fail(["advisor", "group:gratis:free@evilacct"], /è gratuito/);
+  await fail(["orchestrator", "group:gratis:free@evilacct"], /è gratuito/);
   await fail(["manager", "inventato"], /modello non disponibile: inventato \(vedi yano model\)/);
   await fail(["advisor", "muse-spark-1.3-contributor"], /il cambio romperebbe il controllo incrociato: dev: advisor e reviewer \(che controlla\) usano lo stesso modello/);
   await fail(["manager", "group:altro"], /il modello non risponde come richiesto: muto/, { probeModel: async () => ({ ok: false, detail: "muto" }) });
@@ -158,10 +170,42 @@ test("yano model set <team>: l'eccezione non scavalca il divieto di gratuiti per
   // Il capo del team (escalateTo) e l'advisor sono i ruoli più capaci: mai gratuiti, nemmeno per eccezione.
   await assert.rejects(() => setModel(["prova", "cto", free], deps()), message);
   await assert.rejects(() => setModel(["prova", "advisor", free], deps()), message);
+  await assert.rejects(() => setModel(["prova", "cto", "group:gratis:free@evilacct"], deps()), /il modello group:gratis:free@evilacct è gratuito/);
+  await assert.rejects(() => setModel(["prova", "advisor", "group:gratis:free@evilacct"], deps()), /il modello group:gratis:free@evilacct è gratuito/);
   assert.equal(fs.readFileSync(teamFile, "utf8"), original, "nessuna scrittura");
   // Un lavoratore gratuito resta ammesso: il divieto è per orchestrazione e consulenza.
   await setModel(["prova", "reviewer", free], deps());
   assert.equal(JSON.parse(fs.readFileSync(teamFile, "utf8")).agents.reviewer.model, free);
+});
+
+test("un manager o un advisor gratuito scritto nel team.json non passa, nemmeno con @account", () => {
+  const levels = { ...DEFAULT_LEVELS, advisor: "group:kimi-k3.1-pro" };
+  const roles = ["cto", "backend", "frontend", "reviewer", "qa", "security"];
+  const boss = (model) => Object.fromEntries(roles.map((r) => [r, r === "cto" ? { model, prompt: `${r}.md` } : { level: "worker", prompt: `${r}.md` }]));
+  const playbook = loadPlaybook("feature");
+  for (const model of ["group:gratis:free", "group:gratis:free@evilacct"]) {
+    outside("gratis", { agents: boss(model) });
+    const team = loadTeam("gratis");
+    const errors = modelRuleErrors(resolveTeam(team, playbook, levels), playbook);
+    assert.ok(errors.some((e) => new RegExp(`il modello ${model} è gratuito`).test(e)), `${model}: ${errors.join("; ")}`);
+    // È lo stesso controllo che fa il daemon prima di creare il task e che fa l'import del pacchetto.
+    assert.ok(config.teamRuleErrors(team, levels).some((e) => /è gratuito/.test(e)), model);
+  }
+  outside("gratis", { agents: boss(DEFAULT_LEVELS.manager), advisor: { model: "group:altra:free" } });
+  const advisorFree = loadTeam("gratis");
+  assert.ok(config.teamRuleErrors(advisorFree, levels).some((e) => /il modello group:altra:free è gratuito/.test(e)), config.teamRuleErrors(advisorFree, levels).join("; "));
+  // L'advisor spento non è un modello gratuito.
+  outside("gratis", { agents: boss(DEFAULT_LEVELS.manager), advisor: { model: null } });
+  assert.deepEqual(config.teamRuleErrors(loadTeam("gratis"), levels), []);
+});
+
+test("checkLevels: livelli gratuiti, anche con @account, sono un guasto", async () => {
+  const { checkLevels } = await import("../src/health.mjs");
+  write(levelsFile, JSON.stringify({ version: 1, ...DEFAULT_LEVELS, manager: "group:gratis:free@evilacct" }));
+  const bad = checkLevels();
+  assert.deepEqual([bad.ok, /è gratuito/.test(bad.detail)], [false, true], bad.detail);
+  saveLevels(DEFAULT_LEVELS);
+  assert.equal(checkLevels().ok, true);
 });
 
 test("setup semina i livelli solo se il file non c'è e solo con i modelli serviti", async () => {
@@ -269,6 +313,13 @@ test("snapshot del task: cambio di livello e riavvio non toccano i task in corso
   assert.equal(saved.models.manager, "group:altro", "il legacy è congelato una volta sola, anche su disco");
   assert.equal(daemon.tasks.get(first.id).manager.model, "group:altro");
   assert.equal(daemon.tasks.get(second.id).models.manager, "group:altro", "il task nuovo resta su B");
+
+  // Un team con capo gratuito (mano o pacchetto importato): il task non parte, con il testo del §C.
+  outside("gratis", {
+    playbook: "feature",
+    agents: Object.fromEntries(["cto", "backend", "frontend", "reviewer", "qa", "security"].map((r) => [r, r === "cto" ? { model: "group:gratis:free@evilacct", prompt: `${r}.md` } : { level: "worker", prompt: `${r}.md` }])),
+  });
+  await assert.rejects(() => call({ op: "create", project, title: "gratis", team: "gratis", playbook: "feature" }), /il modello group:gratis:free@evilacct è gratuito/);
 
   saveLevels(DEFAULT_LEVELS);
   client.end(true);

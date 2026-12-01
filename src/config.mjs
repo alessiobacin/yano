@@ -65,8 +65,10 @@ export const levelsFile = path.join(HOME, "levels.json");
 // Un id di modello è un dato, non un comando: niente spazi, niente percorsi, niente caratteri di controllo.
 const MODEL_ID = /^[A-Za-z0-9._:#/@-]{1,128}$/;
 export const validModelId = (id) => typeof id === "string" && MODEL_ID.test(id);
-// Gratuito = id che finisce con `:free` (la convenzione di src/visual/models.json).
-export const isFreeModel = (id) => /:free$/.test(String(id ?? ""));
+// Gratuito = id che finisce con `:free` (la convenzione di src/visual/models.json). Si guarda il nome
+// senza provider né `@account`: `group:x:free@account` è lo stesso modello gratuito di `group:x:free`.
+export const isFreeModel = (id) => /:free$/.test(String(bareModel(id) ?? ""));
+export const freeModelError = (id) => `il modello ${id} è gratuito: orchestratore, manager e advisor vogliono un modello più capace`;
 
 // File assente o chiave assente: valori di partenza. Version diversa o JSON rotto: errore, mai un ripiego.
 export function loadLevels(file = levelsFile) {
@@ -96,7 +98,7 @@ export function levelsErrors(levels) {
     const m = levels[k];
     if (!validModelId(m)) errors.push(`${k}: modello non valido: ${m ?? "(manca)"}`);
     else if (m === AUTO_MODEL) errors.push(`${k}: serve un modello esplicito (con "${AUTO_MODEL}" non si sa chi risponde)`);
-    else if (isFreeModel(m)) errors.push(`il modello ${m} è gratuito: orchestratore, manager e advisor vogliono un modello più capace`);
+    else if (isFreeModel(m)) errors.push(freeModelError(m));
   }
   const workers = levels.workers ?? [];
   if (!workers.length || workers.length > 8 || workers.some((m) => !validModelId(m)) || new Set(workers.map(bareModel)).size !== workers.length)
@@ -222,7 +224,7 @@ export async function setModel(args, { listModels, probeModel, levels = loadLeve
   const candidate = structuredClone(team);
   // Orchestratore, manager e advisor non usano gratuiti: un'eccezione non è una scorciatoia (v32, E4).
   const notFree = (m) => {
-    if (isFreeModel(m)) throw new Error(`il modello ${m} è gratuito: orchestratore, manager e advisor vogliono un modello più capace`);
+    if (isFreeModel(m)) throw new Error(freeModelError(m));
   };
   // Il capo del team è `escalateTo` del playbook, o un ruolo che dichiara il livello manager.
   const isManager = (name) => candidate.agents[name]?.level === "manager" || teamPlaybooks(candidate).some((p) => p.escalateTo === name);
@@ -267,9 +269,17 @@ export async function seedLevels({ listModels, file = levelsFile } = {}) {
   return { written: true, missing };
 }
 
+// Orchestratore, manager e advisor non usano gratuiti (v32, §E4): vale sulla vista risolta, quindi anche
+// per un modello esplicito già scritto nel team.json o arrivato dentro un pacchetto di terzi.
+export function freeOversightErrors(view, playbook) {
+  // Con la vista risolta `manager` c'è; con un team grezzo si guarda il capo del playbook.
+  const manager = view.manager ?? view.agents?.[playbook.escalateTo]?.model;
+  return [manager, view.advisor?.model].filter(isFreeModel).map(freeModelError);
+}
+
 // Regola: ogni lavoro è controllato da un agente con un altro modello.
 export function modelRuleErrors(team, playbook) {
-  const errors = [];
+  const errors = [...freeOversightErrors(team, playbook)];
   const model = (role) => team.agents[role]?.model;
   for (const [role, agent] of Object.entries(team.agents)) {
     if (!agent.model || agent.model === AUTO_MODEL) errors.push(`${role}: serve un modello esplicito (con "${AUTO_MODEL}" non si sa chi risponde)`);
