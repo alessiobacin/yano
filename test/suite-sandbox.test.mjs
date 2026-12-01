@@ -119,8 +119,12 @@ test("senza docker: HOME temporanea e avviso nel rapporto, mai la HOME vera", ()
   const dir = project("fallback", { scripts: { test: "node suite.mjs" } });
   fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log(JSON.stringify({ home: process.env.HOME }));\n`);
   const oldPath = process.env.PATH;
-  // PATH vero, solo senza il docker finto: docker non c'è, node e npm sì.
-  process.env.PATH = oldPath.split(":").filter((p) => p !== fakeBin).join(":");
+  // PATH vero, ma con un docker che non risponde (come un demone spento): vale su ogni macchina,
+  // anche dove un docker vero è installato. Node e npm restano quelli veri.
+  const noDocker = path.join(tmp, "nodocker");
+  fs.mkdirSync(noDocker, { recursive: true });
+  fs.writeFileSync(path.join(noDocker, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  process.env.PATH = `${noDocker}:${oldPath.split(":").filter((p) => p !== fakeBin).join(":")}`;
   try {
     const report = runSuite(dir, { timeoutMs: 5000 });
     assert.equal(report.status, "passed");
