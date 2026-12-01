@@ -8103,7 +8103,7 @@ trasforma `error` in un'eccezione: il testo arriva all'agente così com'è.
 | caso | messaggio (prefisso stabile, verificato dai test) | stato del task |
 |---|---|---|
 | `command` assente/vuoto/spazi | `richiesta di autorizzazione senza comando: serve un comando (stringa non vuota) e un motivo (why); i nomi di credenziale mancante vanno in missing` | intatto: nessun `pending`, nessuna voce nel diario |
-| `command` di tipo sbagliato (numero, oggetto, array) | idem, con `comando non valido: attesa una stringa` | intatto |
+| `command` di tipo sbagliato (numero, oggetto, array) | idem (stesso errore di `command` assente) | intatto |
 | `why` assente/vuoto/spazi (anche dopo la pulizia) | `richiesta di autorizzazione senza motivo: why è obbligatorio (una riga che dice cosa si perde)` | intatto |
 | `command` più lungo di 2000 caratteri | `richiesta non valida: comando troppo lungo (massimo 2000 caratteri)` | intatto |
 | `role` non stringa o vuota | `richiesta non valida: role deve essere una stringa non vuota` | intatto |
@@ -8116,6 +8116,9 @@ trasforma `error` in un'eccezione: il testo arriva all'agente così com'è.
 «Diverso» = cambia la richiesta: per l'autorizzazione la coppia `(server, command)`; per le credenziali
 l'insieme dei nomi. Una richiesta **identica** a quella in attesa è idempotente: `{ ok: true, data: { allowed: false } }`
 (per `missing`: `{ allowed: false, missing: [...] }`), senza riscrivere il pending.
+
+Un pending **senza niente da autorizzare** (né `command`, né `names`, né `entries`: quelli creati dal bug di t53)
+non conta come richiesta in attesa: viene sostituito dalla richiesta vera, così un task già fermo si sblocca.
 
 ## C. Esiti leciti (invariati)
 

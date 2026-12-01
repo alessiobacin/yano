@@ -304,6 +304,24 @@ test("un task da verificare libera la voce, il posto e il progetto: la coda va a
   assert.equal(after.status, "pending");
 });
 
+test("reconcile: la voce ferma dice cosa aspetta davvero", () => {
+  const state = queue.empty();
+  queue.add(state, base);
+  const item = state.items[0];
+  Object.assign(item, { status: "started", taskId: "t1" });
+  const task = (pending) => ({ id: "t1", status: "running", steps: { plan: { status: "working" } }, pending });
+
+  queue.reconcile(state, { taskOf: () => task({ kind: "command", label: "[web1] comando A" }), branchOf: () => true });
+  assert.equal(item.status, "stopped");
+  assert.equal(item.reason, "in attesa della tua autorizzazione: [web1] comando A");
+
+  queue.reconcile(state, { taskOf: () => task({ kind: "credentials", label: "servono credenziali: API_KEY" }), branchOf: () => true });
+  assert.match(item.reason, /^in attesa delle credenziali: servono credenziali: API_KEY/);
+
+  queue.reconcile(state, { taskOf: () => task({ kind: "scan", label: "eccezioni alla scansione: 2 segnalazioni" }), branchOf: () => true });
+  assert.match(item.reason, /^in attesa della tua decisione sulle eccezioni alla scansione: eccezioni alla scansione/);
+});
+
 test("reconcile: il fermo per blocco è temporaneo e segue il task", () => {
   const state = queue.empty();
   queue.add(state, base);
