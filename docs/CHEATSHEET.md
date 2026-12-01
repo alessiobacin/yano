@@ -175,7 +175,8 @@ yano sandbox                                 # profilo, percorsi negati, cartell
 yano sandbox test                            # controlli e prova funzionale; esce 1 se la sandbox non è chiusa
 yano sandbox add ~/Documenti/privato         # cartella in più da negare
 yano sandbox remove ~/Documenti/privato
-yano sandbox write ~/progetti/mio-repo       # cartella in più dove può scrivere (negati .git/hooks e .git/config)
+yano sandbox write ~/progetti/mio-repo       # cartella in più dove può scrivere (negati hook/config di git,
+                                             # anche in .git/modules/* e .git/worktrees/*)
 yano sandbox unwrite ~/progetti/mio-repo     # toglie il permesso
 ```
 

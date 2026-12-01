@@ -6808,7 +6808,7 @@ Scritture **negate** anche dentro le cartelle qui sopra (difesa in profondità, 
 | `ROOT` (la repo yano) | è codice che il motore esegue fuori sandbox |
 | `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.zlogout`, `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.inputrc` | shell di login eseguita fuori sandbox |
 | `~/Library/LaunchAgents`, `~/Library/LaunchDaemons`, `~/.config/autostart`, `~/.config/systemd/user`, `~/.config/fish`, `~/.config/herdr` | avvio automatico e socket herdr: codice fuori sandbox |
-| regex `\.git/(hooks/|config$)` | hook eseguiti da git e `core.hooksPath`/`core.pager`: git dell'utente gira **fuori** sandbox |
+| regex `\.git/(.*/)?hooks/` e `\.git/(.*/)?config(\..*)?$` | hook eseguiti da git e `core.hooksPath`/`core.pager`: il git dell'utente gira **fuori** sandbox. `(.*/)?` copre i **gitdir annidati** (`.git/modules/<sub>/…`, `.git/worktrees/<id>/…`): la regex di questa §A era incompleta e lasciava scrivibili hook e config dei sottomoduli (trovato dalla QA t50-14) |
 | i percorsi del §A di v28 (segreti, `~/.yano`, `sandbox.json` → `dirs`, …) | invariati: negati in lettura **e** scrittura |
 
 `WRITE_DENY_HOME` resta (non si cancella): è la rete che tiene anche quando l'utente aggiunge una
@@ -6886,7 +6886,7 @@ nel rapporto.
   `~/.gitconfig`, né dotfile, né `~/Library` (nemmeno una rinomina), né `~/Library/LaunchAgents`;
 - non scrive nella repo yano (`ROOT`) né nei progetti: niente `git commit`, `git worktree`, hook,
   `pre-commit`, file di lavoro fuori da `RUNTIME`/`TMPDIR`; per lavorare in una cartella l'utente deve
-  aggiungerla con `yano sandbox write <cartella>` (e resta negato il suo `.git/hooks` e `.git/config`);
+  aggiungerla con `yano sandbox write <cartella>` (e restano negati hook e config di git: `.git/hooks`, `.git/config`, `.git/modules/*`, `.git/worktrees/*`);
 - non lancia/installa comandi (`npm i -g`, `cp` in `/usr/local/bin`), non modifica `PATH` in modo
   persistente;
 - rete: solo loopback → niente internet diretto, niente SSH, niente `git fetch` da remoto, niente
@@ -6899,7 +6899,7 @@ nel rapporto.
 
 | File | Cosa cambia |
 |---|---|
-| `src/sandbox.mjs` | `profile()`: `allow file-write*` = `RUNTIME` + `TMPDIR` + `write` (mai la home), i tre device, `deny file-write* (subpath ROOT)`, regex `\.git/(hooks/\|config$)`, `WRITE_DENY_HOME` invariato; `readWriteDirs(yanoHome)` (nuovo, gemello di `readExtraDirs`); `writeDirs` nella firma di `profile()`/`prepare()` (default `readWriteDirs`); `validate()`: firma `validate(text, { home, root } = {})` (controlli in più solo quando i percorsi
+| `src/sandbox.mjs` | `profile()`: `allow file-write*` = `RUNTIME` + `TMPDIR` + `write` (mai la home), i tre device, `deny file-write* (subpath ROOT)`, due regex sui gitdir (`.git/(.*/)?hooks/`, `.git/(.*/)?config(\..*)?$`), `WRITE_DENY_HOME` invariato; `readWriteDirs(yanoHome)` (nuovo, gemello di `readExtraDirs`); `writeDirs` nella firma di `profile()`/`prepare()` (default `readWriteDirs`); `validate()`: firma `validate(text, { home, root } = {})` (controlli in più solo quando i percorsi
   sono noti, così i chiamanti v28 restano validi): rifiuta un profilo la cui riga `allow file-write*`
   nomina la home, a cui manca la regex `.git`, o in cui manca il `deny file-write*` su `ROOT`;
   `probes({ profile, home, runtime, tmpdir, writeDirs, run })` (nuovo, piccolo) con le prove di §D;
@@ -6922,7 +6922,7 @@ Nessun file di dati nuovo, nessuna migrazione: `sandbox.json` vecchio (`{ "dirs"
    `{ "dirs": [d] }` la fa comparire nel `deny`; se sta in entrambi, nell'`allow` c'è ma il `deny`
    resta e vince; una voce `write` inesistente è ignorata con una riga nel report.
 3. Su macOS (prova reale, `/usr/bin/sandbox-exec`, home finta): scritture **negate** in `~/.local/bin`,
-   `~/.gitconfig`, `<write>/.git/hooks/pre-commit`, `<write>/.git/config`, home, rinomina di
+   `~/.gitconfig`, `<write>/.git/hooks/pre-commit`, `<write>/.git/config`, `<write>/.git/modules/s/hooks/pre-commit`, `<write>/.git/worktrees/w/config`, home, rinomina di
    `~/Library`; scritture **permesse** in `RUNTIME`, `TMPDIR`, cartella `write`. In container Linux
    questi test sono `skip` dichiarato (`linux: Seatbelt non esiste`) e **non** sono un difetto: lo sono
    se non girano su macOS.
@@ -6947,7 +6947,7 @@ Nessun file di dati nuovo, nessuna migrazione: `sandbox.json` vecchio (`{ "dirs"
 | l'`allow file-write*` nomina `RUNTIME` e `TMPDIR` e **non** la home, né `ROOT` | puro, Linux |
 | i tre device (`/dev/null`, `/dev/tty`, `/dev/dtracehelper`) sono permessi in scrittura | puro |
 | `sandbox.json` `write` entra nell'`allow` (scritta + canonica); `dirs` resta negato; doppia voce → `deny` presente; voce inesistente ignorata con riga nel report | puro |
-| `deny file-write*` su `ROOT` e regex `\.git/(hooks/\|config$)` presenti e funzionanti sul testo del profilo | puro |
+| `deny file-write*` su `ROOT` e le due regex `.git` presenti e funzionanti sul testo del profilo, gitdir annidati compresi (`.git/modules/<s>/hooks/*`, `.git/modules/<s>/config`, `.git/worktrees/<w>/hooks/*`, `.git/worktrees/<w>/config`) | puro |
 | `validate(text, { home, root })` rifiuta: home di nuovo permessa, regex `.git` tolta, `deny` su `ROOT` tolto; `validate(text)` senza percorsi resta valido (chiamanti v28) | puro |
 | `report()` coerente: cartelle scrivibili elencate, home non citata come scrivibile | puro |
 | `probes()` con runner iniettato: `touch ~/.local/bin/x` esce ≠ 0 → `negata: ok`; `touch RUNTIME/x` esce 0 → `permessa: ok`; un esito sbagliato produce `NON NEGATA`/`NON PERMESSA` | puro |
@@ -6960,7 +6960,8 @@ Restano verdi i test v28 su elenco negato, `.env`, socket, `wrap()`, `available(
 ## H. Limiti dichiarati
 
 - Una cartella aggiunta in `write` è **fiducia piena** su quella cartella: chi ci scrive può preparare
-  file che strumenti **fuori** sandbox eseguono (a parte `.git/hooks` e `.git/config`, negati). Va nel
+  file che strumenti **fuori** sandbox eseguono (a parte hook e config di git — `.git/hooks`, `.git/config`,
+  `.git/modules/*`, `.git/worktrees/*` — negati ovunque). Va nel
   README accanto al comando.
 - `TMPDIR` resta la cartella temporanea dell'utente (condivisa con i suoi processi), non una dedicata:
   è la scelta minima che non rompe node/bash/pi. Se in implementazione si scopre che basta, si può
@@ -7009,7 +7010,7 @@ chiamato. Fissato dal test `probe: prepare() non esegue sandbox-exec su host sen
 effettivamente ammesse (`space.allowed`, forme scritta e canonica), non l'elenco grezzo: una voce
 `write` inesistente resta inesistente e la prova la dichiara (`non provata: … (la cartella non
 esiste)`), non la crea. Due repo finte del **motore**: una in `dirname(RUNTIME)` (fuori dalla lista di
-permesso, per `.git/hooks/pre-commit`) e una dentro `RUNTIME` (che è scrivibile, per `.git/config`:
+permesso, per `.git/hooks/pre-commit`) e una dentro `RUNTIME` (che è scrivibile, per `.git/config` e per i gitdir annidati:
 così si vede che il `deny` vince sull'`allow`). Nelle cartelle `write` la prova scrive **solo** un file
 nostro con nome univoco (`.yano-prova-<id>`) e lo rimuove: niente `.git`, nessun `touch` su file che
 c'era già (nemmeno l'mtime). Una versione precedente creava `<cartella-write>/.git` — anche per le
@@ -7023,7 +7024,8 @@ chiama sempre con `{ home, root }`.
 
 **K.6 `report()` dice quello che il profilo fa.** Elenca `scrivibile: <percorso>` e `write ignorata:
 <percorso> non esiste`; la riga `aperto:` è divisa in clausole e non promette più di quel che c'è nel
-profilo: dentro **qualsiasi** cartella scrivibile restano negati solo `.git/hooks`, `.git/config` e la
+profilo: dentro **qualsiasi** cartella scrivibile restano negati solo hook e config di git (`.git/hooks`,
+`.git/config`, `.git/modules/*`, `.git/worktrees/*`) e la
 repo yano (le tre regole globali); `~/.local/bin`, `~/.gitconfig`, `~/Library` e le shell di login sono
 negati **perché la home non è scrivibile**, non replicati sotto ogni cartella `write`. `writable` e
 `writeIgnored` sono nel risultato di `prepare()`. Fissato da un test sulla clausola «dentro una
@@ -7047,3 +7049,14 @@ resta verde (10 pass), con un assert in più: `GIT_TEMPLATE_DIR` nello script di
 template vuota. **La prova su macOS (e una voce di coda reale che parte e finisce) non è stata
 eseguita qui**: la esegue chi ha un Mac. Fino ad allora il criterio §F.3 e §F.8 restano aperti, e il
 profilo non è dichiarato verificato.
+
+**K.9 Gitdir annidati (QA t50-14).** La regex di §A (`\.git/(hooks/|config$)`) copriva solo `.git/hooks/*` e
+`.git/config`: con `yano sandbox write <repo-con-sottomoduli>` restavano **scrivibili**
+`.git/modules/<sub>/hooks/pre-commit`, `.git/modules/<sub>/config`, `.git/worktrees/<id>/hooks/pre-commit`
+e `.git/worktrees/<id>/config` — hook e config che il git dell'utente legge ed esegue **fuori** sandbox.
+§A ora è corretta in due clausole (`\.git/(.*/)?hooks/`, `\.git/(.*/)?config(\..*)?$`, quest'ultima copre
+anche `config.worktree`), `validate()` pretende entrambe, `probes()` prova i quattro percorsi annidati
+nella repo finta dentro `RUNTIME` (deny che vince sull'allow) e nella repo finta fuori dalla lista di
+permesso, il test macOS fa i `touch` lì (con i genitori già creati, così un fallimento è Seatbelt e non
+ENOENT) e il report nomina `.git/modules/*` e `.git/worktrees/*`. Nessuna eccezione per `*.sample`: la
+protezione di `GIT_TEMPLATE_DIR` resta quella. Non verificato: `sandbox-exec` reale (skip in container).

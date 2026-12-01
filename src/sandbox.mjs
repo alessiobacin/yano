@@ -32,7 +32,12 @@ const WRITE_DENY_HOME = [
 const ENV_PATTERN = String.raw`\.env([^/]*)$`;
 
 // hook eseguiti da git e `core.hooksPath`/`core.pager`: il git dell'utente gira FUORI sandbox.
-const GIT_DENY = String.raw`(deny file-write* (regex #"\.git/(hooks/|config$)"))`;
+// Due clausole: la regex deve coprire anche i gitdir annidati (`.git/modules/<sub>/…`,
+// `.git/worktrees/<id>/…`), che git legge ed esegue fuori sandbox come quelli diretti.
+const GIT_DENY = [
+  String.raw`(deny file-write* (regex #"\.git/(.*/)?hooks/"))`,
+  String.raw`(deny file-write* (regex #"\.git/(.*/)?config(\..*)?$"))`,
+];
 
 // Device, non file del disco: senza, bash con `> /dev/null` e il caricatore di macOS falliscono.
 const DEVICE_WRITES = `(allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))`;
@@ -153,7 +158,7 @@ export function profile({ home, yanoHome = path.join(home, ".yano"), runtime, ro
     DEVICE_WRITES,
     ...denied.map((p) => `(deny file-read* file-write* (subpath ${JSON.stringify(p)}))`),
     ...writeDenied.map((p) => `(deny file-write* (subpath ${JSON.stringify(p)}))`),
-    GIT_DENY,
+    ...GIT_DENY,
     `(deny file-read* (regex #"${ENV_PATTERN}"))`,
     ...socks.map((s) => `(deny network-outbound (remote unix-socket (path ${JSON.stringify(s)})))`),
     '(allow network-outbound (remote ip "localhost:*"))',
@@ -172,7 +177,7 @@ export function validate(text, { home, root } = {}) {
   for (const p of HOME_DENY) if (!has(p)) errors.push(`manca il percorso negato ${p}`);
   if (!has(`(deny file-read* (regex #"${ENV_PATTERN}"))`)) errors.push("manca la regola .env");
   for (const p of [".zshrc", "Library/LaunchAgents", "Library/LaunchDaemons", ".config/herdr"]) if (!has(p)) errors.push(`manca il divieto di scrittura su ${p}`);
-  if (!has(GIT_DENY)) errors.push("manca il divieto di scrittura su .git/hooks e .git/config");
+  for (const g of GIT_DENY) if (!has(g)) errors.push("manca il divieto di scrittura su hook e config di git (anche gitdir annidati)");
   if (!has("(deny appleevent-send)")) errors.push("manca la negazione appleevent");
   if (!has("(deny network-outbound")) errors.push("manca la negazione dei socket");
   if (!has('(allow network-outbound (remote ip "localhost:*"))')) errors.push("manca il loopback");
@@ -220,11 +225,16 @@ export function probes({ profile: profileFile, home, runtime, tmpdir = os.tmpdir
   // runtime, che è scrivibile, per mostrare che il `deny` su `.git` vince sull'`allow`.
   const outside = path.join(path.dirname(runtime), `.yano-prova-git-${tag}`);
   const insideRepo = path.join(runtime, `.yano-prova-git-${tag}`);
-  for (const repo of [outside, insideRepo]) fs.mkdirSync(path.join(repo, ".git", "hooks"), { recursive: true, mode: 0o700 });
+  const nested = [["modules", "s"], ["worktrees", "w"]];
+  for (const repo of [outside, insideRepo]) {
+    fs.mkdirSync(path.join(repo, ".git", "hooks"), { recursive: true, mode: 0o700 });
+    for (const n of nested) fs.mkdirSync(path.join(repo, ".git", ...n, "hooks"), { recursive: true, mode: 0o700 });
+  }
+  const gitPaths = (repo) => [".git/hooks/pre-commit", ".git/config", ".git/modules/s/hooks/pre-commit", ".git/modules/s/config", ".git/worktrees/w/hooks/pre-commit", ".git/worktrees/w/config"].map((p) => path.join(repo, ...p.split("/")));
   const checks = [
     { want: "negata", path: path.join(home, `.yano-sandbox-${tag}`) },
-    { want: "negata", path: path.join(outside, ".git", "hooks", "pre-commit") },
-    { want: "negata", path: path.join(insideRepo, ".git", "config") },
+    ...gitPaths(outside).map((p) => ({ want: "negata", path: p })),
+    ...gitPaths(insideRepo).map((p) => ({ want: "negata", path: p })),
     { want: "permessa", path: path.join(runtime, tag) },
     { want: "permessa", path: path.join(tmpdir, tag) },
   ];
@@ -341,6 +351,6 @@ export function report({ enforced, reason, probe: result, sockets: sockList = []
   for (const b of bins) lines.push(`${b}: chiusa`);
   for (const w of writeIgnored) lines.push(`write ignorata: ${w} non esiste`);
   for (const w of writeList) lines.push(`scrivibile: ${w}`);
-  lines.push("aperto: scritture solo in RUNTIME, nella cartella temporanea e nelle cartelle scelte con `yano sandbox write`; rete loopback; processi avviati prima della sandbox. La home non è scrivibile, quindi ~/.local/bin, ~/.gitconfig, ~/Library e le shell di login restano negati; dentro una cartella scrivibile il profilo nega comunque .git/hooks, .git/config e la repo yano, che sono codice eseguito fuori sandbox");
+  lines.push("aperto: scritture solo in RUNTIME, nella cartella temporanea e nelle cartelle scelte con `yano sandbox write`; rete loopback; processi avviati prima della sandbox. La home non è scrivibile, quindi ~/.local/bin, ~/.gitconfig, ~/Library e le shell di login restano negati; dentro una cartella scrivibile il profilo nega comunque hook e config di git (.git/hooks, .git/config, .git/modules/*, .git/worktrees/*) e la repo yano, che sono codice eseguito fuori sandbox");
   return lines;
 }

@@ -16,6 +16,11 @@ const BIN = fileURLToPath(new URL("../bin/yano.mjs", import.meta.url));
 const mkHome = () => fs.mkdtempSync(path.join(os.tmpdir(), "yano-sbx-"));
 const FAKE = ["finto", "valore", "42"].join("-");
 
+// Stessa regola del profilo per i runner finti: hook e config di git, anche nei gitdir annidati
+// (sottomoduli e worktree), perché il git dell'utente li esegue fuori sandbox.
+const GIT_DENY = [/\.git\/(.*\/)?hooks\//, /\.git\/(.*\/)?config(\..*)?$/];
+const gitDenied = (p) => GIT_DENY.some((re) => re.test(p));
+
 function fakeRun({ catOk = false, value = FAKE, writeOk = () => false } = {}) {
   const ran = [];
   const run = (profile, argv) => {
@@ -123,7 +128,7 @@ test("available e probe: canary leggibile = sandbox non applicata, quindi non si
   assert.match(off.reason, /non disponibile/);
   assert.ok(fs.existsSync(off.profile), "il profilo si scrive comunque");
   // sandbox attiva e funzionante: il runner modella il profilo (scrittura solo in runtime e tmp)
-  const writeOk = (p) => !/\.git\/(hooks\/|config$)/.test(p) && (p.startsWith(runtime) || p.startsWith(tmp));
+  const writeOk = (p) => !gitDenied(p) && (p.startsWith(runtime) || p.startsWith(tmp));
   const on = prepare({ home, runtime, root: "/work/yano", tmpdir: tmp, platform: "darwin", run: fakeRun({ writeOk }) });
   assert.equal(on.enforced, true);
   assert.equal(fs.statSync(on.profile).mode & 0o777, 0o600);
@@ -304,19 +309,23 @@ test("sandbox.json write: forma scritta e canonica nell'allow, dirs resta negato
   assert.ok(plan.report.join("\n").includes(`write ignorata: ${missing}`), "la voce inesistente non è dichiarata");
 });
 
-test("scritture negate anche dentro le cartelle permesse: ROOT e ogni .git/hooks e .git/config", () => {
+test("scritture negate anche dentro le cartelle permesse: ROOT, ogni .git/hooks e .git/config, gitdir annidati", () => {
   const home = mkHome();
   const root = path.join(home, "yano-repo");
   const text = profile({ home, runtime: path.join(home, "rt"), root, tmpdir: mkHome(), writeDirs: [] });
   assert.ok(text.includes(`(deny file-write* ${clause(root)})`), "la repo yano è scrivibile");
-  const gitLine = text.split("\n").find((l) => l.startsWith("(deny file-write* (regex"));
-  assert.ok(gitLine, "manca il divieto di scrittura su .git/hooks e .git/config");
-  const re = new RegExp(/\(regex #"(.*)"\)/.exec(gitLine)[1]);
-  for (const p of ["/progetto/.git/hooks/pre-commit", "/progetto/.git/config", "/a/b/.git/hooks/post-merge.sample"]) {
-    assert.ok(re.test(p), `scrittura non negata: ${p}`);
-  }
-  for (const p of ["/progetto/.git/HEAD", "/progetto/config", "/progetto/note.md"]) {
-    assert.ok(!re.test(p), `scrittura negata per sbaglio: ${p}`);
+  const gits = text.split("\n").filter((l) => l.startsWith("(deny file-write* (regex")).map((l) => new RegExp(/\(regex #"(.*)"\)/.exec(l)[1]));
+  assert.ok(gits.length, "manca il divieto di scrittura su .git/hooks e .git/config");
+  const denied = (p) => gits.some((re) => re.test(p));
+  for (const p of [
+    "/progetto/.git/hooks/pre-commit", "/progetto/.git/config", "/a/b/.git/hooks/post-merge.sample",
+    "/progetto/.git/config.worktree",
+    // gitdir annidati: sottomoduli e worktree, letti ed eseguiti dal git dell'utente fuori sandbox
+    "/progetto/.git/modules/sub/hooks/pre-commit", "/progetto/.git/modules/sub/config",
+    "/progetto/.git/worktrees/w/hooks/pre-commit", "/progetto/.git/worktrees/w/config",
+  ]) assert.ok(denied(p), `scrittura non negata: ${p}`);
+  for (const p of ["/progetto/.git/HEAD", "/progetto/config", "/progetto/note.md", "/progetto/.git/modules/sub/HEAD"]) {
+    assert.ok(!denied(p), `scrittura negata per sbaglio: ${p}`);
   }
 });
 
@@ -329,7 +338,14 @@ test("validate(text, { home, root }) rifiuta la home tornata scrivibile, la rege
   const homeAllowed = text.replace(/^\(allow file-write\* .*\)$/m, (l) => `${l.slice(0, -1)} ${clause(home)})`);
   assert.ok(validate(homeAllowed, { home, root }).some((e) => /home/.test(e)), "la home tornata scrivibile non viene vista");
 
-  const noGit = text.replace(/^\(deny file-write\* \(regex .*$/m, "");
+  // ogni clausola .git è indispensabile: togliendone una il profilo va rifiutato
+  const gitLines = text.split("\n").filter((l) => l.startsWith("(deny file-write* (regex"));
+  assert.equal(gitLines.length, 2, `clausole .git inattese: ${gitLines.join(" | ")}`);
+  for (const line of gitLines) {
+    const without = text.split("\n").filter((l) => l !== line).join("\n");
+    assert.ok(validate(without, { home, root }).some((e) => /git/.test(e)), `clausola .git tolta e non vista: ${line}`);
+  }
+  const noGit = text.split("\n").filter((l) => !l.startsWith("(deny file-write* (regex")).join("\n");
   assert.ok(validate(noGit, { home, root }).some((e) => /git/.test(e)), "manca il divieto .git non viene visto");
 
   const noRoot = text.split("\n").filter((l) => !(l.startsWith("(deny file-write*") && l.includes(clause(root)))).join("\n");
@@ -352,7 +368,7 @@ test("probes: una scrittura permessa o una negata che non nega fanno fermare l'a
       const p = argv[argv.length - 1];
       const inside = (d) => p.startsWith(`${path.resolve(d)}${path.sep}`);
       const allowed = (!denyRuntime && (inside(runtime) || inside(tmp))) || (!denyWrite && inside(write)) || (allowHome && inside(home));
-      const ok = !/\.git\/(hooks\/|config$)/.test(p) && allowed;
+      const ok = !gitDenied(p) && allowed;
       return { status: ok ? 0 : 1, stdout: "", stderr: "Operation not permitted" };
     };
     return run;
@@ -364,6 +380,11 @@ test("probes: una scrittura permessa o una negata che non nega fanno fermare l'a
   // le repo finte sono del motore: hook e config negati lì, mai nella cartella dell'utente
   assert.match(text, /negata: .*\.yano-prova-git-prova-[0-9a-f]+\/\.git\/hooks\/pre-commit/);
   assert.match(text, /negata: .*\.yano-prova-git-prova-[0-9a-f]+\/\.git\/config/);
+  // gitdir annidati nella repo finta: sottomoduli e worktree, negati come i diretti
+  assert.match(text, /negata: .*\.yano-prova-git-prova-[0-9a-f]+\/\.git\/modules\/s\/hooks\/pre-commit/);
+  assert.match(text, /negata: .*\.yano-prova-git-prova-[0-9a-f]+\/\.git\/modules\/s\/config/);
+  assert.match(text, /negata: .*\.yano-prova-git-prova-[0-9a-f]+\/\.git\/worktrees\/w\/hooks\/pre-commit/);
+  assert.match(text, /negata: .*\.yano-prova-git-prova-[0-9a-f]+\/\.git\/worktrees\/w\/config/);
   assert.match(text, /permessa: .*rt.*prova-/);
   assert.match(text, /permessa: .*progetti[/\\]\.yano-prova-/);
   assert.equal(fs.readdirSync(runtime).length, 0, `le prove lasciano file dietro: ${fs.readdirSync(runtime)}`);
@@ -402,7 +423,7 @@ test("probes: voci ignorate e cartelle write dell'utente restano come sono (nien
     seen.push(p);
     const inside = (d) => p.startsWith(`${path.resolve(d)}${path.sep}`);
     const allowed = inside(runtime) || inside(tmp) || inside(write);
-    return { status: !allowed || /\.git\/(hooks\/|config$)/.test(p) ? 1 : 0, stdout: "", stderr: "Operation not permitted" };
+    return { status: !allowed || gitDenied(p) ? 1 : 0, stdout: "", stderr: "Operation not permitted" };
   };
   const res = probes({ profile: "/rt/x.sb", home, runtime, tmpdir: tmp, writeDirs: [write, missing], run });
   assert.equal(res.ok, true, res.lines.join("\n"));
@@ -490,6 +511,9 @@ test("solo macOS: scritture negate fuori dalla lista, permesse dentro (sandbox-e
   const tmp = mkHome();
   const scrivibile = path.join(home, "progetti");
   fs.mkdirSync(path.join(scrivibile, ".git", "hooks"), { recursive: true });
+  // gitdir annidati con i genitori già esistenti: se il touch fallisce è Seatbelt, non ENOENT
+  fs.mkdirSync(path.join(scrivibile, ".git", "modules", "s", "hooks"), { recursive: true });
+  fs.mkdirSync(path.join(scrivibile, ".git", "worktrees", "w", "hooks"), { recursive: true });
   fs.mkdirSync(path.join(home, ".local", "bin"), { recursive: true });
   fs.mkdirSync(path.join(home, "Library"), { recursive: true });
   fs.writeFileSync(path.join(home, ".gitconfig"), "");
@@ -506,6 +530,8 @@ test("solo macOS: scritture negate fuori dalla lista, permesse dentro (sandbox-e
   for (const p of [
     path.join(home, ".local", "bin", "herdr"), path.join(home, ".gitconfig"),
     path.join(scrivibile, ".git", "hooks", "pre-commit"), path.join(scrivibile, ".git", "config"),
+    path.join(scrivibile, ".git", "modules", "s", "hooks", "pre-commit"), path.join(scrivibile, ".git", "modules", "s", "config"),
+    path.join(scrivibile, ".git", "worktrees", "w", "hooks", "pre-commit"), path.join(scrivibile, ".git", "worktrees", "w", "config"),
     path.join(home, "nuovo-file"), path.join(home, ".yano-sandbox-evasione"),
   ]) assert.notEqual(touch(p), 0, `scrittura permessa fuori dalla lista: ${p}`);
   // rinomina di ~/Library: stessa classe della scrittura nella home

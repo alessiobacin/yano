@@ -273,8 +273,11 @@ rompono bash e il caricatore di macOS. La home, `~/.local/bin` (comandi nel `PAT
 `~/Library` **non** sono scrivibili.
 
 Dentro una cartella scrivibile resta negato ciò che git esegue: ogni `*.git/hooks/*` e `*.git/config`
-(compreso `core.pager`, che girerebbe fuori sandbox). Gli altri divieti valgono nei loro percorsi
-veri — non replicati sotto ogni cartella scrivibile: la repo yano (`ROOT`), le shell di login
+(compreso `core.pager`, che girerebbe fuori sandbox), anche nei **gitdir annidati**
+(`.git/modules/*/hooks/*`, `.git/modules/*/config`, `.git/worktrees/*/hooks/*`, `.git/worktrees/*/config`:
+sono i sottomoduli e i worktree, che il tuo git legge ed esegue fuori sandbox). Gli altri divieti
+valgono nei loro percorsi veri — non replicati sotto ogni cartella scrivibile: la repo yano (`ROOT`),
+le shell di login
 (`~/.zshrc`, `~/.zshenv`, `~/.bashrc`, `~/.profile`, …), `~/Library/LaunchAgents`/`LaunchDaemons`,
 `~/.config/autostart`, `~/.config/systemd/user`, `~/.config/fish`, `~/.config/herdr` sono negati nella
 home, che non è scrivibile (e con lei `~/.local/bin` e `~/.gitconfig`).
@@ -282,7 +285,8 @@ Una cartella in `write` è **fiducia piena** su quella cartella: chi ci scrive p
 strumenti fuori sandbox eseguono (tranne hook e `config` di git).
 
 Una conseguenza pratica: dentro la sandbox **git** è in sola lettura (`status`, `log`, `diff` funzionano).
-`git init`, `git clone` e `git commit` no: scrivono `.git/config` e `.git/hooks`, che il profilo nega
+`git init`, `git clone` e `git commit` no (nemmeno con sottomoduli o worktree): scrivono `.git/config` e
+`.git/hooks`, che il profilo nega
 perché il tuo git gira **fuori** sandbox e da lì esegue `core.pager`/`core.hooksPath`. Lo script di
 lancio imposta comunque `GIT_TEMPLATE_DIR` su una cartella vuota, così l'errore è quello del file
 davvero negato e non la copia degli hook di esempio.
