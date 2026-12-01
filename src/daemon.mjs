@@ -108,6 +108,9 @@ export function prepareOrchestrator({ runtime, promptSource, owner = "", model =
   const envMap = {
     ...command.env,
     YANO_HOME: yanoHome,
+    // Template di git vuoti: il profilo nega `.git/hooks`, e `git init`/`clone` morirebbero
+    // copiando gli hook di esempio (fatal: cannot copy …: Permission denied).
+    ...(sbx.gitTemplates ? { GIT_TEMPLATE_DIR: sbx.gitTemplates } : {}),
     ...(owner ? { YANO_OWNER: owner } : {}),
     ...(mqttUser ? { YANO_MQTT_USER: mqttUser } : {}),
     ...(mqttPassword ? { YANO_MQTT_PASSWORD: mqttPassword } : {}),

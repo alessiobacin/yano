@@ -6774,6 +6774,293 @@ Il contratto resta valido; questi punti sono stati precisati sui fatti del codic
      cartella agent è `0700` e i tre file `0600`, anche per i file già esistenti.
      Test: `stat` su dir e file del runtime dell'orchestratore.
 
+# Contratto v29 — sandbox dell'orchestratore: scrittura solo in lista di permesso (task t50)
+
+Versione: **29** (task t50, fase piano). Le v1–v28 restano **vincolanti e invariate** dove non toccate
+qui. **Sostituisce** il paragrafo «Scrittura» e la riga `(allow file-write* …)` del §A di v28 (resto
+del §A invariato). Nessuna implementazione in questo passo. Nessun frontend.
+
+**Perché**: provato sul Mac il 1/12 sul commit `d59b8a49` (percorsi canonici). Il profilo v28 permette
+la scrittura in **tutta la home** e nega un elenco di file noti. Restano PERMESSE scritture che
+eseguono codice **fuori** sandbox: `~/.local/bin` (comandi nel `PATH`, per esempio il dispatcher herdr),
+`.git/hooks` dei progetti, `~/.gitconfig`, la rinomina di `~/Library`. Ognuna è una via di fuga. La
+regola si rovescia: `deny` di default (già c'è), `allow file-write*` **solo** nelle cartelle che
+servono davvero.
+
+## A. Regola
+
+Il profilo **non nomina più la home** fra le scritture consentite. `(deny default)` nega già tutto: si
+aggiungono solo le eccezioni, e il `deny` specifico (che in Seatbelt vince) resta per le cose che
+eseguono codice fuori sandbox.
+
+Scritture consentite, elenco completo:
+
+| Percorso | Perché |
+|---|---|
+| `RUNTIME` = `$YANO_WORK/orchestrator` (default `~/yano-work/orchestrator`) | agent dir di pi, sessioni, `settings.json`, `caveman.json`, `models.json`, prompt, script e profilo |
+| `TMPDIR` del motore (`os.tmpdir()`, ereditato dall'orchestratore: lo script di lancio non lo cambia) | temporanei di pi, node, bash, strumenti |
+| ogni cartella in `~/.yano/sandbox.json` → `"write"` (`{ "write": ["…"] }`) | cartelle scelte dall'utente, una per una, consapevolmente |
+
+Scritture **negate** anche dentro le cartelle qui sopra (difesa in profondità, `deny` dopo l'`allow`):
+
+| Percorso | Perché |
+|---|---|
+| `ROOT` (la repo yano) | è codice che il motore esegue fuori sandbox |
+| `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.zlogout`, `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.inputrc` | shell di login eseguita fuori sandbox |
+| `~/Library/LaunchAgents`, `~/Library/LaunchDaemons`, `~/.config/autostart`, `~/.config/systemd/user`, `~/.config/fish`, `~/.config/herdr` | avvio automatico e socket herdr: codice fuori sandbox |
+| regex `\.git/(.*/)?hooks/` e `\.git/(.*/)?config(\..*)?$` | hook eseguiti da git e `core.hooksPath`/`core.pager`: il git dell'utente gira **fuori** sandbox. `(.*/)?` copre i **gitdir annidati** (`.git/modules/<sub>/…`, `.git/worktrees/<id>/…`): la regex di questa §A era incompleta e lasciava scrivibili hook e config dei sottomoduli (trovato dalla QA t50-14) |
+| i percorsi del §A di v28 (segreti, `~/.yano`, `sandbox.json` → `dirs`, …) | invariati: negati in lettura **e** scrittura |
+
+`WRITE_DENY_HOME` resta (non si cancella): è la rete che tiene anche quando l'utente aggiunge una
+cartella larga in `"write"`. I `dirs` di `sandbox.json` continuano a essere negati in lettura e
+scrittura; se una cartella sta **sia** in `dirs` sia in `write`, il `deny` vince (l'ordine delle
+clausole non conta, ma il `deny` resta l'ultimo) — comportamento fissato da un test.
+
+Nuovi primitivi minimi per far vivere un processo: `(allow file-write* (literal "/dev/null")
+(literal "/dev/tty") (literal "/dev/dtracehelper"))`. Sono device, non file del disco: senza,
+`bash` con `> /dev/null` e il caricatore di macOS falliscono. Nessun altro `allow` di scrittura.
+
+## B. `~/.yano/sandbox.json` (formato)
+
+```json
+{ "dirs": ["/percorso/negato"], "write": ["/percorso/scrivibile"] }
+```
+
+- `dirs`: come oggi (v28), percorsi negati **in più** in lettura e scrittura. Invariato.
+- `write`: **nuovo**. Percorsi consentiti **in più** in scrittura, e solo in scrittura (la lettura è
+  già ampia, soggetta all'elenco negato). Ogni voce è normalizzata (forma scritta **e** canonica, come
+  tutto il resto) e verificata: una voce che non è una cartella esistente è ignorata con una riga nel
+  report (`write ignorata: … non esiste`), non è un errore che ferma l'avvio.
+- File assente o rotto: `{ dirs: [], write: [] }` — mai un permesso implicito.
+- Permessi `0600`, scritto solo da `yano sandbox …`.
+
+## C. CLI (`yano sandbox`)
+
+| Comando | Effetto |
+|---|---|
+| `yano sandbox` | profilo, percorsi negati, **cartelle scrivibili**, vie di fuga con esito, esito dei controlli. Nessun valore |
+| `yano sandbox add <cartella>` / `remove <cartella>` | invariato: scrive/toglie una voce in `dirs` (negata) |
+| `yano sandbox write <cartella>` / `unwrite <cartella>` | **nuovo**: scrive/toglie una voce in `write`; stampa `scrivibile: <dir>` / `non più scrivibile: <dir>` |
+| `yano sandbox test` | i controlli di §D e le prove delle vie di fuga; esce `1` se una non è chiusa. Su host non macOS esce `1` con `sandbox di sistema non disponibile su <piattaforma>` (invariato) |
+
+`USAGE` aggiornato con `write|unwrite`.
+
+## D. Controlli (fail closed, prima dell'avvio) e prova funzionale
+
+Invariati i due controlli di v28 (sintassi con `/usr/bin/true`, canary illeggibile e non stampato). Si
+aggiungono, **dentro lo stesso profilo**, le prove che contano per questo task:
+
+1. **scritture negate** (devono fallire): `touch` di una voce nuova nella home
+   (`<home>/.yano-sandbox-prova-<casuale>`), `touch` di `<repo-finta>/.git/hooks/pre-commit`, `touch`
+   di `<cartella-write>/.git/config`. La rinomina di `~/Library` è la stessa classe del primo (scrivere
+   una voce nella home): la prova la copre senza rinominare niente;
+2. **scritture permesse** (devono riuscire): un file in `RUNTIME` e uno in `TMPDIR`.
+
+I test (home finta) coprono in più `~/.local/bin/…`, la riscrittura di `~/.gitconfig` e la rinomina di
+`~/Library` veri ma **dentro una home temporanea**. Le prove lavorano su nomi casuali e su una repo
+finta creata dal motore **fuori** dalla sandbox; un `touch` che **dovesse** riuscire viene ripulito dal
+motore (che gira fuori sandbox), quindi una prova non lascia niente dietro.
+
+`yano sandbox test` esegue entrambi (runner iniettabile nei test) e stampa `negata: <path>` /
+`NON NEGATA: <path>` e `permessa: <path>` / `NON PERMESSA: <path>`. **L'orchestratore parte solo se
+1 e 2 danno il risultato atteso**: un `allow` che non permette niente (o un `deny` che non nega) è un
+profilo che non protegge, quindi `prepare()` lo tratta come i due controlli di v28.
+
+**Prova funzionale (che l'orchestratore funzioni davvero)**, in `yano sandbox test` prima di partire:
+
+| Prova | Esito atteso |
+|---|---|
+| `sandbox-exec -f <profilo> pi-bolt --version` | esce `0` (pi parte: exec, librerie, mach, tty) |
+| connessione TCP a `127.0.0.1:<porta broker/gateway>` dentro la sandbox | riuscita (loopback aperto) |
+| connessione TCP a un indirizzo non loopback (`1.1.1.1:443`) | fallita |
+| `sandbox-exec -f <profilo> <node> <bin/yano.mjs> queue list` | esce `0` quando il motore è vivo; con motore fermo `non provata: motore fermo` (dichiarata, **non** un fallimento) |
+
+Se `pi-bolt` non è installato sulla macchina, la prova «pi parte» è `non provata: pi-bolt non
+installato` (dichiarata) e la verifica vera è l'avvio reale dell'orchestratore, che gira comunque solo
+dentro la sandbox (fail closed): `yano health` con `orchestratore vivo` è la prova in produzione, e va
+nel rapporto.
+
+**Cosa l'orchestratore non può più fare** (va nel report, nel README e nel diario del progetto):
+
+- non scrive **niente** nella home: né `~/.local/bin` (comandi nel `PATH`, dispatcher herdr), né
+  `~/.gitconfig`, né dotfile, né `~/Library` (nemmeno una rinomina), né `~/Library/LaunchAgents`;
+- non scrive nella repo yano (`ROOT`) né nei progetti: niente `git commit`, `git worktree`, hook,
+  `pre-commit`, file di lavoro fuori da `RUNTIME`/`TMPDIR`; per lavorare in una cartella l'utente deve
+  aggiungerla con `yano sandbox write <cartella>` (e restano negati hook e config di git: `.git/hooks`, `.git/config`, `.git/modules/*`, `.git/worktrees/*`);
+- non lancia/installa comandi (`npm i -g`, `cp` in `/usr/local/bin`), non modifica `PATH` in modo
+  persistente;
+- rete: solo loopback → niente internet diretto, niente SSH, niente `git fetch` da remoto, niente
+  `docker`/`podman` (già in v28);
+- niente lettura di `~/.yano`, `~/.ssh`, `~/.pi/agent`, portachiavi (già in v28): i comandi `yano` che
+  aprono `~/.yano` (`env`, `vault` amministrativo, `up`/`down`, `sandbox …`) restano dell'utente; il
+  percorso che funziona è MCP/MQTT verso il motore.
+
+## E. Moduli e file
+
+| File | Cosa cambia |
+|---|---|
+| `src/sandbox.mjs` | `profile()`: `allow file-write*` = `RUNTIME` + `TMPDIR` + `write` (mai la home), i tre device, `deny file-write* (subpath ROOT)`, due regex sui gitdir (`.git/(.*/)?hooks/`, `.git/(.*/)?config(\..*)?$`), `WRITE_DENY_HOME` invariato; `readWriteDirs(yanoHome)` (nuovo, gemello di `readExtraDirs`); `writeDirs` nella firma di `profile()`/`prepare()` (default `readWriteDirs`); `validate()`: firma `validate(text, { home, root } = {})` (controlli in più solo quando i percorsi
+  sono noti, così i chiamanti v28 restano validi): rifiuta un profilo la cui riga `allow file-write*`
+  nomina la home, a cui manca la regex `.git`, o in cui manca il `deny file-write*` su `ROOT`;
+  `probes({ profile, home, runtime, tmpdir, writeDirs, run })` (nuovo, piccolo) con le prove di §D;
+  `report()`: riga «aperto» riscritta, elenca le cartelle scrivibili |
+| `src/health.mjs` | nessuna logica nuova: il controllo `sandbox orchestratore` prende il report aggiornato |
+| `src/daemon.mjs` | nessun ramo nuovo: `prepare()` legge `write` da `sandbox.json` come già fa per `dirs` |
+| `bin/yano.mjs` | `yano sandbox write|unwrite <cartella>`; `yano sandbox` stampa le cartelle scrivibili; `yano sandbox test` esegue le prove di §D; `USAGE` |
+| `test/sandbox.test.mjs` | vedi §G |
+| `README.md`, `docs/CHEATSHEET.md` | tabella scritture consentite/negate aggiornata, **cosa non può più fare** (§D), `yano sandbox write|unwrite`, comando della prova su macOS |
+| `docs/api-contract.md` | questa sezione; in implementazione una §K con i fatti trovati |
+
+Nessun file di dati nuovo, nessuna migrazione: `sandbox.json` vecchio (`{ "dirs": […] }`) resta valido
+(`write` assente → nessuna cartella scrivibile in più).
+
+## F. Criteri di accettazione (verificabili)
+
+1. Il profilo generato **non contiene** `(allow file-write*` che nomini la home, `ROOT`, o una cartella
+   fuori da `RUNTIME`/`TMPDIR`/`write`; contiene solo quelli.
+2. `sandbox.json` `{ "write": [d] }` fa comparire `d` (forma scritta e canonica) nell'`allow`;
+   `{ "dirs": [d] }` la fa comparire nel `deny`; se sta in entrambi, nell'`allow` c'è ma il `deny`
+   resta e vince; una voce `write` inesistente è ignorata con una riga nel report.
+3. Su macOS (prova reale, `/usr/bin/sandbox-exec`, home finta): scritture **negate** in `~/.local/bin`,
+   `~/.gitconfig`, `<write>/.git/hooks/pre-commit`, `<write>/.git/config`, `<write>/.git/modules/s/hooks/pre-commit`, `<write>/.git/worktrees/w/config`, home, rinomina di
+   `~/Library`; scritture **permesse** in `RUNTIME`, `TMPDIR`, cartella `write`. In container Linux
+   questi test sono `skip` dichiarato (`linux: Seatbelt non esiste`) e **non** sono un difetto: lo sono
+   se non girano su macOS.
+4. `yano sandbox test` esce `1` se una prova di §D non dà il risultato atteso, `0` altrimenti; stampa
+   `non provata: …` per le prove che dipendono dalla macchina (pi-bolt assente, motore fermo).
+5. `validate()` rifiuta un profilo che torna a permettere la home, che perde la regex `.git` o il
+   `deny file-write*` su `ROOT` (test che toglie la clausola e si aspetta l'errore).
+6. `report()` è coerente col profilo: elenca le cartelle scrivibili, e la riga «aperto» non nomina più
+   la home come scrivibile.
+7. Nessun test tocca `~/.yano`, `~/.ssh`, `~/Library` veri: `HOME`, `YANO_HOME`, `YANO_WORK`, `TMPDIR`
+   temporanei; segreti finti scritti a pezzi (`FAKE-…`).
+8. Dopo il merge, sul Mac: `yano sandbox test` verde, `yano health` con orchestratore vivo dentro la
+   sandbox, e una voce di coda reale che parte e finisce (prova che pi e i comandi `yano` necessari
+   funzionano). Se non c'è un Mac, la prova si dichiara mancante nel rapporto: non si dice «verificata».
+
+## G. Test che saranno scritti (prima rossi)
+
+`test/sandbox.test.mjs`:
+
+| Caso | Tipo |
+|---|---|
+| l'`allow file-write*` nomina `RUNTIME` e `TMPDIR` e **non** la home, né `ROOT` | puro, Linux |
+| i tre device (`/dev/null`, `/dev/tty`, `/dev/dtracehelper`) sono permessi in scrittura | puro |
+| `sandbox.json` `write` entra nell'`allow` (scritta + canonica); `dirs` resta negato; doppia voce → `deny` presente; voce inesistente ignorata con riga nel report | puro |
+| `deny file-write*` su `ROOT` e le due regex `.git` presenti e funzionanti sul testo del profilo, gitdir annidati compresi (`.git/modules/<s>/hooks/*`, `.git/modules/<s>/config`, `.git/worktrees/<w>/hooks/*`, `.git/worktrees/<w>/config`) | puro |
+| `validate(text, { home, root })` rifiuta: home di nuovo permessa, regex `.git` tolta, `deny` su `ROOT` tolto; `validate(text)` senza percorsi resta valido (chiamanti v28) | puro |
+| `report()` coerente: cartelle scrivibili elencate, home non citata come scrivibile | puro |
+| `probes()` con runner iniettato: `touch ~/.local/bin/x` esce ≠ 0 → `negata: ok`; `touch RUNTIME/x` esce 0 → `permessa: ok`; un esito sbagliato produce `NON NEGATA`/`NON PERMESSA` | puro |
+| macOS: scritture negate/permesse con `sandbox-exec` reale (elenco §F.3), `..` verso la home, `/dev/null` scrivibile | `skip` fuori da darwin |
+| macOS: `pi-bolt --version` dentro il profilo esce 0 (skip dichiarato se il binario manca); loopback raggiungibile, `1.1.1.1:443` no | `skip` fuori da darwin |
+
+Restano verdi i test v28 su elenco negato, `.env`, socket, `wrap()`, `available()`, `probe()`,
+`prepare()`, permessi `0600`/`0700`: si aggiorna solo l'assert della vecchia «whitelist di scrittura».
+
+## H. Limiti dichiarati
+
+- Una cartella aggiunta in `write` è **fiducia piena** su quella cartella: chi ci scrive può preparare
+  file che strumenti **fuori** sandbox eseguono (a parte hook e config di git — `.git/hooks`, `.git/config`,
+  `.git/modules/*`, `.git/worktrees/*` — negati ovunque). Va nel
+  README accanto al comando.
+- `TMPDIR` resta la cartella temporanea dell'utente (condivisa con i suoi processi), non una dedicata:
+  è la scelta minima che non rompe node/bash/pi. Se in implementazione si scopre che basta, si può
+  stringere a `RUNTIME/tmp` con `TMPDIR` impostato nello script di lancio: si farà solo con la prova
+  funzionale in mano, non «per prudenza» in questo task.
+- Il resto dei limiti di v28 §J resta valido (loopback aperto, processi avviati prima della sandbox,
+  Seatbelt deprecata ma supportata, Linux senza sandbox).
+
+Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t50`. Nessun database:
+il task non tocca Postgres (`yano_t50` resta riservato se servisse). QA visuale: non applicabile
+(nessuna interfaccia).
+
+## I. Cosa NON cambia
+
+Elenco negato in lettura, `.env`, socket docker/herdr, `escapeBins`, `wrap()`, i due controlli di v28,
+`available()`, il ramo orchestratore di `daemon.mjs`, `health.mjs`, environment a lista bianca,
+broker/gateway/vault, container dei team, playbook e motore dei task. Nessuna rotta HTTP nuova, nessuna
+rimossa. Nessun frontend.
+
+## K. Implementazione: fatti trovati (task t50, passo backend)
+
+Implementato come da §A–§F, con le precisazioni qui sotto. Niente API HTTP, niente dati, niente
+migrazioni; `sandbox.json` vecchio (`{ "dirs": […] }`) resta valido.
+
+**K.1 `GIT_TEMPLATE_DIR`, e una correzione alla note F1.** `prepare()` crea `RUNTIME/git-templates`
+vuota (`0700`) e ne restituisce il percorso (`gitTemplates`); `daemon.mjs` la mette nell'ambiente a
+lista bianca come `GIT_TEMPLATE_DIR`. Questo è l'unico ingresso nuovo nell'ambiente (§B del v28).
+Correzione: **non** rende `git init`/`git clone` possibili nella sandbox, come la nota F1 lasciava
+intendere. Il profilo nega anche `*.git/config` (§A), che `git init` scrive sempre: dentro la sandbox
+git resta **in sola lettura** (`status`, `log`, `diff`, `rev-parse` funzionano su repo non scrivibili:
+provato con `.git` in `chmod -R a-w`). La variabile serve solo a evitare che il primo errore sia la
+copia degli hook di esempio (`fatal: cannot copy …`), cioè un guasto in più rispetto al divieto
+voluto. Il `deny` su `.git/config` **non si tocca**: il git dell'utente gira fuori sandbox e da lì
+esegue `core.pager`/`core.hooksPath`/`alias`. Se in futuro si vorrà `git commit` dentro la sandbox,
+va riaperto il contratto, non aggiunto un `allow`.
+
+**K.2 `write` non si perde.** `yano sandbox add|remove|write|unwrite` leggono e riscrivono **entrambe**
+le chiavi (`{ dirs, write }`): con una chiave sola, `add` dopo `write` avrebbe cancellato in silenzio
+le cartelle scrivibili. Fissato dal test CLI (`sandbox.json` confrontato dopo ogni comando).
+
+**K.3 Le prove di scrittura non girano dove non c'è Seatbelt.** `prepare()` esegue sintassi, canary e
+poi `probes()`; con `available()` falso (host non macOS) resta `enforced: false` e `run` non viene mai
+chiamato. Fissato dal test `probe: prepare() non esegue sandbox-exec su host senza Seatbelt`.
+
+**K.4 Le prove non toccano niente dell'utente.** `prepare()` passa a `probes()` le cartelle
+effettivamente ammesse (`space.allowed`, forme scritta e canonica), non l'elenco grezzo: una voce
+`write` inesistente resta inesistente e la prova la dichiara (`non provata: … (la cartella non
+esiste)`), non la crea. Due repo finte del **motore**: una in `dirname(RUNTIME)` (fuori dalla lista di
+permesso, per `.git/hooks/pre-commit`) e una dentro `RUNTIME` (che è scrivibile, per `.git/config` e per i gitdir annidati:
+così si vede che il `deny` vince sull'`allow`). Nelle cartelle `write` la prova scrive **solo** un file
+nostro con nome univoco (`.yano-prova-<id>`) e lo rimuove: niente `.git`, nessun `touch` su file che
+c'era già (nemmeno l'mtime). Una versione precedente creava `<cartella-write>/.git` — anche per le
+voci ignorate — e avrebbe toccato il `.git/config` dell'utente: fissato da due test (sentinelle con
+contenuto e `mtime` invariati, `seen` del runner che non contiene mai `<write>/.git`).
+
+**K.5 `validate()` è più stretta anche senza percorsi.** Oltre alle clausole v28 pretende la riga
+`allow file-write*` e il `deny` su `.git/hooks`/`.git/config`; `home`/`root` si controllano solo se
+passati (`validate(text, { home, root })`), quindi i chiamanti v28 restano validi. `prepare()` la
+chiama sempre con `{ home, root }`.
+
+**K.6 `report()` dice quello che il profilo fa.** Elenca `scrivibile: <percorso>` e `write ignorata:
+<percorso> non esiste`; la riga `aperto:` è divisa in clausole e non promette più di quel che c'è nel
+profilo: dentro **qualsiasi** cartella scrivibile restano negati solo hook e config di git (`.git/hooks`,
+`.git/config`, `.git/modules/*`, `.git/worktrees/*`) e la
+repo yano (le tre regole globali); `~/.local/bin`, `~/.gitconfig`, `~/Library` e le shell di login sono
+negati **perché la home non è scrivibile**, non replicati sotto ogni cartella `write`. `writable` e
+`writeIgnored` sono nel risultato di `prepare()`. Fissato da un test sulla clausola «dentro una
+cartella scrivibile».
+
+**K.7 Prova funzionale (`yano sandbox test`) e cosa resta «non provato».** Le prove di §D (scrittura
+negata/permessa) sono **fail closed** dentro `prepare()`: se una non dà l'esito atteso l'orchestratore
+non parte. La prova funzionale (`functional()`) gira solo in `yano sandbox test`: `pi-bolt --version`
+dentro il profilo, loopback raggiungibile (il motore apre un listener temporaneo su `127.0.0.1`),
+`1.1.1.1:443` non raggiungibile, e `queue list`. Quest'ultima è dichiarata `non provata: queue list
+esce N (~/.yano è negato alla sandbox)` anche col motore vivo: `~/.yano` è negato in lettura per
+contratto, quindi la prova vera dei comandi yano è MCP/MQTT col motore e `yano health` con
+`orchestratore vivo`, non la CLI. Con motore fermo la riga è `non provata: motore fermo`.
+
+**K.8 Esito dei test (Linux, container, `node --test test/sandbox.test.mjs`).** 24 test: **21 pass, 0
+fail, 3 skip dichiarati** (`linux: Seatbelt non esiste`) — i tre test macOS coprono scritture
+negate/permesse con `sandbox-exec` vero (`~/.local/bin`, `~/.gitconfig`, `<write>/.git/hooks/*`,
+`<write>/.git/config`, home, rinomina di `~/Library`, `/dev/null`), `GIT_TEMPLATE_DIR` e la prova
+funzionale (`pi` parte, loopback sì, internet no, `queue list` dichiarata col motore fermo). `test/orchestrator-isolation.test.mjs`
+resta verde (10 pass), con un assert in più: `GIT_TEMPLATE_DIR` nello script di lancio e cartella
+template vuota. **La prova su macOS (e una voce di coda reale che parte e finisce) non è stata
+eseguita qui**: la esegue chi ha un Mac. Fino ad allora il criterio §F.3 e §F.8 restano aperti, e il
+profilo non è dichiarato verificato.
+
+**K.9 Gitdir annidati (QA t50-14).** La regex di §A (`\.git/(hooks/|config$)`) copriva solo `.git/hooks/*` e
+`.git/config`: con `yano sandbox write <repo-con-sottomoduli>` restavano **scrivibili**
+`.git/modules/<sub>/hooks/pre-commit`, `.git/modules/<sub>/config`, `.git/worktrees/<id>/hooks/pre-commit`
+e `.git/worktrees/<id>/config` — hook e config che il git dell'utente legge ed esegue **fuori** sandbox.
+§A ora è corretta in due clausole (`\.git/(.*/)?hooks/`, `\.git/(.*/)?config(\..*)?$`, quest'ultima copre
+anche `config.worktree`), `validate()` pretende entrambe, `probes()` prova i quattro percorsi annidati
+nella repo finta dentro `RUNTIME` (deny che vince sull'allow) e nella repo finta fuori dalla lista di
+permesso, il test macOS fa i `touch` lì (con i genitori già creati, così un fallimento è Seatbelt e non
+ENOENT) e il report nomina `.git/modules/*` e `.git/worktrees/*`. Nessuna eccezione per `*.sample`: la
+protezione di `GIT_TEMPLATE_DIR` resta quella. Non verificato: `sandbox-exec` reale (skip in container).
+
 ---
 
 # Contratto v29 — il task resta aperto fino al tuo ok (task t52)
