@@ -143,7 +143,21 @@ test("git: status, log, diff, show senza pager, hook, textconv o driver esterni"
   const diff = gitread.gitRead({ project, action: "diff" }).text;
   assert.doesNotMatch(diff, /SEGRETO/, "il contenuto del .env è finito nel diff");
   const show = gitread.gitRead({ project, action: "show", rev: "HEAD" }).text;
-  assert.doesNotMatch(show, /SEGRETO/, "il contenuto del .env è finito in show");
+  assert.doesNotMatch(show, /\.env/, "il percorso .env è finito in show");
+  // Un segreto annidato (creds/secrets.json) non deve uscire: né nome né contenuto.
+  write(path.join(project, "creds", "secrets.json"), '{"token":"LEAK-ME-789"}\n');
+  git("add", "-f", "creds/secrets.json");
+  git("commit", "-m", "credenziale annidata");
+  write(path.join(project, "creds", "secrets.json"), '{"token":"LEAK-ME-790"}\n');
+  write(path.join(project, "sub", "service-account.json"), '{"key":"LEAK-ME-791"}\n');
+  const nestedStatus = gitread.gitRead({ project, action: "status" }).text;
+  assert.doesNotMatch(nestedStatus, /secrets\.json|service-account/, `status mostra un segreto annidato:\n${nestedStatus}`);
+  const nestedDiff = gitread.gitRead({ project, action: "diff" }).text;
+  assert.doesNotMatch(nestedDiff, /LEAK-ME|secrets\.json/, `diff mostra un segreto annidato:\n${nestedDiff}`);
+  git("add", "-f", "sub/service-account.json");
+  git("commit", "-m", "chiave di servizio annidata");
+  const nestedShow = gitread.gitRead({ project, action: "show", rev: "HEAD" }).text;
+  assert.doesNotMatch(nestedShow, /LEAK-ME|service-account/, `show mostra un segreto annidato:\n${nestedShow}`);
   assert.doesNotMatch(show, /\.env/, "il percorso .env è finito in show");
 });
 
@@ -232,6 +246,43 @@ test("esperimenti dell'analista: i cloni si accettano, ma gli strumenti non li l
   assert.throws(() => projects.read({ project: clone, path: "README.md" }), /progetto non registrato/);
   assert.throws(() => projects.search({ project: clone, query: "clone" }), /progetto non registrato/);
   assert.throws(() => projects.list(clone), /progetto non registrato/);
+});
+
+test("perimetro: la home e le sue dot-dir sensibili non sono progetti", () => {
+  const home = process.env.HOME;
+  for (const d of [".pi/agent", ".supermemory", ".config/llmproxy", ".docker"]) fs.mkdirSync(path.join(home, d), { recursive: true });
+  fs.writeFileSync(path.join(home, ".pi", "agent", "auth.json"), '{"key":"FAKE"}\n');
+  fs.writeFileSync(path.join(home, ".supermemory", "key"), "FAKE\n");
+  fs.writeFileSync(path.join(home, ".config", "llmproxy", "token"), "FAKE\n");
+  for (const d of [home, path.join(home, ".pi"), path.join(home, ".supermemory"), path.join(home, ".config", "llmproxy"), path.join(home, ".docker")]) {
+    assert.throws(() => projects.checkProject(d), /cartella riservata/, `${d} è stato accettato`);
+    assert.throws(() => projects.add(d), /cartella riservata/, `${d} è stato registrato`);
+  }
+  // Difesa in profondità: un registro manomesso non apre read e search.
+  const before = projects.load();
+  projects.save({ version: 1, dirs: [...before.dirs, fs.realpathSync(home)] });
+  try {
+    assert.throws(() => projects.read({ project: home, path: ".pi/agent/auth.json" }), /progetto non ammesso|progetto non registrato|percorso riservato/);
+    assert.throws(() => projects.search({ project: home, query: "FAKE" }), /progetto non ammesso|progetto non registrato/);
+    assert.throws(() => projects.list(home), /progetto non ammesso|progetto non registrato/);
+  } finally {
+    projects.save(before);
+  }
+});
+
+test("images: symlink a un segreto e file in una dot-dir sensibile sono rifiutati", () => {
+  const home = process.env.HOME;
+  fs.mkdirSync(path.join(home, ".pi", "agent"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".pi", "agent", "auth.json"), '{"key":"FAKE"}\n');
+  const link = path.join(tmp, "foto.png");
+  fs.symlinkSync(path.join(home, ".pi", "agent", "auth.json"), link);
+  assert.throws(() => projects.checkImages([link]), /immagine non ammessa/, "un symlink a un segreto è passato");
+  const inside = path.join(home, ".pi", "agent", "foto.png");
+  fs.writeFileSync(inside, "png");
+  assert.throws(() => projects.checkImages([inside]), /immagine non ammessa/, "un png in ~/.pi è passato");
+  const ok = path.join(tmp, "vera.png");
+  fs.writeFileSync(ok, "png");
+  assert.equal(projects.checkImages([ok]).length, 1, "un'immagine vera deve passare");
 });
 
 test("registro: nessun percorso duplicato fra cartelle annidate", () => {

@@ -33,8 +33,13 @@ export const secretPath = (rel) => String(rel).split(/[\\/]+/).filter(Boolean).s
 // Cartelle che non sono mai progetti né sorgenti di immagini.
 export const secretDirs = (home = os.homedir()) => [
   path.join(home, ".yano"), path.join(home, ".ssh"), path.join(home, ".gnupg"), path.join(home, ".aws"),
-  path.join(home, ".config", "gh"), path.join(home, "Library", "Keychains"), HOME,
+  path.join(home, ".kube"), path.join(home, ".docker"), path.join(home, ".pi"), path.join(home, ".supermemory"),
+  path.join(home, ".paperclip-secrets"), path.join(home, ".config", "gh"), path.join(home, ".config", "llmproxy"),
+  path.join(home, "Library", "Keychains"), HOME,
 ];
+
+// Mai un progetto, mai una sorgente di immagini: la home stessa e le sue dot-dir con credenziali.
+const reservedDir = (dir, home = os.homedir()) => dir === real(home) || secretDirs(home).some((s) => inside(real(s), dir));
 
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 // Confronto per componenti, non per prefisso di stringa: /a/bc non è dentro /a/b.
@@ -82,15 +87,14 @@ export function checkProject(project) {
   if (!fs.statSync(given).isDirectory()) throw new Error(`progetto non ammesso: non è una cartella (${given})`);
   const dir = real(given);
   if (inside(real(ROOT), dir)) throw new Error(`progetto non ammesso: è la repo di yano (${dir})`);
-  const reserved = secretDirs().some((s) => inside(real(s), dir));
-  if (reserved && !experimentDir(dir)) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
+  if (reservedDir(dir) && !experimentDir(dir)) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
   return dir;
 }
 
 export function add(project) {
   const dir = checkProject(project);
-  // Il perimetro di lettura resta quello di prima: né ~/.yano né i cloni degli esperimenti.
-  if (secretDirs().some((s) => inside(real(s), dir))) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
+  // Il perimetro di lettura resta quello di prima: né la home, né ~/.yano, né i cloni degli esperimenti.
+  if (reservedDir(dir)) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
   const state = load();
   // Una cartella già coperta da un progetto registrato non si aggiunge: niente percorsi duplicati.
   if (state.dirs.some((d) => inside(real(d), dir))) return dir;
@@ -124,9 +128,11 @@ export function checkImages(images = []) {
     const given = String(f);
     if (!IMAGE.test(given)) throw new Error(`immagine non ammessa: tipo non supportato (${given})`);
     if (!fs.existsSync(given) || !fs.statSync(given).isFile()) throw new Error(`immagine non ammessa: file non trovato (${given})`);
+    // `real` segue il link: quello che conta è il bersaglio, non il nome innocuo del collegamento.
     const dir = real(given);
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isFile()) throw new Error(`immagine non ammessa: file non trovato (${given})`);
     if (secretPath(path.basename(dir)) || secretPath(path.relative(os.homedir(), dir))) throw new Error(`immagine non ammessa: nome riservato (${given})`);
-    if (secretDirs().some((s) => inside(real(s), dir))) throw new Error(`immagine non ammessa: cartella riservata (${given})`);
+    if (reservedDir(dir)) throw new Error(`immagine non ammessa: cartella riservata (${given})`);
     if (inside(real(ROOT), dir)) throw new Error(`immagine non ammessa: è nella repo di yano (${given})`);
     return given;
   });
@@ -142,7 +148,7 @@ export function projectRoot(project) {
   if (!root) throw new Error(`progetto non registrato: ${given} (yano projects add ${given})`);
   // Un registro vecchio o modificato a mano non rende leggibile la repo di yano né i segreti.
   if (inside(real(ROOT), dir)) throw new Error(`progetto non ammesso: è la repo di yano (${dir})`);
-  if (secretDirs().some((s) => inside(real(s), dir))) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
+  if (reservedDir(dir)) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
   return root;
 }
 

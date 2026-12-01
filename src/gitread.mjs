@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { projectRoot, secretName } from "./projects.mjs";
+import { projectRoot, secretPath } from "./projects.mjs";
 
 const LIMIT = 64 * 1024;
 const REV = /^[A-Za-z0-9._~^/@-]+$/;
@@ -16,7 +16,8 @@ export const validPath = (rel) => {
   return !rel.split(/[\\/]/).some((s) => ["..", ".git"].includes(s.toLowerCase()));
 };
 
-const secretToken = (token) => secretName(token.replace(/^[ab]\//, "").replace(/^"|"$/g, ""));
+// Il percorso si guarda per segmenti: `creds/secrets.json` è un segreto, non solo `.env` in radice.
+const secretToken = (token) => secretPath(token.replace(/^[ab]\//, "").replace(/^"|"$/g, ""));
 
 // Le righe che nominano un file escluso spariscono; per i diff sparisce il blocco intero.
 export function filterExcluded(text) {
