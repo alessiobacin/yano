@@ -6774,6 +6774,65 @@ Il contratto resta valido; questi punti sono stati precisati sui fatti del codic
      cartella agent è `0700` e i tre file `0600`, anche per i file già esistenti.
      Test: `stat` su dir e file del runtime dell'orchestratore.
 
+---
+
+# Contratto v29 — meno giri di revisione: bloccanti e ritocchi (task t53)
+
+Obiettivo: un passo torna indietro solo per un difetto che conta. I rilievi minori non aprono un
+nuovo giro: restano in elenco nel diario e l'autore li applica al primo giro successivo.
+
+## Ingresso `yano_submit` — campo `findings` (solo `review`)
+
+```json
+"findings": [{ "text": "il totale ignora l'IVA (src/totale.mjs:12)", "blocking": true }]
+```
+
+- `text`: stringa non vuota; `blocking`: booleano vero (mai la stringa `"false"`).
+- `findings` fuori dalla review → `{ok: false, error: "findings vale solo nella review"}`.
+- Rilievo incompleto (testo vuoto o `blocking` non booleano) → `{ok: false, error: "rilievo incompleto: servono text (non vuoto) e blocking (true/false)"}`. Nulla cambia: l'incarico resta aperto.
+- `approved` con almeno un `blocking: true` → `{ok: false, error: "un rilievo bloccante non si approva: usa changes_requested"}`.
+- `changes_requested` con `findings` presenti e **zero** bloccanti → `{ok: false, error: "senza bloccanti i ritocchi non rimandano indietro: consegna approved"}`.
+- `changes_requested` senza `findings` → comportamento invariato (v6+): il testo di `summary` è il bloccante implicito e `summary` resta obbligatorio. Con `findings` il testo di `summary` non è più obbligatorio.
+
+Il motore non si fida della classificazione: la rende coercibile. Nessun verdetto nuovo:
+`approved` / `changes_requested` restano gli unici della review.
+
+## Effetti sui dati del task
+
+- `task.steps[id].touchups: string[]` — ritocchi non ancora applicati del passo.
+- `task.history` — voce `{type: "touchup", role, step, at, text}`, una per ritocco consegnato.
+- `sendBack` (review bocciata, `defects` del gate, `scanBack` grave) antepone `step.touchups` al
+  feedback e poi li svuota: i ritocchi si applicano alla prima volta che il passo torna a
+  lavorare, qualunque sia la causa, mai in un giro dedicato. Un solo giro: se l'autore non li
+  applica, il giro successivo non li ripete (restano nel diario).
+- Anche la review del merge (pulizia o conflitto risolto) usa lo stesso formato
+  `Review (bloccanti): …; ritocchi: …` ed è lei a dare il motivo del blocco, quindi regge anche con
+  `summary` vuoto; i ritocchi approvati restano in `step.touchups` e finiscono nel diario.
+- Nessuna migrazione: task senza `touchups` e senza voci `touchup` si leggono come prima.
+
+## Brief
+
+Il `brief` di ogni review (anche quella del piano) contiene la regola di classificazione e la
+parola `findings`. QA, gate, scansione, giudizio e sicurezza del gate non cambiano: `defects`
+continua a riaprire gli step e a contare come oggi.
+
+## Diario (`.yano/logs/*.md`)
+
+- `## Ritocchi (non bloccanti)` — dopo `## Problemi e correzioni`: una riga per consegna
+  (`- data (passo): testo`) con l'avvertenza che non rimandano indietro il passo.
+- `## Passi` — prima di `## Consumo per passo`: `| Passo | Giri | Consegne | Bocciature | Tempo |`.
+  Giri = `step.round` finale; Consegne = voci `deliver` del passo; Bocciature = `deliver` con
+  verdetto `changes_requested`/`failed`; Tempo = somma di (`consegna.at` − `since`), `-` se il dato
+  manca. Tutto dai soli eventi già registrati: nessun I/O, nessun LLM.
+
+## Limiti dichiarati
+
+- Un ritocco su un passo che non torna mai a lavorare (tipicamente il piano approvato dal CTO)
+  resta solo nell'elenco del diario: non esiste un giro in cui applicarlo.
+- Il motore non giudica se un ritocco è "piccolo": impone solo la coerenza (bloccante ⇒
+  `changes_requested`, soli ritocchi ⇒ `approved`) e non perde mai l'elenco.
+---
+
 # Contratto v29 — sandbox dell'orchestratore: scrittura solo in lista di permesso (task t50)
 
 Versione: **29** (task t50, fase piano). Le v1–v28 restano **vincolanti e invariate** dove non toccate

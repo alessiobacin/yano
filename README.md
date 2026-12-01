@@ -327,6 +327,8 @@ normale, non un ripiego.
 
    La revisione di sicurezza usa un modello diverso da chi ha scritto il codice. Il CTO può approvare di saltarla solo per modifiche piccole che non toccano accessi, dati, input, rete, dipendenze o segreti. È la lettura di un agente con `npm audit`: non sostituisce un'analisi di sicurezza professionale.
 
+   La review classifica ogni rilievo in `yano_submit` (`findings: [{text, blocking}]`): **bloccante** solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato; il resto è un **ritocco** che non rimanda indietro il passo e l'autore applica al primo giro successivo. Il motore lo rende coercibile: un bloccante non si approva, soli ritocchi non si bocciano. QA, gate, scansioni e revisione di sicurezza non cambiano.
+
 4. **Merge automatico** nel branch del progetto. File non committati, conflitti o progetto andato avanti vengono gestiti e ricontrollati. Yano non fa push né deploy se non sono nel brief.
 5. **Verifica dell'utente.** Dopo il merge il task passa a **da verificare**: gli agenti restano aperti e ti arriva l'avviso con cosa controllare. Si chiude solo col tuo `yano ok`; `yano resume` riesuma un agente o il team (vedi «Verifica: il task resta aperto finché non dai l'ok»).
 6. **Quando si ferma.** Solo per decisioni importanti (rischio di perdere dati, azioni irreversibili o verso l'esterno, spese, credenziali mancanti, requisiti in contraddizione) o per un blocco che non riesce a risolvere.
@@ -667,8 +669,13 @@ In ogni progetto: **`.yano/logs/`** (resta sul tuo computer, non entra nei commi
 - cronologia: chi (ruolo e modello), cosa, quando, in quanto tempo;
 - strumenti usati, comandi eseguiti, file toccati, errori incontrati;
 - problemi rilevati e **come sono stati corretti**; autorizzazioni; consulenze dell'advisor;
+- **ritocchi (non bloccanti)**: i rilievi della review che non hanno rimandato indietro il passo;
+- **per ogni passo**: giri, consegne, bocciature e tempo davvero speso sul passo (attese e blocchi esclusi);
 - **consumo per passo**: inferenze, token in ingresso, in uscita, letti da cache, contesto massimo,
   compattazioni (e il totale del task).
+
+Un ritocco su un passo che non torna mai a lavorare (tipicamente il piano approvato dal CTO) resta
+solo nell'elenco: non esiste un giro in cui applicarlo.
 
 Password, token e chiavi riconoscibili vengono oscurati.
 
@@ -1015,6 +1022,7 @@ La suite del progetto la esegue **il motore**, non gli agenti: prima di ogni inc
 - **Rapporto** in `.yano/tests/<sha>.json`, fuori da git: comando, esito (`passed`, `failed`, `timeout`, `not_run`), durata, conteggi solo se l'uscita li dice, **errori completi**. `passed` solo con uscita 0: un test non eseguito, fallito o scaduto non è mai “superato”. `timeout` è solo il nostro limite di tempo; un processo ucciso da un segnale esterno è `failed`. La suite gira con un **ambiente minimo** (`PATH`, `HOME`, poche variabili di sistema, le `YANO_TESTS_*`): mai le chiavi o i token del motore, e i valori noti dei segreti vengono sostituiti con `[REDACTED]` nell'uscita prima di finire nel rapporto e nel pacchetto di revisione.
 - **Pacchetto di revisione** nel brief di chi controlla: elenco dei file toccati, diff (troncato a 20000 caratteri, con il percorso del file completo), esito della suite con gli errori, riepilogo della scansione e l'ordine di non rilanciare la suite.
 - **In sviluppo** l'agente esegue solo i test dei file che tocca: la suite intera è compito del motore.
+- **Review: solo i bloccanti rimandano indietro**: chi controlla classifica i rilievi (`findings`) e il motore impone la coerenza — un bloccante non si approva, con soli ritocchi si consegna `approved` e l'autore li applica al giro successivo. `changes_requested` senza `findings` resta la bocciatura di prima (il testo di `summary` è il bloccante implicito). Gate, QA, scansioni e sicurezza non sono toccati.
 - **QA senza interfaccia**: se il task non ha pagine (frontend saltato e nessun file di interfaccia), il gate prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.
 
 Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo script `test` di `package.json`).

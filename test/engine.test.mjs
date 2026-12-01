@@ -655,3 +655,17 @@ test("memoria: il blocco sta dopo l'obiettivo e prima dei risultati precedenti",
   assert.doesNotMatch(noToken, /indicazioni: possono essere vecchie/);
   assert.doesNotMatch(down, /indicazioni: possono essere vecchie/);
 });
+
+test("il capo del team può avere il modello dell'advisor, gli altri controllori no", () => {
+  const team = loadTeam("dev");
+  const playbook = loadPlaybook("feature");
+  team.agents[playbook.escalateTo].model = team.advisor.model;
+  assert.deepEqual(modelRuleErrors(team, playbook), []);
+  team.agents.reviewer.model = team.advisor.model;
+  assert.ok(modelRuleErrors(team, playbook).some((e) => /advisor e reviewer/.test(e)));
+  const t = make();
+  t.steps.plan.advisorModels = ["consigliere"];
+  send(t, "backend", "done");
+  send(t, "cto", "approved", { models: ["consigliere"] });
+  assert.equal(t.steps.plan.status, "done");
+});

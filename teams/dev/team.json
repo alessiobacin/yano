@@ -35,7 +35,7 @@
   },
   "agents": {
     "cto": {
-      "model": "group:nvidia/nemotron-3.5-super-vl:free",
+      "model": "group:kimi-k3.1-pro",
       "prompt": "cto.md",
       "skills": [
         "technical-architecture-and-delegation"
