@@ -41,6 +41,10 @@ Tre file, tutti `0600`, tutti nella home del broker (`~/.yano/broker`):
 
 ### `policy.json` — il playbook di sicurezza (solo nomi, mai valori)
 
+Identità e permessi sono **della coppia `<team>/<agente>`**, non del team intero. Il team `teams`
+era il formato v1 (rimasto in `legacy`): non applica più nulla, vedi §B v29. Questo paragrafo e
+quello sui token sotto descrivono il modello superato; il formato attivo è in §B v29.
+
 ```json
 {
   "version": 1,
@@ -78,7 +82,7 @@ Tre file, tutti `0600`, tutti nella home del broker (`~/.yano/broker`):
 - Il token del team arriva al container solo come variabile d'ambiente (`YANO_VAULT_TOKEN`),
   quella del Mac non entra mai in un container.
 
-### Autorizzazione effettiva
+### Autorizzazione effettiva (superata — vedi §B v29)
 
 ```
 allow(team)   = policy.teams[team].secrets ∩ segreti esistenti     ("*" = tutti)

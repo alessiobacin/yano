@@ -28,6 +28,7 @@ const boxes = {
   AGENT_DIR: "/home/node/yano-agent",
   RUN_DIR: "/home/node/yano-run",
   boxName: (team) => `yano-${team}`,
+  agentIdentity: () => ({ uid: 2001, home: "/home/node/agents/a1", agentDir: "/home/node/agents/a1/pi", gitConfig: "/home/node/agents/.gitconfig" }),
   tmpDir: (id) => `/work/tmp/${id}`,
   ensureBox: () => {},
   createBoxWorktree: (_team, project, id) => ({ team: "dev", root: project, base: "main", worktree: `/work/tasks/${id}`, branch: `yano/${id}` }),
