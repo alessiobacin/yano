@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, readJson, writeJson, loadTeam } from "./config.mjs";
+import * as projectsApi from "./projects.mjs";
 
 export const QUEUE_FILE = path.join(HOME, "queue.json");
 export const DEFAULT_MAX = 2;
@@ -75,7 +76,11 @@ export function add(state, { project, title, description, brief, team: teamName 
   if (!project) throw new Error("serve il percorso assoluto del progetto");
   if (project === "-") throw new Error(`la coda vuole il percorso del progetto (non "-")`);
   if (!path.isAbsolute(project)) throw new Error("serve il percorso assoluto del progetto");
-  if (!fs.existsSync(project)) throw new Error(`progetto non trovato: ${project}`);
+  try {
+    projectsApi.checkProject(project);
+  } catch (err) {
+    throw new Error(err.message.includes("non esiste") ? `progetto non trovato: ${project}` : err.message);
+  }
   if (!title?.trim()) throw new Error("serve un titolo");
   let team;
   try {
@@ -87,6 +92,7 @@ export function add(state, { project, title, description, brief, team: teamName 
   if (wanted && !available.includes(wanted)) throw new Error(`il team ${teamName} non ha il playbook ${wanted} (${available.join(", ")})`);
   for (const id of after) if (!state.items.some((i) => i.id === id)) throw new Error(`dopo sconosciuto: ${id}`);
   for (const f of images) if (!IMAGE.test(f) || !fs.existsSync(f)) throw new Error(`immagine non trovata o di tipo non supportato: ${f}`);
+  projectsApi.checkImages(images);
   const id = `q${Math.max(0, ...state.items.map((i) => numId(i.id))) + 1}`;
   const item = {
     id,
@@ -110,6 +116,8 @@ export function add(state, { project, title, description, brief, team: teamName 
     recoverable: false,
     notifiedIdle: false,
   };
+  // Il registro si aggiorna solo a voce creata: un errore dopo non lascia una cartella registrata.
+  projectsApi.register(project);
   state.items.push(item);
   return item;
 }

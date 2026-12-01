@@ -1,5 +1,6 @@
 // Motore yano: unico proprietario dello stato dei task. Nessun LLM.
 import fs from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as engine from "./engine.mjs";
@@ -29,7 +30,8 @@ import * as queueApi from "./queue.mjs";
 import * as analystApi from "./analyst.mjs";
 import * as analystRun from "./analystrun.mjs";
 import * as healthApi from "./health.mjs";
-import * as sandboxApi from "./sandbox.mjs";
+import * as teamsApi from "./teams.mjs";
+import * as projectsApi from "./projects.mjs";
 import { install as installDeps } from "./deps.mjs";
 import * as procsApi from "./procs.mjs";
 import { agentStatus, createWatchdog, hurryText, nudgeText } from "./watchdog.mjs";
@@ -87,40 +89,34 @@ function visualResultOf(report) {
   };
 }
 
-// Runtime dell'orchestratore, fuori da ~/.yano: la sandbox nega ~/.yano, quindi i suoi file
-// (prompt, script, profilo, agent/) devono stare altrove.
+// Runtime dell'orchestratore, fuori da ~/.yano: prompt, script e cartella agent dei suoi file.
 export const orchestratorRuntime = () => path.join(process.env.YANO_WORK || path.join(os.homedir(), "yano-work"), "orchestrator");
 
 /**
- * Prepara prompt, agent dir, sandbox e script di lancio dell'orchestratore. Prima la sandbox:
- * se non è applicabile (fail closed) si lancia l'errore e nessuno script viene scritto.
+ * Prepara prompt, agent dir e script di lancio dell'orchestratore. Nessun isolamento di sistema: il
+ * limite è l'elenco di strumenti passato a `--tools` (contratto v30).
  */
-export function prepareOrchestrator({ runtime, promptSource, owner = "", model = "llmproxy", gatewayUrl, gatewayKey, mqttUser, mqttPassword, vault: vaultInfo = {}, spec = {}, sandbox = sandboxApi, herdr = herdrApi, home = os.homedir(), yanoHome = HOME, root = ROOT, platform = process.platform } = {}) {
-  // Su host non macOS `prepare` scrive il profilo ma dichiara `enforced: false` (nessun finto isolamento).
-  const sbx = sandbox.prepare({ home, yanoHome, runtime, root, platform });
+export function prepareOrchestrator({ runtime, promptSource, owner = "", model = "llmproxy", gatewayUrl, gatewayKey, mqttUser, mqttPassword, vault: vaultInfo = {}, spec = {}, herdr = herdrApi, home = os.homedir(), yanoHome = HOME } = {}) {
   fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
   const promptFile = path.join(runtime, "orchestrator.md");
   fs.writeFileSync(promptFile, fs.readFileSync(promptSource, "utf8").replaceAll("{{owner}}", owner), { mode: 0o600 });
   const agentDir = path.join(runtime, "agent");
   herdr.prepareAgentDirs({ orchestrator: { dir: agentDir, baseUrl: gatewayUrl, apiKey: gatewayKey } });
-  const command = herdr.agentCommand({ id: ORCH, role: ORCH, cwd: home, team: "dev", spec: { ...spec, model }, promptFile, extensions: herdr.ORCHESTRATOR.extensions, agentDir });
+  const command = herdr.agentCommand({ id: ORCH, role: ORCH, cwd: home, team: "dev", spec: { ...spec, model }, promptFile, extensions: herdr.ORCHESTRATOR.extensions, agentDir, allowTools: herdr.ORCHESTRATOR_TOOLS });
   // Ambiente a lista bianca: niente valori di .env, niente chiavi vere, niente socket da reindirizzare.
   const envMap = {
     ...command.env,
     YANO_HOME: yanoHome,
-    // Template di git vuoti: il profilo nega `.git/hooks`, e `git init`/`clone` morirebbero
-    // copiando gli hook di esempio (fatal: cannot copy …: Permission denied).
-    ...(sbx.gitTemplates ? { GIT_TEMPLATE_DIR: sbx.gitTemplates } : {}),
     ...(owner ? { YANO_OWNER: owner } : {}),
     ...(mqttUser ? { YANO_MQTT_USER: mqttUser } : {}),
     ...(mqttPassword ? { YANO_MQTT_PASSWORD: mqttPassword } : {}),
     ...(vaultInfo.url && vaultInfo.token ? { YANO_VAULT_URL: vaultInfo.url, YANO_VAULT_TOKEN: vaultInfo.token } : {}),
   };
-  const script = herdr.launchScript({ id: ORCH, env: envMap, cwd: home, args: command.args, runDir: runtime, sandbox: sbx.enforced ? sbx.profile : undefined });
-  return { script, profile: sbx.profile, enforced: sbx.enforced, report: sbx.report, promptFile, agentDir, env: envMap };
+  const script = herdr.launchScript({ id: ORCH, env: envMap, cwd: home, args: command.args, runDir: runtime });
+  return { script, promptFile, agentDir, env: envMap };
 }
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, sandbox = sandboxApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, credentials = { missing: vault.missingCredentials }, analyst = {} } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, credentials = { missing: vault.missingCredentials }, analyst = {} } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -752,10 +748,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       gatewayUrl: `http://127.0.0.1:${GATEWAY_PORT}/llm`, gatewayKey: secretsNow.gateway?.orchestrator,
       mqttUser: "yano", mqttPassword: secretsNow.host, vault: vaultInfo ?? {},
       spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, {}, { vault: vaultInfo }) },
-      sandbox, herdr: api,
+      herdr: api,
     });
-    // Il rapporto finisce nel log a ogni avvio: cosa è chiuso e cosa resta aperto.
-    for (const line of plan.report) log(`[${ORCH}] ${line}`);
     writeJson(orchFile, herdr.openTab({ workspace: herdrApi.ORCHESTRATOR.workspace, tab: ORCH, cwd: os.homedir(), script: plan.script }));
   }
 
@@ -1359,8 +1353,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       if (!project && loadTeam(teamName).workspace === "documents") project = documentsProject(teamName);
       if (!project || !path.isAbsolute(project)) throw new Error("serve il percorso assoluto del progetto");
+      // Il progetto deve esistere, non essere un segreto né la repo di yano; le immagini idem.
+      project = projectsApi.checkProject(project);
       if (!title?.trim()) throw new Error("serve un titolo");
       for (const f of images) if (!/\.(png|jpe?g|gif|webp)$/i.test(f) || !fs.existsSync(f)) throw new Error(`immagine non trovata o di tipo non supportato: ${f}`);
+      projectsApi.checkImages(images);
       const team = loadTeam(teamName);
       // La scelta del design si congela nel task: cambiare team.json non tocca i task in corso.
       const chosen = design !== undefined || team.design?.types ? designApi.taskDesign(teamName, team.design, design ?? {}) : undefined;
@@ -1431,6 +1428,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...wt });
       tasks.set(id, task);
       save(task);
+      // Il registro si aggiorna solo a task nato: un errore dopo non lascia una cartella registrata.
+      projectsApi.register(project);
       if (!team.onDemand) for (const role of Object.keys(team.agents)) spawnAgent(task, role);
       save(task);
       await run(task, effects);
@@ -1728,6 +1727,146 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       throw new Error(`azione sconosciuta: ${action}`);
     },
+    // Operazioni fisse al posto della shell: nessun comando o argomento libero (contratto v30, B).
+    async service({ action = "status", name } = {}) {
+      const known = ["broker", "vault", "gateway", "memory", "orchestrator", "engine"];
+      if (!known.includes(String(name ?? ""))) throw new Error(`servizio sconosciuto: ${name} (ammessi: ${known.join(", ")})`);
+      if (!["status", "restart"].includes(action)) throw new Error(`azione sconosciuta: ${action}`);
+      if (name === "engine" && action === "restart") throw new Error("il motore non si riavvia da solo: yano up nel terminale");
+      const check = {
+        broker: () => health.checkBroker(),
+        vault: () => health.checkVault(),
+        gateway: () => health.checkGateway(),
+        memory: () => health.checkMemory(),
+        engine: async () => ({ ok: true, detail: `pid ${process.pid}` }),
+        orchestrator: async () => ({ ok: online.has(ORCH), detail: online.has(ORCH) ? "collegato" : "non collegato" }),
+      }[name];
+      if (action === "restart") {
+        if (name === "broker") await health.startBroker();
+        else if (name === "vault") await health.restartVault();
+        else if (name === "memory") await memory.start({ log });
+        else if (name === "orchestrator") {
+          if (fs.existsSync(orchFile)) herdr.closeTab(readJson(orchFile));
+          spawnOrchestrator();
+        } else if (name === "gateway") {
+          // shortcut: se il gateway è fermo lo si avvia staccato; se è già vivo non si duplica.
+          const c = await health.checkGateway();
+          if (!c.ok) spawn(process.execPath, [path.join(ROOT, "src", "gateway.mjs")], { detached: true, stdio: "ignore" }).unref();
+        }
+      }
+      // L'orchestratore riparte in una tab: non c'è un controllo da attendere.
+      const c = action === "restart" && name !== "orchestrator" ? await waitOk(check) : await check();
+      return { name, ok: !!c.ok, detail: String(c.detail ?? "") };
+    },
+    async logs({ team, lines = 100 } = {}) {
+      const n = Math.min(200, Math.max(1, Number.isFinite(Number(lines)) ? Math.trunc(Number(lines)) : 100));
+      const t = loadTeam(String(team ?? ""));
+      if (!t.container) throw new Error(`il team ${team} non gira in container`);
+      const container = boxes.boxName(t.name);
+      if (!boxes.running(t.name)) throw new Error(`il container ${container} non è avviato`);
+      try {
+        return { team: t.name, container, text: String(boxes.docker(["logs", "--tail", String(n), container])).slice(0, 32 * 1024) };
+      } catch (err) {
+        throw new Error(`docker: ${String(err.message).slice(0, 300)}`);
+      }
+    },
+    async design({ action = "list", team = "dev", project, name, url } = {}) {
+      if (action === "list") return designApi.list(team);
+      if (!["brand", "ref"].includes(action)) throw new Error(`azione sconosciuta: ${action}`);
+      // Si scrive solo dentro un progetto registrato: la cartella è quella vera, dopo realpath.
+      if (!project) throw new Error("serve il progetto (cartella registrata)");
+      const dir = projectsApi.resolveProject(project);
+      if (action === "brand") return { file: await designApi.brand({ team, name, project: dir }) };
+      if (action === "ref") return { file: await designApi.ref({ team, url, project: dir }) };
+      throw new Error(`azione sconosciuta: ${action}`);
+    },
+    // Import di un team solo dopo l'ok dell'utente: teamPlan non scrive, teamImport esegue il piano.
+    async teamPlan({ source, names = [], all = false, into } = {}) {
+      if (!source) throw new Error("serve la sorgente (file o cartella da importare)");
+      const found = teamsApi.readSource(source);
+      if (!found.length) throw new Error(`niente da importare in ${source}`);
+      // `outside` non si accetta dallo strumento: un team importato dall'orchestratore non finisce
+      // mai nella repo di yano (la CLI, che e la tua shell, resta libera).
+      const params = { source: path.resolve(source), names: [...names], all: !!all, into: into ?? null, outside: true };
+      const agent = found.length === 1 && found[0].kind === "yano-agent";
+      let plan;
+      let chosen;
+      let variables = [];
+      if (agent) {
+        const check = teamsApi.importAgent(readJson(found[0].dir), { into, check: true });
+        plan = check.plan;
+        variables = check.variables;
+        chosen = [found[0].name];
+      } else {
+        const wanted = pickPackages(found, names, all);
+        plan = wanted.map((p) => `team ${p.name} (${p.agents} agenti) in yano-work/teams, fuori dalla repo di yano`).join("\n");
+        chosen = wanted.map((p) => p.name);
+      }
+      const token = randomUUID();
+      // Impronta del contenuto approvato: se la sorgente cambia, il token non vale più.
+      teamTokens.set(token, { at: Date.now(), params, fingerprint: fingerprint(found) });
+      return { token, plan, names: chosen, variables };
+    },
+    async teamImport({ token } = {}) {
+      const pending = teamTokens.get(String(token ?? ""));
+      teamTokens.delete(String(token ?? ""));
+      if (!pending || Date.now() - pending.at > 5 * 60_000) throw new Error("autorizzazione scaduta o diversa: rifai teamPlan");
+      const { params } = pending;
+      const found = teamsApi.readSource(params.source);
+      if (!found.length) throw new Error(`niente da importare in ${params.source}`);
+      // Quello che si importa deve essere esattamente quello che l'utente ha approvato.
+      if (fingerprint(found) !== pending.fingerprint) throw new Error("autorizzazione scaduta o diversa: rifai teamPlan");
+      const agent = found.length === 1 && found[0].kind === "yano-agent";
+      if (agent) {
+        const r = teamsApi.importAgent(readJson(found[0].dir), { into: params.into ?? undefined });
+        return { imported: [r.role], files: r.files, variables: r.variables };
+      }
+      const imported = [];
+      for (const p of pickPackages(found, params.names, params.all)) imported.push(teamsApi.importTeam(p, { outside: params.outside }).name);
+      return { imported, files: [], variables: [] };
+    },
+  };
+  // Token monouso dell'import: valgono 5 minuti, uno solo per piano approvato.
+  const teamTokens = new Map();
+  // Impronta del contenuto delle sorgenti di un import (nomi e byte): niente sorprese fra piano e sì.
+  const fingerprint = (found) => {
+    const h = createHash("sha256");
+    for (const p of found) {
+      h.update(p.name ?? path.basename(p.dir)).update(p.kind ?? "");
+      if (fs.statSync(p.dir).isFile()) {
+        h.update(fs.readFileSync(p.dir));
+        continue;
+      }
+      const walk = (dir) => {
+        for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+          const file = path.join(dir, e.name);
+          if (e.isDirectory()) walk(file);
+          else h.update(path.relative(p.dir, file)).update(fs.readFileSync(file));
+        }
+      };
+      walk(p.dir);
+    }
+    return h.digest("hex");
+  };
+  // Un riavvio è asincrono: si aspetta che il servizio risponda, non si guarda subito.
+  const waitOk = async (check, ms = 5000) => {
+    let c = await check();
+    for (const end = Date.now() + ms; !c.ok && Date.now() < end;) {
+      await new Promise((r) => setTimeout(r, 250));
+      c = await check();
+    }
+    return c;
+  };
+  const pickPackages = (found, names, all) => {
+    if (!names?.length) {
+      if (all || found.length === 1) return found;
+      throw new Error(`la sorgente ha ${found.length} team: indica quali, oppure all`);
+    }
+    return names.map((n) => {
+      const p = found.find((x) => x.name === n) ?? (found.filter((x) => x.name.endsWith(`-${n}`)).length === 1 ? found.find((x) => x.name.endsWith(`-${n}`)) : undefined);
+      if (!p) throw new Error(`nella sorgente non c'è "${n}" (yano team list)`);
+      return p;
+    });
   };
   const need = (id) => {
     const t = tasks.get(id);

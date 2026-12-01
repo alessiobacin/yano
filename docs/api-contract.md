@@ -6774,6 +6774,65 @@ Il contratto resta valido; questi punti sono stati precisati sui fatti del codic
      cartella agent è `0700` e i tre file `0600`, anche per i file già esistenti.
      Test: `stat` su dir e file del runtime dell'orchestratore.
 
+---
+
+# Contratto v29 — meno giri di revisione: bloccanti e ritocchi (task t53)
+
+Obiettivo: un passo torna indietro solo per un difetto che conta. I rilievi minori non aprono un
+nuovo giro: restano in elenco nel diario e l'autore li applica al primo giro successivo.
+
+## Ingresso `yano_submit` — campo `findings` (solo `review`)
+
+```json
+"findings": [{ "text": "il totale ignora l'IVA (src/totale.mjs:12)", "blocking": true }]
+```
+
+- `text`: stringa non vuota; `blocking`: booleano vero (mai la stringa `"false"`).
+- `findings` fuori dalla review → `{ok: false, error: "findings vale solo nella review"}`.
+- Rilievo incompleto (testo vuoto o `blocking` non booleano) → `{ok: false, error: "rilievo incompleto: servono text (non vuoto) e blocking (true/false)"}`. Nulla cambia: l'incarico resta aperto.
+- `approved` con almeno un `blocking: true` → `{ok: false, error: "un rilievo bloccante non si approva: usa changes_requested"}`.
+- `changes_requested` con `findings` presenti e **zero** bloccanti → `{ok: false, error: "senza bloccanti i ritocchi non rimandano indietro: consegna approved"}`.
+- `changes_requested` senza `findings` → comportamento invariato (v6+): il testo di `summary` è il bloccante implicito e `summary` resta obbligatorio. Con `findings` il testo di `summary` non è più obbligatorio.
+
+Il motore non si fida della classificazione: la rende coercibile. Nessun verdetto nuovo:
+`approved` / `changes_requested` restano gli unici della review.
+
+## Effetti sui dati del task
+
+- `task.steps[id].touchups: string[]` — ritocchi non ancora applicati del passo.
+- `task.history` — voce `{type: "touchup", role, step, at, text}`, una per ritocco consegnato.
+- `sendBack` (review bocciata, `defects` del gate, `scanBack` grave) antepone `step.touchups` al
+  feedback e poi li svuota: i ritocchi si applicano alla prima volta che il passo torna a
+  lavorare, qualunque sia la causa, mai in un giro dedicato. Un solo giro: se l'autore non li
+  applica, il giro successivo non li ripete (restano nel diario).
+- Anche la review del merge (pulizia o conflitto risolto) usa lo stesso formato
+  `Review (bloccanti): …; ritocchi: …` ed è lei a dare il motivo del blocco, quindi regge anche con
+  `summary` vuoto; i ritocchi approvati restano in `step.touchups` e finiscono nel diario.
+- Nessuna migrazione: task senza `touchups` e senza voci `touchup` si leggono come prima.
+
+## Brief
+
+Il `brief` di ogni review (anche quella del piano) contiene la regola di classificazione e la
+parola `findings`. QA, gate, scansione, giudizio e sicurezza del gate non cambiano: `defects`
+continua a riaprire gli step e a contare come oggi.
+
+## Diario (`.yano/logs/*.md`)
+
+- `## Ritocchi (non bloccanti)` — dopo `## Problemi e correzioni`: una riga per consegna
+  (`- data (passo): testo`) con l'avvertenza che non rimandano indietro il passo.
+- `## Passi` — prima di `## Consumo per passo`: `| Passo | Giri | Consegne | Bocciature | Tempo |`.
+  Giri = `step.round` finale; Consegne = voci `deliver` del passo; Bocciature = `deliver` con
+  verdetto `changes_requested`/`failed`; Tempo = somma di (`consegna.at` − `since`), `-` se il dato
+  manca. Tutto dai soli eventi già registrati: nessun I/O, nessun LLM.
+
+## Limiti dichiarati
+
+- Un ritocco su un passo che non torna mai a lavorare (tipicamente il piano approvato dal CTO)
+  resta solo nell'elenco del diario: non esiste un giro in cui applicarlo.
+- Il motore non giudica se un ritocco è "piccolo": impone solo la coerenza (bloccante ⇒
+  `changes_requested`, soli ritocchi ⇒ `approved`) e non perde mai l'elenco.
+---
+
 # Contratto v29 — sandbox dell'orchestratore: scrittura solo in lista di permesso (task t50)
 
 Versione: **29** (task t50, fase piano). Le v1–v28 restano **vincolanti e invariate** dove non toccate
@@ -7467,3 +7526,265 @@ Comandi: `node --test test/engine-gates.test.mjs` e i file qui sopra.
 - Con la scansione a monte, la scansione non vede la QA (che non tocca file): stesso commit; security
   continua a ricevere il rapporto in brief.
 - Un fratello bloccato tiene chiusa la barriera, ma il task è già bloccato: dopo `retry` riparte.
+
+# Contratto v30 — l'orchestratore senza shell: solo strumenti controllati (task t54)
+
+Versione: **30** (task t54, fase piano). Le v1–v29 restano **vincolanti e invariate** dove non
+toccate qui. In particolare **decadono** i punti della v28 e della v29 che riguardano la sandbox di
+sistema (profilo Seatbelt, `yano sandbox`, controllo in `yano health`, `sandbox-exec` nello script di
+lancio): sostituiti da questo contratto. Le sezioni storiche restano nel documento come traccia, non
+come impegno. Nessuna implementazione in questo passo.
+
+## A. Lancio dell'orchestratore (sostituisce v28 §A e v29 §A/B)
+
+L'orchestratore è un `pi-bolt` **senza strumenti base**: nessun `read`, `bash`, `edit`, `write`,
+`grep`, `find`, `ls`, `codemode`, `tool_search`, nessuna estensione scoperta da sola, nessuna skill,
+nessun file di contesto (`AGENTS.md`/`CLAUDE.md`), nessun server MCP diretto. Restano solo le
+estensioni scelte da yano (`extension/yano.ts`, `caveman`) e gli strumenti elencati in A2.
+
+Argomenti (ordine stabile, invariato il resto):
+
+```
+pi-bolt
+  --extension <ROOT>/extension/yano.ts
+  --extension <ROOT>/node_modules/pi-caveman/extensions/caveman.ts
+  --no-approve --no-builtin-tools --no-extensions --no-skills --no-context-files
+  --tools <A2>
+  --name orchestrator --session-id <id> --append-system-prompt <runtime>/orchestrator.md
+```
+
+`--tools` con nomi semplici **sostituisce l'intera selezione**: le voci vanno elencate tutte, e un nome
+che non esiste viene ignorato (non è un errore). Verificato sul binario vero (`pi-bolt 1.6.0`,
+`--mode text` e `-p`), non solo sull'help:
+
+| opzione | effetto verificato |
+|---|---|
+| `--tools a,b` | nel corpo della richiesta al modello arrivano **solo** `a` e `b`: i quattro strumenti base e le estensioni built-in spariscono |
+| `--no-builtin-tools` | toglie i base, lascia gli strumenti delle estensioni caricate con `-e` |
+| `--no-extensions` | spegne la scoperta delle estensioni, **non** i `-e` espliciti (yano.ts e caveman restano) |
+| `--no-skills`, `--no-context-files` | nessuna skill, nessun `AGENTS.md`/`CLAUDE.md` |
+| MCP | `--tools` non tocca gli strumenti MCP: sopravvivono solo quelli che `yano.ts` registra da `YANO_MCP`, cioè le rotte del broker. Nessun `mcp.json` nella cartella dell'agente, nessuna scoperta diretta |
+
+Le opzioni di lancio sono costruite da `herdr.agentCommand` con `allowTools` (elenco) e le costanti
+`herdr.ORCHESTRATOR_TOOLS`. Lo script di lancio non contiene più `sandbox-exec`, né
+`GIT_TEMPLATE_DIR`.
+
+### A2. Elenco esplicito degli strumenti ammessi (16)
+
+Esistenti, invariati: `yano_teams`, `yano_status`, `yano_queue`, `yano_health`, `yano_create_task`,
+`yano_choice`, `yano_retry`, `yano_approve`, `yano_close`, `yano_recurring`.
+
+Nuovi (§B, §C): `yano_projects`, `yano_git`, `yano_service`, `yano_logs`, `yano_design`,
+`yano_team_import`.
+
+Insieme **chiuso e verificato**: il test di accettazione confronta questo elenco con (1) i nomi
+registrati dall'estensione quando `YANO_AGENT=orchestrator`, (2) il valore di `--tools` nello script di
+lancio, (3) gli strumenti che il modello vede davvero nella richiesta HTTP di un `pi-bolt` vero in un
+pty. Nessun altro strumento è ammesso.
+
+## B. Operazioni fisse al posto della shell (nuove op del motore)
+
+Stesse regole di trasporto delle altre op (`yano/engine/inbox`, richiesta/risposta, `{ok, data}` /
+`{ok:false, error}`). Non sono in `TEAM_OPS`: un team in container non le comanda. Nessuna accetta
+comandi o argomenti liberi.
+
+### `service` — stato e riavvio dei servizi
+
+```json
+{ "op": "service", "action": "status|restart", "name": "broker|vault|gateway|memory|orchestrator|engine" }
+```
+
+- `status` → `{ name, ok, detail }` (lo stesso controllo di `yano_health` per quel servizio).
+- `restart` → `{ name, ok, detail }`. Azioni fisse: `broker` = `health.startBroker()`, `vault` =
+  `health.restartVault()`, `gateway` = `health` del gateway e nuovo avvio se fermo, `memory` = avvio
+  supermemory, `orchestrator` = chiusura della sua tab e nuovo script di lancio (`spawnOrchestrator`).
+- Errori: `servizio sconosciuto: x (ammessi: …)`, `azione sconosciuta: x`, e per `engine`:
+  `il motore non si riavvia da solo: yano up nel terminale` (riavviarsi da dentro ucciderebbe la risposta).
+
+### `logs` — log dei container di yano
+
+```json
+{ "op": "logs", "team": "dev", "lines": 100 }
+```
+
+- `lines` intero 1–200 (default 100).
+- → `{ team, container, text }`, testo del tail (stdout+stderr), troncato a 32 KiB.
+- Errori: `il team x non gira in container`, `il container x non è avviato`, errore di docker (primi 300 caratteri).
+
+### `design` — riferimenti di design
+
+```json
+{ "op": "design", "action": "list|brand|ref", "project": "/…", "name": "acme", "url": "https://…", "team": "dev" }
+```
+
+- `list` → quello che oggi stampa `yano design list` (`{brands, commit, reference, types, reserve}`).
+- `brand` → `{ file }` (scrive `DESIGN.md` nel progetto, solo se non esiste); `ref` → `{ file }`.
+- Errori: quelli di `src/design.mjs`, invariati (`marchio non ammesso`, `DESIGN.md esiste già`,
+  `url non pubblica`, `pagina di accesso o pagamento: niente DESIGN.md`). Il progetto deve esistere e
+  non essere la repo di yano (regola già in `design.mjs`).
+
+### `teamPlan` + `teamImport` — import di un team solo dopo l'ok dell'utente
+
+```json
+{ "op": "teamPlan", "source": "<file|cartella>", "names": ["…"], "all": false, "into": "dev", "outside": false }
+{ "op": "teamImport", "token": "<dato da teamPlan>" }
+```
+
+- `teamPlan` non scrive niente: legge la sorgente, valida il pacchetto (`teams.importTeam` /
+  `teams.importAgent` con `check: true`) e restituisce `{ token, plan, names, variables }`.
+  Il token vale una volta sola, 5 minuti, legato all'impronta dei parametri del piano.
+- `teamImport` esegue l'import vero e restituisce `{ imported, files, variables }`. Le variabili non si
+  chiedono in chat: si impostano con `yano env set <NOME>` (il messaggio le elenca).
+- Errori: `autorizzazione scaduta o diversa: rifai teamPlan`, `conferma dell'utente mancante: serve
+  il selettore` (lato estensione, quando non c'è UI), più gli errori di `teams.*`.
+- Lato estensione `yano_team_import` chiede il piano al motore, mostra la conferma con
+  `ctx.ui.select` ("No" preselezionato) e chiama `teamImport` **solo** se l'utente ha scelto "Sì".
+  Senza UI (Telegram, MCP) risponde che serve {{owner}} di persona: nessun import automatico.
+
+## C. Strumenti che leggono il disco (eseguiti dall'estensione, codice deterministico)
+
+Niente `bash`: queste due funzioni sono codice nostro, con percorsi risolti e regole fisse.
+
+### C1. Perimetro: i progetti registrati
+
+- Registro `~/.yano/projects.json`, `{ "version": 1, "dirs": ["…"] }`, `0600`. Righe duplicate → una.
+- Scritto da: `yano projects add|rm`, e **in automatico** quando nasce un task o una voce di coda con
+  `project` (registrare una volta non deve dipendere da un comando in più).
+- Un percorso è leggibile solo se, **dopo `realpath`**, sta dentro una cartella registrata: `..`,
+  percorsi assoluti e link simbolici non escono. Il confronto è per componenti di percorso, non per
+  prefisso di stringa (`/a/bc` non è dentro `/a/b`). La repo di yano e `~/.yano` non sono progetti.
+- `yano projects` elenca i registrati; `yano projects add <cartella>` e `rm <cartella>` li cambiano
+  (cartella inesistente o dentro il perimetro dei segreti → errore, nessuna scrittura).
+
+### C2. Esclusioni, sempre (anche dalla ricerca)
+
+Nome di file o cartella (match sul nome, non solo sull'estensione; vale a ogni livello del percorso e
+sul bersaglio dopo `realpath`, così un link innocuo non aggira la regola):
+
+```
+.env  .env.*  *.pem  *.key  *.p12  *.pfx  *.crt  *.cer  *.jks  *.kdbx  *.ppk
+id_rsa*  id_dsa*  id_ecdsa*  id_ed25519*  *.asc  *.gpg
+.ssh/  .gnupg/  .aws/  .npmrc  .netrc  .git-credentials  known_hosts*
+credentials  credentials.*  secrets  secrets.*  service-account*.json  *.tfstate
+.git/   (esclusa del tutto: ne leggiamo solo status/log/diff/show via git)
+```
+
+`.git/config`, hook, certificati e file di credenziali non escono **mai** dallo strumento.
+
+### C3. `yano_projects`
+
+```json
+{ "action": "list|read|search", "project": "<nome o percorso>", "path": "src/", "query": "testo", "limit": 50 }
+```
+
+- `list` → progetti registrati, oppure una cartella del progetto (`project[+path]`) con tipo e
+  dimensione; cartelle escluse e `.git` non compaiono.
+- `read` → `{ path, text }`: solo testo (niente binari), solo dentro il progetto, tetto 64 KiB /
+  2000 righe, con avviso di troncamento.
+- `search` → `{ matches: [{ path, line, text }] }`: ricerca **letterale** (case-insensitive), massimo
+  `limit` (1–200, default 50), file fino a 1 MiB, esclusi i file di C2. Niente regex: nessun costo
+  imprevisto e nessun modo di leggere contenuto fuori dai match.
+- Errori: `progetto non registrato: … (yano projects add …)`, `percorso fuori dal progetto: …`,
+  `percorso riservato: …`, `file non leggibile: …`.
+
+### C4. `yano_git` (sola lettura, senza configurazione che esegua codice)
+
+```json
+{ "project": "…", "action": "status|log|diff|show", "path": "src/", "rev": "HEAD", "lines": 50 }
+```
+
+- Argv **fisso**, costruito da `src/gitread.mjs`: niente opzioni arbitrarie, niente `-c`/`--config`
+  prese dall'utente. `rev` e `path` sono validati (`rev`: `HEAD`, sha, `tag`, `A..B` con solo
+  `[A-Za-z0-9._~^/@-]`, mai `-` iniziale; `path`: relativo, dentro il progetto, senza `.git`).
+- Ambiente e flag che spengono il codice preso dalla config del repository:
+  `GIT_CONFIG_GLOBAL=/dev/null` (`os.devNull`), `GIT_CONFIG_SYSTEM=<devNull>`, `GIT_TERMINAL_PROMPT=0`,
+  `GIT_PAGER=cat`, `GIT_EXTERNAL_DIFF` e `PAGER` rimossi, `--no-pager`, `--no-ext-diff`,
+  `--no-textconv`, `-c core.fsmonitor=false`, `-c core.hooksPath=<devNull>`. Nessun hook, nessun
+  pager, nessun driver textconv/esterno del repository viene eseguito.
+- Comandi esposti: `status --porcelain=v1 --branch --untracked-files=normal`, `log
+  --max-count=<1..50> --format=%h %ad %s --date=short`, `diff [--cached] [rev]`, `show <rev>`.
+- Le righe che nominano file esclusi (§C2) vengono **tolte** dall'output (status, log con `--stat`,
+  diff: si scarta il blocco `diff --git` del file escluso).
+- Errori: `progetto non registrato`, `il progetto non è un repository git`, `opzione non ammessa: …`,
+  `git: <primo errore>`. Tetto di output 64 KiB.
+
+## D. Argomenti degli strumenti esistenti (`project`, `images`)
+
+Validati nel **motore** (`ops.create`, `ops.queue` → `queue.add`), che è il punto di passaggio di
+orchestratore, CLI e MCP:
+
+- `project`: percorso esistente, cartella, `realpath` fuori dal perimetro dei segreti (`~/.yano`,
+  `~/.ssh`, `~/.gnupg`, `~/.aws`, `.config/gh`, portachiavi) e diverso dalla repo di yano → altrimenti
+  `progetto non ammesso: <perché>`. Il registro dei progetti si aggiorna in automatico.
+- `images`: massimo 10, ognuna file regolare esistente con estensione immagine
+  (`png|jpe?g|gif|webp`), `realpath` **non** sotto le cartelle di cui sopra e nome **non** fra le
+  esclusioni di §C2 (un `cert.png`, un `.env.png`, un `secrets/mockup.png` vengono rifiutati anche se
+  sono immagini) → `immagine non ammessa: <perché>`. Le immagini vere dell'utente (Download,
+  Incolla, `/tmp`) continuano a funzionare: il limite è solo su segreti e cartelle riservate. Il file
+  viene copiato come oggi.
+
+## E. `teams/orchestrator.md`
+
+- Via la shell: nessun `yano ...` da terminale, nessun `docker exec`, nessun `git` a mano.
+- Al loro posto gli strumenti di §A2, con una sezione «Cosa posso fare io» che li elenca per uso
+  (leggere un progetto, git in sola lettura, servizi, log dei container, design, import di un team).
+- Per tutto ciò che gli strumenti non coprono (riparare un server, un servizio rotto in modo strano,
+  codice da scrivere) passa il lavoro a un team in container: è il percorso normale, non un ripiego.
+- Resta il divieto di approvare al posto di {{owner}} (`yano_approve`, `start`/`remove` della coda,
+  import di un team, comandi che possono perdere dati) e di chiedergli di eseguire comandi.
+
+## F. Cosa si toglie
+
+- `src/sandbox.mjs` (356 righe) e `test/sandbox.test.mjs`.
+- `yano sandbox` e `yano sandbox add|remove|write|unwrite|test` (24 righe d'aiuto comprese), il file
+  `~/.yano/sandbox.json` **non** viene cancellato: semplicemente non viene più letto.
+- Il parametro `sandbox` di `herdr.launchScript`, il ramo sandbox di `prepareOrchestrator`, il
+  controllo «sandbox orchestratore» di `yano health` (e il suo import).
+- README e `docs/CHEATSHEET.md`: la sezione sandbox diventa «Cosa può fare l'orchestratore» con il
+  **limite dichiarato** (§H).
+
+## G. Criteri di accettazione (verificabili)
+
+1. **Parte davvero**: in un pty vero (`script -qec`, HOME finta, cartella agente finta, modello finto
+   su HTTP locale) lo script di lancio dell'orchestratore avvia `pi-bolt`, il processo **resta vivo** e
+   **risponde** a un messaggio dell'utente (testo del modello finto che compare nel terminale).
+2. **Strumenti esatti**: la richiesta HTTP del pty contiene esattamente i 16 nomi di §A2 — nessun
+   `read`/`bash`/`edit`/`write`/`grep`/`find`/`ls`/`codemode`/`tool_search`; e i tre insiemi di §A2
+   coincidono (estensione, `--tools`, richiesta).
+3. **Segreti**: `read` su `.env`, `*.pem`, `id_rsa`, `secrets.json`, `.git/config`, `credentials.json`
+   → errore `percorso riservato`; `search` non restituisce righe da quei file; `..` e link simbolici
+   verso l'esterno → `percorso fuori dal progetto`; progetto non registrato → `progetto non registrato`.
+4. **git**: in un repo con `core.pager`, `diff.<d>.textconv` e `core.fsmonitor` che scrivono un file
+   spia, `status`/`log`/`diff`/`show` **non** creano il file spia e non eseguono gli hook; `git status`
+   non mostra i nomi dei file esclusi; `rev: "--upload-pack=x"` o `path: "../../etc"` → `opzione non ammessa`.
+5. **Argomenti**: `create`/`queue add` con `project` = `~/.ssh`, repo di yano, o `images` =
+   `~/.ssh/id_rsa` (anche rinominato `.png`), `.env.png`, file inesistente → errore, nessun task e
+   nessuna voce creati; un'immagine vera in una cartella temporanea → task creato e copia presente.
+6. **Import**: `teamPlan` non scrive; `teamImport` senza token valido → errore; senza UI →
+   `conferma dell'utente mancante`.
+7. **Servizi e log**: `service` con nome o azione fuori elenco → errore; `restart engine` → messaggio
+   con `yano up`; `logs` di un team senza container → errore; `lines: 100000` → limitato a 200.
+8. **Pulizia**: `yano sandbox` non esiste più (`comando sconosciuto`), `yano health` non ha più la riga
+   sandbox, `src/sandbox.mjs` non esiste, `grep -r sandbox src bin` non trova più codice.
+9. **Suite verde** e `docs/api-contract.md`, README, CHEATSHEET aggiornati.
+
+## H. Limite dichiarato (va nel README)
+
+È una **protezione dell'applicazione, non del sistema operativo**: nessun `sandbox-exec`, nessun
+seccomp, nessun container attorno all'orchestratore. Gli strumenti di §A2 non possono leggere segreti
+né uscire dai progetti, ma l'orchestratore gira come il tuo utente: se un difetto del codice di yano
+o un'estensione malevola gli desse un altro strumento, il limite non ci sarebbe più. Il perimetro è
+fatto di codice che conosciamo (due moduli, `src/projects.mjs` e `src/gitread.mjs`) e di un elenco di
+strumenti congelato in `--tools`, identico su macOS, Linux e Windows. In cambio: nessuna dipendenza da
+ioctl del tty o da API deprecate del sistema, e la stessa protezione sui tre sistemi.
+
+## I. Test che saranno scritti
+
+- `test/orchestrator-tools.test.mjs` (nuovo): elenco unico (§A2), `--tools` nello script, estensione
+  vera con `YANO_AGENT=orchestrator`, **pty vero** con modello finto (§G1, §G2).
+- `test/projects-tools.test.mjs` (nuovo): perimetro, esclusioni, `..`, link simbolici, ricerca, git
+  con spia per pager/textconv/fsmonitor/hook, `rev`/`path` non validi, registro e `yano projects`.
+- `test/daemon-tools.test.mjs` (nuovo): `service`, `logs`, `design`, `teamPlan`/`teamImport`,
+  validazione di `project`/`images` in `create` e `queue add`.
+- `test/orchestrator-isolation.test.mjs` (modificato): via i casi sandbox, restano ambiente senza
+  segreti, modelli dal gateway, permessi del runtime, identità del broker.

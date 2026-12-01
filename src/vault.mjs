@@ -237,7 +237,7 @@ export const recordApproval = ({ secret, command, ok, by, taskId }) => record({ 
 
 /** Collegamento al broker per un team: solo se il playbook di sicurezza glielo concede. */
 export function vaultEnv(team, base = urlForContainer()) {
-  // L'orchestratore sta sul Mac: il socket unix del broker è negato dalla sandbox, si usa il loopback.
+  // L'orchestratore sta sul Mac: usa il loopback, il socket unix del broker è di chi lo avvia.
   if (team === "orchestrator") {
     const token = orchestratorToken(dir);
     return token ? { YANO_VAULT_URL: url(), YANO_VAULT_TOKEN: token } : {};

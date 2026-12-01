@@ -23,6 +23,13 @@ export const sessionId = (id, step) =>
 export const AGENT_DIR = path.join(HOME, "agent");
 export const ORCHESTRATOR_DIR = path.join(HOME, "agent-orchestrator");
 export const ORCHESTRATOR = { workspace: "yano", extensions: ["caveman"] };
+// Gli strumenti dell'orchestratore: elenco chiuso, senza strumenti base di pi. `--tools` sostituisce
+// l'intera selezione, quindi qui c'è tutto ciò che gli è concesso (contratto v30, §A2).
+export const ORCHESTRATOR_TOOLS = [
+  "yano_teams", "yano_status", "yano_queue", "yano_health", "yano_create_task", "yano_choice", "yano_retry",
+  "yano_approve", "yano_close", "yano_recurring", "yano_projects", "yano_git", "yano_service", "yano_logs",
+  "yano_design", "yano_team_import",
+];
 export const EXTENSIONS = {
   ponytail: path.join(ROOT, "node_modules", "@dietrichgebert", "ponytail", "pi-extension", "index.js"),
   caveman: path.join(ROOT, "node_modules", "pi-caveman", "extensions", "caveman.ts"),
@@ -58,7 +65,7 @@ export function prepareAgentDirs({ source = path.join(os.homedir(), ".pi", "agen
   prep(ORCHESTRATOR_DIR, "lite");
   if (orchestrator) {
     const provider = { api: "anthropic-messages", baseUrl: orchestrator.baseUrl, apiKey: orchestrator.apiKey, models: models.length ? models : [{ id: "llmproxy", name: "llmProxy", contextWindow: 1000000, input: ["text", "image"] }] };
-    // La sandbox nega ~/.pi/agent: niente symlink, e auth.json non si copia.
+    // La configurazione di pi non si linka: i modelli si generano dal gateway.
     prep(orchestrator.dir, "lite", { link: false, modelsJson: { providers: { llmproxy: provider } } });
   }
 }
@@ -98,13 +105,17 @@ export function usableMcp(mcp = {}, values = {}, { vault } = {}) {
 }
 
 // box: l'agente gira nel container del team; percorsi e collegamenti sono quelli di dentro.
-export function agentCommand({ id, role, cwd, team, spec, promptFile, step, extensions = [], agentDir = AGENT_DIR, box }) {
+export function agentCommand({ id, role, cwd, team, spec, promptFile, step, extensions = [], agentDir = AGENT_DIR, box, allowTools }) {
   const root = box?.root ?? ROOT;
   const inside = (p) => (box ? path.posix.join(root, path.relative(ROOT, p)) : p);
   // --session-id: la sessione è del passo; un agente riavviato riprende la sua conversazione.
-  const args = ["--extension", inside(path.join(ROOT, "extension", "yano.ts")), "--no-approve", "--no-skills", "--name", id, "--session-id", sessionId(id, step)];
+  const args = ["--extension", inside(path.join(ROOT, "extension", "yano.ts")), "--no-approve"];
+  // Orchestratore: niente strumenti base, estensioni, skill o file di contesto scoperti da soli.
+  if (allowTools) args.push("--no-builtin-tools", "--no-extensions", "--no-context-files");
+  args.push("--no-skills", "--name", id, "--session-id", sessionId(id, step));
   for (const e of extensions) args.push("--extension", inside(EXTENSIONS[e]));
   args.push("--append-system-prompt", promptFile);
+  if (allowTools) args.push("--tools", allowTools.join(","));
   for (const s of spec.skills ?? []) args.push("--skill", inside(path.join(teamDir(team), "skills", s)));
   if (spec.excludeTools?.length) args.push("--exclude-tools", spec.excludeTools.join(","));
   if (spec.model && spec.model !== "llmproxy") args.push("--provider", "llmproxy", "--model", spec.model);
@@ -115,7 +126,7 @@ export function agentCommand({ id, role, cwd, team, spec, promptFile, step, exte
 }
 
 // Scrive uno script di lancio: evita limiti di lunghezza del terminale.
-export function launchScript({ id, env, cwd, args, container, secrets = {}, runDir = path.join(HOME, "run"), sandbox }) {
+export function launchScript({ id, env, cwd, args, container, secrets = {}, runDir = path.join(HOME, "run") }) {
   const file = path.join(runDir, `${id}.sh`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const exports = Object.entries(env).map(([k, v]) => `export ${k}=${q(v)}`);
@@ -125,11 +136,9 @@ export function launchScript({ id, env, cwd, args, container, secrets = {}, runD
   const entries = Object.entries(secrets);
   if (entries.length) fs.writeFileSync(secretFile, entries.map(([k, v]) => (container ? `${k}=${v}` : `export ${k}=${q(v)}`)).join("\n") + "\n", { mode: 0o600 });
   const fromFile = entries.length ? (container ? `--env-file ${q(secretFile)} ` : "") : "";
-  // Con la sandbox il binario si esegue dentro sandbox-exec: vale per pi e per ogni figlio.
-  const bin = sandbox ? `sandbox-exec -f ${q(sandbox)} pi-bolt` : "pi-bolt";
   const lines = container
     ? [`exec docker exec -it ${fromFile}${Object.entries({ TERM: "xterm-256color", COLORTERM: "truecolor", ...env }).map(([k, v]) => `-e ${q(`${k}=${v}`)}`).join(" ")} -w ${q(cwd)} ${q(container)} pi-bolt ${args.map(q).join(" ")}`]
-    : ["unset NODE_ENV", ...(entries.length ? [`. ${q(secretFile)}`] : []), ...exports, `cd ${q(cwd)} || exit 1`, `exec ${bin} ${args.map(q).join(" ")}`];
+    : ["unset NODE_ENV", ...(entries.length ? [`. ${q(secretFile)}`] : []), ...exports, `cd ${q(cwd)} || exit 1`, `exec pi-bolt ${args.map(q).join(" ")}`];
   fs.writeFileSync(file, ["#!/bin/bash", ...lines].join("\n") + "\n", { mode: 0o700 });
   return file;
 }

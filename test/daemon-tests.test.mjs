@@ -197,8 +197,8 @@ test("la suite gira una volta per commit, prima dei controlli; poi si riusa", { 
   // Correzione approvata = commit nuovo; poi QA e security sullo stesso commit non rilanciano.
   await waitFor(() => briefs.filter((b) => /passo "qa" \(gate\)/.test(b.text)).length === 2);
   assert.equal(briefs.filter((b) => /passo "qa" \(gate\)/.test(b.text))[1].runs, 3, "commit nuovo: nuova esecuzione");
-  await waitFor(() => first(/passo "security" \(gate\)/));
-  assert.equal(first(/passo "security" \(gate\)/).runs, 3, "security sullo stesso commit non rilancia la suite");
+  await waitFor(() => briefs.filter((b) => /passo "security" \(gate\)/.test(b.text)).length === 2);
+  assert.equal(briefs.filter((b) => /passo "security" \(gate\)/.test(b.text))[1].runs, 3, "security sullo stesso commit non rilancia la suite");
   const sha2 = git(task.worktree, "rev-parse", "HEAD");
   assert.notEqual(sha2, sha1);
   assert.equal(reportFor(project, sha2).commit, sha2);
