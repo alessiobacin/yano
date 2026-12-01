@@ -8196,3 +8196,326 @@ sicurezza ha qualcosa da guardare, non è una formalità:
    propria (né sovrascrivere un'attesa di credenziali o di eccezioni alla scansione).
 5. **Invarianti esistenti intatti**: `TEAM_OPS` (un container chiede, non approva), `guard.mjs` sui
    comandi locali, broker e `/v1/exec` non toccati; nessun valore di segreto passa di qui.
+
+# Contratto v32 — livelli dei modelli (orchestratore, manager, lavoratori, advisor) (task t58)
+
+Versione: **32** (task t58, fase piano). Le v1–v31 restano **vincolanti e invariate** dove non toccate.
+Nessuna rotta HTTP nuova: il contratto qui sotto è **file di configurazione + CLI + un campo di `status`**.
+Il passo frontend non serve: nessuna UI legge o scrive i livelli.
+
+## A. Un solo posto per i livelli: `~/.yano/levels.json`
+
+Sale nell'organigramma, sale la capacità del modello. I livelli sono **quattro**, uguali per tutti i team
+(della repo, importati, creati da `team-and-agent-builder`):
+
+```json
+{
+  "version": 1,
+  "orchestrator": "group:kimi-k3.1-pro",
+  "manager": "group:kimi-k3.1-pro",
+  "workers": ["opencode-go:muse-spark-1.3-contributor", "opencode-go:deepseek-v4.1-flash"],
+  "advisor": "group:kimi-k3.1-pro"
+}
+```
+
+| livello | chi | regola |
+|---|---|---|
+| `orchestrator` | l'orchestratore (supervisione iniziale e finale) | mai un modello gratuito |
+| `manager` | il capo del team (`escalateTo` del playbook), CTO, COO, capi team | mai un modello gratuito |
+| `workers` | chi lavora e chi controlla (sviluppatori, reviewer, QA, security, e in futuro scrittori, ricercatori…) | elenco ordinato: **primo = preferito dai controllori, secondo = preferito dagli autori**; il controllo incrociato resta obbligatorio |
+| `advisor` | la consulenza quando un passo si blocca | mai un modello gratuito |
+
+- File mancante o chiave assente → si usano i **valori di partenza** qui sopra (stessi valori, scritti in
+  `DEFAULT_LEVELS`). `version` diversa o JSON rotto → errore esplicito, nessun ripiego silenzioso.
+- «Gratuito» = id che finisce con `:free` (convenzione già usata in `src/visual/models.json`), confrontato
+  sul nome senza provider. `llmproxy` (automatico) non è un livello valido: non si sa chi risponde.
+- Un id di modello valido: stringa senza spazi, `^[A-Za-z0-9._:#/@-]{1,128}$`. Non è un campo libero: non
+  diventa mai un argomento di shell né un percorso.
+- `levels.json` sta in `~/.yano` (0600 come gli altri file di yano), si scrive **atomico** (`tmp` + rename),
+  e si legge **una volta sola, alla creazione del task**: i modelli risolti di tutti i ruoli (più advisor e
+  manager) si congelano nel task (`task.models`, §B-bis). Un cambio di livello vale per i task nuovi, non
+  per quelli in corso.
+
+## B. Chi decide il modello di un ruolo (una sola funzione, `src/config.mjs`)
+
+Per ogni team, con il suo playbook, nell'ordine:
+
+1. **Eccezione esplicita**: `agents.<ruolo>.model` in `team.json` (diverso da `llmproxy`) vince su tutto.
+2. **Livello dichiarato**: `agents.<ruolo>.level` (`"manager"` o `"worker"`).
+3. **Inferenza** (team importati e team vecchi che non dichiarano niente): il ruolo `escalateTo` del
+   playbook è `manager`; ogni altro ruolo è `worker`.
+4. `worker` si risolve nell'elenco `workers`: i ruoli che fanno solo controlli prendono il primo modello
+   libero partendo da `workers[0]`, chi lavora partendo da `workers[1]`; la colorazione del grafo
+   autore↔controllore (quella di oggi, `assignModels`) decide i casi misti e **fallisce** dicendo quali
+   ruoli restano scoperti se i modelli non bastano (`servono più di N modelli lavoratori: …`).
+5. **Advisor**: `levels.advisor`, salvo `team.advisor.model` esplicito; `team.advisor.model: null` =
+   advisor spento per quel team (è quello che scrive `yano model set <team> advisor off`).
+6. **Orchestratore**: `levels.orchestrator`. `teams/orchestrator.json` sparisce: era solo `{ "model": … }`
+   e diventa una seconda verità.
+
+Il modello risolto è quello che il ruolo **dichiara**: `modelRuleErrors` continua a girare sulla
+configurazione (il task non parte) e il controllo sul modello che ha risposto davvero resta com'è (il
+passo si blocca). Nessun ruolo senza modello: se la risoluzione non produce un modello il task non parte.
+
+### B-bis. Una sola vista risolta, e lo snapshot del task
+
+`resolveTeam(team, playbook, levels)` è **l'unica** funzione che produce i modelli di un team, e il suo
+risultato (ruolo → modello, più advisor e manager) è **l'unica vista** che si legge:
+
+- `modelRuleErrors` non riceve mai il `team.json` grezzo quando il team dichiara livelli: riceve la vista
+  risolta. Stessa cosa per la validazione dei pacchetti e per la **simulazione** di `reachesMerge` in
+  `src/pack.mjs`, che oggi legge `team.agents[role]?.model` (`src/pack.mjs:41`): con ruoli solo-`level`
+  quel valore è `undefined` e la simulazione fallirebbe. Nessun modulo legge `agents[ruolo].model` per
+  conto suo: o è un'eccezione esplicita (allora il modello c'è), o si passa dalla vista risolta.
+- `resolveTeam` non tocca il filesystem e non parla con llmProxy: legge solo `team.json`, il playbook e
+  `levels.json`. È quindi testabile e innocua da chiamare più volte.
+
+**Snapshot del task (congelamento).** Alla creazione il task salva `task.models`:
+
+```json
+{ "agents": { "backend": "…", "reviewer": "…", "…": "…" }, "advisor": "…|null", "manager": "…", "levels": { "manager": "…", "workers": ["…"], "advisor": "…" } }
+```
+
+`daemon` legge `task.models` per lo spawn, il retry, il resume e il riavvio del daemon: **nessuna** di
+queste vie rilegge `levels.json` o `team.json` per i modelli, così un task partito con i modelli A resta
+sui modelli A anche dopo `yano model set`, e un task nuovo prende i valori correnti. Un task **legacy**
+(senza `task.models`, scritto da una versione precedente) viene risolto e **persistito una volta sola**
+prima del primo spawn: da lì in poi vale lo snapshot. L'**orchestratore** è l'eccezione dichiarata: è
+unico e globale, non per-task; `levels.orchestrator` si legge all'avvio di `yano up` e un cambio chiede un
+riavvio (è quello che `yano model set orchestrator` già dice).
+
+## C. CLI `yano model` (comandi, input, output, errori)
+
+```
+yano model                                   # livelli, modello risolto per ruolo di ogni team, disponibili
+yano model set orchestrator <modello>
+yano model set manager <modello>
+yano model set advisor <modello>
+yano model set workers <controllori> [<autori> …]
+yano model set <team> <ruolo> <modello>      # eccezione esplicita per un ruolo
+yano model set <team> advisor <modello|off>  # eccezione o spegnimento per un team
+```
+
+`yano model` (senza argomenti) stampa, in quest'ordine e senza chiamare modelli:
+
+```
+livelli: ~/.yano/levels.json            (oppure: livelli: valori di partenza, nessun file)
+  orchestrator  group:kimi-k3.1-pro
+  manager       group:kimi-k3.1-pro
+  workers       opencode-go:muse-spark-1.3-contributor (controllori), opencode-go:deepseek-v4.1-flash (autori)
+  advisor       group:kimi-k3.1-pro
+team dev:
+  cto        manager   group:kimi-k3.1-pro
+  backend    worker    opencode-go:deepseek-v4.1-flash
+  …
+  advisor    livello   group:kimi-k3.1-pro
+disponibili su llmProxy: …
+```
+
+`<team>` vale anche per un team **fuori dalla repo** (`~/yano-work/teams`): `teamDir`/`loadTeam` sono gli
+stessi. Un livello cambiato vale per tutti i team; un'eccezione vale per quel ruolo di quel team.
+
+### Verifica prima di scrivere (nessuna modifica parziale)
+
+`set` costruisce la configurazione candidata **in memoria**, la valida tutta, e scrive **un solo file**
+(`levels.json` per i livelli, `team.json` per l'eccezione) solo se ogni controllo passa. Ordine:
+
+1. **Nome e forma**: modello unico/riconoscibile (basta il nome senza provider se è univoco, come oggi);
+   livello ammesso; `workers` almeno 1, al massimo 8, senza doppioni (confronto sul nome senza provider).
+2. **Esiste**: la lista dei modelli si legge da llmProxy (`health.listModels`). Modello assente → errore.
+   Lista illeggibile (llmProxy giù) → errore esplicito: senza lista non si cambia niente.
+3. **Risponde**: `health.probeModel` sui soli valori **cambiati**; una risposta che non arriva dal modello
+   richiesto è un errore. La sonda è **iniettabile**: i test non chiamano la rete.
+4. **Regole**: per ogni team installato (repo + fuori) e ogni suo playbook, la risoluzione del §B sulla
+   configurazione candidata passa `modelRuleErrors`. Un solo errore → niente si scrive.
+5. **Gratuiti**: `orchestrator`, `manager` e `advisor` non possono essere modelli gratuiti né `llmproxy`.
+
+| caso | errore (prefisso stabile, verificato dai test) | file scritti |
+|---|---|---|
+| livello sconosciuto | `livello sconosciuto: <x> (orchestrator, manager, workers, advisor)` | nessuno |
+| modello non servito | `modello non disponibile: <x> (vedi yano model)` | nessuno |
+| nome ambiguo | `nome ambiguo: a, b` | nessuno |
+| lista modelli illeggibile | `lista dei modelli non leggibile: …` | nessuno |
+| il modello non risponde | `il modello non risponde come richiesto: <dettaglio>` | nessuno |
+| livello gratuito dove non serve | `il modello <x> è gratuito: orchestratore, manager e advisor vogliono un modello più capace` | nessuno |
+| regole violate dopo il cambio | `il cambio romperebbe il controllo incrociato: <errori di modelRuleErrors>` | nessuno |
+| `workers` vuoto o doppioni | `servono almeno un modello lavoratore, senza doppioni` | nessuno |
+| `set <team> <ruolo>` su ruolo inesistente | `ruolo sconosciuto: <r>` | nessuno |
+| `set <team>` su team inesistente | `team sconosciuto: <t>` | nessuno |
+
+## D. Quanto è stato interpellato il manager: `status` e diario
+
+Il capo del team costa: si conta. Alla creazione il task congela `manager: { role, model }`
+(`role = playbook.escalateTo`, `model` = `task.models.manager`, cioè il livello risolto in quel momento:
+se i livelli cambiano, i task già partiti continuano a raccontare il modello con cui hanno lavorato).
+
+**Un intervento = una voce *terminale* del capo in history: `deliver`, `question` oppure `blocked`.**
+- `assign` **non conta mai**: è l'incarico che parte, non una risposta. Lo stesso incarico produce
+  `assign` (`src/engine.mjs:108`) e poi una voce terminale, quindi contare per ruolo gonfierebbe il
+  numero (misurato su un task vero: una consegna = due voci con `role: "cto"`).
+- `question` (`needs_user`, `src/engine.mjs:271`) e `blocked` (controllo non indipendente, `:535`)
+  consumano token esattamente come una consegna: sono interventi veri e vanno contati.
+- `touchup`, `resume`, `retry`, `approved`, `merge`, `admit` non sono chiamate del capo e restano fuori.
+
+`engine.managerUse(task)` è puro, non ha I/O e non filtra sul verdetto: prende le voci con
+`role === manager.role` e `type ∈ {deliver, question, blocked}` e ne somma l'`usage` con `addUsage`
+(la stessa forma di `usage` del §A della v2; una voce senza usage somma zero, ma la chiamata si conta).
+
+| history del capo | `calls` | token |
+|---|---|---|
+| `assign` + `deliver` | 1 | quelli del `deliver` |
+| `assign` + `question` con `usage` | 1 | contati |
+| `assign` + `blocked` con `usage` | 1 | contati |
+| `assign` + `deliver` + `deliver` | 2 | somma dei due |
+| voci di altri ruoli (qualunque tipo) | 0 | 0 |
+| nessuna voce del capo | 0 | 0 |
+
+`yano status <task>` aggiunge una riga (nessun campo tolto):
+
+```
+manager: cto (group:kimi-k3.1-pro) — 3 interventi, 41 200 token in, 3 100 out
+manager: cto (group:kimi-k3.1-pro) — non interpellato
+```
+
+Il campo macchina è in `summarize(task)`:
+`manager: { role, model, calls, usage: { inferences, input, output, cacheRead, cacheWrite, maxContext, compactions } }`.
+Campo sempre presente: zero interventi → `calls: 0` e usage a zero. Il diario (`yano log <task>`) aggiunge
+la sezione `## Manager` con la stessa riga: nessun giudizio, solo il numero che serve a decidere se un
+modello costoso è giustificato.
+
+## E. Regole che NON si allentano
+
+1. L'autore e chi lo controlla non hanno **mai** lo stesso modello (configurazione: il task non parte;
+   risposta reale: il passo si blocca).
+2. Il capo del team (`escalateTo`) può avere lo stesso modello dell'advisor.
+3. L'advisor non ha lo stesso modello di un controllore che non sia il capo.
+4. Orchestratore, manager e advisor non usano modelli gratuiti.
+5. Nessun ruolo resta senza modello: una risoluzione incompleta è un errore, mai un ripiego silenzioso.
+
+## F. Installazione e setup: si parte dai valori di partenza, o lo si dice
+
+`yano setup` (e l'installazione che lo invoca) scrive `~/.yano/levels.json` con i valori di partenza
+**solo se il file non c'è** e **solo con i modelli che llmProxy serve davvero**. Se un valore non è
+disponibile lo dice e non lo inventa:
+
+```
+livelli: creati in ~/.yano/levels.json (orchestratore, manager, advisor: group:kimi-k3.1-pro; lavoratori: muse, deepseek)
+livelli: non disponibili su questo llmProxy: group:kimi-k3.1-pro — scegli tu: yano model set manager <modello>
+```
+
+Mai sovrascrivere un file esistente. Con la lista illeggibile il setup avvisa e tira dritto (il guasto lo
+dice già `yano health`); senza livelli validi i task nuovi non partono, con l'errore della risoluzione.
+
+## G. Criteri di accettazione (verificabili)
+
+1. `loadLevels()` senza file → i quattro valori di partenza del §A; con file parziale → le chiavi mancanti
+   tornano ai valori di partenza; con `version: 2` o JSON rotto → errore.
+2. `dev` senza modelli espliciti (solo `level`) si risolve in: `cto` = `levels.manager`, `backend`/`frontend`
+   = modello autori, `reviewer`/`qa`/`security` = modello controllori, advisor = `levels.advisor`;
+   `modelRuleErrors` vuoto.
+3. Un modello esplicito in `team.json` vince sul livello; se rompe il controllo incrociato il task non parte
+   con lo stesso testo di oggi.
+4. Le stesse regole valgono per un team **fuori dalla repo** (cartella temporanea) e per un team importato
+   da Paperclip: dopo l'import i ruoli dichiarano il **livello**, non il modello.
+5. `yano model set manager <x>` con `<x>` non servito / che non risponde / gratuito / che rompe le regole →
+   messaggio del §C e `levels.json` **identico byte per byte**. Con `<x>` valido → file nuovo e una sola
+   scrittura.
+6. `yano model set workers a b` che lascia un team senza due modelli distinti → errore, niente scritto.
+7. `yano model set dev reviewer <x>` scrive solo `team.json` di `dev`; `levels.json` non cambia.
+8. `yano model set dev advisor off` → advisor spento per `dev` (il campo è `null`), gli altri team invariati.
+9. `summarize(task).manager` conta le voci terminali del capo e i token: `assign` + `deliver` → `calls: 1`;
+   `assign` + `question` con `usage` → 1 e token contati; `assign` + `blocked` con `usage` → idem; due
+   `deliver` → 2; voci di altri ruoli → 0; nessuna voce → `calls: 0`. Il diario contiene `## Manager`.
+10. Setup con `levels.json` assente → file creato con i modelli disponibili e l'elenco di quelli mancanti;
+    con file esistente → non lo tocca.
+11. Suite verde; `teams/orchestrator.json` non è più letto da nessun modulo e non esiste più.
+12. Pack: un team con soli `level` passa `yano team pack`, **arriva al merge nella simulazione**
+    (`reachesMerge` con la vista risolta) e, installato, si risolve con i livelli di chi lo installa; un
+    team con `level` che rompe il controllo incrociato viene bocciato con lo stesso testo di oggi; un agente
+    con `agent.level` passa `yano agent pack`, uno senza né `level` né `model` (o con `llmproxy`) no.
+13. **Snapshot del task**: un task creato con i livelli A resta sui modelli A dopo `yano model set manager B`
+    (spawn, retry, resume e riavvio del daemon leggono `task.models`, non `levels.json`); un task creato dopo
+    il cambio usa B; un task legacy senza `task.models` riceve lo snapshot una volta sola, prima del primo
+    spawn, e da lì non cambia più. L'orchestratore non è per-task: cambia solo al riavvio.
+14. Nessun modulo legge `agents[ruolo].model` per risolvere i ruoli: la vista risolta è una sola e la usano
+    `modelRuleErrors`, il daemon, la health e la simulazione dei pacchetti (verificato dai test di §I).
+
+## H. Cosa NON cambia
+
+- Nessuna rotta HTTP, nessun endpoint, nessun campo tolto da `status`: `manager` è **aggiunto**.
+- Nessun permesso nuovo per gli agenti in container: i livelli li legge e li scrive solo il Mac (CLI e
+  motore). Un container non manda livelli e non li riceve.
+- `modelRuleErrors`, il blocco del passo per controllo non indipendente, le consulenze dell'advisor, la
+  coda e i guasti d'ambiente restano quelli di oggi.
+- Nessun segreto entra in `levels.json` (solo id di modello). Il diario cambia **solo aggiungendo** la sezione
+  `## Manager`: nessuna sezione tolta o riscritta.
+
+## I. File toccati e test (implementazione)
+
+| file | cosa |
+|---|---|
+| `src/config.mjs` | `DEFAULT_LEVELS`, `levelsFile`, `loadLevels`/`saveLevels`, `isFreeModel`, `levelsErrors`, `resolveTeam(team, playbook, levels)` → vista risolta `{ agents, advisor, manager }`; via `orchestratorFile` |
+| `src/teams.mjs` | conversione Paperclip e `--into` scrivono `level` invece del modello (`assignModels` → `assignLevels`, che riceve la vista risolta); `describe` mostra il livello |
+| `teams/dev/team.json`, `teams/team-and-agent-builder/team.json` | ruoli con `level`, advisor senza modello (dal livello); `teams/orchestrator.json` eliminato |
+| `src/daemon.mjs` | creazione: `resolveTeam` + `task.models` (tutti i ruoli, advisor, manager); spawn/retry/resume/riavvio leggono **solo** `task.models`; task legacy senza snapshot → risolto e persistito una volta prima del primo spawn; orchestratore da `levels.orchestrator` (globale, letto all'avvio) |
+| `src/engine.mjs` | `managerUse(task)` (puro: `deliver`/`question`/`blocked`, `assign` escluso) e `manager` in `summarize` |
+| `src/diary.mjs` | sezione `## Manager` |
+| `src/pack.mjs` | `validateAgent` accetta `level` al posto di `model` (rifiuta ancora `llmproxy` e il ruolo senza né `level` né `model`); `validateTeam` calcola **una** vista risolta e la usa **sia** per `modelRuleErrors` **sia** per la simulazione `reachesMerge` (riga ~41, oggi legge `team.agents[role]?.model`): niente più lettura grezza del modello |
+| `teams/team-and-agent-builder/skills/yano-team-format/SKILL.md` | formato aggiornato: `level` (`manager`/`worker`) obbligatorio, `model` solo come eccezione dichiarata; esempi di team e di singolo agente |
+| `src/health.mjs` | orchestratore dai livelli; `checkModelRule`/`checkTeamModels` sulla vista risolta; `checkLevels` (gratuiti, file leggibile) |
+| `bin/yano.mjs` | `yano model` e `yano model set …` del §C; semina dei livelli in `yano setup` |
+| `README.md` | sezione «Modelli e controllo incrociato» riscritta: livelli, comando, snapshot del task, misura del manager |
+| `test/models.test.mjs` (nuovo) | §G 1–8, 10, 13: risoluzione, eccezione esplicita, livello inferito, team fuori repo, modello mancante, gratuiti, atomicità del `set` (sonda e lista iniettate), semina, cambio di livello a task partiti |
+| `test/engine.test.mjs` | §G 9 e 14: `managerUse` (deliver/question/blocked, `assign` escluso, altri ruoli esclusi) e `## Manager`; i tre test che leggono i modelli grezzi (`:182-187` regole del team, `:250-253` advisor, `:668-673` capo=advisor) passano alla vista risolta |
+| `test/engine-scan.test.mjs`, `test/engine-visual.test.mjs` | `:104` e `:187` usano `loadTeam("dev")` + `modelRuleErrors`: passano alla vista risolta (stessi assert) |
+| `test/teams.test.mjs` | `:81` usa `team.agents[role].model` di un team importato → vista risolta/`assignLevels`; `:138` `assignModels` → `assignLevels` |
+| `test/health.test.mjs` | `:162` costruisce i ruoli da `a.model` (con `dev` solo-`level` sarebbe vuoto) → vista risolta |
+| `test/pack.test.mjs` | §G 12: pacchetto di team con soli `level` che arriva al merge e rispetta il controllo incrociato, pacchetto con `level` che lo rompe rifiutato, agente con `level` accettato, agente senza né `level` né `model` e con `llmproxy` rifiutato |
+| `test/teams-external.test.mjs`, `test/paperclip-import.test.mjs`, `test/agent-import.test.mjs` | import fuori repo e conversione: `level` scritto al posto del modello (stessi casi, un campo diverso); `teams-external:46` legge solo `.name`, invariato |
+| `test/approve.test.mjs`, `test/guard-request.test.mjs` | usano `loadTeam('ops')` su fixture con modelli **espliciti**: nessuna modifica attesa, si eseguono comunque per prova |
+
+Nessun altro test legge modelli: `flow`, `usage`, `summary`, `queue*`, `daemon-*` passano dal motore e
+dal daemon, che ricevono già la vista risolta.
+
+### Pack e team-and-agent-builder (il percorso che restava fuori)
+
+Un team creato da `team-and-agent-builder` o impacchettato con `yano team pack` non passa da
+`yano model set`: scrive `team.json` da sé e lo valida con `src/pack.mjs`. Se lì `model` resta
+obbligatorio, i livelli valgono solo per i team della repo e il brief è disatteso. Quindi:
+
+- `validateAgent` (agente singolo, `yano agent pack` e `--into`) accetta `agent.level: "manager"|"worker"`;
+  `model` resta ammesso come eccezione esplicita. Mancano entrambi, o `model: "llmproxy"` → errore di oggi.
+- `validateTeam` calcola la vista risolta con i livelli correnti (`loadLevels()`) e la usa per
+  `modelRuleErrors` **e** per `reachesMerge`, che simula le consegne con i modelli: la simulazione non
+  legge più `team.agents[role]?.model`. Così un pacchetto che dichiara solo livelli si valida davvero e
+  arriva al merge, e uno che rompe il controllo incrociato viene bocciato con lo stesso testo di oggi.
+  Il pacchetto non porta mai il valore assoluto di un livello: chi lo installa usa i propri (vale anche
+  per i team fuori dalla repo).
+- La skill `yano-team-format` (letta da builder e designer) documenta `level` al posto di `model`;
+  i test la usano come sorgente di verità per gli esempi del formato.
+
+Passo frontend non necessario. QA visuale: nessuna.
+
+## J. Confine di sicurezza (perché il passo `security` non si salta)
+
+Questo task non è solo configurazione locale: legge id di modello che possono arrivare **da fuori**
+(`team.json` di un pacchetto importato o scritto da `team-and-agent-builder`), parla con llmProxy e scrive
+file di configurazione che decidono *quale* modello esegue il lavoro di ogni agente. La revisione di
+sicurezza ha quindi cose concrete da guardare:
+
+1. **Id di modello = dato non fidato.** Arriva da argv e da `team.json` di terzi. Si valida con
+   `^[A-Za-z0-9._:#/@-]{1,128}$`, niente spazi, niente caratteri di controllo; non diventa mai un argomento
+   di shell (`execFile` con array, come `health.probeModel` fa già) né un pezzo di percorso. Un id rifiutato
+   → errore, nessuna scrittura.
+2. **Nessuna scorciatoia sulla sonda.** La verifica «esiste e risponde» usa `listModels` + `probeModel` con i
+   timeout già in uso (60 s / 90 s) e l'API key già configurata: nessuna credenziale nuova, nessun endpoint
+   nuovo, nessun valore di chiave o token stampato — gli errori riportano solo la coda del messaggio, come oggi.
+3. **Scritture confinate e atomiche.** Solo `~/.yano/levels.json` (0600, `tmp` + rename) e il `team.json` del
+   team scelto. Il nome del team passa da `loadTeam` (già validato), il percorso del team da `teamDir`; il
+   valore del modello non tocca mai il filesystem. Nessun livello si scrive da un container: nessuna nuova
+   `op` del bus, nessun campo `YANO_*`, e il container continua a non vedere `~/.yano/levels.json`.
+4. **Niente segreti nei livelli.** `levels.json` contiene solo id di modello; il diario continua a passare da
+   `redact`, e la sezione `## Manager` stampa solo ruolo, modello, numero di interventi e token.
+5. **Regole non aggirabili dal pacchetto.** `pack.mjs` valida il pacchetto **risolvendolo** con i livelli di
+   chi installa: un pacchetto non può dichiarare un modello esplicito che scavalchi il controllo incrociato
+   senza che `modelRuleErrors` lo veda (e restare rifiutato come oggi).
