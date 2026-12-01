@@ -160,3 +160,15 @@ test("daemon: base la home utente e sandbox.json nel profilo dell'orchestratore"
   assert.ok(!text.includes(JSON.stringify(path.join(HOME, ".ssh"))), "base sbagliata: YANO_HOME/.ssh");
   assert.match(text, /remote ip "localhost:\*"/);
 });
+
+test("permessi del runtime dell'orchestratore: dir 0700 e file 0600", () => {
+  const source = path.join(tmp, "pi-agent-perm");
+  fs.mkdirSync(source, { recursive: true });
+  fs.writeFileSync(path.join(source, "models.json"), JSON.stringify({ providers: { llmproxy: { models: [] } } }));
+  const dir = path.join(tmp, "runtime-perm", "agent");
+  herdr.prepareAgentDirs({ source, orchestrator: { dir, baseUrl: "http://127.0.0.1:7046/llm", apiKey: KEY } });
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700, "la cartella agent deve essere 0700");
+  for (const f of ["models.json", "settings.json", "caveman.json"]) {
+    assert.equal(fs.statSync(path.join(dir, f)).mode & 0o777, 0o600, `${f} deve essere 0600`);
+  }
+});

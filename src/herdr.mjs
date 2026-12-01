@@ -33,6 +33,8 @@ export function prepareAgentDirs({ source = path.join(os.homedir(), ".pi", "agen
   const models = readModels(path.join(source, "models.json"));
   const prep = (dir, level, { link = true, modelsJson = null } = {}) => {
     fs.mkdirSync(dir, { recursive: true });
+    // La configurazione di pi contiene la chiave del gateway: leggibile solo dall'utente.
+    fs.chmodSync(dir, 0o700);
     if (link) for (const f of ["auth.json", "models.json"]) {
       const target = path.join(dir, f);
       if (fs.existsSync(path.join(source, f)) && !fs.existsSync(target)) fs.symlinkSync(path.join(source, f), target);
@@ -41,10 +43,15 @@ export function prepareAgentDirs({ source = path.join(os.homedir(), ".pi", "agen
     // La soglia di compattazione è di yano: si riapplica a ogni avvio, il resto del file resta com'è.
     const base = fs.existsSync(settings) ? readJson(settings) : { defaultProvider: mine.defaultProvider ?? "llmproxy", defaultModel: mine.defaultModel ?? "llmproxy", quietStartup: true };
     writeJson(settings, agentSettings(base, models));
+    fs.chmodSync(settings, 0o600);
     const caveman = path.join(dir, "caveman.json");
     if (!fs.existsSync(caveman)) writeJson(caveman, { defaultLevel: level, showStatus: true });
+    fs.chmodSync(caveman, 0o600);
     // Modelli generati (non un symlink a ~/.pi/agent): puntano al gateway con la password propria.
-    if (modelsJson) writeJson(path.join(dir, "models.json"), modelsJson);
+    if (modelsJson) {
+      writeJson(path.join(dir, "models.json"), modelsJson);
+      fs.chmodSync(path.join(dir, "models.json"), 0o600);
+    }
   };
   // All'orchestratore parla l'utente: caveman leggero. Al team: pieno.
   prep(AGENT_DIR, "full");

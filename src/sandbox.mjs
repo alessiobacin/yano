@@ -28,6 +28,9 @@ const WRITE_DENY_HOME = [
   "Library/LaunchAgents", "Library/LaunchDaemons",
 ];
 
+// Ogni .env di progetto: .env, .env.local, .envrc, foo.env (non solo il file chiamato ".env").
+const ENV_PATTERN = String.raw`\.env([^/]*)$`;
+
 // Binari che permettono di uscire dalla sandbox (esecuzione fuori, AppleEvents, portachiavi).
 const ESCAPE_BINS = ["/usr/bin/osascript", "/bin/launchctl", "/usr/bin/launchctl", "/usr/bin/open", "/usr/bin/security", "/usr/bin/ssh-agent", "/usr/bin/docker", "/usr/bin/podman", "/usr/local/bin/docker", "/opt/homebrew/bin/docker", "/usr/local/bin/podman", "/opt/homebrew/bin/podman"];
 
@@ -118,7 +121,7 @@ export function profile({ home, yanoHome = path.join(home, ".yano"), runtime, ro
     `(allow file-write* ${sb([runtime, tmpdir, home].filter(Boolean))})`,
     ...denied.map((p) => `(deny file-read* file-write* (subpath ${JSON.stringify(p)}))`),
     ...writeDenied.map((p) => `(deny file-write* (subpath ${JSON.stringify(p)}))`),
-    '(deny file-read* (regex #"^/.*/\\.env$"))',
+    `(deny file-read* (regex #"${ENV_PATTERN}"))`,
     ...socks.map((s) => `(deny network-outbound (remote unix-socket (path ${JSON.stringify(s)})))`),
     '(allow network-outbound (remote ip "localhost:*"))',
     `(deny process-exec ${ESCAPE_BINS.map((b) => `(literal ${JSON.stringify(b)})`).join(" ")})`,
@@ -134,7 +137,7 @@ export function validate(text) {
   const has = (needle) => text.includes(needle);
   if (!has("(deny default)")) errors.push("manca (deny default)");
   for (const p of HOME_DENY) if (!has(p)) errors.push(`manca il percorso negato ${p}`);
-  if (!/\(deny file-read\* \(regex #"\^\/\.\*\/\\\.env\$"\)\)/.test(text)) errors.push("manca la regola .env");
+  if (!has(`(deny file-read* (regex #"${ENV_PATTERN}"))`)) errors.push("manca la regola .env");
   for (const p of [".zshrc", "Library/LaunchAgents", "Library/LaunchDaemons", ".config/herdr"]) if (!has(p)) errors.push(`manca il divieto di scrittura su ${p}`);
   if (!has("(deny appleevent-send)")) errors.push("manca la negazione appleevent");
   if (!has("(deny network-outbound")) errors.push("manca la negazione dei socket");

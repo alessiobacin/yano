@@ -90,3 +90,15 @@ test("in un worktree (dove .git è un file) il file resta escluso lo stesso", (t
   assert.ok(saveFull("integrale", { cwd: wt, toolCallId: "c" }));
   assert.equal(git(wt, "status", "--short", "--untracked-files=all").includes(".yano"), false);
 });
+
+test("l'integrale non scrive i valori dei segreti: il nome resta, il valore no", (t) => {
+  const cwd = repo();
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const secret = ["tok", "finto", "segreto", "12345678"].join("-");
+  const env = { MIO_SERVIZIO_TOKEN: secret, PATH: "/usr/bin" };
+  const saved = saveFull(`prima\nMIO_SERVIZIO_TOKEN=${secret}\ndopo`, { cwd, toolCallId: "call_9", env });
+  const text = fs.readFileSync(path.join(cwd, saved.file), "utf8");
+  assert.ok(!text.includes(secret), "valore del segreto in chiaro nel file");
+  assert.match(text, /MIO_SERVIZIO_TOKEN/, "il nome aiuta a capire cosa manca");
+  assert.match(text, /REDACTED:MIO_SERVIZIO_TOKEN/);
+});

@@ -6248,7 +6248,7 @@ Struttura del profilo (le clausole sono validate all'avvio, vedi sotto):
 (allow file-read* (subpath "/"))                 ; lettura ampia, l'elenco di negazione vince
 (allow file-write* (subpath "<RUNTIME>") (subpath "<TMPDIR>") (subpath "<ROOT>") (subpath "<home>"))
 (deny file-read* file-write* (subpath "…"))      ; elenco negato
-(deny file-read* (regex #"^/.*/\.env$"))         ; .env di qualsiasi progetto
+(deny file-read* (regex #"\.env([^/]*)$"))        ; .env, .env.local, .envrc, foo.env
 (deny process-exec (literal "/usr/bin/osascript") …)
 (deny appleevent-send)
 (deny network-outbound (remote unix-socket (path "<socket docker|herdr>")))
@@ -6270,7 +6270,7 @@ scritta e canonica):
 | `~/.paperclip-secrets` | credenziali di importazione |
 | `~/Library/Keychains`, `~/Library/Application Support/com.apple.security*` | portachiavi di sistema |
 | `~/.config/llmproxy`, `~/.llmproxy*`, `~/.cache/llmproxy` | configurazione e token di llmProxy |
-| `^/.*/\.env$` (regex) | file `.env` di qualsiasi progetto |
+| `\.env([^/]*)$` (regex) | ogni `.env` di progetto: `.env`, `.env.local`, `.env.production`, `.envrc`, `foo.env` |
 | `~/.aws`, `~/.config/gcloud`, `~/.kube`, `~/.npmrc`, `~/.docker/config.json` | credenziali di altri strumenti |
 | cartelle scelte dall'utente | elenco in `~/.yano/sandbox.json` (`{ "dirs": ["…"] }`, `0600`) |
 
@@ -6555,11 +6555,13 @@ Il contratto resta valido; questi punti sono stati precisati sui fatti del codic
   `yano sandbox` stampa `out.denied`/`out.sockets`, quindi non cerca più i socket sotto `YANO_HOME`
   (base sbagliata dopo la correzione t47-12): base utente unica per profilo e rapporto.
 - **Esito dell'enforcement (registrato)**: su macOS (Darwin 25.5.0) `test/sandbox.test.mjs` al
-  commit `128ff4fe`, in copia fresca con HOME/YANO_HOME/YANO_WORK/TMPDIR finti, dà **11 pass, 0 fail,
-  0 skip** con `sandbox-exec` reale (lettura diretta, processo figlio, `..`, socket docker/herdr,
-  `osascript`/`launchctl`/`security`, canary mai stampato). Su Linux, dove `sandbox-exec` non esiste,
-  la stessa suite dà **10 pass e 1 skip dichiarato** (`linux: Seatbelt non esiste`): è il limite
-  previsto da §J, non una lacuna del codice. Comando nel README, «Prova di enforcement».
+  commit `128ff4fe` — che aveva **11 test** — in copia fresca con HOME/YANO_HOME/YANO_WORK/TMPDIR
+  finti, dà **11 pass, 0 fail, 0 skip** con `sandbox-exec` reale (lettura diretta, processo figlio,
+  `..`, socket docker/herdr, `osascript`/`launchctl`/`security`, canary mai stampato). Dopo t47-73 la
+  suite ha **12 test** (varianti `.env`, permessi `0600`/`0700`): su macOS la prova va **ripetuta**
+  (atteso 12 pass, 0 skip) e finché non è rifatta non si dichiara verificata. Su Linux, dove
+  `sandbox-exec` non esiste, la suite dà **11 pass e 1 skip dichiarato** (`linux: Seatbelt non
+  esiste`): è il limite previsto da §J, non una lacuna del codice. Comando nel README.
 - **Scrittura: chiusi i due escape trovati su macOS** (review t47-45). (1) Prima la whitelist
   includeva l'intera home e anche `ROOT`: l'orchestratore poteva scrivere `~/.zshrc`,
   `~/Library/LaunchAgents` o il codice del motore, tutti eseguiti **fuori** sandbox. Ora `ROOT` è fuori
@@ -6570,3 +6572,16 @@ Il contratto resta valido; questi punti sono stati precisati sui fatti del codic
   non era scoperto: ora è nei candidati fissi e nella scoperta, negato in rete e in lettura/scrittura.
   Aggiunti anche `/usr/local/bin/{docker,podman}` e `/opt/homebrew/bin/{docker,podman}` fra i binari
   negati (prima solo `/usr/bin`).
+- **Tre difetti della review t47-73 chiusi** (TDD, test prima):
+  1. **D1 — tool-output con segreti in chiaro**: `saveFull()` scriveva l'integrale così com'era.
+     Ora `scrubSecrets(text, env)` redige il valore di ogni variabile con nome sospetto
+     (`TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|APIKEY|API_KEY|PRIVATE|CREDENTIAL|AUTH`, valore ≥ 8
+     caratteri) usando `makeRedactor` del broker: nel file resta `[REDACTED:NOME]`, mai il valore.
+     Test: `saveFull(..., { env })` non contiene il valore e conserva il nome.
+  2. **D2 — regola `.env` troppo stretta**: era `^/.*/\.env$` (solo il file chiamato esattamente
+     `.env`). Ora `\.env([^/]*)$` copre `.env`, `.env.local`, `.env.production`, `.envrc`, `foo.env`.
+     Test: estrae il pattern dal profilo e lo prova sulle varianti (e su un falso positivo).
+  3. **D3 — permessi del runtime**: `prepareAgentDirs` scriveva `settings.json`/`caveman.json`/
+     `models.json` con l'umask (0644), e `models.json` contiene la password del gateway. Ora la
+     cartella agent è `0700` e i tre file `0600`, anche per i file già esistenti.
+     Test: `stat` su dir e file del runtime dell'orchestratore.

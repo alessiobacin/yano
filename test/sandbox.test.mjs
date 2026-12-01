@@ -48,7 +48,7 @@ test("elenco negato: le cartelle dei segreti e le vie di fuga finiscono nel prof
   assert.match(text, /^\(version 1\)/m);
   assert.match(text, /\(deny default\)/);
   for (const p of dirs) assert.ok(text.includes(JSON.stringify(p)), `percorso negato assente: ${p}`);
-  assert.match(text, /deny file-read\* \(regex #"\^\/\.\*\/\\\.env\$"\)/, "manca la regola .env");
+  assert.ok(text.includes(String.raw`(deny file-read* (regex #"\.env([^/]*)$"))`), "manca la regola .env");
   assert.match(text, /\(allow network-outbound \(remote ip "localhost:\*"\)\)/, "loopback non ammesso");
   // Seatbelt rifiuta 127.0.0.1 rinviando a localhost: la clausola sbagliata non deve tornare
   assert.doesNotMatch(text, /remote ip "127\.0\.0\.1:/, "Seatbelt rifiuta 127.0.0.1: serve localhost");
@@ -222,4 +222,16 @@ test("report coerente con la whitelist: la repo non è scrivibile e i file esegu
   // la riga non deve contraddire il profilo: niente "repo" fra le scritture ammesse
   const prof = profile({ home, runtime: path.join(home, "rt"), root: path.join(home, "yano-repo"), tmpdir: mkHome() });
   assert.ok(prof.includes(`(deny file-write* (subpath ${JSON.stringify(path.join(home, "yano-repo"))}))`), "profilo e report divergono");
+});
+
+test("la regola .env copre .env, .env.*, .envrc e *.env", () => {
+  const home = mkHome();
+  const text = profile({ home, runtime: path.join(home, "rt"), root: "/work/yano", tmpdir: mkHome() });
+  const pattern = /deny file-read\* \(regex #"(.*)"\)/.exec(text)?.[1];
+  assert.ok(pattern, "clausola .env assente");
+  const re = new RegExp(pattern);
+  for (const p of ["/proj/.env", "/proj/.env.local", "/proj/.env.production", "/proj/.envrc", "/proj/foo.env", "/proj/.env.staging"]) {
+    assert.ok(re.test(p), `non negato: ${p}`);
+  }
+  assert.ok(!re.test("/proj/environment.md"), "non deve negare file che non sono .env");
 });
