@@ -109,13 +109,18 @@ export function agentCommand({ id, role, cwd, team, spec, promptFile, step, exte
   if (spec.excludeTools?.length) args.push("--exclude-tools", spec.excludeTools.join(","));
   if (spec.model && spec.model !== "llmproxy") args.push("--provider", "llmproxy", "--model", spec.model);
   const env = { PI_CODING_AGENT_DIR: box?.agentDir ?? agentDir, PONYTAIL_DEFAULT_MODE: "full", YANO_AGENT: id, YANO_ROLE: role, YANO_ROOT: root, YANO_MCP: JSON.stringify(spec.mcp ?? {}), YANO_BASH_TIMEOUT_MS: String(toolTimeoutMs()), YANO_TEST_TIMEOUT_MS: String(testTimeoutMs()) };
+  // git non esegue hook: un hook scritto da un altro agente del container girerebbe con l'ambiente
+  // della vittima (quindi col suo token). GIT_CONFIG_* vale più di qualsiasi config di repo.
+  Object.assign(env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null" });
+  // Nel container ogni agente ha il suo utente: HOME e sessione di pi sono sue (0700).
+  if (box?.home) Object.assign(env, { HOME: box.home, GIT_CONFIG_GLOBAL: box.gitConfig });
   // Nel container broker e password sono già impostati all'avvio.
   if (!box) Object.assign(env, { YANO_BROKER: BROKER, YANO_HOME: HOME });
-  return { id, env, cwd, args, container: box?.name };
+  return { id, env, cwd, args, container: box?.name, user: box?.user ?? null };
 }
 
 // Scrive uno script di lancio: evita limiti di lunghezza del terminale.
-export function launchScript({ id, env, cwd, args, container, secrets = {}, runDir = path.join(HOME, "run"), sandbox }) {
+export function launchScript({ id, env, cwd, args, container, secrets = {}, runDir = path.join(HOME, "run"), sandbox, user = null }) {
   const file = path.join(runDir, `${id}.sh`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const exports = Object.entries(env).map(([k, v]) => `export ${k}=${q(v)}`);
@@ -125,10 +130,12 @@ export function launchScript({ id, env, cwd, args, container, secrets = {}, runD
   const entries = Object.entries(secrets);
   if (entries.length) fs.writeFileSync(secretFile, entries.map(([k, v]) => (container ? `${k}=${v}` : `export ${k}=${q(v)}`)).join("\n") + "\n", { mode: 0o600 });
   const fromFile = entries.length ? (container ? `--env-file ${q(secretFile)} ` : "") : "";
+  // --user: nel container l'agente ha il suo uid, quindi /proc dei fratelli e le loro home sono chiusi.
+  const asUser = container && user ? `--user ${Number(user)} ` : "";
   // Con la sandbox il binario si esegue dentro sandbox-exec: vale per pi e per ogni figlio.
   const bin = sandbox ? `sandbox-exec -f ${q(sandbox)} pi-bolt` : "pi-bolt";
   const lines = container
-    ? [`exec docker exec -it ${fromFile}${Object.entries({ TERM: "xterm-256color", COLORTERM: "truecolor", ...env }).map(([k, v]) => `-e ${q(`${k}=${v}`)}`).join(" ")} -w ${q(cwd)} ${q(container)} pi-bolt ${args.map(q).join(" ")}`]
+    ? [`exec docker exec -it ${fromFile}${asUser}${Object.entries({ TERM: "xterm-256color", COLORTERM: "truecolor", ...env }).map(([k, v]) => `-e ${q(`${k}=${v}`)}`).join(" ")} -w ${q(cwd)} ${q(container)} ${user ? `sh -c ${q('umask 0002; exec pi-bolt "$@"')} pi-bolt` : "pi-bolt"} ${args.map(q).join(" ")}`]
     : ["unset NODE_ENV", ...(entries.length ? [`. ${q(secretFile)}`] : []), ...exports, `cd ${q(cwd)} || exit 1`, `exec ${bin} ${args.map(q).join(" ")}`];
   fs.writeFileSync(file, ["#!/bin/bash", ...lines].join("\n") + "\n", { mode: 0o700 });
   return file;

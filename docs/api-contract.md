@@ -7020,3 +7020,31 @@ Il contratto sopra resta com'è; qui ciò che l'implementazione ha precisato o a
 8. **La ricerca del token da parte di B** guarda gli `environ` dei processi e le case degli agenti
    (`/proc/<pid>/environ`, `/home/node/agents`), con un limite di tempo: `grep -r /proc` non è
    utilizzabile (dentro c'è `/proc/kcore`, che non finisce più).
+
+## K. Correzioni di sicurezza (backend, t51-10)
+
+Due difetti trovati dalla QA dopo il primo giro; il contratto sopra resta valido, qui cosa è cambiato.
+
+1. **Fail-closed sull'identità** (sostituisce il "oppure token della cassaforte" della §B). Il broker
+   non ha più due strade di autenticazione: solo `authenticate({ home: controlDir, token })`, cioè
+   policy + `tokens.json`. `identify`/`requireClient` su `vault.tokens` sono stati **rimossi**: un
+   token dentro `vault.enc` non autentica niente (`401`), qualunque `allow` dichiarasse.
+   `ysecret token add|rm <team>/<agente>` scrive policy e hash nella cartella di controllo
+   (`YSECRET_CONTROL`), non nella cassaforte; senza `/` esce con `AGENT_KEY_HINT`.
+2. **Niente esecuzione di codice fra agenti via git.** L'ambiente dell'agente porta
+   `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=core.hooksPath`, `GIT_CONFIG_VALUE_0=/dev/null` (precedenza
+   più alta della config del repo), e i repository condivisi in `/work/repos` sono chiusi:
+   `chmod 2755` sul root (hook e config non sostituibili), `644` sulla `config`, cartella `hooks`
+   ricreata vuota e non scrivibile dal gruppo. `src/box.mjs` applica la stessa chiusura
+   (`lockRepoArgs`) al repo appena creato, non solo nella preparazione, perché il repo nasce dopo.
+   `objects`, `refs` e `logs` restano del gruppo: servono a chi committa.
+3. **Limite residuo dichiarato nel README**: gli agenti dello stesso team condividono `/work`
+   (worktree del task, repo, cartella temporanea). L'isolamento copre token, ambiente, `/proc`, home
+   e sessioni; **non** il contenuto del lavoro: chi scrive codice può modificare file che un altro
+   agente eseguirà. Un isolamento completo richiede un container (o un mount) per agente.
+4. **Test.** `broker/test/exec.test.mjs`: un token di `vault.enc` → `401` su `/v1/secrets` e su
+   exec/ssh/http/db/login/program/mcp, nessuna voce nel registro per quel client.
+   `test/vault-isolation.test.mjs`: hook ostile nel repo condiviso — senza difese il token del
+   committente viene copiato, con l'ambiente dell'agente l'hook non gira, e il repo chiuso nega la
+   scrittura al gruppo. Questa prova è **locale** (git, senza docker), quindi gira anche nei
+   container dei task; l'e2e su container reale resta quella di §J.

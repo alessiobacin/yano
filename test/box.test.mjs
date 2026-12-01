@@ -45,6 +45,61 @@ test("container: nessuna cartella del Mac, niente socket docker, niente privileg
   assert.ok(!/PASSWORD|YANO_BROKER|YANO_HOME/.test(text));
 });
 
+test("un utente di sistema per agente: uid, HOME e .gitconfig propri", async () => {
+  const box = await import("../src/box.mjs");
+  assert.equal(box.AGENTS_MAX, 16);
+  const roles = box.agentSlots("dev");
+  assert.deepEqual(roles, [...roles].sort(), "lo slot è l'ordine alfabetico dei ruoli");
+  assert.deepEqual(box.agentUids("dev"), roles.map((_role, slot) => 2001 + slot));
+  assert.deepEqual(box.agentIdentity("dev", "backend"), {
+    uid: 2001, home: "/home/node/agents/a1", agentDir: "/home/node/agents/a1/pi", gitConfig: "/home/node/agents/.gitconfig",
+  });
+  assert.equal(box.agentHome(2003), "/home/node/agents/a3");
+  assert.equal(box.agentIdentity("dev", "non-esiste"), null);
+  assert.equal(box.agentUid("dev", "non-esiste"), null);
+  // mai un uid riusato: oltre il sedicesimo si ferma
+  assert.throws(() => box.slotUid(16), /al massimo 16 agenti per team/);
+});
+
+test("preparazione delle case: container usa-e-getta; il container degli agenti resta senza capability", async () => {
+  const box = await import("../src/box.mjs");
+  const args = box.provisionArgs("dev");
+  assert.equal(args[0], "run", "la preparazione è un container nuovo, non un exec in quello degli agenti");
+  assert.ok(args.includes("--rm") && !args.includes("exec"));
+  assert.equal(args[args.indexOf("--user") + 1], "0");
+  assert.deepEqual(args.filter((_a, i) => args[i - 1] === "-v"), ["yano-dev-work:/work", "yano-dev-home:/home/node"]);
+  const script = args.at(-1);
+  // volumi già esistenti (file di node): tornano scrivibili dagli agenti, senza perdere niente
+  assert.match(script, /chgrp -R agents \/work/);
+  assert.match(script, /chmod 2775/);
+  assert.match(script, /g\+rwX/);
+  assert.match(script, /chown -R \$\(\(2000\+slot\)\):agents/, "ogni casa è dell'agente");
+  assert.match(script, /directory = \*/);
+  assert.match(script, /\[user\]/);
+  // il repo condiviso non deve eseguire codice di un agente quando ne committa un altro
+  assert.match(script, /chmod 2755 "\$repo"/, 'il root del repo non si può svuotare dal gruppo');
+  assert.match(script, /chmod 644 "\$repo\/config"/, 'la config del repo non è scrivibile dal gruppo');
+  assert.match(script, /rm -rf "\$repo\/hooks"/);
+  assert.match(script, /mkdir -p "\$repo\/hooks"/, 'cartella hooks ricreata vuota');
+  // la stessa chiusura si applica al repo appena creato (nasce dopo la preparazione)
+  const lock = box.lockRepoArgs('/work/repos/abc.git');
+  assert.deepEqual(lock.slice(0, 4), ['sh', '-c', lock[2], 'sh']);
+  assert.equal(lock.at(-1), '/work/repos/abc.git');
+  for (const piece of ['chmod 2755', 'chmod 644', 'rm -rf', 'mkdir -p']) assert.ok(lock[2].includes(piece), piece);
+
+  // il container degli agenti: nessuna capability in più, nessun root
+  const run = box.runArgs("dev", { tag: "t", config: "c", envFile: "/tmp/e", container: {} });
+  assert.equal(run[run.indexOf("--cap-drop") + 1], "ALL");
+  assert.ok(run.includes("no-new-privileges"));
+  assert.ok(!run.includes("--privileged") && !run.includes("--user") && !run.includes("--cap-add"));
+
+  // il motore dentro il box gira come node con umask 0002: nessun comando vuole root
+  const engine = box.engineExecArgs("dev", ["git", "-C", "/work/tasks/t1", "status"]);
+  assert.deepEqual(engine.slice(0, 5), ["exec", "--user", "node", "yano-dev", "sh"]);
+  assert.match(engine.join(" "), /umask 0002/);
+  assert.deepEqual(engine.slice(-5), ["sh", "git", "-C", "/work/tasks/t1", "status"]);
+});
+
 test("un team in container consegna solo i propri task e non comanda il motore", { timeout: 20_000 }, async () => {
   const project = path.join(tmp, "app");
   fs.mkdirSync(project);

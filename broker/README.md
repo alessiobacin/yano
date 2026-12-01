@@ -222,14 +222,26 @@ Questo broker è il **gestore segreti di yano**: `yano up` lo avvia fuori dai co
 `yano down` lo ferma, `yano health` chiede `/v1/health` col token del Mac. In più rispetto alla v1:
 
 - `POST /v1/exec`: comando come stringa, eseguito dalla shell di login dell'host registrato.
-- **Permessi per team**: `policy.json` (chi può usare quale segreto, solo nomi) e `tokens.json`
-  (hash del token di ogni container), in `YSECRET_CONTROL`. Un team senza regole non ha niente.
+- **Permessi per agente** (v29): `policy.json` (quale coppia `team/agente` usa quale segreto, solo
+  nomi) e `tokens.json` (hash del token di ogni agente), in `YSECRET_CONTROL`. Una coppia senza
+  regole non ha niente; i vecchi permessi per team restano nel file come `teams` ma non valgono.
+- **Approvazioni per agente**: `approvals.json` v2 usa la chiave `digest(agente, segreto, comando)` —
+  una decisione data a un agente non sblocca un altro. Il registro (`audit.log`) porta il campo
+  `agent`, oltre a `client`, `team` e `task`.
+- **Nessun token fuori dalla policy** (fail-closed): un token che non è una coppia `team/agente` della
+  policy — compreso uno scritto in `vault.enc` da un `ysecret token add` della vecchia versione — non
+  autentica nessuno (`401`). `ysecret token add <team>/<agente> [--allow …]` scrive policy e hash in
+  `YSECRET_CONTROL`, non nella cassaforte.
+- **git non esegue hook degli agenti**: l'ambiente che `yano` dà all'agente ha
+  `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=core.hooksPath`, `GIT_CONFIG_VALUE_0=/dev/null` (precedenza
+  più alta della config del repo) e il repo condiviso ha `config` e `hooks` non scrivibili dal gruppo,
+  con il root del repo non svuotabile: un agente non può far girare codice col token di un altro.
 - **Conferme applicate qui**: i comandi che possono perdere dati o chiudere fuori dal server (ssh,
   firewall, rete, utenti e chiavi, riavvio, stop di ssh/Tailscale) e quelli non analizzabili
   (script remoto, pipe verso una shell, sostituzioni, interpreti con codice in linea) non partono
   senza una decisione dell'utente, letta da `approvals.json` e valida una volta sola per quel
   comando su quel server. Le regole stanno in `src/classify.mjs`, condivise con il bash locale di yano.
-- `403 WEB_NOT_ALLOWED` sul login web se il team non ha il permesso.
+- `403 WEB_NOT_ALLOWED` sul login web se quell'agente non ha il permesso.
 
 Il contratto completo è in [`docs/api-contract.md`](../../docs/api-contract.md).
 
