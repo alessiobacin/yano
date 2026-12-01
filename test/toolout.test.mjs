@@ -91,6 +91,18 @@ test("in un worktree (dove .git è un file) il file resta escluso lo stesso", (t
   assert.equal(git(wt, "status", "--short", "--untracked-files=all").includes(".yano"), false);
 });
 
+test("l'integrale non scrive i valori dei segreti: il nome resta, il valore no", (t) => {
+  const cwd = repo();
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const secret = ["tok", "finto", "segreto", "12345678"].join("-");
+  const env = { MIO_SERVIZIO_TOKEN: secret, PATH: "/usr/bin" };
+  const saved = saveFull(`prima\nMIO_SERVIZIO_TOKEN=${secret}\ndopo`, { cwd, toolCallId: "call_9", env });
+  const text = fs.readFileSync(path.join(cwd, saved.file), "utf8");
+  assert.ok(!text.includes(secret), "valore del segreto in chiaro nel file");
+  assert.match(text, /MIO_SERVIZIO_TOKEN/, "il nome aiuta a capire cosa manca");
+  assert.match(text, /REDACTED:MIO_SERVIZIO_TOKEN/);
+});
+
 test("l'integrale su file non porta i segreti dell'ambiente (un `env` non li scrive)", () => {
   process.env.YANO_TEAM_TOKEN = "token-finto";
   process.env.MIO_SERVIZIO_PASSWORD = "password-finta";
@@ -108,8 +120,8 @@ test("l'integrale su file non porta i segreti dell'ambiente (un `env` non li scr
     const saved = fs.readFileSync(path.join(dir, file), "utf8");
     assert.equal(saved.includes("token-finto"), false, "il token non entra nel file, nemmeno dentro un'altra frase");
     assert.equal(saved.includes("password-finta"), false);
-    assert.match(saved, /YANO_TEAM_TOKEN=<redacted: YANO_TEAM_TOKEN>/, "al suo posto resta il nome della variabile");
-    assert.match(saved, /MIO_SERVIZIO_PASSWORD=<redacted: MIO_SERVIZIO_PASSWORD>/);
+    assert.match(saved, /YANO_TEAM_TOKEN=\[REDACTED:YANO_TEAM_TOKEN\]/, "al suo posto resta il nome della variabile");
+    assert.match(saved, /MIO_SERVIZIO_PASSWORD=\[REDACTED:MIO_SERVIZIO_PASSWORD\]/);
     assert.match(saved, /YANO_TASK_ID=t48/, "le variabili non segrete restano leggibili");
     assert.match(saved, /PATH=\/usr\/bin/, "il resto dell'output è intatto");
     assert.equal(fs.statSync(path.join(dir, file)).mode & 0o777, 0o600);

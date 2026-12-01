@@ -127,7 +127,7 @@ export function grant(team, name) {
 // Ciò che riceve un agente: l'orchestratore tutto tranne i segreti del motore, un team solo il suo.
 export function envFor(scope, team) {
   const values = Object.fromEntries(Object.entries(read()).filter(([k, v]) => v && !ENGINE_ONLY.has(k) && !k.startsWith("YANO_")));
-  if (scope === "orchestrator") return values;
+  if (scope === "orchestrator") return {}; // nessun valore di .env: le credenziali passano dal broker
   const spec = team ?? listTeams().find((t) => t.name === scope);
   const names = [...(spec ? teamVariables(spec).map((v) => v.name) : []), ...(grants()[scope] ?? [])];
   return Object.fromEntries(names.filter((n) => values[n]).map((n) => [n, values[n]]));

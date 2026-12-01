@@ -79,7 +79,7 @@ Puoi inserire in anticipo anche le variabili dei team che installerai: quando im
 | `YANO_UPDATE` | `off` disattiva l'aggiornamento automatico del motore |
 | `YANO_UPDATE_HEALTH_WAIT_MS` | quanto si aspetta che i servizi tornino su dopo il riavvio (default 2 minuti) |
 
-A ogni team arrivano solo le variabili che dichiara; l'orchestratore le vede tutte tranne quelle del motore (llmProxy, Telegram, Celeris). La chiave di llmProxy non entra nei container: parlano con un gateway locale.
+A ogni team arrivano solo le variabili che dichiara; l'orchestratore non riceve valori da `.env` e nemmeno la chiave vera di llmProxy: per l'inferenza ha una password propria sul gateway, e usa i segreti solo tramite il broker. La chiave di llmProxy non entra nei container: parlano con un gateway locale.
 
 > `yano secret` e `yano secrets` restano **alias di `yano env`** (variabili d'ambiente) e lo dicono
 > quando li usi. Chiavi, password e login ai siti non sono variabili: quelli stanno nel gestore
@@ -242,6 +242,72 @@ yano approve t7 --no    # nega (resta negato)
 
 Valgono anche la chat con l'orchestratore e Telegram. `yano approve` scrive la decisione dove la
 legge il broker: senza quella, il comando riceve `428 APPROVAL_REQUIRED` e non viene eseguito.
+
+## Sandbox dell'orchestratore
+
+L'orchestratore resta sul tuo Mac, in una **sandbox di sistema** (macOS Seatbelt): i suoi processi —
+pi e ogni figlio (bash dei comandi, node, MCP locali, agenti lanciati a mano) — girano dentro
+`sandbox-exec -f <runtime>/orchestrator.sb pi-bolt …`. Non è un prompt né un filtro sul testo dei
+comandi: se il profilo non viene applicato (o il sistema lo rifiuta), l'orchestratore **non parte**.
+
+Il runtime sta fuori da `~/.yano`: `~/yano-work/orchestrator` (`$YANO_WORK/orchestrator`) con profilo,
+script di lancio, prompt e `agent/`.
+
+| Negato in lettura e scrittura | Perché |
+|---|---|
+| `~/.yano` | segreti, broker, `.env`, Telegram, MCP, cassaforte |
+| `~/.ssh` | chiavi e `known_hosts` |
+| `~/.pi/agent` | configurazione di pi, chiave vera di llmProxy, `auth.json` |
+| `~/.supermemory` | chiave master della memoria |
+| `~/.paperclip-secrets` | credenziali di importazione |
+| portachiavi (`~/Library/Keychains`, …) | password di sistema |
+| `~/.config/llmproxy`, `~/.llmproxy*`, `~/.cache/llmproxy` | token di llmProxy |
+| `~/.aws`, `~/.config/gcloud`, `~/.kube`, `~/.npmrc`, `~/.docker/config.json` | credenziali di altri strumenti |
+| ogni `.env` di progetto | valori che non deve leggere |
+| cartelle scelte da te (`yano sandbox add <cartella>`) | altro materiale riservato |
+
+Vie di fuga chiuse nella sandbox: socket di Docker/Colima/OrbStack e di Herdr (scoperti a runtime),
+`osascript`/AppleEvents, `launchctl`/launchd, `open`, `security`, `ssh-agent`. La rete è solo loopback:
+gateway, broker e MQTT continuano a funzionare.
+
+Per le credenziali l'orchestratore non riceve valori da `.env` né la chiave vera di llmProxy: per
+l'inferenza usa una password propria sul gateway; i segreti (MCP, API, chiavi) li usa solo tramite il
+broker, con l'identità `orchestrator` e **nessun permesso per default**:
+
+```bash
+yano vault allow orchestrator github-token   # concede un segreto all'orchestratore
+yano vault token orchestrator                # token dell'orchestratore (mostrato una volta)
+yano sandbox                                 # profilo, percorsi negati, vie di fuga, cosa resta aperto
+yano sandbox test                            # esce 1 se la sandbox non è chiusa
+yano sandbox add ~/Documenti/privato         # cartella in più da negare
+```
+
+**Cosa resta aperto** (dichiarato prima del merge): le scritture consentite dalla whitelist
+(`~/yano-work/orchestrator`, la cartella temporanea, la home **tranne** i percorsi negati e i file
+eseguiti fuori sandbox — shell di login, `~/Library/LaunchAgents`/`LaunchDaemons`, `~/.config/herdr`
+— e le cartelle aggiunte). La repo yano **non** è scrivibile: è codice che il motore esegue fuori
+sandbox. Restano aperti anche i processi avviati **prima** della sandbox o dal motore fuori sandbox; la rete
+loopback (gateway, broker, MQTT); `sandbox-exec` protegge i processi che ci girano dentro, non il
+resto della macchina; il token del broker arriva all'orchestratore (è la sua credenziale). Su host
+**non macOS** la sandbox non esiste: `yano health` è rosso su `sandbox orchestratore` (controllo non
+vitale) e il limite resta questo. Seatbelt è deprecata da Apple ma supportata: se una versione la
+rifiuta, l'orchestratore non parte e non c'è un ripiego «senza sandbox».
+
+**Prova di enforcement (obbligatoria prima del merge, su macOS).** Su un host macOS il test
+`solo macOS: lettura diretta, figlio, .., socket e comandi di fuga falliscono davvero` esegue il
+profilo con `sandbox-exec` vero e deve passare, non essere saltato:
+
+```bash
+HOME=/tmp/t47-qa-home YANO_HOME=/tmp/t47-qa-home/.yano \
+YANO_WORK=/tmp/t47-qa-work TMPDIR=/tmp/t47-qa-tmp \
+node --test test/sandbox.test.mjs     # atteso: 12 pass, 0 fail, 0 skip
+```
+
+Verificato su Darwin 25.5.0 al commit `128ff4fe` (allora 11 test): 11 pass, 0 skip — lettura diretta,
+da processo figlio, `..`, socket di docker/herdr e comandi di fuga negati, canary mai stampato. Dopo
+t47-73 i test sono 12 (varianti `.env`, permessi `0600`/`0700`): la prova macOS va ripetuta (atteso
+12 pass, 0 skip) e fino ad allora non è dichiarata verificata. Su Linux quel caso è `skip` dichiarato
+perché `sandbox-exec` non esiste: non è una copertura mancante del codice, è la piattaforma.
 
 ## Come lavora
 
@@ -908,7 +974,7 @@ Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo 
 
 ## Sicurezza e limiti
 
-- Solo l'orchestratore lavora **sul tuo Mac**, con bash e i tuoi permessi: non è in una sandbox e può leggere ciò che puoi leggere tu, `~/.yano/.env` compreso. I team lavorano in container.
+- Solo l'orchestratore lavora **sul tuo Mac**, dentro una sandbox Seatbelt che nega `~/.yano`, `~/.ssh`, `~/.pi/agent` e le vie di fuga (vedi «Sandbox dell'orchestratore»); i team lavorano in container.
 - Gli agenti di un team possono leggere le variabili che gli concedi; le chiavi e le password dei server restano nel gestore segreti, fuori dai container.
 - Pagine web, log dei server e file importati possono contenere istruzioni ostili: i prompt dicono di ignorarle, ma non è una garanzia.
 - Le CLI assegnate sono dichiarate e controllate, non c'è un blocco sulle altre.

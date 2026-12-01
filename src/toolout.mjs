@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import * as celeris from "./celeris.mjs";
+import { makeRedactor } from "../broker/lib/redact.mjs";
 
 export const LIMIT_CHARS = 6000;
 export const LIMIT_LINES = 150;
@@ -42,19 +43,16 @@ export function shorten(text, { failed = false, file } = {}) {
 // configurazione) e l'integrale finisce su file: i valori delle variabili che *sembrano* segreti non
 // si scrivono mai, al loro posto resta il nome. Non segreti (id, percorsi, porte) restano leggibili.
 const SECRET_NAME = /PASSWORD|PASSWD|TOKEN|SECRET|API_?KEY|CREDENTIAL|PRIVATE_KEY/i;
+// Un valore con nome sospetto non finisce in chiaro su disco: si redige il valore, il nome resta.
 // shortcut: sotto 8 caratteri il valore non si tocca, sostituirlo ovunque renderebbe il log illeggibile
 // (un segreto vero è più lungo); alzare se servono password corte.
 export function scrubSecrets(text, vars = process.env) {
-  let out = String(text);
-  for (const [name, value] of Object.entries(vars)) {
-    if (!SECRET_NAME.test(name) || typeof value !== "string" || value.length < 8) continue;
-    out = out.split(value).join(`<redacted: ${name}>`);
-  }
-  return out;
+  const pairs = Object.entries(vars).filter(([k, v]) => SECRET_NAME.test(k) && typeof v === "string" && v.length >= 8);
+  return pairs.length ? makeRedactor(pairs)(String(text)) : String(text);
 }
 
 // Scrive l'output integrale in <cwd>/.yano/tool-output/, fuori dai commit. null se non si può.
-export function saveFull(text, { cwd = process.cwd(), toolCallId, at = new Date() } = {}) {
+export function saveFull(text, { cwd = process.cwd(), toolCallId, at = new Date(), env = process.env } = {}) {
   // toolCallId viene dal client/agente: non si usa mai com'è. Niente separatori, niente "..".
   const call = String(toolCallId ?? "").replace(/[^A-Za-z0-9._-]/g, "").replace(/\.{2,}/g, ".").slice(0, 60) || "call";
   const name = `${at.toISOString().replace(/[:.]/g, "-")}-${call}.log`;
@@ -69,7 +67,7 @@ export function saveFull(text, { cwd = process.cwd(), toolCallId, at = new Date(
     }
     fs.mkdirSync(dir, { recursive: true });
     const full = path.join(dir, name);
-    fs.writeFileSync(full, scrubSecrets(text), { mode: 0o600 });
+    fs.writeFileSync(full, scrubSecrets(text, env), { mode: 0o600 });
     // L'output può contenere dati del progetto: permessi espliciti, non quelli dell'umask.
     fs.chmodSync(full, 0o600);
     return { file: path.join(".yano", "tool-output", name) };

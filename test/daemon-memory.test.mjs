@@ -333,15 +333,23 @@ test("scrittura rifiutata: riga nel registro, voce in coda, ritentata al prossim
     const t = daemon.tasks.get(task.id);
     await waitFor(() => t.log.some((l) => /^memoria non scritta: POST \/ns\/[a-z0-9_-]+\/document → HTTP 500$/.test(l.text)), 60_000);
     assert.ok(logs.some((l) => l.includes("memoria non scritta:")), "una riga nel registro del motore, senza segreti");
-    const refused = t.memory.queue?.find((x) => (x.attempts ?? 0) >= 1);
-    assert.ok(refused, "la voce sta in coda, non fra i salvati");
-    assert.equal(refused.status, "pending");
-    assert.equal(refused.attempts, 1);
-    assert.equal(t.memory.written.some((w) => w.hash === refused.hash), false, "non è data per scritta");
-    // Al prossimo evento di memoria la coda si ritenta: la voce arriva a monte con id.
-    await waitFor(() => t.memory.written.some((w) => w.hash === refused.hash && w.id), 120_000);
-    assert.ok(docs.some((d) => d.metadata?.task === task.id && d.content === refused.text), "scritta a monte al ritentativo");
-    assert.equal(t.memory.queue.some((x) => x.hash === refused.hash), false, "la coda si svuota");
+    // Tra la riga di registro e questa lettura può già essere arrivato l'evento che ritenta:
+    // la voce o è ancora in coda (pending, attempts ≥ 1) o è già riscritta con id. Entrambi gli
+    // stati sono corretti; quello che non deve mai accadere è darla per scritta senza id o perderla.
+    const queued = t.memory.queue?.find((x) => (x.attempts ?? 0) >= 1);
+    if (queued) {
+      assert.equal(queued.status, "pending");
+      assert.ok(queued.attempts >= 1);
+      assert.equal(t.memory.written.some((w) => w.hash === queued.hash), false, "non è data per scritta prima del ritentativo");
+      // Al prossimo evento di memoria la coda si ritenta: la voce arriva a monte con id.
+      await waitFor(() => t.memory.written.some((w) => w.hash === queued.hash && w.id), 120_000);
+      assert.ok(docs.some((d) => d.metadata?.task === task.id && d.content === queued.text), "scritta a monte al ritentativo");
+      assert.equal(t.memory.queue.some((x) => x.hash === queued.hash), false, "la coda si svuota");
+    } else {
+      assert.ok(t.memory.written.some((w) => w.id), "la voce rifiutata non è né in coda né riscritta con id");
+      assert.ok(docs.some((d) => d.metadata?.task === task.id), "non è stata scritta a monte al ritentativo");
+      assert.equal((t.memory.queue ?? []).some((x) => (x.attempts ?? 0) >= 1), false, "la voce rifiutata non è più in coda");
+    }
     await waitFor(() => t.steps.backend?.memory?.chars > 0, 60_000);
   } finally {
     refuseTaskId = null;

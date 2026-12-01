@@ -45,6 +45,12 @@ function secretNames(list) {
   return names;
 }
 
+/** Normalizza l'identità `orchestrator`: permessi propri, `web` sempre false. */
+function orchestratorRules(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new YError('BAD_REQUEST', 'orchestrator deve essere un oggetto');
+  return { secrets: secretNames(input.secrets ?? []), web: false };
+}
+
 /** Normalizza e controlla una policy. `default` è sempre deny: non esiste "tutti possono". */
 export function validatePolicy(input = {}) {
   if (input.default !== undefined && input.default !== 'deny') {
@@ -57,7 +63,10 @@ export function validatePolicy(input = {}) {
     if (typeof web !== 'boolean') throw new YError('BAD_REQUEST', `web del team ${team} deve essere true o false`);
     teams[team] = { secrets: secretNames(rules?.secrets ?? []), web };
   }
-  return { version: 1, default: 'deny', teams };
+  const out = { version: 1, default: 'deny', teams };
+  // assente = com'era: nessuna chiave in più nel file
+  if (input.orchestrator !== undefined) out.orchestrator = orchestratorRules(input.orchestrator);
+  return out;
 }
 
 export function loadPolicy(home) {
@@ -85,6 +94,21 @@ export function revoke(home, team, secrets) {
   return savePolicy(home, policy);
 }
 
+export function grantOrchestrator(home, secrets) {
+  const policy = loadPolicy(home);
+  const rules = policy.orchestrator ?? { secrets: [], web: false };
+  policy.orchestrator = { ...rules, secrets: secretNames([...rules.secrets, ...secrets]) };
+  return savePolicy(home, policy);
+}
+
+export function revokeOrchestrator(home, secrets) {
+  const policy = loadPolicy(home);
+  if (!policy.orchestrator) return policy;
+  const left = secrets.includes('*') ? [] : policy.orchestrator.secrets.filter((s) => s !== '*' && !secrets.includes(s));
+  policy.orchestrator = { ...policy.orchestrator, secrets: left };
+  return savePolicy(home, policy);
+}
+
 export function setWeb(home, team, allowed) {
   const policy = loadPolicy(home);
   const rules = (policy.teams[team] ??= { secrets: [], web: false });
@@ -98,7 +122,7 @@ const hashToken = (token) => createHash('sha256').update(token).digest('hex');
 
 function readTokens(home) {
   const data = readJson(tokensFile(home), {});
-  return { version: 1, teams: data.teams ?? {}, host: data.host ?? null };
+  return { version: 1, teams: data.teams ?? {}, host: data.host ?? null, orchestrator: data.orchestrator ?? null };
 }
 
 /** Nuovo token per il team (sostituisce il precedente): mostrato una volta, hash nel broker. */
@@ -144,6 +168,22 @@ export function agentToken(home, team) {
   return readJson(agentTokensFile(home), {})[team] ?? null;
 }
 
+/** Token dell'identità `orchestrator`: hash nel broker, valore in chiaro in agent-tokens (`__orchestrator`). */
+export function addOrchestratorToken(home) {
+  const tokens = readTokens(home);
+  const token = randomBytes(24).toString('base64url');
+  tokens.orchestrator = { hash: hashToken(token), createdAt: new Date().toISOString() };
+  writeJson(tokensFile(home), tokens);
+  const plain = readJson(agentTokensFile(home), {});
+  plain.__orchestrator = token;
+  writeJson(agentTokensFile(home), plain);
+  return { token };
+}
+
+export function orchestratorToken(home) {
+  return readJson(agentTokensFile(home), {}).__orchestrator ?? null;
+}
+
 function matches(hash, token) {
   const got = Buffer.from(hashToken(token));
   const want = Buffer.from(String(hash ?? ''));
@@ -158,6 +198,11 @@ export function authenticate({ home, token }) {
   if (!token || typeof token !== 'string') return null;
   const tokens = readTokens(home);
   if (tokens.host && matches(tokens.host.hash, token)) return { client: 'host', kind: 'host', team: null, allow: ['*'], web: true };
+  // L'orchestratore ha permessi propri: senza voce nella policy vale niente, e il web è sempre negato.
+  if (tokens.orchestrator && matches(tokens.orchestrator.hash, token)) {
+    const rules = loadPolicy(home).orchestrator;
+    return { client: 'orchestrator', kind: 'orchestrator', team: null, allow: rules?.secrets ?? [], web: false };
+  }
   for (const [team, rec] of Object.entries(tokens.teams)) {
     if (!matches(rec.hash, token)) continue;
     const rules = loadPolicy(home).teams[team];
