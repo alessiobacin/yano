@@ -166,23 +166,24 @@ yano vault token remediation --rotate  # nuovo token del team (poi riavvia il co
 yano vault token --host                # token del Mac: non copiarlo altrove
 ```
 
-Orchestratore in sandbox (Seatbelt): permessi propri, nessuno per default, niente valori da `.env`.
+Orchestratore senza shell: sedici strumenti controllati, permessi propri, nessuno per default, niente
+valori da `.env`. La protezione è dell'applicazione, non del sistema operativo (limite dichiarato nel
+README).
 
 ```bash
+yano projects                                # cartelle che l'orchestratore può leggere
+yano projects add ~/progetti/app             # aggiunge una cartella al perimetro
+yano projects rm ~/progetti/app              # la toglie
 yano vault allow orchestrator github-token   # concede un segreto (passa dal broker)
 yano vault token orchestrator --rotate       # token dell'orchestratore (poi riavvialo)
-yano sandbox                                 # profilo, percorsi negati, cartelle scrivibili, vie di fuga, cosa resta aperto
-yano sandbox test                            # controlli e prova funzionale; esce 1 se la sandbox non è chiusa
-yano sandbox add ~/Documenti/privato         # cartella in più da negare
-yano sandbox remove ~/Documenti/privato
-yano sandbox write ~/progetti/mio-repo       # cartella in più dove può scrivere (negati hook/config di git,
-                                             # anche in .git/modules/* e .git/worktrees/*)
-yano sandbox unwrite ~/progetti/mio-repo     # toglie il permesso
 ```
 
-Scrittura negata di default: solo runtime, cartella temporanea e le cartelle `write` (più `/dev/null`,
-`/dev/tty`, `/dev/dtracehelper`). Niente home, `~/.local/bin`, `~/.gitconfig`, `~/Library`; niente
-`git commit`/`init`/`clone` (sola lettura) e solo rete loopback.
+Strumenti dell'orchestratore: team/task/coda (`yano_teams`, `yano_status`, `yano_queue`, `yano_retry`,
+`yano_create_task`, `yano_close`, `yano_recurring`), lettura dei progetti (`yano_projects`),
+git in sola lettura (`yano_git`), servizi e log (`yano_service`, `yano_logs`), design (`yano_design`),
+import con conferma (`yano_team_import`), più `yano_health`, `yano_choice`, `yano_approve`. Niente
+`read`/`bash`/`edit`/`write`, niente `docker exec`, niente `git` a mano: per il resto si passa il
+lavoro a un team in container.
 
 > Oggi i permessi sono **per team**. Il permesso per singolo agente è in coda (q44): fino ad allora conviene non concedere chiavi nuove.
 

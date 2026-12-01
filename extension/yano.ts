@@ -323,6 +323,29 @@ export default async function (pi: ExtensionAPI) {
     tool("yano_approve", "Registra la risposta di chi ha chiesto il lavoro su un comando rischioso o sulle eccezioni alla scansione (mai di tua iniziativa)", Type.Object({ taskId: Type.String(), ok: Type.Boolean(), by: Type.String({ description: "chi ha deciso e da dove, es. nome via chat o Telegram" }) }), (p) => call({ op: "approve", ...p }));
     tool("yano_close", "Annulla un task e chiude i suoi agenti", Type.Object({ taskId: Type.String() }), (p) => call({ op: "close", ...p }));
     tool("yano_recurring", "Richieste ricorrenti (quando l'utente chiede di fare qualcosa a cadenza fissa): list, add, edit, remove. `when`: \"HH:MM\" (ogni giorno) o cron a 5 campi in ora locale, es. \"0 9 * * 1\" = lunedì alle 9", Type.Object({ action: Type.String({ description: "list | add | edit | remove" }), id: Type.Optional(Type.String()), when: Type.Optional(Type.String()), text: Type.Optional(Type.String({ description: "la richiesta completa, comprensibile senza questa conversazione" })), enabled: Type.Optional(Type.Boolean()) }), (p) => call({ op: "recurring", ...p }));
+    // Letture sul disco: codice deterministico, dentro i progetti registrati (niente shell).
+    const disk = async () => import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "projects.mjs")).href);
+    tool("yano_projects", "Legge i progetti registrati: list (elenco, o una cartella del progetto con tipo e dimensione), read (solo testo, max 64 KiB), search (ricerca letterale). Segreti ed .git sono sempre esclusi; si resta dentro il progetto", Type.Object({ action: Type.String({ description: "list | read | search" }), project: Type.Optional(Type.String({ description: "nome o percorso del progetto (vedi list senza argomenti)" })), path: Type.Optional(Type.String({ description: "percorso relativo dentro il progetto" })), query: Type.Optional(Type.String({ description: "search: testo letterale da cercare" })), limit: Type.Optional(Type.Number({ description: "search: massimo risultati, 1-200 (default 50)" })) }), async (p) => {
+      const api = await disk();
+      if (p.action === "list") return api.list(p.project, p.path);
+      if (p.action === "read") return api.read(p);
+      if (p.action === "search") return api.search(p);
+      throw new Error(`azione sconosciuta: ${p.action} (list, read, search)`);
+    });
+    tool("yano_git", "git in sola lettura su un progetto registrato: status, log, diff, show. Nessuna opzione libera, nessun hook o programma della config del repository", Type.Object({ project: Type.String({ description: "progetto registrato" }), action: Type.String({ description: "status | log | diff | show" }), path: Type.Optional(Type.String({ description: "limita a un percorso relativo del progetto" })), rev: Type.Optional(Type.String({ description: "revisione per diff/show (default HEAD)" })), lines: Type.Optional(Type.Number({ description: "log: quante righe, 1-50" })) }), async (p) => {
+      const api = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "gitread.mjs")).href);
+      return api.gitRead(p);
+    });
+    tool("yano_service", "Stato e riavvio dei servizi di yano: broker, vault, gateway, memory, orchestrator, engine", Type.Object({ action: Type.String({ description: "status | restart" }), name: Type.String({ description: "broker | vault | gateway | memory | orchestrator | engine" }) }), (p) => call({ op: "service", ...p }));
+    tool("yano_logs", "Ultime righe dei log del container di un team di yano (massimo 200)", Type.Object({ team: Type.String(), lines: Type.Optional(Type.Number({ description: "1-200, default 100" })) }), (p) => call({ op: "logs", ...p }));
+    tool("yano_design", "Riferimenti di design: list (marchi e tipi ammessi), brand (scrive DESIGN.md del marchio nel progetto), ref (scrive DESIGN.md da un sito pubblico). Mai sovrascrive un DESIGN.md esistente", Type.Object({ action: Type.String({ description: "list | brand | ref" }), project: Type.Optional(Type.String({ description: "cartella del progetto (obbligatoria per brand e ref)" })), name: Type.Optional(Type.String({ description: "brand: nome del marchio" })), url: Type.Optional(Type.String({ description: "ref: indirizzo https pubblico" })), team: Type.Optional(Type.String({ description: "team che ha la mappa di design (default dev)" })) }), (p) => call({ op: "design", ...p }));
+    tool("yano_team_import", "Importa un team o un agente da un file o una cartella. Prepara il piano e chiede conferma all'utente: senza selettore non importa niente. Solo dopo un sì esplicito. Installa sempre fuori dalla repo di yano", Type.Object({ source: Type.String({ description: "file o cartella da importare" }), names: Type.Optional(Type.Array(Type.String({ description: "quali team, se la sorgente ne ha più di uno" }))), all: Type.Optional(Type.Boolean({ description: "tutti i team della sorgente" })), into: Type.Optional(Type.String({ description: "per un agente: team che lo riceve" })) }), async (p) => {
+      const plan: any = await call({ op: "teamPlan", ...p });
+      if (!ctx?.hasUI || typeof ctx.ui?.select !== "function") throw new Error("conferma dell'utente mancante: serve il selettore");
+      const chosen = await ctx.ui.select(`Importo?\n${plan.plan}`, ["No", "Sì"]);
+      if (chosen !== "Sì") return { imported: [], why: "annullato dall'utente" };
+      return call({ op: "teamImport", token: plan.token });
+    });
     return;
   }
 
@@ -609,7 +632,6 @@ export default async function (pi: ExtensionAPI) {
       verdict: Type.String({ description: "done | approved | changes_requested | passed | failed | needs_user" }),
       summary: Type.String(),
       files: Type.Optional(Type.Array(Type.String())),
-      paths: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: file e cartelle che il task tocca" }))),
       skip: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: passi che non servono (contract, backend, frontend)" }))),
       frontend: Type.Optional(Type.String({ description: "solo nel piano: tipo del lavoro frontend — app | vetrina | rifacimento | nessuna (altra libreria o non React)" })),
       paths: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: file e cartelle che il task toccherà, relativi al progetto (una cartella finisce con /)" }))),

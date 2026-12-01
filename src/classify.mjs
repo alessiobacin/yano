@@ -1,5 +1,5 @@
 // Classificazione deterministica dei comandi remoti: la applica il broker, mai il giudizio di un agente.
-// È una rete contro gli errori, non una sandbox: l'elenco non copre tutto (vedi README).
+// È una rete contro gli errori, non un isolamento: l'elenco non copre tutto (vedi README).
 import { createHash } from 'node:crypto';
 
 const TEMP = /^["']?(\/tmp\/|\/var\/tmp\/|\/var\/cache\/|\/var\/log\/[^ ]*\.(gz|\d+)\b)/;
