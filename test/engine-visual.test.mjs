@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as engine from "../src/engine.mjs";
-import { loadPlaybook, loadTeam, modelRuleErrors } from "../src/config.mjs";
+import { loadPlaybook, loadTeam, modelRuleErrors, resolveTeam } from "../src/config.mjs";
 import { MEASURES } from "../src/visual/measures.mjs";
 
 const make = () => engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
@@ -184,7 +184,7 @@ test("retry e recheck ripetono la QA visuale", () => {
 });
 
 test("il playbook con la QA visuale è valido; un gate non la elenca in fixes", () => {
-  const team = loadTeam("dev");
+  const team = resolveTeam(loadTeam("dev"), loadPlaybook("feature"));
   assert.deepEqual(modelRuleErrors(team, loadPlaybook("feature")), []);
   const bad = JSON.parse(JSON.stringify(loadPlaybook("feature")));
   bad.steps.find((s) => s.id === "qa").fixes.push("visual");

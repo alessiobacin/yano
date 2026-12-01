@@ -1,6 +1,6 @@
 import { bareModel } from "./config.mjs";
 import { measuresFor } from "./visual/measures.mjs";
-import { addUsage } from "./usage.mjs";
+import { addUsage, managerUse } from "./usage.mjs";
 import { normalizeMany, overlap } from "./paths.mjs";
 import { entries as memoryEntries, section as memorySection } from "./memory.mjs";
 import { fileFor as diaryFile } from "./diary.mjs";
@@ -946,6 +946,8 @@ export function admit(task) {
   return { ok: true, effects: schedule(task) };
 }
 
+export { managerUse, managerLine } from "./usage.mjs";
+
 export function summarize(task) {
   return {
     id: task.id,
@@ -960,6 +962,8 @@ export function summarize(task) {
     ...(task.review ? { review: { ...task.review, ...(task.approved ? { approved: task.approved } : {}) } } : {}),
     steps: Object.fromEntries(task.playbook.steps.map((d) => [d.id, `${task.steps[d.id].status}${task.steps[d.id].round ? ` (giro ${task.steps[d.id].round})` : ""}`])),
     blocked: task.playbook.steps.filter((d) => task.steps[d.id].status === "blocked").map((d) => d.id),
+    // Il capo costa: quante volte è intervenuto e con quanti token (v32, D).
+    manager: managerUse(task),
   };
 }
 

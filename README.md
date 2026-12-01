@@ -951,22 +951,73 @@ yano team rm <team>
 
 I pacchetti Paperclip vengono convertiti (flussi → playbook, procedure → skill); i passi restano nell'ordine originale, con parallelismo solo dove il flusso lo prevedeva. I team importati non entrano nel git di Yano.
 
-In `team.json`, per ruolo: `model`, `prompt`, `skills`, `cli`, `mcp` (formato mcpServers di pi; `requires: ["NOME"]` spegne il server se la variabile manca), `excludeTools`. Per il team: `playbooks`, `workspace: "documents"`, `onDemand`, `container`, `variables`, `dependencies: {apt, npm}`.
+In `team.json`, per ruolo: `level` (`manager` o `worker`), `prompt`, `skills`, `cli`, `mcp` (formato mcpServers di pi; `requires: ["NOME"]` spegne il server se la variabile manca), `excludeTools`. `model` resta ammesso come eccezione dichiarata per un ruolo. Per il team: `playbooks`, `workspace: "documents"`, `onDemand`, `container`, `variables`, `dependencies: {apt, npm}`.
 
 Per dare una CLI in più a un agente: `yano cli add dev backend supabase "gestire il database"`.
 
 ## Modelli e controllo incrociato
 
-```bash
-yano model                              # assegnati e disponibili
-yano model set dev backend <modello>
-yano model set orchestrator <modello>
-yano model set dev advisor <modello>    # "off" per spegnerlo
+Salendo nell'organigramma sale la capacità del modello. I livelli stanno in un posto solo,
+`~/.yano/levels.json`, e valgono per **tutti** i team (della repo, importati, creati da `team-and-agent-builder`):
+
+```json
+{
+  "version": 1,
+  "orchestrator": "group:kimi-k3.1-pro",
+  "manager": "group:kimi-k3.1-pro",
+  "workers": ["opencode-go:muse-spark-1.3-contributor", "opencode-go:deepseek-v4.1-flash"],
+  "advisor": "group:kimi-k3.1-pro"
+}
 ```
 
-Ogni lavoro è controllato da un agente con **un altro modello**; la regola vale sulla configurazione (il task non parte) e sul modello che ha risposto davvero (il passo si blocca). I team forniti usano `opencode-go:muse-spark-1.3-contributor`, `opencode-go:deepseek-v4.1-flash` e `group:kimi-k3.1-pro`: se il tuo llmProxy ha altri modelli, assegnali con `yano model set`.
+| livello | chi | regola |
+|---|---|---|
+| `orchestrator` | chi supervisiona l'inizio e la fine | mai un modello gratuito |
+| `manager` | il capo del team (`escalateTo` del playbook), CTO, COO | mai un modello gratuito; interviene per decidere, non per il lavoro ordinario |
+| `workers` | chi lavora e chi controlla | elenco ordinato: **primo = controllori, secondo = autori**; il controllo incrociato resta obbligatorio |
+| `advisor` | la consulenza quando un passo si blocca | mai un modello gratuito |
 
-Se un ruolo punta a un modello che llmProxy **non serve più**, `yano health` lo dice per ruolo e per nome — `GUASTO modelli del team dev  (ruolo backend: il modello opencode-go:vecchio non esiste più (serviti: …))` — e la coda resta ferma con lo stesso testo in `yano queue list`: correggi con `yano model set dev backend <modello>`. Con la lista dei modelli illeggibile (llmProxy giù) il controllo **non accusa nessuno**: il guasto lo dice già la riga `llmproxy`.
+Ogni ruolo di ogni team dichiara il **livello** (`level` in `team.json`); un `model` esplicito per un ruolo
+resta possibile e vince sul livello, come eccezione dichiarata:
+
+```bash
+yano model                              # livelli, modello risolto di ogni ruolo, modelli disponibili
+yano model set orchestrator <modello>   # vale per tutti i team; l'orchestratore lo rilegge al riavvio
+yano model set manager <modello>
+yano model set workers <controllori> [<autori> ...]
+yano model set advisor <modello>
+yano model set dev backend <modello>    # eccezione: solo quel ruolo di quel team
+yano model set dev advisor off          # il team lavora senza advisor
+```
+
+`yano model set` **non cambia mai a metà**: valida la configurazione candidata tutta insieme — nome e forma,
+modello servito da llmProxy, modello che risponde davvero (sonda), regole del controllo incrociato su tutti i
+team installati, niente modelli gratuiti per orchestratore, manager e advisor — e scrive un solo file solo se
+ogni controllo passa. Se llmProxy è giù e la lista dei modelli non si legge, non si cambia niente.
+
+**I ruoli che non dichiarano nulla** (team vecchi e importati) vengono inferiti: il `escalateTo` del playbook è
+`manager`, ogni altro ruolo `worker`. Se i modelli lavoratori non bastano a tenere distinti autore e
+controllore, la risoluzione lo dice e il task non parte (`servono più di N modelli lavoratori: …`).
+
+**Le regole non si allentano:** l'autore e chi lo controlla non hanno **mai** lo stesso modello (sulla
+configurazione il task non parte, sul modello che ha risposto davvero il passo si blocca); il capo del team
+può avere lo stesso modello dell'advisor; l'advisor non ha il modello di un controllore che non sia il capo;
+orchestratore, manager e advisor non usano modelli gratuiti (`:free`), nemmeno con un'eccezione: `yano model set
+dev cto <modello:free>` e `yano model set dev advisor <modello:free>` vengono rifiutati. I lavoratori possono.
+
+**I modelli si congelano alla creazione del task.** `task.models` tiene i modelli risolti di ogni ruolo più
+manager e advisor: spawn, retry, ripresa e riavvio degli agenti leggono solo quello, quindi un `yano model set`
+vale per i task nuovi e non tocca quelli in corso. L'orchestratore è l'eccezione: è unico e globale, e un
+cambio chiede `yano down` + `yano up`. Un task scritto da una versione precedente (senza `task.models`) viene
+risolto e salvato una volta sola, prima del primo spawn.
+
+**Quanto costa il capo.** Ogni task conta le voci *terminali* del manager (`deliver`, `question`, `blocked`;
+l'incarico che parte non conta) e i token spesi: `yano status <task>` ha il campo `manager` e il diario
+(`yano log <task>`) la sezione `## Manager` — `manager: cto (group:kimi-k3.1-pro) — 3 interventi, 41 200 token in, 3 100 out`. Serve a capire se un modello costoso è giustificato.
+
+Se un ruolo punta a un modello che llmProxy **non serve più**, `yano health` lo dice per ruolo e per nome — `GUASTO modelli del team dev  (ruolo backend: il modello opencode-go:vecchio non esiste più (serviti: …))` — e la coda resta ferma con lo stesso testo in `yano queue list`: correggi con `yano model set workers <controllori> <autori>` o con un'eccezione per quel ruolo. Con la lista dei modelli illeggibile (llmProxy giù) il controllo **non accusa nessuno**: il guasto lo dice già la riga `llmproxy`.
+
+`yano setup` scrive `levels.json` con i valori di partenza **solo se il file non c'è** e **solo con i modelli che llmProxy serve davvero**; quelli che mancano li elenca e non li inventa.
 
 **Advisor:** un modello più capace che legge incarico, ultime mosse, diff e screenshot e dice cosa fare (non ha strumenti). Interviene quando un passo supera il tempo, alla seconda bocciatura, per un agente fermo o su richiesta; massimo 2 volte per passo e 5 per task.
 

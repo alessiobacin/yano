@@ -4,12 +4,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { HOME, OUTSIDE_TEAMS, ROOT, canonicalTeam, readJson, writeJson, modelRuleErrors } from "./config.mjs";
+import { HOME, OUTSIDE_TEAMS, ROOT, canonicalTeam, readJson, writeJson, modelRuleErrors, loadLevels, resolveTeam } from "./config.mjs";
 import { dockerfileFor, isAgentFile, isPackFile, unpack, validateAgent } from "./pack.mjs";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
-const DEFAULT_MODELS = ["opencode-go:muse-spark-1.3-contributor", "opencode-go:deepseek-v4.1-flash", "group:kimi-k3.1-pro"];
 // Diventano estensioni di pi in yano; run-playbook è il motore stesso.
 const EXTENSION_SKILLS = ["caveman", "ponytail"];
 const DROPPED_SKILLS = ["run-playbook", ...EXTENSION_SKILLS];
@@ -162,22 +161,19 @@ function workflowPlaybook(flow, { id, coordinator, reviewerFor, roles, notes }) 
   return { name: id, title: flow.title, description: flow.useWhen ?? "", maxRounds: Math.min(flow.teamRounds ?? 3, 5), escalateTo: coordinator, taskLimitMin: 120, steps };
 }
 
-// Chi controlla deve avere un modello diverso da chi ha fatto: colorazione del grafo con tre modelli.
-export function assignModels(roles, playbooks, models = DEFAULT_MODELS) {
-  const edges = new Map(roles.map((r) => [r, new Set()]));
-  const link = (a, b) => (edges.get(a).add(b), edges.get(b).add(a));
-  for (const p of playbooks) for (const s of p.steps) link(s.type === "merge" ? p.escalateTo : s.role, s.review);
-  const color = new Map();
-  for (const role of [...roles].sort((a, b) => edges.get(b).size - edges.get(a).size)) {
-    const used = new Set([...edges.get(role)].map((r) => color.get(r)));
-    const free = models.findIndex((_m, i) => !used.has(i));
-    if (free < 0) throw new Error(`servono più di ${models.length} modelli per rispettare il controllo incrociato (${role})`);
-    color.set(role, free);
+/**
+ * Chi controlla deve avere un modello diverso da chi ha fatto: ai tempi dei modelli scritti nel team
+ * questa era una colorazione del grafo; ora il team dichiara il livello (contratto v32) e la
+ * colorazione la fa `resolveTeam`. Qui resta il controllo: se i livelli non bastano, il team non nasce.
+ */
+export function assignLevels(roles, playbooks, levels = loadLevels()) {
+  const declared = Object.fromEntries(roles.map((role) => [role, { level: playbooks.some((p) => p.escalateTo === role) ? "manager" : "worker" }]));
+  const team = { name: "bozza", agents: declared, advisor: { maxPerStep: 2, maxPerTask: 5 } };
+  for (const p of playbooks) {
+    const errors = modelRuleErrors(resolveTeam(team, p, levels), p);
+    if (errors.length) throw new Error(errors.join("; "));
   }
-  const checkers = new Set(playbooks.flatMap((p) => p.steps.map((s) => s.review)));
-  const spare = models.at(-1);
-  const advisor = models.length > 2 && ![...checkers].some((r) => color.get(r) === models.length - 1) ? spare : null;
-  return { models: Object.fromEntries(roles.map((r) => [r, models[color.get(r)]])), advisor };
+  return declared;
 }
 
 function convertPaperclip(pkg, out, { name, dockerfile }) {
@@ -253,22 +249,23 @@ function convertPaperclip(pkg, out, { name, dockerfile }) {
     ] });
     notes.push("il pacchetto non ha flussi di lavoro: creato un playbook semplice");
   }
-  const { models, advisor } = assignModels(roles, playbooks);
-  for (const role of roles) agents[role].model = models[role];
+  const levels = assignLevels(roles, playbooks);
+  for (const role of roles) agents[role].level = levels[role].level;
   for (const p of playbooks) writeJson(path.join(out, "playbooks", `${p.name}.json`), p);
   const team = {
     name, label, description: pack.description ?? label,
     playbook: playbooks[0].name, playbooks: playbooks.map((p) => p.name),
     workspace: "documents", onDemand: true, container: { cpus: 2, memory: "4g" },
     extensions: [...extensions], agents, mcpAvailable,
-    ...(advisor ? { advisor: { maxPerStep: 2, maxPerTask: 5, model: advisor } } : {}),
+    // L'advisor non si scrive: vale il livello di chi installa, salvo eccezione dichiarata.
+    advisor: { maxPerStep: 2, maxPerTask: 5 },
   };
   writeJson(path.join(out, "team.json"), team);
   fs.writeFileSync(path.join(out, "Dockerfile"), dockerfile);
   const mentions = [...copied].filter((s) => /paperclip/i.test(read(path.join(out, "skills", s, "SKILL.md"))));
   if (mentions.length) notes.push(`skill che citano ancora Paperclip, da rivedere: ${mentions.join(", ")}`);
   if (Object.keys(mcpAvailable).length) notes.push(`server MCP importati ma spenti: ${Object.keys(mcpAvailable).join(", ")} (yano team enable ${name} <mcp>)`);
-  for (const p of playbooks) for (const e of modelRuleErrors(team, p)) notes.push(`ATTENZIONE ${e}`);
+  for (const p of playbooks) for (const e of modelRuleErrors(resolveTeam(team, p), p)) notes.push(`ATTENZIONE ${e}`);
   return notes;
 }
 
@@ -279,7 +276,7 @@ export function describe(pkg) {
   for (const a of Object.values(team.agents)) for (const [n, m] of Object.entries(a.mcp ?? {})) mcp.set(n, m.url ?? [m.command, ...(m.args ?? [])].join(" "));
   return [
     `${team.name}: ${team.description}`,
-    `  agenti: ${Object.entries(team.agents).map(([r, a]) => `${r} (${a.model})`).join(", ")}`,
+    `  agenti: ${Object.entries(team.agents).map(([r, a]) => `${r} (${a.model ? a.model : `livello ${a.level ?? "inferito"}`})`).join(", ")}`,
     `  pacchetti nel container: ${[...(team.dependencies?.apt ?? []).map((p) => `apt ${p}`), ...(team.dependencies?.npm ?? []).map((p) => `npm ${p}`)].join(", ") || "nessuno oltre alla base"}`,
     `  server MCP: ${[...mcp].map(([n, c]) => `${n} → ${c}`).join("; ") || "nessuno"}`,
     `  variabili: ${(team.variables ?? []).map((v) => `${v.name}${v.required ? " (necessaria)" : ""}`).join(", ") || "nessuna"}`,
@@ -292,7 +289,7 @@ export function describeAgent(pkg) {
   for (const [n, m] of Object.entries(pkg.agent?.mcp ?? {})) mcp.set(n, m.url ?? [m.command, ...(m.args ?? [])].join(" "));
   return [
     `${pkg.role}: ${pkg.description ?? ""}`,
-    `  modello: ${pkg.agent?.model}`,
+    `  modello: ${pkg.agent?.model ?? `livello ${pkg.agent?.level ?? "inferito"}`}`,
     `  pacchetti nel container: ${[...(pkg.dependencies?.apt ?? []).map((p) => `apt ${p}`), ...(pkg.dependencies?.npm ?? []).map((p) => `npm ${p}`)].join(", ") || "nessuno oltre alla base"}`,
     `  server MCP: ${[...mcp].map(([n, c]) => `${n} → ${c}`).join("; ") || "nessuno"}`,
     `  variabili: ${(pkg.variables ?? []).map((v) => v.name).join(", ") || "nessuna"}`,

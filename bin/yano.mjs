@@ -3,7 +3,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, HOME, BROKER, AUTO_MODEL, OUTSIDE_TEAMS, existsTeam, listTeams, loadPlaybook, loadTeam, modelRuleErrors, teamRuleErrors, orchestratorFile, teamDir, writeJson, readJson } from "../src/config.mjs";
+import { ROOT, HOME, BROKER, OUTSIDE_TEAMS, existsTeam, listTeams, loadPlaybook, loadTeam, teamRuleErrors, loadLevels, levelsFile, resolveTeam, seedLevels, setModel, teamDir, writeJson, readJson } from "../src/config.mjs";
 import * as health from "../src/health.mjs";
 import { compactTokens, compactionFor, effectiveThreshold, readModels } from "../src/context.mjs";
 import { connect, request } from "../src/bus.mjs";
@@ -66,10 +66,11 @@ yano ok <task>               conferma la verifica e chiude il task
 yano no <task> "cosa cambiare"   rifiuta: riapre il team con la nota (come resume)
 yano resume <task> [ruolo] "cosa cambiare"   riesuma un agente o il team, anche a task chiuso
 yano close <task>            chiude gli agenti del task
-yano model                   modelli assegnati e disponibili
-yano model set <team> <ruolo> <modello>
-yano model set orchestrator <modello>
-yano model set <team> advisor <modello|off>   consulente per i task che non si chiudono
+yano model                   livelli, modelli risolti di ogni team e modelli disponibili
+yano model set orchestrator|manager|advisor <modello>   il livello: vale per tutti i team
+yano model set workers <controllori> [<autori> ...]     chi controlla parte dal primo
+yano model set <team> <ruolo> <modello>                 eccezione dichiarata per un ruolo
+yano model set <team> advisor <modello|off>             consulente per i task che non si chiudono
 yano cli add <team> <ruolo> <comando> "a cosa serve"
 yano cli list [team]
 yano shots <url> [cartella]  screenshot delle 9 misure (desktop, poi telefono e tablet in emulazione touch); chiaro per tutte, scuro per un campione per fase
@@ -635,50 +636,42 @@ function cli(sub, team = "dev", role, command, note) {
   } else for (const [r, a] of Object.entries(loadTeam(team).agents)) console.log(`${r}: ${Object.keys(a.cli ?? {}).join(", ")}`);
 }
 
+// Livelli (contratto v32): uno sguardo ai modelli risolti, o un cambio che o passa tutto o non scrive.
 async function modelCommand(sub, ...rest) {
-  if (sub !== "set") {
-    console.log(`orchestrator: ${readJson(orchestratorFile).model}`);
-    for (const t of listTeams()) {
-      console.log(`team ${t.name}:`);
-      for (const [role, a] of Object.entries(t.agents)) console.log(`  ${role.padEnd(10)} ${a.model ?? AUTO_MODEL}`);
-      console.log(`  ${"advisor".padEnd(10)} ${t.advisor?.model ?? "(spento)"}`);
-      for (const e of teamRuleErrors(t)) console.log(`  ATTENZIONE ${e}`);
-    }
-    console.log(`\ndisponibili su llmProxy:\n  ${(await health.listModels()).join("\n  ")}`);
+  if (sub === "set") {
+    const message = await setModel(rest, { listModels: health.listModels, probeModel: health.probeModel });
+    console.log(`${message}. Vale per i nuovi task.`);
+    if (rest[0] === "orchestrator") console.log("l'orchestratore rilegge il livello all'avvio: yano down e up.");
     return;
   }
-  const orchestrator = rest[0] === "orchestrator";
-  const [teamName, role, wanted] = orchestrator ? [null, null, rest[1]] : rest;
-  if (!wanted) throw new Error("uso: yano model set <team> <ruolo> <modello>  |  yano model set orchestrator <modello>");
-  if (role === "advisor" && wanted === "off") {
-    const team = loadTeam(teamName);
-    team.advisor = { ...team.advisor, model: null };
-    writeJson(path.join(teamDir(teamName), "team.json"), team);
-    return console.log(`${teamName}/advisor spento. Vale per i nuovi task.`);
+  const levels = loadLevels();
+  console.log(`livelli: ${fs.existsSync(levelsFile) ? levelsFile : "valori di partenza, nessun file"}`);
+  console.log(`  ${"orchestrator".padEnd(13)}${levels.orchestrator}`);
+  console.log(`  ${"manager".padEnd(13)}${levels.manager}`);
+  console.log(`  ${"workers".padEnd(13)}${levels.workers[0] ?? "-"} (controllori), ${levels.workers.slice(1).join(", ") || "-"} (autori)`);
+  console.log(`  ${"advisor".padEnd(13)}${levels.advisor}`);
+  for (const t of listTeams()) {
+    console.log(`team ${t.name}:`);
+    const resolved = new Map();
+    for (const name of t.playbooks ?? [t.playbook]) {
+      const playbook = loadPlaybook(name, t.name);
+      let view;
+      try {
+        view = resolveTeam(t, playbook, levels);
+      } catch (err) {
+        console.log(`  ATTENZIONE ${err.message}`);
+        continue;
+      }
+      for (const [role, a] of Object.entries(view.agents)) {
+        const declared = t.agents[role] ?? {};
+        resolved.set(role, [a.model, declared.model ? "esplicito" : declared.level ?? (role === playbook.escalateTo ? "manager" : "worker")]);
+      }
+      resolved.set("advisor", [view.advisor?.model ?? "(spento)", t.advisor?.model ? "esplicito" : "livello"]);
+    }
+    for (const [role, [model, how]] of resolved) console.log(`  ${role.padEnd(13)}${how.padEnd(10)}${model}`);
+    for (const e of teamRuleErrors(t)) console.log(`  ATTENZIONE ${e}`);
   }
-  // Basta il nome senza provider, se è univoco.
-  const matches = (await health.listModels()).filter((m) => m === wanted || m.endsWith(`:${wanted}`));
-  if (matches.length !== 1) throw new Error(matches.length ? `nome ambiguo: ${matches.join(", ")}` : `modello non disponibile: ${wanted} (vedi yano model)`);
-  if (orchestrator) {
-    writeJson(orchestratorFile, { model: matches[0] });
-    return console.log(`orchestrator -> ${matches[0]}. Vale al prossimo yano down + up.`);
-  }
-  const team = loadTeam(teamName);
-  if (role === "advisor") {
-    team.advisor = { maxPerStep: 2, maxPerTask: 5, ...team.advisor, model: matches[0] };
-    const errors = teamRuleErrors(team).filter((e) => e.startsWith("advisor"));
-    if (errors.length) throw new Error(errors.join("; "));
-    const probe = await health.probeModel(matches[0]);
-    if (!probe.ok) throw new Error(`il modello non risponde come richiesto: ${probe.detail}`);
-    writeJson(path.join(teamDir(teamName), "team.json"), team);
-    return console.log(`${teamName}/advisor -> ${matches[0]}. Vale per i nuovi task.`);
-  }
-  if (!team.agents[role]) throw new Error(`ruolo sconosciuto: ${role}`);
-  team.agents[role].model = matches[0];
-  writeJson(path.join(teamDir(teamName), "team.json"), team);
-  console.log(`${teamName}/${role} -> ${matches[0]}. Vale per i nuovi task.`);
-  // Si può cambiare un ruolo alla volta: i task partono solo quando la regola torna rispettata.
-  for (const e of teamRuleErrors(team)) console.log(`ATTENZIONE ${e}`);
+  console.log(`\ndisponibili su llmProxy:\n  ${(await health.listModels()).join("\n  ")}`);
 }
 
 const sourcesFile = path.join(HOME, "sources.json");
@@ -1322,6 +1315,14 @@ async function setup(option) {
   await applyEnv();
   const pi = path.join(os.homedir(), ".pi", "agent", "models.json");
   if (!fs.existsSync(pi) || !readJson(pi).providers?.llmproxy?.apiKey) console.log(`\nATTENZIONE: llmProxy non è configurato, senza gli agenti non partono. Scrivi LLMPROXY_BASE_URL e LLMPROXY_API_KEY in ${env.file}, poi: yano env apply`);
+  // I livelli partono dai valori del contratto, ma solo se il file non c'è e solo con i modelli serviti.
+  try {
+    const { written, missing } = await seedLevels({ listModels: health.listModels });
+    if (written) console.log(`livelli: creati in ${levelsFile}`);
+    if (missing.length) console.log(`livelli: non disponibili su questo llmProxy: ${[...new Set(missing)].join(", ")} — scegli tu: yano model set manager <modello>`);
+  } catch (err) {
+    console.log(`livelli: non seminati (${err.message}); yano model per sceglierli a mano`);
+  }
   console.log(`\nAltre variabili (MCP, servizi) si possono aggiungere quando vuoi in ${env.file}`);
   if (option === "--yes") return console.log("Poi: yano up");
   if (/^s/i.test(await ask("Avviare yano da solo a ogni accesso al Mac? [s/N] "))) autostart.enable();

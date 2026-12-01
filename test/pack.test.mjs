@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ROOT, readJson } from "../src/config.mjs";
-import { pack, validateTeam, dockerfileFor, FORMAT } from "../src/pack.mjs";
+import { pack, validateTeam, validateAgent, dockerfileFor, FORMAT, AGENT_FORMAT } from "../src/pack.mjs";
 import * as teams from "../src/teams.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-pack-"));
@@ -99,6 +99,34 @@ test("yano team import: senza terminale serve --yes", () => {
   assert.match(r.stdout, /pacchetti nel container/);
   assert.match(r.stdout + r.stderr, /--yes/);
   assert.ok(!fs.existsSync(path.join(ROOT, "teams", "nuovo")));
+});
+
+test("pacchetto con soli livelli: passa, arriva al merge e non porta il modello assoluto", () => {
+  // Il team non scrive i modelli: chi lo installa usa i propri livelli (contratto v32, B-bis).
+  const dir = path.join(tmp, "a-livelli");
+  const onlyLevels = { name: "a-livelli", description: "livelli", playbook: "p", agents: { autore: { level: "worker", prompt: "autore.md" }, critico: { level: "manager", prompt: "critico.md" } } };
+  write(path.join(dir, "team.json"), onlyLevels);
+  write(path.join(dir, "playbooks", "p.json"), playbook);
+  for (const f of ["prompts/autore.md", "prompts/critico.md"]) write(path.join(dir, f), "testo");
+  const { errors, team: parsed } = validateTeam(dir);
+  assert.deepEqual(errors, []);
+  assert.ok(Object.values(parsed.agents).every((a) => !a.model), "nessun valore assoluto nel pacchetto");
+
+  // Un livello che non si può colorare: bocciato, elencando i ruoli scoperti.
+  const triangle = { name: "a-livelli", escalateTo: "a", steps: [["a", "b"], ["b", "c"], ["c", "a"]].map(([role, review]) => ({ id: role, role, review, goal: "fai" })) };
+  write(path.join(dir, "team.json"), { ...onlyLevels, agents: Object.fromEntries(["a", "b", "c"].map((r) => [r, { level: "worker", prompt: "autore.md" }])) });
+  write(path.join(dir, "playbooks", "p.json"), { ...triangle, name: "p", steps: [...triangle.steps, { id: "merge", type: "merge", needs: ["a", "b", "c"], review: "a" }] });
+  assert.ok(validateTeam(dir).errors.some((e) => /servono più di 2 modelli lavoratori/.test(e)), JSON.stringify(validateTeam(dir).errors));
+});
+
+test("agente: il livello basta, il modello è un'eccezione, senza né l'uno né l'altro no", () => {
+  const base = { format: AGENT_FORMAT, role: "scrittore", agent: { level: "worker", prompt: "s.md", skills: [] }, files: { "prompts/s.md": "testo" } };
+  assert.deepEqual(validateAgent(base), []);
+  const explicit = { ...base, agent: { ...base.agent, model: "group:kimi-k3.1-pro" } };
+  assert.deepEqual(validateAgent(explicit), []);
+  assert.ok(validateAgent({ ...base, agent: { prompt: "s.md" } }).some((e) => /serve un modello esplicito o un livello/.test(e)));
+  assert.ok(validateAgent({ ...base, agent: { ...base.agent, model: "llmproxy" } }).some((e) => /serve un modello esplicito/.test(e)));
+  assert.ok(validateAgent({ ...base, agent: { ...base.agent, level: "capo" } }).some((e) => /level deve essere manager o worker/.test(e)));
 });
 
 test("dipendenze: nulla da installare, Dockerfile invariato", () => {

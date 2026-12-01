@@ -41,11 +41,231 @@ export const loadPlaybook = (name, team) => {
   return readJson(own && fs.existsSync(own) ? own : path.join(ROOT, "playbooks", `${name}.json`));
 };
 export const teamPlaybooks = (team) => (team.playbooks ?? [team.playbook]).map((p) => loadPlaybook(p, team.name));
-export const teamRuleErrors = (team) => [...new Set(teamPlaybooks(team).flatMap((p) => modelRuleErrors(team, p)))];
-export const orchestratorFile = path.join(ROOT, "teams", "orchestrator.json");
+// Le regole si controllano sulla vista risolta (contratto v32, B-bis): con i livelli il team non scrive i modelli.
+export const teamRuleErrors = (team, levels = loadLevels()) => [...new Set(teamPlaybooks(team).flatMap((p) => {
+  try {
+    return modelRuleErrors(resolveTeam(team, p, levels), p);
+  } catch (err) {
+    return [err.message];
+  }
+}))];
 export const AUTO_MODEL = "llmproxy";
 // Lo stesso modello può arrivare come "x", "group:x" o "x@account": si confronta il nome.
 export const bareModel = (id) => id?.replace(/^[^:\/]+:/, "").replace(/@[^@]*$/, "");
+
+// --- Livelli dei modelli (contratto v32): un solo posto, uguale per tutti i team ---
+// Salendo nell'organigramma sale la capacità del modello: orchestrazione e capi costano, i lavoratori no.
+export const DEFAULT_LEVELS = {
+  orchestrator: "group:kimi-k3.1-pro",
+  manager: "group:kimi-k3.1-pro",
+  workers: ["opencode-go:muse-spark-1.3-contributor", "opencode-go:deepseek-v4.1-flash"],
+  advisor: "group:kimi-k3.1-pro",
+};
+export const levelsFile = path.join(HOME, "levels.json");
+// Un id di modello è un dato, non un comando: niente spazi, niente percorsi, niente caratteri di controllo.
+const MODEL_ID = /^[A-Za-z0-9._:#/@-]{1,128}$/;
+export const validModelId = (id) => typeof id === "string" && MODEL_ID.test(id);
+// Gratuito = id che finisce con `:free` (la convenzione di src/visual/models.json).
+export const isFreeModel = (id) => /:free$/.test(String(id ?? ""));
+
+// File assente o chiave assente: valori di partenza. Version diversa o JSON rotto: errore, mai un ripiego.
+export function loadLevels(file = levelsFile) {
+  if (!fs.existsSync(file)) return structuredClone(DEFAULT_LEVELS);
+  let raw;
+  try {
+    raw = readJson(file);
+  } catch (err) {
+    throw new Error(`levels.json non è JSON valido: ${err.message}`);
+  }
+  if (raw?.version !== 1) throw new Error(`levels.json: version ${raw?.version ?? "assente"} non supportata (serve 1)`);
+  const pick = (k) => raw[k] ?? DEFAULT_LEVELS[k];
+  return { orchestrator: pick("orchestrator"), manager: pick("manager"), workers: Array.isArray(raw.workers) ? [...raw.workers] : [...DEFAULT_LEVELS.workers], advisor: pick("advisor") };
+}
+
+// Solo id di modello: 0600 come gli altri file di yano, e la scrittura è atomica.
+export function saveLevels(levels, file = levelsFile) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ version: 1, ...levels }, null, 2) + "\n", { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+export function levelsErrors(levels) {
+  const errors = [];
+  for (const k of ["orchestrator", "manager", "advisor"]) {
+    const m = levels[k];
+    if (!validModelId(m)) errors.push(`${k}: modello non valido: ${m ?? "(manca)"}`);
+    else if (m === AUTO_MODEL) errors.push(`${k}: serve un modello esplicito (con "${AUTO_MODEL}" non si sa chi risponde)`);
+    else if (isFreeModel(m)) errors.push(`il modello ${m} è gratuito: orchestratore, manager e advisor vogliono un modello più capace`);
+  }
+  const workers = levels.workers ?? [];
+  if (!workers.length || workers.length > 8 || workers.some((m) => !validModelId(m)) || new Set(workers.map(bareModel)).size !== workers.length)
+    errors.push("servono almeno un modello lavoratore, senza doppioni");
+  return errors;
+}
+
+/**
+ * La vista risolta di un team: ruolo → modello, più advisor e manager. È l'unica fonte (v32, B-bis):
+ * eccezione esplicita > livello dichiarato > inferenza dal playbook. Non tocca il filesystem.
+ */
+export function resolveTeam(team, playbook, levels = loadLevels()) {
+  const agents = Object.fromEntries(Object.entries(team.agents ?? {}).map(([role, a]) => [role, { ...a }]));
+  const roles = Object.keys(agents);
+  const workers = levels.workers ?? [];
+  const taken = new Map();
+  for (const role of roles) {
+    const explicit = agents[role].model;
+    const level = agents[role].level ?? (role === playbook.escalateTo ? "manager" : "worker");
+    if (explicit && explicit !== AUTO_MODEL) taken.set(role, explicit);
+    else if (level === "manager") taken.set(role, levels.manager);
+  }
+  // Chi controlla non ha il modello di chi ha fatto: colorazione del grafo autore↔controllore.
+  const edges = new Map(roles.map((r) => [r, new Set()]));
+  const link = (a, b) => {
+    if (!edges.has(a) || !edges.has(b) || a === b) return;
+    edges.get(a).add(b);
+    edges.get(b).add(a);
+  };
+  const gates = playbook.steps.filter((s) => s.kind === "gate");
+  for (const s of playbook.steps) {
+    if (s.type === "merge") link(playbook.escalateTo, s.review);
+    else if (s.type === "scan" || s.type === "visual" || s.kind === "gate") continue;
+    else {
+      link(s.role, s.review);
+      for (const g of gates) if (g.fixes?.includes(s.id)) link(s.role, g.role);
+    }
+  }
+  // Chi lavora parte da workers[1], i controllori da workers[0]: un ruolo misto prova prima il proprio posto.
+  const authors = new Set([playbook.escalateTo, ...playbook.steps.filter((s) => s.kind !== "gate" && s.type !== "merge").map((s) => s.role)]);
+  const left = [];
+  for (const role of roles.filter((r) => !taken.has(r)).sort((a, b) => edges.get(b).size - edges.get(a).size)) {
+    const start = authors.has(role) ? Math.min(1, workers.length - 1) : 0;
+    const order = [...workers.slice(start), ...workers.slice(0, start)];
+    const used = new Set([...edges.get(role)].map((r) => bareModel(taken.get(r))).filter(Boolean));
+    const pick = order.find((m) => !used.has(bareModel(m)));
+    if (pick) taken.set(role, pick);
+    else left.push(role);
+  }
+  // Nessun ruolo resta senza modello: una risoluzione incompleta è un errore, mai un ripiego.
+  if (left.length) throw new Error(`servono più di ${workers.length} modelli lavoratori: ${left.join(", ")}`);
+  for (const [role, model] of taken) agents[role].model = model;
+  const advisor = team.advisor?.model === null ? null : { maxPerStep: 2, maxPerTask: 5, ...team.advisor, model: team.advisor?.model ?? levels.advisor };
+  return { ...team, agents, advisor, manager: taken.get(playbook.escalateTo) ?? levels.manager };
+}
+
+// Ciò che il task congela alla creazione: i modelli di ogni ruolo, advisor e manager (v32, B-bis).
+export function snapshotModels(team, playbook, levels = loadLevels()) {
+  const view = resolveTeam(team, playbook, levels);
+  return {
+    agents: Object.fromEntries(Object.entries(view.agents).map(([role, a]) => [role, a.model])),
+    advisor: view.advisor?.model ?? null,
+    manager: view.manager,
+    levels: { manager: levels.manager, workers: [...(levels.workers ?? [])], advisor: levels.advisor },
+  };
+}
+
+// Le regole di tutti i team installati su una configurazione candidata: un solo errore e non si scrive.
+export function levelsRuleErrors(levels) {
+  return listTeams().flatMap((t) => teamRuleErrors(t, levels).map((e) => `${t.name}: ${e}`));
+}
+
+/**
+ * `yano model set` (v32, C): costruisce la configurazione candidata, la valida tutta e scrive un file
+ * solo — `levels.json` per un livello, `team.json` per l'eccezione. Lista e sonda sono iniettabili:
+ * i test non chiamano la rete e senza lista non si cambia niente.
+ */
+export async function setModel(args, { listModels, probeModel, levels = loadLevels() } = {}) {
+  const LEVELS = ["orchestrator", "manager", "workers", "advisor"];
+  const [what, ...rest] = args;
+  if (!what) throw new Error("uso: yano model set orchestrator|manager|advisor|workers <modello> | <team> <ruolo> <modello|off>");
+  let served;
+  try {
+    served = await listModels();
+  } catch (err) {
+    throw new Error(`lista dei modelli non leggibile: ${err.message}`);
+  }
+  // Basta il nome senza provider, se è univoco.
+  const model = (wanted) => {
+    const matches = validModelId(wanted) ? served.filter((m) => m === wanted || m.endsWith(`:${wanted}`)) : [];
+    if (matches.length !== 1) throw new Error(matches.length ? `nome ambiguo: ${matches.join(", ")}` : `modello non disponibile: ${wanted} (vedi yano model)`);
+    return matches[0];
+  };
+  const responds = async (m) => {
+    const probe = await probeModel(m);
+    if (!probe?.ok) throw new Error(`il modello non risponde come richiesto: ${probe?.detail ?? "nessuna risposta"}`);
+  };
+  const rules = (errors, what) => {
+    if (errors.length) throw new Error(`il cambio romperebbe il controllo incrociato: ${errors.join("; ")}`);
+    return what;
+  };
+  if (LEVELS.includes(what)) {
+    const candidate = { ...levels };
+    if (what === "workers") candidate.workers = rest.map(model);
+    else {
+      if (!rest.length) throw new Error(`uso: yano model set ${what} <modello>`);
+      candidate[what] = model(rest[0]);
+    }
+    const errors = levelsErrors(candidate);
+    if (errors.length) throw new Error(errors.join("; "));
+    // Si sonda solo ciò che cambia: la lista dice che esiste, la sonda che risponde davvero.
+    const changed = what === "workers" ? candidate.workers.filter((m) => !levels.workers?.includes(m)) : [candidate[what]].filter((m) => m !== levels[what]);
+    for (const m of new Set(changed)) await responds(m);
+    rules(levelsRuleErrors(candidate));
+    saveLevels(candidate);
+    return what === "workers" ? `workers -> ${candidate.workers.join(", ")}` : `${what} -> ${candidate[what]}`;
+  }
+  // Due argomenti sono la forma del livello, tre quella dell'eccezione: così l'errore dice cosa mancava.
+  if (rest.length < 2) throw new Error(`livello sconosciuto: ${what} (orchestrator, manager, workers, advisor)`);
+  if (!existsTeam(what)) throw new Error(`team sconosciuto: ${what}`);
+  const team = loadTeam(what);
+  const [role, wanted] = rest;
+  const candidate = structuredClone(team);
+  // Orchestratore, manager e advisor non usano gratuiti: un'eccezione non è una scorciatoia (v32, E4).
+  const notFree = (m) => {
+    if (isFreeModel(m)) throw new Error(`il modello ${m} è gratuito: orchestratore, manager e advisor vogliono un modello più capace`);
+  };
+  // Il capo del team è `escalateTo` del playbook, o un ruolo che dichiara il livello manager.
+  const isManager = (name) => candidate.agents[name]?.level === "manager" || teamPlaybooks(candidate).some((p) => p.escalateTo === name);
+  if (role === "advisor") {
+    if (!wanted) throw new Error(`uso: yano model set ${what} advisor <modello|off>`);
+    if (wanted === "off") candidate.advisor = { ...candidate.advisor, model: null };
+    else {
+      const m = model(wanted);
+      notFree(m);
+      await responds(m);
+      candidate.advisor = { maxPerStep: 2, maxPerTask: 5, ...candidate.advisor, model: m };
+    }
+  } else {
+    if (!role || !validModelId(role) || !candidate.agents?.[role]) throw new Error(`ruolo sconosciuto: ${role}`);
+    const m = model(wanted);
+    if (isManager(role)) notFree(m);
+    await responds(m);
+    candidate.agents[role].model = m;
+  }
+  // Un'eccezione tocca un team solo: si controllano le regole di quel team con i livelli di adesso.
+  rules(teamRuleErrors(candidate, levels));
+  writeJson(path.join(teamDir(what), "team.json"), candidate);
+  return `${what}/${role} -> ${role === "advisor" ? candidate.advisor?.model ?? "spento" : candidate.agents[role].model}`;
+}
+
+// Installazione: valori di partenza solo se il file non c'è e solo con i modelli che llmProxy serve (v32, F).
+export async function seedLevels({ listModels, file = levelsFile } = {}) {
+  if (fs.existsSync(file)) return { written: false, missing: [] };
+  const served = new Set((await listModels()).map(bareModel));
+  const available = (m) => served.has(bareModel(m));
+  const levels = { version: 1 };
+  const missing = [];
+  for (const k of ["orchestrator", "manager", "advisor"]) {
+    if (available(DEFAULT_LEVELS[k])) levels[k] = DEFAULT_LEVELS[k];
+    else missing.push(DEFAULT_LEVELS[k]);
+  }
+  const workers = DEFAULT_LEVELS.workers.filter(available);
+  if (workers.length) levels.workers = workers;
+  missing.push(...DEFAULT_LEVELS.workers.filter((m) => !available(m)));
+  if (Object.keys(levels).length === 1) return { written: false, missing };
+  saveLevels(levels, file);
+  return { written: true, missing };
+}
 
 // Regola: ogni lavoro è controllato da un agente con un altro modello.
 export function modelRuleErrors(team, playbook) {

@@ -158,9 +158,9 @@ test("staleFails: guasti vitali e servizi rimasti sul codice vecchio, non tutto 
 
 test("checkTeamModels: un modello sparito si dice con ruolo e modello, senza accuse senza lista", async () => {
   const { checkTeamModels } = await import("../src/health.mjs");
-  const { loadTeam, bareModel } = await import("../src/config.mjs");
-  const roles = Object.entries(loadTeam("dev").agents).filter(([, a]) => a.model && a.model !== "llmproxy");
-  assert.ok(roles.length >= 2, "il team dev ha ruoli con modello esplicito");
+  const { loadTeam, bareModel, resolveTeam, loadPlaybook } = await import("../src/config.mjs");
+  const roles = Object.entries(resolveTeam(loadTeam("dev"), loadPlaybook("feature")).agents).filter(([, a]) => a.model && a.model !== "llmproxy");
+  assert.ok(roles.length >= 2, "il team dev ha ruoli con modello risolto");
   const [role, agent] = roles[0];
   // Il prefisso del provider non conta: `openai:x` serve il modello `x`. Il modello del ruolo scelto
   // non è servito da nessuno (il team può avere più ruoli sullo stesso modello: si controlla il nome).

@@ -35,7 +35,6 @@
   },
   "agents": {
     "cto": {
-      "model": "group:kimi-k3.1-pro",
       "prompt": "cto.md",
       "skills": [
         "technical-architecture-and-delegation"
@@ -44,10 +43,10 @@
         "git": "storia e stato del repository",
         "rg": "ricerca nel codice"
       },
-      "mcp": {}
+      "mcp": {},
+      "level": "manager"
     },
     "backend": {
-      "model": "opencode-go:deepseek-v4.1-flash",
       "prompt": "backend.md",
       "skills": [
         "nextjs-development"
@@ -66,10 +65,10 @@
           ],
           "exposure": "deferred"
         }
-      }
+      },
+      "level": "worker"
     },
     "frontend": {
-      "model": "opencode-go:deepseek-v4.1-flash",
       "prompt": "frontend.md",
       "skills": [
         "nextjs-development",
@@ -93,10 +92,10 @@
           ],
           "exposure": "deferred"
         }
-      }
+      },
+      "level": "worker"
     },
     "reviewer": {
-      "model": "group:muse-spark-1.3-contributor",
       "prompt": "reviewer.md",
       "skills": [
         "ponytail-review"
@@ -109,10 +108,10 @@
       "excludeTools": [
         "edit",
         "write"
-      ]
+      ],
+      "level": "worker"
     },
     "qa": {
-      "model": "group:muse-spark-1.3-contributor",
       "prompt": "qa.md",
       "skills": [
         "qa-and-release",
@@ -124,10 +123,10 @@
         "npm": "avviare l'app",
         "curl": "controllare che risponda"
       },
-      "mcp": {}
+      "mcp": {},
+      "level": "worker"
     },
     "security": {
-      "model": "group:muse-spark-1.3-contributor",
       "prompt": "security.md",
       "skills": [
         "security-review"
@@ -142,7 +141,8 @@
       "mcp": {},
       "excludeTools": [
         "edit"
-      ]
+      ],
+      "level": "worker"
     }
   },
   "extensions": [
@@ -151,7 +151,6 @@
   ],
   "advisor": {
     "maxPerStep": 2,
-    "maxPerTask": 5,
-    "model": "group:kimi-k3.1-pro"
+    "maxPerTask": 5
   }
 }

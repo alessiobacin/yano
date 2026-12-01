@@ -3838,7 +3838,7 @@ Per un team con `teamDir()` fuori da `<ROOT>`:
 
 ## G. Criteri di accettazione (verificabili)
 
-1. `teams/` contiene solo `dev/`, `team-and-agent-builder/`, `advisor.md`, `orchestrator.json`,
+1. `teams/` contiene solo `dev/`, `team-and-agent-builder/`, `advisor.md`,
    `orchestrator.md`, `base.Dockerfile`, `yano-base.Dockerfile`; `remediation` non c'è più e
    `consegne/remediation.yano-team.json` esiste ed è importabile (`yano team import … --check`).
 2. `yano team import consegne/remediation.yano-team.json --outside --yes` crea
@@ -8519,3 +8519,40 @@ sicurezza ha quindi cose concrete da guardare:
 5. **Regole non aggirabili dal pacchetto.** `pack.mjs` valida il pacchetto **risolvendolo** con i livelli di
    chi installa: un pacchetto non può dichiarare un modello esplicito che scavalchi il controllo incrociato
    senza che `modelRuleErrors` lo veda (e restare rifiutato come oggi).
+
+## K. Note di implementazione (t58, backend)
+
+Il contratto qui sopra resta **vincolante**: queste righe dicono solo dove sta il codice e le due
+differenze osservative trovate implementandolo. Nessun comportamento del §A–§J cambia.
+
+1. **`setModel` sta in `src/config.mjs`**, non in `bin/yano.mjs`: `bin` resta il parsing degli argomenti e
+   l'unico punto di stampa, ma la logica (configurazione candidata, lista, sonda, regole, unica scrittura)
+   sta accanto a `loadLevels`/`saveLevels` così è testabile senza CLI. `listModels` e `probeModel` sono
+   **iniettati** dal chiamante (`bin` passa `health.listModels`/`health.probeModel`), quindi `config.mjs`
+   non parla con la rete e non importa `health.mjs` (che importa `config.mjs`).
+2. **Ordine dei controlli di `set`**: forma dell'id → esistenza (lista) → vincoli economici e di forma dei
+   livelli (`livelliErrors`: gratuiti, `llmproxy`, lavoratori vuoti/doppi) → sonda sui soli valori cambiati
+   → regole su tutti i team. Gratuiti e doppioni si vedono prima della sonda: sono controlli senza rete, e
+   non ha senso pagare una richiesta per un modello che poi verrebbe rifiutato. I messaggi sono quelli del §C.
+3. **`livello sconosciuto` vs `team sconosciuto`**: con **due** argomenti (`set <x> <modello>`) la forma è
+   quella del livello, quindi `<x>` sconosciuto dà `livello sconosciuto: <x>`; con **tre** (`set <team> <ruolo>
+   <modello>`) è la forma dell'eccezione e dà `team sconosciuto: <t>`. Senza questa distinzione i due errori
+   sarebbero indistinguibili a parità di argomenti.
+4. **`managerUse`/`managerLine` stanno in `src/usage.mjs`**, e `src/engine.mjs` li riesporta (il contratto
+   chiede `engine.managerUse`). Motivo: `diary.mjs` deve stampare la sezione `## Manager` e `engine.mjs`
+   importa già `diary.mjs` per il percorso del diario; metterli in `engine` avrebbe creato un ciclo di import.
+5. **La vista risolta è un soprainsieme del team**: `resolveTeam` restituisce `{ ...team, agents, advisor,
+   manager }`, dove `agents[ruolo]` è la voce del ruolo con `model` risolto. Così `modelRuleErrors` (invariato)
+   riceve la vista e gli altri consumatori continuano a leggere `skills`, `cli`, `prompt`, `excludeTools`.
+6. **`yano status` stampa JSON**: la riga umana `manager: cto (…) — 3 interventi, …` sta nel diario
+   (`yano log <task>`, sezione `## Manager`); il campo macchina `manager` è nel JSON di `status` come da §D.
+7. **Nuovo controllo `livelli dei modelli`** in `yano health` (`checkLevels`): dice se `levels.json` è
+   leggibile, se gli id sono validi e se orchestratore/manager/advisor sono gratuiti. Non è vitale: senza
+   livelli validi i task nuovi non partono, con l'errore della risoluzione (come §F).
+8. **Il divieto di gratuiti vale anche per l'eccezione** (`yano model set <team> <ruolo> <modello>`): un `model`
+   esplicito su un ruolo che è `escalateTo` del playbook (o che dichiara `level: "manager"`), e su
+   `advisor`, viene rifiutato con il messaggio del §C — altrimenti l'eccezione sarebbe una scorciatoia per
+   aggirare §E4. Un ruolo lavoratore può invece usare un modello gratuito: il divieto riguarda orchestrazione
+   e consulenza, non il lavoro ordinario.
+9. **`resolvedAgents` in `health.mjs`**: `checkTeamModels` e le sonde dei ruoli leggono i modelli dalla vista
+   risolta per **ogni** playbook del team, non da `agents[ruolo].model` (§B-bis, criterio 14).
