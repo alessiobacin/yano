@@ -13,7 +13,8 @@ import {
 
 const BIN = fileURLToPath(new URL("../bin/yano.mjs", import.meta.url));
 
-const mkHome = () => fs.mkdtempSync(path.join(os.tmpdir(), "yano-sbx-"));
+// percorso reale: su macOS /tmp e /var sono link, e le prove confrontano i percorsi risolti
+const mkHome = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "yano-sbx-")));
 const FAKE = ["finto", "valore", "42"].join("-");
 
 // Stessa regola del profilo per i runner finti: hook e config di git, anche nei gitdir annidati
@@ -152,7 +153,7 @@ test("report: ogni via di fuga con esito, e i due controlli", () => {
 test("solo macOS: lettura diretta, figlio, .. , socket e comandi di fuga falliscono davvero", { skip: process.platform !== "darwin" && `${process.platform}: Seatbelt non esiste`, }, () => {
   const home = mkHome();
   const runtime = path.join(home, "rt");
-  const plan = prepare({ home, runtime, root: path.join(home, "work"), tmpdir: home });
+  const plan = prepare({ home, runtime, root: path.join(home, "work"), tmpdir: mkHome() });
   const run = (argv) => {
     try {
       const stdout = execFileSync("/usr/bin/sandbox-exec", ["-f", plan.profile, ...argv], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
