@@ -98,6 +98,7 @@ test("pty vero: parte, resta vivo, risponde, e il modello vede solo i 16 strumen
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const port = server.address().port;
+  let child;
   try {
     const runtime = path.join(tmp, "runtime-pty");
     const promptSource = path.join(tmp, "prompt-pty.md");
@@ -108,8 +109,13 @@ test("pty vero: parte, resta vivo, risponde, e il modello vede solo i 16 strumen
       home: HOME,
     });
     const env = { ...process.env, ...plan.env, HOME, PI_OFFLINE: "1", TERM: "xterm-256color" };
-    // pty vero: `script` alloca un terminale, come il terminale dell'utente.
-    const child = spawn("script", ["-qec", `bash ${plan.script}`, "/dev/null"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    // pty vero, come il terminale dell'utente. Su macOS `script` è quello BSD (niente -c, e non
+    // accetta uno stdin che non sia un terminale): il pty lo alloca python.
+    const cmd = `stty cols 160 rows 48; exec bash '${plan.script}'`;
+    const [bin, args] = process.platform === "darwin"
+      ? ["python3", ["-c", "import pty, sys; pty.spawn(['sh', '-c', sys.argv[1]])", cmd]]
+      : ["script", ["-qec", cmd, "/dev/null"]];
+    child = spawn(bin, args, { env, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (out += d));
@@ -135,6 +141,7 @@ test("pty vero: parte, resta vivo, risponde, e il modello vede solo i 16 strumen
     }
     child.stdin.end();
   } finally {
+    child?.kill("SIGKILL");
     server.close();
   }
 });
