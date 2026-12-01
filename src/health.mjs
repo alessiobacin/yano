@@ -219,6 +219,28 @@ export function checkModelRule(name) {
 
 const teamModels = (name) => [...new Set(Object.values(loadTeam(name).agents).map((a) => a.model ?? AUTO_MODEL))];
 
+// Un ruolo che punta a un modello non più servito: ruolo e modello per nome (contratto v27, F).
+// Un modello automatico non si controlla: non si sa chi risponde, quindi non si accusa nessuno.
+export const teamModelIssues = (agents, served) => Object.entries(agents)
+  .filter(([, a]) => a.model && a.model !== AUTO_MODEL && !served.includes(bare(a.model)))
+  .map(([role, a]) => `ruolo ${role}: il modello ${a.model} non esiste più (serviti: ${served.join(", ")})`);
+
+// La lista dei modelli si legge da llmProxy (o si inietta nei test) e si tiene 30 minuti sul solo successo.
+// Se non si legge non si accusa nessuno: llmproxy giù lo dice già `checkLlm`, e un falso «non esiste»
+// farebbe cambiare configurazione per niente.
+export async function checkTeamModels(name, { models } = {}) {
+  const label = `modelli del team ${name}`;
+  try {
+    // `models` (lista o funzione) è iniettabile nei test: la rete non deve mai decidere un test.
+    const read = models ?? (() => cached("llmproxy:modelli", 30 * 60_000, async () => ({ ok: true, models: await listModels() })).then((v) => v.models));
+    const served = await (typeof read === "function" ? read() : read);
+    const issues = teamModelIssues(loadTeam(name).agents, served.map(bare));
+    return result(label, issues.length === 0, issues.join("\n"));
+  } catch (e) {
+    return result(label, true, `lista dei modelli non leggibile (lo dice llmproxy): ${e.message}`);
+  }
+}
+
 export async function checkHerdr() {
   const r = await exec("herdr", ["status", "server"]);
   return result("herdr", r.ok && /status: running/.test(r.out), r.out.split("\n")[0] || r.err);
@@ -247,7 +269,7 @@ export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
     for (const s of agent.skills ?? []) if (!fs.existsSync(path.join(teamDir(name), "skills", s, "SKILL.md"))) missing.push(result(`skill ${s}`, false, `mancante (${role})`));
   }
   const inBox = team.container ? name : undefined;
-  if (inBox && !box.running(name)) return [result(`container ${name}`, false, "non è acceso (yano up)"), checkModelRule(name), ...missing];
+  if (inBox && !box.running(name)) return [result(`container ${name}`, false, "non è acceso (yano up)"), checkModelRule(name), ...missing, await checkTeamModels(name)];
   // In un container i controlli si fanno dentro e il nome dice di chi sono.
   const at = (r) => (inBox ? { ...r, name: `${name}: ${r.name}` } : r);
   const key = (k) => (inBox ? `${name}: ${k}` : k);
@@ -261,7 +283,7 @@ export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
   ]);
   const models = probe ? await Promise.all(teamModels(name).map((m) => cached(key(`modello ${m}`), 30 * 60_000, async () => at(await probeModel(m, inBox))))) : [];
   const gateway = inBox ? [await checkGateway()] : [];
-  return [...(inBox ? [result(`container ${name}`, true, box.boxName(name))] : []), ...gateway, ...checks, ...models, checkModelRule(name), ...missing];
+  return [...(inBox ? [result(`container ${name}`, true, box.boxName(name))] : []), ...gateway, ...checks, ...models, checkModelRule(name), ...missing, await checkTeamModels(name)];
 }
 
 const orchestratorRuntime = () => path.join(process.env.YANO_WORK || path.join(os.homedir(), "yano-work"), "orchestrator");

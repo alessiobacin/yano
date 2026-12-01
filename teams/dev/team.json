@@ -96,7 +96,7 @@
       }
     },
     "reviewer": {
-      "model": "group:nvidia/nemotron-3.5-super-vl:free",
+      "model": "group:muse-spark-1.3-contributor",
       "prompt": "reviewer.md",
       "skills": [
         "ponytail-review"
@@ -112,7 +112,7 @@
       ]
     },
     "qa": {
-      "model": "group:nvidia/nemotron-3.5-super-vl:free",
+      "model": "group:muse-spark-1.3-contributor",
       "prompt": "qa.md",
       "skills": [
         "qa-and-release",
@@ -127,7 +127,7 @@
       "mcp": {}
     },
     "security": {
-      "model": "group:nvidia/nemotron-3.5-super-vl:free",
+      "model": "group:muse-spark-1.3-contributor",
       "prompt": "security.md",
       "skills": [
         "security-review"

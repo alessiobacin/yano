@@ -39,11 +39,15 @@ export function shorten(text, { failed = false, file } = {}) {
   return [summary, ...kept, ...(omitted > 0 ? [`[… ${omitted} righe omesse …]`] : []), ...tail].join("\n");
 }
 
-// Scrive l'output integrale in <cwd>/.yano/tool-output/, fuori dai commit. null se non si può.
-const SECRET_NAME = /(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|APIKEY|API_KEY|PRIVATE|CREDENTIAL|AUTH)/i;
+// Un comando lungo può stampare i segreti che l'agente ha in ambiente (un `env`, un dump di
+// configurazione) e l'integrale finisce su file: i valori delle variabili che *sembrano* segreti non
+// si scrivono mai, al loro posto resta il nome. Non segreti (id, percorsi, porte) restano leggibili.
+const SECRET_NAME = /PASSWORD|PASSWD|TOKEN|SECRET|API_?KEY|CREDENTIAL|PRIVATE_KEY/i;
 // Un valore con nome sospetto non finisce in chiaro su disco: si redige il valore, il nome resta.
-export function scrubSecrets(text, env = process.env) {
-  const pairs = Object.entries(env).filter(([k, v]) => SECRET_NAME.test(k) && typeof v === "string" && v.length >= 8);
+// shortcut: sotto 8 caratteri il valore non si tocca, sostituirlo ovunque renderebbe il log illeggibile
+// (un segreto vero è più lungo); alzare se servono password corte.
+export function scrubSecrets(text, vars = process.env) {
+  const pairs = Object.entries(vars).filter(([k, v]) => SECRET_NAME.test(k) && typeof v === "string" && v.length >= 8);
   return pairs.length ? makeRedactor(pairs)(String(text)) : String(text);
 }
 
