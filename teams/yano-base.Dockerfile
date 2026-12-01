@@ -18,7 +18,7 @@ ARG NPM_VERSION=10.9.0
 ENV LANG=C.UTF-8
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep python3 python3-venv \
+ && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep python3 python3-venv zip unzip \
  && curl -fsSL -o /tmp/pibolt.tgz "https://github.com/opensec-git/Pi-Bolt/releases/download/${PIBOLT_VERSION}/pi-bolt-linux-arm64.tar.gz" \
  && echo "${PIBOLT_SHA256}  /tmp/pibolt.tgz" | sha256sum -c - \
  && mkdir /opt/pi-bolt && tar -xzf /tmp/pibolt.tgz -C /opt/pi-bolt && rm /tmp/pibolt.tgz \

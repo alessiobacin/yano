@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { HOME, REPO_TEAMS, ROOT, listTeams, loadTeam, teamDir } from "./config.mjs";
+import { ENGINE_ROOT, baseTag, buildArgs } from "./imagetag.mjs";
 import { dockerfileFor } from "./pack.mjs";
 import { agentSettings } from "./context.mjs";
 import { ensureSecrets } from "./secrets.mjs";
@@ -58,12 +59,8 @@ export function buildContext(team) {
   if (!fs.existsSync(dockerfile)) fs.writeFileSync(dockerfile, dockerfileFor(loadTeam(team).dependencies));
   return { context, dockerfile, cleanup: () => fs.rmSync(context, { recursive: true, force: true }) };
 }
-const BASE_FILE = path.join(ROOT, "teams", "yano-base.Dockerfile");
-export function baseTag() {
-  const h = createHash("sha256");
-  for (const f of [BASE_FILE, path.join(ROOT, "package.json"), path.join(ROOT, "package-lock.json")]) h.update(fs.readFileSync(f));
-  return `yano-base:${h.digest("hex").slice(0, 12)}`;
-}
+// Fonte unica dell'impronta: src/imagetag.mjs (direzione box → imagetag, mai il contrario).
+export { baseTag };
 export function imageTag(team) {
   const h = createHash("sha256").update(baseTag());
   // team.json cambia per modelli e limiti, che non richiedono di ricostruire.
@@ -77,7 +74,7 @@ export function buildImage(team, { log = console.log } = {}) {
   const base = baseTag();
   if (tryDocker(["image", "inspect", base]).status !== 0) {
     log(`costruisco l'immagine comune ${base} (la prima volta richiede qualche minuto)`);
-    if (spawnSync("docker", ["build", "-f", BASE_FILE, "-t", base, "-t", "yano-base:latest", ROOT], { stdio: "inherit" }).status !== 0) throw new Error("immagine comune yano-base non costruita");
+    if (spawnSync("docker", buildArgs(base, ENGINE_ROOT, ["yano-base:latest"]), { stdio: "inherit" }).status !== 0) throw new Error("immagine comune yano-base non costruita");
   }
   log(`costruisco l'immagine ${tag}`);
   const { context, dockerfile, cleanup } = buildContext(team);

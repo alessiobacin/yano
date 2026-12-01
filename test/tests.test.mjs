@@ -80,7 +80,7 @@ test("verde: passed, conteggi dall'uscita, rapporto per commit dentro .yano", ()
   const dir = project("green", "node suite.mjs ok");
   suite(dir);
   withCmd("node suite.mjs ok", () => {
-    const r = ensureReport({ root: dir, dir });
+    const r = ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false });
     assert.equal(r.cached, false);
     assert.equal(r.report.commit, head(dir));
     assert.equal(r.report.status, "passed");
@@ -98,7 +98,7 @@ test("rosso: failed con gli errori completi e counts.fail", () => {
   const dir = project("red", "node suite.mjs fail");
   suite(dir);
   withCmd("node suite.mjs fail", () => {
-    const { report } = ensureReport({ root: dir, dir });
+    const { report } = ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false });
     assert.equal(report.status, "failed");
     assert.equal(report.exitCode, 1);
     assert.ok(report.counts.fail > 0);
@@ -109,7 +109,7 @@ test("rosso: failed con gli errori completi e counts.fail", () => {
 test("script assente: not_run, mai passed", () => {
   const dir = project("none", null);
   withCmd(null, () => {
-    const { report } = ensureReport({ root: dir, dir });
+    const { report } = ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false });
     assert.equal(report.status, "not_run");
     assert.equal(report.exitCode, null);
     assert.equal(report.counts, null);
@@ -120,7 +120,7 @@ test("oltre il limite: timeout, processo ucciso", () => {
   const dir = project("slow", "node suite.mjs slow");
   suite(dir);
   withCmd("node suite.mjs slow", () => {
-    const report = runSuite(dir, { timeoutMs: 300 });
+    const report = runSuite(dir, { timeoutMs: 300, sandbox: false });
     assert.equal(report.status, "timeout");
     assert.equal(report.exitCode, null);
   });
@@ -130,7 +130,7 @@ test("conteggi solo quando l'uscita li dice: altrimenti null", () => {
   const dir = project("quiet", "node suite.mjs quiet");
   suite(dir);
   withCmd("node suite.mjs quiet", () => {
-    const report = runSuite(dir);
+    const report = runSuite(dir, { sandbox: false });
     assert.equal(report.status, "passed");
     assert.equal(report.counts, null);
   });
@@ -141,16 +141,16 @@ test("stesso commit: stesso rapporto, la suite parte una volta; commit nuovo = n
   const counter = path.join(tmp, "cache-runs");
   suite(dir, { counter });
   withCmd("node suite.mjs ok", () => {
-    const first = ensureReport({ root: dir, dir });
+    const first = ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false });
     assert.equal(first.cached, false);
-    const again = ensureReport({ root: dir, dir });
+    const again = ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false });
     assert.equal(again.cached, true);
     assert.deepEqual(again.report, first.report);
     assert.equal(fs.readFileSync(counter, "utf8"), "x");
     fs.writeFileSync(path.join(dir, "b.txt"), "b\n");
     git(dir, "add", "-A");
     git(dir, "commit", "-m", "fix");
-    const third = ensureReport({ root: dir, dir });
+    const third = ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false });
     assert.equal(third.cached, false);
     assert.equal(third.report.commit, head(dir));
     assert.notEqual(third.report.commit, first.report.commit);
@@ -176,7 +176,7 @@ test("ucciso da un segnale (non dal limite) è failed, non timeout", () => {
   const dir = project("signal", "node suite.mjs signal");
   fs.writeFileSync(path.join(dir, "suite.mjs"), `process.kill(process.pid, "SIGTERM");\n`);
   withCmd("node suite.mjs signal", () => {
-    const report = runSuite(dir, { timeoutMs: 5000 });
+    const report = runSuite(dir, { timeoutMs: 5000, sandbox: false });
     assert.equal(report.status, "failed", "solo il limite di tempo produce timeout");
     assert.equal(report.exitCode, null);
   });
@@ -215,7 +215,7 @@ test("la suite non eredita l'ambiente del motore, ma ha PATH/HOME e le YANO_TEST
   const prova = NOME("YANO", "TESTS", "PROVA");
   withEnv({ ...SEGRETI, [prova]: "passa" }, () => {
     withCmd("node suite.mjs env", () => {
-      const report = runSuite(dir);
+      const report = runSuite(dir, { sandbox: false });
       assert.equal(report.status, "passed");
       const seen = JSON.parse(report.errors.trim());
       for (const [nome, valore] of Object.entries(SEGRETI)) {
@@ -235,7 +235,7 @@ test("un valore sensibile noto viene redatto anche se la suite lo stampa", () =>
   fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log("prima ${MARKER} dopo");\nprocess.exit(1);\n`);
   withEnv({ [MARKER_NAME]: MARKER }, () => {
     withCmd("node suite.mjs stampa", () => {
-      const { report, file } = ensureReport({ root: dir, dir });
+      const { report, file } = ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false });
       assert.equal(report.status, "failed");
       assert.equal(report.errors.includes(MARKER), false);
       assert.match(report.errors, /prima \[REDACTED\] dopo/);
@@ -252,7 +252,7 @@ test("anche un rapporto vecchio in cache viene ripulito prima di riusarlo", () =
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify({ version: 1, commit: head(dir), command: "node suite.mjs ok", status: "failed", exitCode: 1, durationMs: 1, counts: null, errors: `vecchio ${MARKER}`, truncated: false }));
     withEnv({ [MARKER_NAME]: MARKER }, () => {
-      const r = ensureReport({ root: dir, dir });
+      const r = ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false });
       assert.equal(r.cached, true);
       assert.equal(r.report.errors.includes(MARKER), false);
       assert.match(r.report.errors, /\[REDACTED\]/);
@@ -265,7 +265,7 @@ test("la suite eredita il TMPDIR che le passa il motore, e nient'altro di segret
   fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log(JSON.stringify({ tmp: process.env.TMPDIR }));\n`);
   const taskTmp = fs.mkdtempSync(path.join(tmp, "task-tmp-"));
   withCmd("node suite.mjs env", () => {
-    const report = runSuite(dir, { env: { TMPDIR: taskTmp } });
+    const report = runSuite(dir, { env: { TMPDIR: taskTmp }, sandbox: false });
     assert.equal(report.status, "passed");
     assert.equal(JSON.parse(report.errors.trim()).tmp, taskTmp, "TMPDIR è quello del task");
   });

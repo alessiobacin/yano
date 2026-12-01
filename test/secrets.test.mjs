@@ -132,7 +132,7 @@ test("motore: dopo un messaggio da Telegram le risposte tornano lì finché scri
   const sent = [];
   const got = [];
   const notifier = { raise: (k) => raised.push(k), clear: () => {}, keepOnly: () => {}, flush: async () => {} };
-  const daemon = startDaemon({ herdr: {}, health: { startBroker: async () => {} }, log: () => {}, tickMs: 0, notifier, deliver: async (t) => sent.push(t) });
+  const daemon = startDaemon({ tests: { sandbox: false }, herdr: {}, health: { startBroker: async () => {} }, log: () => {}, tickMs: 0, notifier, deliver: async (t) => sent.push(t) });
   const orch = connect();
   const wait = () => new Promise((r) => setTimeout(r, 200));
   await new Promise((r) => orch.once("connect", r));

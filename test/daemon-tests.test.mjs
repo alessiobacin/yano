@@ -62,7 +62,7 @@ const visual = async () => {
   visualCalls += 1;
   return { status: "failed", findings: [], probes: [], models: [], calls: 0, errors: ["la QA visuale non doveva girare"] };
 };
-const daemon = startDaemon({ boxed: () => false, herdr: fake, health, visual, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
+const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr: fake, health, visual, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
 const client = connect();
 clients.push(client);
 const call = async (msg) => {
@@ -203,8 +203,9 @@ test("la suite gira una volta per commit, prima dei controlli; poi si riusa", { 
   assert.notEqual(sha2, sha1);
   assert.equal(reportFor(project, sha2).commit, sha2);
 
-  // In task.json solo l'esito, mai l'uscita della suite.
-  assert.deepEqual(Object.keys(t.tests).sort(), ["command", "commit", "counts", "durationMs", "file", "status"]);
+  // In task.json solo l'esito, mai l'uscita della suite. `isolation` dice dove è girata.
+  assert.deepEqual(Object.keys(t.tests).sort(), ["command", "commit", "counts", "durationMs", "file", "isolation", "status"]);
+  assert.equal(t.tests.isolation.mode, "local", "tests: { sandbox: false } esplicito");
   assert.equal(JSON.stringify(t.tests).includes("# pass"), false);
   assert.equal(t.tests.commit, sha2);
   // La suite la esegue solo il motore: chi lavora lo sa.

@@ -65,7 +65,7 @@ const mkProject = (name) => {
 };
 
 const clients = [];
-const daemon = startDaemon({ boxed: () => true, boxes, herdr, health, log: () => {}, graceMs: 0, tickMs: 0 });
+const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => true, boxes, herdr, health, log: () => {}, graceMs: 0, tickMs: 0 });
 const client = connect();
 clients.push(client);
 await new Promise((r) => client.once("connect", r));

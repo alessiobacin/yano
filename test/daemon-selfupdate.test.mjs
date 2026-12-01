@@ -121,7 +121,7 @@ const notifier = {
   pending: () => [],
 };
 
-const daemon = startDaemon({
+const daemon = startDaemon({ tests: { sandbox: false },
   boxed: () => false,
   boxes: { ...boxApi, boxTeams: () => [] },
   herdr: fake,

@@ -112,7 +112,7 @@ const ok = async () => ({ name: "x", ok: true });
 const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {} };
 const visual = async () => ({ status: "skipped", findings: [], probes: [], models: [], calls: 0 });
 const logs = [];
-const daemon = startDaemon({ boxed: () => false, herdr: fake, health, visual, log: (m) => { logs.push(String(m)); if (process.env.YANO_TEST_LOG) console.log(m); }, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
+const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr: fake, health, visual, log: (m) => { logs.push(String(m)); if (process.env.YANO_TEST_LOG) console.log(m); }, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
 const client = connect();
 clients.push(client);
 const call = async (msg) => {

@@ -32,7 +32,7 @@ test("create con design: scelta nel task e nei brief, errori chiari", { timeout:
   const fake = { agentCommand: real.agentCommand, launchScript: real.launchScript, openTab: () => ({ tab: "w:1" }), closeTab: () => {}, alert: () => {} };
   const ok = async () => ({ name: "x", ok: true });
   const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {} };
-  const daemon = startDaemon({ boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 0, maxRestarts: 0 } });
+  const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 0, maxRestarts: 0 } });
   const client = connect();
   await new Promise((r) => client.once("connect", r));
   const call = async (msg) => request(client, msg, 5000);

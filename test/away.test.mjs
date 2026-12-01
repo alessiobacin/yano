@@ -154,7 +154,7 @@ test("motore: la richiesta ricorrente arriva all'orchestratore e le domande dive
   const raised = [];
   const notifier = { raise: (k) => raised.push(k), clear: (k) => raised.push(`-${k}`), keepOnly: () => {}, flush: async () => {} };
   const health = { startBroker: async () => {} };
-  const daemon = startDaemon({ herdr: {}, health, log: () => {}, tickMs: 0, notifier });
+  const daemon = startDaemon({ tests: { sandbox: false }, herdr: {}, health, log: () => {}, tickMs: 0, notifier });
   const orch = connect();
   const wait = (ms = 200) => new Promise((r) => setTimeout(r, ms));
   await new Promise((r) => orch.once("connect", r));

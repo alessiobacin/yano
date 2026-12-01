@@ -57,7 +57,7 @@ const mkProject = (name) => {
 const verdicts = { COMMON: ["COMMON: controllo fallito (deploy missing) — yano server check COMMON"] };
 
 async function boot() {
-  const daemon = startDaemon({
+  const daemon = startDaemon({ tests: { sandbox: false },
     boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0,
     credentials: { missing: async (names) => names.flatMap((n) => verdicts[n] ?? []) },
   });

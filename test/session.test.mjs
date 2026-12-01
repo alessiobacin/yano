@@ -79,7 +79,7 @@ test("cambiando passo il motore riavvia la tab su una sessione nuova, poi non pi
   };
   const ok = async () => ({ name: "x", ok: true });
   const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {} };
-  const daemon = startDaemon({ boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0 });
+  const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0 });
   const client = connect();
   const call = async (msg) => {
     const r = await request(client, msg, 5000);
