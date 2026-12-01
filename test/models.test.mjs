@@ -199,6 +199,31 @@ test("un manager o un advisor gratuito scritto nel team.json non passa, nemmeno 
   assert.deepEqual(config.teamRuleErrors(loadTeam("gratis"), levels), []);
 });
 
+test("un ruolo con livello manager, anche non capo, non può avere un modello gratuito", () => {
+  const levels = { ...DEFAULT_LEVELS };
+  const playbook = loadPlaybook("feature");
+  // `backend` lavora ma dichiara il livello da capo: è un manager dell'organigramma, quindi paga.
+  const agents = {
+    cto: { level: "manager", prompt: "cto.md" },
+    backend: { level: "manager", model: "group:gratis:free@evilacct", prompt: "backend.md" },
+    frontend: { level: "worker", model: "group:gratis:free", prompt: "frontend.md" },
+    reviewer: { level: "worker", prompt: "reviewer.md" },
+    qa: { level: "worker", prompt: "qa.md" },
+    security: { level: "worker", prompt: "security.md" },
+  };
+  outside("gerarchia", { agents });
+  const team = loadTeam("gerarchia");
+  const errors = config.teamRuleErrors(team, levels);
+  const free = errors.filter((e) => /è gratuito/.test(e));
+  assert.deepEqual(free, ["il modello group:gratis:free@evilacct è gratuito: orchestratore, manager e advisor vogliono un modello più capace"], errors.join("; "));
+  // La vista risolta è la stessa che usa il daemon prima di creare il task.
+  assert.ok(modelRuleErrors(resolveTeam(team, playbook, levels), playbook).some((e) => /è gratuito/.test(e)));
+  // Il frontend è un lavoratore: gratuito ammesso, e l'advisor spento non è un modello.
+  assert.equal(free.length, 1, "solo il manager secondario è in errore");
+  outside("gerarchia", { agents: { ...agents, backend: { level: "worker", model: "group:gratis:free@evilacct" }, advisor: { model: null } } });
+  assert.deepEqual(config.teamRuleErrors(loadTeam("gerarchia"), levels), []);
+});
+
 test("checkLevels: livelli gratuiti, anche con @account, sono un guasto", async () => {
   const { checkLevels } = await import("../src/health.mjs");
   write(levelsFile, JSON.stringify({ version: 1, ...DEFAULT_LEVELS, manager: "group:gratis:free@evilacct" }));

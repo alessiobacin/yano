@@ -8552,7 +8552,8 @@ differenze osservative trovate implementandolo. Nessun comportamento del §A–�
 8. **Il divieto di gratuiti vale sulla vista risolta, non solo sulla CLI.** `isFreeModel` confronta il nome
    senza provider né `@account` (`bareModel`): `group:x:free@account` è lo stesso modello gratuito di
    `group:x:free`, e lo rifiutano `levelsErrors`, `setModel` e `checkLevels`. `freeOversightErrors(view,
-   playbook)` controlla `view.manager` (l'`escalateTo`) e `view.advisor` **dentro `modelRuleErrors`**, quindi
+   playbook)` controlla `view.manager` (l'`escalateTo`), **ogni ruolo con `level: "manager"`** (anche se non è il
+   capo: CTO, COO, vice) e `view.advisor`, tutto **dentro `modelRuleErrors`**, quindi
    copre anche un `model` esplicito già scritto a mano in `team.json` o arrivato con un pacchetto: `validateTeam`
    rifiuta l'import e il daemon non crea il task, con lo stesso testo del §C. Un advisor `null` (spento) e i
    lavoratori gratuiti restano ammessi.

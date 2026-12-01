@@ -134,6 +134,11 @@ test("pacchetto: un capo o un advisor gratuito è rifiutato, anche con il suffis
   }
   const advisor = build("group:kimi-k3.1-pro", { model: "group:altra:free@acct" });
   assert.ok(advisor.some((e) => /il modello group:altra:free@acct è gratuito/.test(e)), advisor.join("; "));
+  // Anche un ruolo interno che dichiara il livello manager: capo dell'organigramma, mai gratuito.
+  write(path.join(dir, "team.json"), { name: "a-gratis", description: "gratis", playbook: "p", agents: { autore: { level: "worker", prompt: "autore.md" }, critico: { level: "manager", prompt: "critico.md" }, vice: { level: "manager", model: "group:gratis:free@evilacct", prompt: "critico.md" } } });
+  write(path.join(dir, "playbooks", "p.json"), playbook);
+  const secondary = validateTeam(dir).errors;
+  assert.ok(secondary.some((e) => /il modello group:gratis:free@evilacct è gratuito/.test(e)), secondary.join("; "));
   // Un advisor spento non è un modello gratuito: il pacchetto passa.
   assert.deepEqual(build("group:kimi-k3.1-pro", { model: null }), []);
 });

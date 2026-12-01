@@ -973,7 +973,7 @@ Salendo nell'organigramma sale la capacità del modello. I livelli stanno in un 
 | livello | chi | regola |
 |---|---|---|
 | `orchestrator` | chi supervisiona l'inizio e la fine | mai un modello gratuito |
-| `manager` | il capo del team (`escalateTo` del playbook), CTO, COO | mai un modello gratuito; interviene per decidere, non per il lavoro ordinario |
+| `manager` | il capo del team (`escalateTo` del playbook), CTO, COO, e ogni ruolo con `level: "manager"` | mai un modello gratuito; interviene per decidere, non per il lavoro ordinario |
 | `workers` | chi lavora e chi controlla | elenco ordinato: **primo = controllori, secondo = autori**; il controllo incrociato resta obbligatorio |
 | `advisor` | la consulenza quando un passo si blocca | mai un modello gratuito |
 

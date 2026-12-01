@@ -272,9 +272,12 @@ export async function seedLevels({ listModels, file = levelsFile } = {}) {
 // Orchestratore, manager e advisor non usano gratuiti (v32, §E4): vale sulla vista risolta, quindi anche
 // per un modello esplicito già scritto nel team.json o arrivato dentro un pacchetto di terzi.
 export function freeOversightErrors(view, playbook) {
+  const agents = view.agents ?? {};
+  // Sono "manager" il capo del playbook e ogni ruolo che dichiara il livello manager, non solo l'escalateTo.
+  const managers = Object.entries(agents).filter(([role, a]) => role === playbook.escalateTo || a.level === "manager").map(([role]) => agents[role].model);
   // Con la vista risolta `manager` c'è; con un team grezzo si guarda il capo del playbook.
-  const manager = view.manager ?? view.agents?.[playbook.escalateTo]?.model;
-  return [manager, view.advisor?.model].filter(isFreeModel).map(freeModelError);
+  const models = [view.manager ?? agents[playbook.escalateTo]?.model, ...managers, view.advisor?.model];
+  return [...new Set(models.filter(isFreeModel))].map(freeModelError);
 }
 
 // Regola: ogni lavoro è controllato da un agente con un altro modello.
