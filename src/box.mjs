@@ -10,7 +10,7 @@ import { dockerfileFor } from "./pack.mjs";
 import { agentSettings } from "./context.mjs";
 import { ensureSecrets } from "./secrets.mjs";
 import { PORT, llmUpstream } from "./gateway.mjs";
-import { vaultUrl as vaultBrokerUrl } from "./vault.mjs";
+import { vaultEnv } from "./vault.mjs";
 
 export const APP = "/opt/yano";
 export const AGENT_DIR = "/home/node/yano-agent";
@@ -22,38 +22,13 @@ export const boxName = (team) => `yano-${team}`;
 export const boxed = (team) => !!loadTeam(team).container;
 export const boxTeams = () => listTeams().filter((t) => t.container).map((t) => t.name);
 
-// v29: un utente di sistema per agente. uid distinti = l'ambiente di un processo non è leggibile dai
-// fratelli (/proc/<pid>/environ), e le sessioni di pi restano separate. Slot = ordine alfabetico dei ruoli.
-export const AGENTS_MAX = 16;
-export const agentSlots = (team) => Object.keys(loadTeam(team).agents ?? {}).sort();
-export const slotUid = (slot) => {
-  if (slot < 0 || slot >= AGENTS_MAX) throw new Error(`l'immagine prevede al massimo ${AGENTS_MAX} agenti per team (un utente per agente): questo è lo slot ${slot + 1}`);
-  return 2001 + slot;
-};
-export const agentUid = (team, role) => {
-  const slot = agentSlots(team).indexOf(role);
-  return slot < 0 ? null : slotUid(slot);
-};
-export const agentHome = (uid) => `/home/node/agents/a${uid - 2000}`;
-export const agentUids = (team) => agentSlots(team).map((_role, slot) => slotUid(slot));
-// La configurazione di pi dell'agente: HOME e directory privata (0700, suo uid).
-export const agentIdentity = (team, role) => {
-  const uid = agentUid(team, role);
-  if (!uid) return null;
-  return { uid, home: agentHome(uid), agentDir: `${agentHome(uid)}/pi`, gitConfig: "/home/node/agents/.gitconfig" };
-};
-
 const MAX = 64 * 1024 * 1024;
 export const docker = (args, options = {}) => String(execFileSync("docker", args, { encoding: "utf8", maxBuffer: MAX, stdio: ["pipe", "pipe", "pipe"], ...options }) ?? "").trim();
 const tryDocker = (args) => spawnSync("docker", args, { encoding: "utf8", maxBuffer: MAX });
 
-// Comando del motore dentro il container di un team. Gira come `node` (uid 1000, nel gruppo agents):
-// nessun comando dipende da root, e con umask 0002 i file che crea restano scrivibili dagli agenti.
-const AS_NODE = ["sh", "-c", 'umask 0002; exec "$@"', "sh"];
-export const engineExecArgs = (team, args, { cwd, input } = {}) =>
-  ["exec", ...(input === undefined ? [] : ["-i"]), "--user", "node", ...(cwd ? ["-w", cwd] : []), boxName(team), ...AS_NODE, ...args];
+// Comando dentro il container di un team.
 export const exec = (team, args, { cwd, input } = {}) =>
-  docker(engineExecArgs(team, args, { cwd, input }), input === undefined ? {} : { input });
+  docker(["exec", ...(input === undefined ? [] : ["-i"]), ...(cwd ? ["-w", cwd] : []), boxName(team), ...args], input === undefined ? {} : { input });
 export const writeFile = (team, file, content) => exec(team, ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", file], { input: content });
 
 // L'immagine cambia solo se cambia ciò che ci finisce dentro. Per un team fuori dalla repo i suoi file
@@ -115,10 +90,8 @@ export function buildImage(team, { log = console.log } = {}) {
   return tag;
 }
 
-// Collegamenti e password passano all'avvio, mai dentro l'immagine. Il token del broker non è qui:
-// è dell'agente e arriva solo al suo exec (--env-file).
+// Collegamenti e password passano all'avvio, mai dentro l'immagine.
 export function boxEnv(team, secrets) {
-  const broker = vaultBrokerUrl(team);
   return {
     YANO_BROKER: "mqtt://host.docker.internal:1883",
     YANO_MQTT_USER: `team-${team}`,
@@ -127,8 +100,8 @@ export function boxEnv(team, secrets) {
     YANO_HOME: "/home/node/.yano",
     YANO_MEMORY_URL: `http://host.docker.internal:${PORT}/memory`,
     YANO_TEAM_TOKEN: secrets.gateway[team],
-    // L'indirizzo del broker dei segreti serve a tutti, il token no: lo riceve solo l'agente.
-    ...(broker ? { YANO_VAULT_URL: broker } : {}),
+    // I server si raggiungono solo dal broker dei segreti, e solo se il playbook di sicurezza lo concede.
+    ...vaultEnv(team),
   };
 }
 
@@ -146,8 +119,7 @@ const state = (team) => {
   return { running: running === "true", config };
 };
 export const running = (team) => !!state(team)?.running;
-const hasAgents = (team) =>
-  agentUids(team).some((uid) => tryDocker(["exec", "--user", String(uid), boxName(team), "sh", "-c", "grep -qsz '^YANO_AGENT=' /proc/[0-9]*/environ"]).status === 0);
+const hasAgents = (team) => tryDocker(["exec", boxName(team), "sh", "-c", "grep -qsz '^YANO_AGENT=' /proc/[0-9]*/environ"]).status === 0;
 
 // settings.json dell'agente nel container: modelli e soglia di compattazione.
 export const piSettings = (models) => JSON.stringify(agentSettings({ defaultProvider: "llmproxy", defaultModel: "llmproxy", quietStartup: true }, models), null, 2);
@@ -161,58 +133,6 @@ function configure(team, secrets) {
   writeFile(team, `${AGENT_DIR}/settings.json`, piSettings(host.models));
   writeFile(team, `${AGENT_DIR}/caveman.json`, JSON.stringify({ defaultLevel: "full", showStatus: true }));
 }
-
-// Case, .gitconfig e permessi dei volumi di ogni agente: idempotente, a ogni avvio.
-// Gira in un container usa-e-getta con le capability predefinite di Docker: il container degli
-// agenti resta senza capability (--cap-drop ALL), dove un `docker exec --user 0` non potrebbe
-// né fare chown (manca CAP_CHOWN) né toccare i file degli altri utenti (manca CAP_DAC_OVERRIDE).
-const PROVISION = `
-set -e
-# volumi nati da root o da una versione precedente: si riportano a node:agents senza perdere file
-chown node:node /work /home/node
-mkdir -p /work/repos /work/tasks /work/tmp
-chgrp -R agents /work
-find /work -type d -exec chmod 2775 {} +
-find /work -type f -exec chmod g+rwX {} +
-chown node:agents /work/repos /work/tasks /work/tmp
-# repo condivisi già esistenti: hook e config fuori dalla portata del gruppo, root non svuotabile
-for repo in /work/repos/*.git; do
-  [ -d "$repo" ] || continue
-  chmod 2755 "$repo"
-  chmod 644 "$repo/config" 2>/dev/null || true
-  rm -rf "$repo/hooks"
-  mkdir -p "$repo/hooks"
-  chmod 755 "$repo/hooks"
-  chown node:agents "$repo/hooks"
-done
-mkdir -p /home/node/agents
-chmod 755 /home/node/agents
-# la cartella di stato di yano serve all'agente per il contesto del passo: scrivibile dal gruppo
-mkdir -p /home/node/.yano/run
-chown -R node:agents /home/node/.yano
-find /home/node/.yano -type d -exec chmod 2775 {} +
-find /home/node/.yano -type f -exec chmod 664 {} +
-for slot in $(seq 1 ${AGENTS_MAX}); do
-  home=/home/node/agents/a$slot
-  mkdir -p "$home/pi"
-  cp -a /home/node/yano-agent/. "$home/pi/" 2>/dev/null || true
-  chown -R $((2000+slot)):agents "$home"
-  chmod 700 "$home"
-done
-# un worktree creato da un altro utente non è "dubious": ogni agente committa il suo lavoro
-printf '[safe]\\n\\tdirectory = *\\n[user]\\n\\tname = yano\\n\\temail = yano@localhost\\n' > /home/node/agents/.gitconfig
-chown node:agents /home/node/agents/.gitconfig
-chmod 644 /home/node/agents/.gitconfig
-# lo stesso per il motore, che gira come node
-cp /home/node/agents/.gitconfig /home/node/.gitconfig
-chown node:node /home/node/.gitconfig
-chmod 644 /home/node/.gitconfig
-`;
-// I due volumi del box montati in un container nuovo: nessun `exec --user 0` nel container degli agenti.
-export const provisionArgs = (team) => ["run", "--rm", "--user", "0",
-  "-v", `${boxName(team)}-work:/work`, "-v", `${boxName(team)}-home:/home/node`,
-  imageTag(team), "sh", "-c", PROVISION];
-export const provisionAgents = (team) => docker(provisionArgs(team));
 
 // Container acceso e aggiornato. Se ci sono agenti al lavoro l'aggiornamento aspetta.
 export function ensureBox(team, { log = console.log, build = true } = {}) {
@@ -228,6 +148,8 @@ export function ensureBox(team, { log = console.log, build = true } = {}) {
     now = null;
   }
   if (!now) {
+    // I volumi nascono di root: il lavoro dentro gira da utente normale.
+    docker(["run", "--rm", "--user", "0", "-v", `${boxName(team)}-work:/work`, "-v", `${boxName(team)}-home:/home/node`, tag, "chown", "node:node", "/work", "/home/node"]);
     const envFile = path.join(HOME, "run", `${boxName(team)}.env`);
     fs.mkdirSync(path.dirname(envFile), { recursive: true });
     fs.writeFileSync(envFile, Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n", { mode: 0o600 });
@@ -235,8 +157,6 @@ export function ensureBox(team, { log = console.log, build = true } = {}) {
     finally { fs.rmSync(envFile, { force: true }); }
   } else if (!now.running) docker(["start", boxName(team)]);
   configure(team, secrets);
-  // Dopo configure: il template (senza token) è la base della configurazione di ogni agente.
-  provisionAgents(team);
 }
 
 // --- Repository e worktree dentro il container ---
@@ -274,15 +194,6 @@ export function publishBranch(task) {
   }
 }
 
-// Il repo condiviso non deve eseguire codice di un agente quando ne committa un altro: hook e config
-// non sono scrivibili dal gruppo, e il root del repo (dove si potrebbe sostituire la config) nemmeno.
-// `objects`, `refs` e `logs` restano del gruppo: servono a chi committa.
-// shortcut: `git gc --auto` lanciato da un agente può solo avvisare (root non scrivibile dal gruppo),
-//          la manutenzione la fa il motore come `node` (proprietario).
-const LOCK_REPO = 'chmod 2755 "$1" && chmod 644 "$1/config" && rm -rf "$1/hooks" && mkdir -p "$1/hooks" && chmod 755 "$1/hooks"';
-export const lockRepoArgs = (repo) => ["sh", "-c", LOCK_REPO, "sh", repo];
-const lockRepo = (team, repo) => exec(team, lockRepoArgs(repo));
-
 export function createBoxWorktree(team, project, id) {
   const root = hostGit(project, "rev-parse", "--show-toplevel");
   const base = hostGit(root, "branch", "--show-current");
@@ -294,10 +205,7 @@ export function createBoxWorktree(team, project, id) {
   const setting = (key, fallback) => { try { return hostGit(root, "config", key); } catch { return fallback; } };
   exec(team, ["git", "-C", repo, "config", "user.name", setting("user.name", "yano")]);
   exec(team, ["git", "-C", repo, "config", "user.email", setting("user.email", "yano@localhost")]);
-  exec(team, ["git", "-C", repo, "config", "core.hooksPath", "/dev/null"]);
   writeFile(team, `${repo}/info/exclude`, ".yano/\n.playwright-cli/\n*.tsbuildinfo\n");
-  // il repo è appena nato (dopo la preparazione): si chiude subito, non al prossimo avvio
-  lockRepo(team, repo);
   syncBase(task);
   // Un task precedente con lo stesso numero lascia spazio a quello nuovo.
   tryDocker(["exec", boxName(team), "git", "-C", repo, "worktree", "remove", "--force", task.worktree]);
@@ -327,10 +235,5 @@ for sig in TERM KILL; do
   sleep 2
 done
 `;
-// match: "t3\\.qa$" un agente, "t3\\." tutti quelli del task. Gli agenti hanno uid diversi, quindi
-// si guarda /proc un uid alla volta (un uid non legge l'environ di un altro).
-export const killAgents = (team, match) => {
-  let last;
-  for (const uid of agentUids(team)) last = tryDocker(["exec", "--user", String(uid), boxName(team), "sh", "-c", KILL, "sh", match]);
-  return last;
-};
+// match: "t3\\.qa$" un agente, "t3\\." tutti quelli del task.
+export const killAgents = (team, match) => tryDocker(["exec", boxName(team), "sh", "-c", KILL, "sh", match]);

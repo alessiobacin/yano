@@ -9,7 +9,6 @@ import { hashToken } from '../lib/broker/auth.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
 import { filterState } from '../lib/broker/web.mjs';
 import { startSite } from './helpers/fakesite.mjs';
-import { setupAgents } from './helpers/agenttoken.mjs';
 
 const PASS = 'passphrase-di-prova';
 const WEB_PW = 'Web-Test-Pw-456';
@@ -31,8 +30,8 @@ async function boot(secretDef) {
   const home = mkdtempSync(join(tmpdir(), 'ysecret-web-'));
   const data = emptyVault();
   data.secrets.bank = normalizeSecret('bank', secretDef);
+  data.tokens['agent-ci'] = { hash: hashToken(TOKEN), allow: ['*'], createdAt: new Date().toISOString() };
   writeVault(home, PASS, data);
-  setupAgents(home, { 'dev/web': { token: TOKEN, secrets: ['*'], web: true } });
   const broker = await startBroker({ home, passphrase: PASS, port: 0 });
   return { home, broker, url: `http://127.0.0.1:${broker.port}` };
 }

@@ -13,7 +13,6 @@ import { readAudit } from '../lib/audit.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
 import { assertAllowedTarget } from '../lib/broker/net.mjs';
 import { httpCommand } from '../../src/classify.mjs';
-import { setupAgents } from './helpers/agenttoken.mjs';
 
 const PASS = 'passphrase-di-prova';
 const KEY = 'Fake-Api-Key-1234';
@@ -59,11 +58,9 @@ async function boot() {
   data.secrets.STRIPE_Q = api({ auth: { type: 'query', name: 'api_key' } });
   // origine privata senza allowPrivate: il broker deve bloccarla a ogni richiesta
   data.secrets.NO_PRIVATE = api({ allowPrivate: false });
+  data.tokens['agent-api'] = { hash: hashToken('tok-api'), allow: ['STRIPE', 'CAPPED', 'NO_PRIVATE', 'STRIPE_Q'], createdAt: new Date().toISOString() };
+  data.tokens['agent-altro'] = { hash: hashToken('tok-altro'), allow: ['CAPPED'], createdAt: new Date().toISOString() };
   writeVault(home, PASS, data);
-  setupAgents(home, {
-    'dev/api': { token: 'tok-api', secrets: ['STRIPE', 'CAPPED', 'NO_PRIVATE', 'STRIPE_Q'] },
-    'dev/altro': { token: 'tok-altro', secrets: ['CAPPED'] },
-  });
   const broker = await startBroker({ home, passphrase: PASS, port: 0, socketPath: null });
   return { home, upstream, broker, url: `http://127.0.0.1:${broker.port}` };
 }
@@ -153,7 +150,7 @@ test('/v1/http: richiesta rischiosa → 428, poi una sola esecuzione autorizzata
     assert.equal(typeof need.error.digest, 'string');
     assert.equal(upstream.seen.length, 0);
 
-    recordApproval({ home, agent: 'dev/api', secret: 'STRIPE', command: 'HTTP POST /v1/charges', ok: true, by: 'test' });
+    recordApproval({ home, secret: 'STRIPE', command: 'HTTP POST /v1/charges', ok: true, by: 'test' });
     const ok = await call(url, '/v1/http', 'tok-api', body);
     assert.equal(ok.status, 200, await ok.clone().text());
     assert.equal(upstream.seen.length, 1);
@@ -273,14 +270,14 @@ test('/v1/http: l autorizzazione lega corpo, query e header (corpo diverso → n
   try {
     const one = { secret: 'STRIPE', method: 'POST', path: '/v1/charges', body: '{"amount":100}' };
     assert.equal((await call(url, '/v1/http', 'tok-api', one)).status, 428);
-    recordApproval({ home, agent: 'dev/api', secret: 'STRIPE', command: httpCommand(one), ok: true, by: 'test' });
+    recordApproval({ home, secret: 'STRIPE', command: httpCommand(one), ok: true, by: 'test' });
     assert.equal((await call(url, '/v1/http', 'tok-api', one)).status, 200);
 
     const bigger = { ...one, body: '{"amount":1000000}' };
     const again = await call(url, '/v1/http', 'tok-api', bigger);
     assert.equal(again.status, 428, 'approvazione non deve coprire un corpo diverso');
     assert.equal(upstream.seen.length, 1);
-    recordApproval({ home, agent: 'dev/api', secret: 'STRIPE', command: httpCommand(bigger), ok: true, by: 'test' });
+    recordApproval({ home, secret: 'STRIPE', command: httpCommand(bigger), ok: true, by: 'test' });
     assert.equal((await call(url, '/v1/http', 'tok-api', bigger)).status, 200);
 
     // anche query e header entrano nella chiave

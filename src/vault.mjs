@@ -13,8 +13,8 @@ import { normalizeSecret } from "../broker/lib/model.mjs";
 import { assertAllowedTarget } from "../broker/lib/broker/net.mjs";
 import { readAudit } from "../broker/lib/audit.mjs";
 import {
-  addAgentToken, addHostToken, addOrchestratorToken, agentOfTeam, agentToken, authenticate, grant, grantOrchestrator, legacyWarnings,
-  loadPolicy, orchestratorToken, removeAgentToken, revoke, revokeOrchestrator, savePolicy, setWeb,
+  addHostToken, addOrchestratorToken, addTeamToken, agentToken, authenticate, grant, grantOrchestrator, loadPolicy,
+  orchestratorToken, removeTeamToken, revoke, revokeOrchestrator, savePolicy, setWeb,
 } from "../broker/lib/broker/policy.mjs";
 import { recordApproval as record } from "../broker/lib/broker/approvals.mjs";
 
@@ -27,7 +27,7 @@ export const PORT = Number(process.env.YANO_VAULT_PORT || 3200);
 export const url = () => `http://127.0.0.1:${PORT}`;
 export const urlForContainer = () => `http://host.docker.internal:${PORT}`;
 
-export { loadPolicy, savePolicy, grant, revoke, setWeb, addAgentToken, removeAgentToken, addHostToken, agentToken, authenticate, legacyWarnings, addOrchestratorToken, orchestratorToken, grantOrchestrator, revokeOrchestrator };
+export { loadPolicy, savePolicy, grant, revoke, setWeb, addTeamToken, removeTeamToken, addHostToken, agentToken, authenticate, addOrchestratorToken, orchestratorToken, grantOrchestrator, revokeOrchestrator };
 
 export const initialized = () => fs.existsSync(vaultFile(home)) && fs.existsSync(keyFile);
 
@@ -57,7 +57,7 @@ export function init({ secret } = {}) {
 }
 
 
-/** Nomi, destinazioni, modo d'uso e agenti autorizzati: mai i valori. */
+/** Nomi, destinazioni, modo d'uso e team autorizzati: mai i valori. */
 export function list() {
   const data = load(passphrase());
   const policy = loadPolicy(dir);
@@ -68,8 +68,7 @@ export function list() {
     // un generic custodito senza modo d'uso non è usabile dagli agenti
     agents: s.kind !== 'generic' || !!s.use,
     use: s.use ? { mode: s.use.mode, env: s.use.env, command: s.use.command } : null,
-    // chi lo usa davvero: coppie <team>/<agente>, mai il team intero
-    usedBy: Object.entries(policy.agents).filter(([, r]) => r.secrets.includes('*') || r.secrets.includes(name)).map(([key]) => key),
+    teams: Object.entries(policy.teams).filter(([, r]) => r.secrets.includes('*') || r.secrets.includes(name)).map(([t]) => t),
   }));
 }
 
@@ -213,8 +212,8 @@ export function removeSecret(name) {
   if (!data.secrets[name]) throw new Error(`segreto "${name}" non registrato`);
   delete data.secrets[name];
   writeVault(home, pass, data);
-  // un permesso su un segreto che non esiste più è rumore: si toglie a ogni agente che lo aveva
-  for (const key of Object.keys(loadPolicy(dir).agents)) revoke(dir, key, [name]);
+  // un permesso su un segreto che non esiste più è rumore: si toglie
+  for (const [team, rules] of Object.entries(loadPolicy(dir).teams)) revoke(dir, team, [name]);
   return name;
 }
 
@@ -232,27 +231,21 @@ export function addHostKey(target, lines) {
 export const readLog = (limit = 50) => readAudit(home, Number(limit) || 50);
 
 /** Decisione dell'utente su un comando fermato: la legge (e la consuma) il broker. */
-export const recordApproval = ({ secret, command, ok, by, taskId, agent }) => record({ home: dir, secret, command, ok, by, taskId, agent });
+export const recordApproval = ({ secret, command, ok, by, taskId }) => record({ home: dir, secret, command, ok, by, taskId });
 
 // --- Container ---
 
-/**
- * Collegamento al broker per una coppia <team>/<agente>: solo se la policy le concede qualcosa.
- * `orchestrator` resta l'identità speciale: sta sul Mac, quindi loopback invece del socket.
- */
-export function vaultEnv(key, base = urlForContainer()) {
-  if (key === "orchestrator") {
+/** Collegamento al broker per un team: solo se il playbook di sicurezza glielo concede. */
+export function vaultEnv(team, base = urlForContainer()) {
+  // L'orchestratore sta sul Mac: il socket unix del broker è negato dalla sandbox, si usa il loopback.
+  if (team === "orchestrator") {
     const token = orchestratorToken(dir);
     return token ? { YANO_VAULT_URL: url(), YANO_VAULT_TOKEN: token } : {};
   }
-  const token = agentToken(dir, key);
-  if (!loadPolicy(dir).agents[key] || !token) return {};
+  const rules = loadPolicy(dir).teams[team];
+  const token = agentToken(dir, team);
+  if (!rules || !token) return {};
   return { YANO_VAULT_URL: base, YANO_VAULT_TOKEN: token };
-}
-
-/** L'indirizzo del broker per un team, solo se almeno un suo agente ha un permesso (nessun token). */
-export function vaultUrl(team, base = urlForContainer()) {
-  return Object.keys(loadPolicy(dir).agents).some((key) => agentOfTeam(key) === team) ? base : null;
 }
 
 // --- Processo del broker ---
@@ -420,27 +413,17 @@ export function importEnv(name, { use, teams = listTeams() } = {}) {
   return { name, mode: mode?.mode ?? null };
 }
 
-/** Ciò che serve a usableMcp per instradare gli MCP: url, token e soli segreti di quell'agente. */
-export function agentVault(team, agent, base = urlForContainer()) {
+/** Ciò che serve a usableMcp per instradare gli MCP al broker: url, token e segreti del team. */
+export function agentVault(team, base = urlForContainer()) {
   try {
     if (!initialized()) return null;
-    const key = `${team}/${agent}`;
-    const e = vaultEnv(key, base);
+    const e = vaultEnv(team, base);
     if (!e.YANO_VAULT_TOKEN) return null;
-    return { url: e.YANO_VAULT_URL, token: e.YANO_VAULT_TOKEN, secrets: list().filter((s) => s.usedBy.includes(key)) };
-  } catch {
-    return null;
-  }
-}
-
-/** Lo stesso per l'orchestratore (identità propria, permessi propri). */
-export function orchestratorVault() {
-  try {
-    if (!initialized()) return null;
-    const e = vaultEnv("orchestrator");
-    if (!e.YANO_VAULT_TOKEN) return null;
-    const allowed = new Set(loadPolicy(dir).orchestrator?.secrets ?? []);
-    return { url: e.YANO_VAULT_URL, token: e.YANO_VAULT_TOKEN, secrets: list().filter((s) => allowed.has("*") || allowed.has(s.name)) };
+    if (team === "orchestrator") {
+      const allowed = new Set(loadPolicy(dir).orchestrator?.secrets ?? []);
+      return { url: e.YANO_VAULT_URL, token: e.YANO_VAULT_TOKEN, secrets: list().filter((s) => allowed.has("*") || allowed.has(s.name)) };
+    }
+    return { url: e.YANO_VAULT_URL, token: e.YANO_VAULT_TOKEN, secrets: list().filter((s) => s.teams.includes(team)) };
   } catch {
     return null;
   }

@@ -107,30 +107,23 @@ yano vault add DB_RO --kind db --engine postgres --host db.example.com --databas
 yano vault add GH --kind generic            # custodito: non usabile finché non dichiari come
 yano vault use GH --program /usr/local/bin/gh-mcp --env GH_TOKEN --mode mcp
 
-yano vault list                        # nomi, destinazioni, usabilità e agenti: mai i valori
+yano vault list                        # nomi, destinazioni, usabilità e team: mai i valori
 yano vault edit prod-web --user root   # cambia destinazione o credenziale (--password-stdin)
 yano vault rm bank
 yano vault import-env STRIPE_API_KEY   # sposta una variabile da .env alla cassaforte, senza mostrarla
 
-yano vault allow dev/backend prod-web  # chi può usare cosa: la coppia team/agente (crea il suo token)
-yano vault deny dev/backend prod-web
-yano vault web dev/backend on          # login ai siti: permesso del singolo agente
-yano vault token dev/backend --rotate  # nuovo token (la tab dell'agente va riaperta)
-yano vault status                      # chi può usare cosa, agente per agente
-yano vault audit 20                    # quale agente ha usato cosa, dove, quando
+yano vault allow remediation prod-web  # chi può usare cosa; crea il token del container
+yano vault deny remediation prod-web
+yano vault web remediation on          # login ai siti: permesso per team
+yano vault token remediation --rotate  # nuovo token (il container va riavviato)
+yano vault audit 20                    # chi ha usato cosa, dove, quando
 ```
 
 - I segreti si aggiungono **solo da terminale del Mac**, con inserimento nascosto (o
   `--password-stdin` per l'automazione): il valore non finisce mai in `argv` né in output.
-- Il permesso è **del singolo agente** (`<team>/<agente>`), non del team: `yano vault allow dev prod-web`
-  è un errore (`il permesso è dell'agente: usa <team>/<agente>`), e un permesso scritto per il team da
-  una versione precedente non vale più — resta nel file, e `vault list`/`vault status` avvisano finché
-  non lo rifai per agente. Default: **negato**; `yano vault init` non concede niente.
-- Il token è **dell'agente**: viaggia in un file `0600` che serve solo al suo `docker exec`, mai
-  nell'ambiente condiviso del container. Con `GET /v1/secrets` un agente vede **solo** i segreti
-  concessi a lui, e ogni uso (ssh, web, api, db, generic) passa dallo stesso controllo: il segreto di
-  un altro agente è `403`, anche nello stesso team. Il registro dice quale agente ha usato cosa, e
-  un'approvazione data a un agente non sblocca un altro.
+- Ogni container riceve un **token del suo team**: vale solo per i segreti concessi in
+  `~/.yano/broker/policy.json`, che è il playbook di sicurezza del broker. Team assente dalla policy =
+  negato tutto. Il token del Mac (`yano vault token --host`) resta sul Mac.
 - Lo strumento `yano_ssh` dell'agente accetta il **nome di un server registrato** (li elenca
   `yano_servers`): host, utente e chiave vengono dal segreto. Con `yano_http`, `yano_db` e
   `yano_run` l'agente usa un segreto `api`, `db` o `generic` senza vederlo.
@@ -159,7 +152,7 @@ Limiti dichiarati:
   TCP: niente client del database lato agente, niente MySQL/Redis/SQLite, niente transazioni su più
   chiamate, niente accesso binario ai campi. I driver si installano a parte (`cd broker && npm i pg
   mongodb`): senza, il segreto `db` risponde `UPSTREAM_ERROR`.
-- I permessi per metodo/percorso e il limite di frequenza stanno **sul segreto**, non sull'agente; il
+- I permessi per metodo/percorso e il limite di frequenza stanno **sul segreto**, non sul team; il
   limite è in memoria del broker (si azzera col riavvio) e non è condiviso fra processi.
 - L'elenco delle parole rischiose (pagamenti, cancellazioni) è una **rete contro gli errori**, non
   una sandbox: la difesa vera sono `allow.paths`/`allow.methods`, `readOnly` e il programma
@@ -168,29 +161,6 @@ Limiti dichiarati:
   RFC1918 solo con `--allow-private`, metadata cloud sempre negati).
 - Il programma `generic` e i server MCP partono **sul Mac** con solo `PATH` e la variabile del
   segreto: le loro azioni sono quelle del programma, non un comando libero dell'agente.
-- **Isolamento per agente: nel container, non sul Mac.** Nel container ogni agente ha il suo utente di
-  sistema (`yano-a<N>`, uid 2001+slot), la sua `HOME` `0700` e la sua sessione di pi: un agente non
-  legge `/proc/<pid>/environ` di un fratello né la sua casa, e il token di un altro agente non è in
-  nessun file che possa leggere. **Sul Mac** invece un processo dello stesso utente può leggere
-  l'ambiente di un altro agente (`ps -E`): un utente di sistema per agente anche sul Mac è fuori da
-  questo lavoro e resta scritto qui.
-- Massimo **16 agenti per team** (uno per slot dell'immagine): oltre, errore esplicito, mai un uid
-  riusato.
-- La preparazione delle case degli agenti la fa un **container usa-e-getta** con le capability
-  predefinite di Docker, a ogni avvio: il container degli agenti resta senza capability
-  (`--cap-drop ALL`), dove `docker exec --user 0` non potrebbe fare `chown`.
-- **L'unica identità del broker è la policy**: un token che non è una coppia `<team>/<agente>`
-  (o `host`, o `orchestrator`) non autentica niente, nemmeno se è scritto dentro la cassaforte. I
-  token "cliente" della versione precedente (`ysecret token add`) non valgono più: `ysecret token add
-  <team>/<agente>` ora scrive nella policy.
-- **Un agente non fa eseguire codice a un altro** tramite il repository git condiviso: `git`
-  dell'agente non esegue hook (`core.hooksPath=/dev/null` nell'ambiente, che vale più della config del
-  repo) e hook e config del repo non sono scrivibili dal gruppo.
-- **Limite residuo, dichiarato**: gli agenti dello stesso team condividono `/work` — il worktree di un
-  task, i repository, la cartella temporanea. L'isolamento copre token, ambiente, `/proc`, home e
-  sessioni (uid distinti), **non** il contenuto del lavoro: un agente che scrive codice può cambiare
-  file che un altro agente eseguirà. Un isolamento completo richiederebbe un container (o un mount)
-  per agente: fuori da questo lavoro, e scritto qui perché non si scopra dopo.
 
 ### `yano server`: credenziali prima del task, utente deploy
 
@@ -431,7 +401,7 @@ Scrivi il problema all'orchestratore (chat o Telegram), oppure fallo mandare da 
 Flusso: diagnosi senza modifiche → controllo della diagnosi → riparazione → controllo → verifica che il sintomo sia sparito → rapporto in `~/yano-work/remediation/consegne/`.
 
 - Entra **solo nei server registrati** nel gestore segreti, con lo strumento `yano_ssh` (li elenca
-  `yano_servers`): il comando passa dal broker, che applica i permessi di quell'agente. Nel container non
+  `yano_servers`): il comando passa dal broker, che applica i permessi del team. Nel container non
   c'è nessuna chiave ssh e nessun accesso a `~/.ssh`.
 - Riavvii, pacchetti, configurazioni e firewall li fa da solo, **ma** i comandi rischiosi
   (perdita di dati, ssh, firewall, rete, utenti e chiavi, riavvio, stop di ssh/Tailscale, script
@@ -1084,7 +1054,7 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano up`, `down`, `health`, `logs` | avvio, arresto, controlli, log del motore |
 | `yano context [--probe]` | soglia di compattazione, sessione per passo, prova della cache dei prompt |
 | `yano setup`, `yano env …` | configurazione e variabili |
-| `yano vault …` | gestore segreti: chiavi e password dei server, permessi per agente, registro |
+| `yano vault …` | gestore segreti: chiavi e password dei server, permessi per team, registro |
 | `yano status [task]`, `yano log …` | stato e diario |
 | `yano task <progetto o -> "titolo" ["descrizione"] [team] [playbook]` | crea un task senza orchestratore |
 | `yano queue …` | coda dei task: aggiunge, elenca, toglie, rilascia, imposta quanti alla volta |
@@ -1120,9 +1090,8 @@ supera 60 s, alza il suo `timeout` nel test, non il globale.
   in `~/.yano/broker/agent-tokens.json`, entrambi `0600`: servono a far partire il broker senza
   domande (`yano up`, avvio automatico). Proteggono da copie e backup distratti, **non** da chi gira
   con il tuo utente.
-- Chi legge il token di un agente può usare i segreti concessi a **quell'agente**, non gli altri:
-  `yano vault token <team>/<agente> --rotate` e riapri la sua tab. Nel container il token sta solo
-  nel file `0600` del suo `docker exec`; sul Mac vale il limite detto sopra (`ps -E`).
+- Chi legge il token di un team può usare i segreti concessi a **quel** team, non gli altri:
+  `yano vault token <team> --rotate` e riavvia il container.
 - La garanzia "l'agente non vede i valori" vale finché l'agente non ha accesso ai file e al processo
   del broker: per questo i team stanno in container, senza montare `~/.yano`.
 - La sessione web consegnata da un login (cookie e `localStorage` dell'origine) è una **credenziale

@@ -10,7 +10,6 @@ import { hashToken } from '../lib/broker/auth.mjs';
 import { recordApproval } from '../lib/broker/approvals.mjs';
 import { readAudit } from '../lib/audit.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
-import { setupAgents } from './helpers/agenttoken.mjs';
 
 const PASS = 'passphrase-di-prova';
 const PW = 'Fake-Db-Pw-999';
@@ -50,11 +49,9 @@ async function boot() {
   data.secrets.MONGO = normalizeSecret('MONGO', { kind: 'db', engine: 'mongodb', host: 'm.test', database: 'app', user: 'u', password: PW });
   // motore non supportato: inserito a mano nel file cifrato (la CLI lo rifiuta)
   data.secrets.MYSQL = { kind: 'db', engine: 'mysql', host: 'h', port: 3306, database: 'd', user: 'u', password: PW, tls: true, readOnly: true };
+  data.tokens['agent-db'] = { hash: hashToken('tok-db'), allow: ['DB_RO', 'DB_RW', 'MONGO', 'MYSQL'], createdAt: new Date().toISOString() };
+  data.tokens['agent-altro'] = { hash: hashToken('tok-altro'), allow: ['DB_RO'], createdAt: new Date().toISOString() };
   writeVault(home, PASS, data);
-  setupAgents(home, {
-    'dev/db': { token: 'tok-db', secrets: ['DB_RO', 'DB_RW', 'MONGO', 'MYSQL'] },
-    'dev/altro': { token: 'tok-altro', secrets: ['DB_RO'] },
-  });
   const seen = [];
   const broker = await startBroker({ home, passphrase: PASS, port: 0, socketPath: null, connect: fakeConnect(seen) });
   return { home, seen, broker, url: `http://127.0.0.1:${broker.port}` };
@@ -113,7 +110,7 @@ test('/v1/db: readOnly rifiuta le scritture, writable chiede conferma una volta'
     assert.equal(first.status, 428);
     const need = await first.json();
     assert.equal(need.error.code, 'APPROVAL_REQUIRED');
-    recordApproval({ home, agent: 'dev/db', secret: 'DB_RW', command: 'DB query insert into users (id) values ($1)', ok: true, by: 'test' });
+    recordApproval({ home, secret: 'DB_RW', command: 'DB query insert into users (id) values ($1)', ok: true, by: 'test' });
     const ok = await call(url, 'tok-db', rw);
     assert.equal(ok.status, 200, await ok.clone().text());
     const again = await call(url, 'tok-db', rw);

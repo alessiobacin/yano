@@ -1,4 +1,4 @@
-// Comandi dei segreti: solo da terminale, mai valori in output, permessi per singolo agente.
+// Comandi dei segreti: solo da terminale, mai valori in output, permessi per team.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -49,7 +49,7 @@ test('add: il valore arriva da stdin, mai da argv e mai in output', () => {
   assert.match(yano(['add', 'prod-web', '--kind', 'ssh', '--host', 'h', '--user', 'u', '--password-stdin'], { input: 'x\n' }).stderr, /già esistente/);
 });
 
-test('list: nomi, destinazioni e agenti, mai i valori', () => {
+test('list: nomi, destinazioni e team, mai i valori', () => {
   const r = yano(['list']);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /prod-web\s+ssh\s+deploy@deploy\.example\.com:2222/);
@@ -74,60 +74,28 @@ test('edit: cambia la destinazione e la credenziale', async () => {
   assert.equal(vault.list().find((s) => s.name === 'prod-web').target, 'root@deploy.example.com:2222');
 });
 
-test("permessi: allow crea il token dell'agente, deny revoca, web on/off", () => {
-  assert.notEqual(yano(['allow', 'dev/backend', 'non-esiste']).status, 0, 'segreto inesistente');
-  assert.notEqual(yano(['allow', 'team-inventato/backend', 'prod-web']).status, 0, 'team inesistente');
-  assert.notEqual(yano(['allow', 'dev/ruolo-inventato', 'prod-web']).status, 0, 'ruolo inesistente');
+test('permessi: allow crea il token del team, deny revoca, web on/off', () => {
+  assert.notEqual(yano(['allow', 'dev', 'non-esiste']).status, 0, 'segreto inesistente');
+  assert.notEqual(yano(['allow', 'team-inventato', 'prod-web']).status, 0, 'team inesistente');
 
-  // il permesso all'intero team non esiste più
-  for (const sub of [['allow', 'dev', 'prod-web'], ['deny', 'dev', 'prod-web'], ['web', 'dev', 'on'], ['token', 'dev']]) {
-    const r = yano(sub);
-    assert.notEqual(r.status, 0, sub.join(' '));
-    assert.match(r.stderr, /il permesso è dell'agente: usa <team>\/<agente>/, sub.join(' '));
-  }
-
-  const allowed = yano(['allow', 'dev/backend', 'prod-web']);
+  const allowed = yano(['allow', 'dev', 'prod-web']);
   assert.equal(allowed.status, 0, allowed.stderr);
-  assert.match(allowed.stdout, /token dell'agente dev\/backend/);
-  assert.match(yano(['list']).stdout, /prod-web.*agenti: dev\/backend/);
+  assert.match(allowed.stdout, /token del team dev/);
+  assert.match(yano(['list']).stdout, /prod-web.*team: dev/);
 
   const tokens = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, 'broker', 'tokens.json'), 'utf8'));
   const plain = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, 'broker', 'agent-tokens.json'), 'utf8'));
-  assert.equal(tokens.version, 2);
-  assert.equal(typeof tokens.agents['dev/backend'].hash, 'string');
-  assert.equal(tokens.agents['dev/backend'].hash.length, 64);
-  assert.equal(typeof plain['dev/backend'], 'string');
-  assert.ok(!JSON.stringify(tokens).includes(plain['dev/backend']), "il broker vede solo l'hash");
+  assert.equal(typeof tokens.teams.dev.hash, 'string');
+  assert.equal(tokens.teams.dev.hash.length, 64);
+  assert.equal(typeof plain.dev, 'string');
+  assert.ok(!JSON.stringify(tokens).includes(plain.dev), 'il broker vede solo l\'hash');
   // il token si mostra una volta sola
-  assert.match(yano(['token', 'dev/backend']).stderr, /esiste già/);
-  assert.match(yano(['token', 'dev/backend', '--rotate']).stdout, /token dell'agente dev\/backend/);
+  assert.match(yano(['token', 'dev']).stderr, /esiste già/);
+  assert.match(yano(['token', 'dev', '--rotate']).stdout, /token di dev/);
 
-  assert.match(yano(['web', 'dev/backend', 'on']).stdout, /login web concesso/);
-  assert.match(yano(['status']).stdout, /dev\/backend\s+segreti: prod-web · login web/);
-  assert.match(yano(['deny', 'dev/backend', 'prod-web']).stdout, /dev\/backend: -/);
-  assert.match(yano(['list']).stdout, /prod-web.*agenti: -/);
-  assert.match(yano(['status']).stdout, /dev\/backend\s+segreti: - · login web/);
-});
-
-test('permesso per team scritto dalla versione vecchia: non applicato e segnalato', () => {
-  const file = path.join(process.env.YANO_HOME, 'broker', 'policy.json');
-  const policy = JSON.parse(fs.readFileSync(file, 'utf8'));
-  // la policy v1 con i `teams` resta nel file: nessun dato distrutto, ma nessun permesso attivo
-  policy.teams = { dev: { secrets: ['prod-web'], web: true } };
-  fs.writeFileSync(file, JSON.stringify(policy));
-  for (const sub of ['list', 'status']) {
-    const r = yano([sub]);
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /permesso per team dev non applicato: rifallo su dev\/<agente>/, sub);
-  }
-  assert.match(yano(['list']).stdout, /prod-web\s+ssh\s+\S+\s+agents: sì\s+agenti: -/, 'il permesso per team non compare tra gli agenti');
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).teams, { dev: { secrets: ['prod-web'], web: true } });
-  // un allow nuovo non lo tocca e non lo eredita
-  yano(['allow', 'dev/qa', 'prod-web']);
-  const after = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.deepEqual(after.teams, { dev: { secrets: ['prod-web'], web: true } });
-  assert.deepEqual(after.agents['dev/qa'].secrets, ['prod-web']);
-  yano(['deny', 'dev/qa', 'prod-web']);
+  assert.match(yano(['web', 'dev', 'on']).stdout, /login web concesso/);
+  assert.match(yano(['deny', 'dev', 'prod-web']).stdout, /dev: -/);
+  assert.match(yano(['list']).stdout, /prod-web.*team: -/);
 });
 
 test('senza la chiave del Mac (dentro un container) i comandi non funzionano', async () => {
@@ -145,14 +113,12 @@ test('senza la chiave del Mac (dentro un container) i comandi non funzionano', a
 });
 
 test('rm: elimina il segreto e toglie i permessi che lo citavano', () => {
-  yano(['allow', 'dev/backend', 'bank']);
-  yano(['allow', 'dev/qa', 'bank']);
+  yano(['allow', 'dev', 'bank']);
   const removed = yano(['rm', 'bank']);
   assert.equal(removed.status, 0, removed.stderr);
   assert.doesNotMatch(yano(['list']).stdout, /bank/);
   const policy = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, 'broker', 'policy.json'), 'utf8'));
-  assert.deepEqual(policy.agents['dev/backend'].secrets, []);
-  assert.deepEqual(policy.agents['dev/qa'].secrets, []);
+  assert.deepEqual(policy.teams.dev.secrets, []);
   assert.notEqual(yano(['rm', 'bank']).status, 0);
 });
 
@@ -167,13 +133,13 @@ test('status e audit: nessun valore, stato del servizio chiaro', () => {
   const status = yano(['status']);
   assert.equal(status.status, 0, status.stderr);
   assert.match(status.stdout, /gestore segreti: /);
-  assert.match(status.stdout, /dev\/backend\s+segreti: /);
+  assert.match(status.stdout, /dev\s+segreti: /);
   const audit = yano(['audit', '5']);
   assert.equal(audit.status, 0, audit.stderr);
   for (const value of [SSH_PW, WEB_PW, 'Nuova-Pw-789']) assert.ok(!audit.stdout.includes(value));
 });
 
-test('token del Mac: si legge, si ruota, e ruota anche quello di un agente', () => {
+test('token del Mac: si legge, si ruota, e ruota anche quello di un team', () => {
   const host = yano(['token', '--host']);
   assert.equal(host.status, 0, host.stderr);
   assert.match(host.stdout, /token del Mac/);

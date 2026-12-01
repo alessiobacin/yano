@@ -229,16 +229,13 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
     if (!team) { applicable = false; reason = "team_unknown"; }
     else if (!Object.hasOwn(team.agents ?? {}, role)) { applicable = false; reason = "role_unknown"; }
     else if (!decision || decision.action === "conflict" || !usable.has(secretName)) { applicable = false; reason = "custodied"; }
-    // v29: il permesso è della coppia team/agente, quindi serve il ruolo (non solo il team)
-    const agent = teamName && team && Object.hasOwn(team.agents ?? {}, role) ? `${teamName}/${role}` : null;
     proposals.set(key, {
       team: teamName,
-      agent,
       target,
       yanoRoles: [role],
       secrets: [secretName],
-      // senza team o senza ruolo il comando non esiste: niente segnaposto
-      grant: agent ? `yano vault allow ${agent} ${secretName}` : null,
+      // senza team il comando non esiste: la proposta resta non applicabile, niente segnaposto
+      grant: teamName ? `yano vault allow ${teamName} ${secretName}` : null,
       applicable,
       reason,
       applied: false,
@@ -284,7 +281,7 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
     }
     if (flags.applyPermissions) {
       for (const proposal of permissions.filter((p) => p.applicable)) {
-        vault.grant(proposal.agent, proposal.secrets);
+        vault.grant(proposal.team, proposal.secrets);
         proposal.applied = true;
       }
     }

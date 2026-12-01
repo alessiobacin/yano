@@ -9,8 +9,8 @@ Amministrazione (solo in locale, con passphrase):
   ysecret init                              crea la cassaforte
   ysecret add <nome> [opzioni]              aggiunge un segreto (inserimento nascosto)
   ysecret rm <nome>                         elimina un segreto
-ysecret token add <team>/<agente> [--allow a,b]  token e permessi di un agente
-ysecret token rm <team>/<agente>                 revoca token e permessi
+  ysecret token add <client> [--allow a,b]  crea un token per un client agenti
+  ysecret token rm <client>                 revoca il token
   ysecret hostkey add <host[:porta]>        aggiunge una host key (riga known_hosts da stdin)
   ysecret audit [n]                         ultime n righe del registro
   ysecret list                              elenco (locale, oppure via broker se YSECRET_TOKEN è impostato)

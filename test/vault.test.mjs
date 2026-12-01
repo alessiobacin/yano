@@ -1,4 +1,4 @@
-// Accettazione del gestore segreti dentro yano: permessi per agente, conferme applicate dal broker,
+// Accettazione del gestore segreti dentro yano: permessi per team, conferme applicate dal broker,
 // valori che non escono mai. Broker vero avviato da yano, server ssh finto.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,11 +32,10 @@ vault.addSecret('bank', {
   fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'me@example.com', password: 'Web-Pw-123',
 });
 vault.addHostKey('127.0.0.1', sshd.knownHostsLine());
-// Il permesso è della coppia <team>/<agente>: nessun permesso di team.
-vault.grant(vault.dir, 'ops/triage', ['a-server', 'bank']);
-vault.grant(vault.dir, 'devops/fixer', ['b-server']);
-const tokenA = vault.addAgentToken(vault.dir, 'ops/triage').token;
-const tokenB = vault.addAgentToken(vault.dir, 'devops/fixer').token;
+vault.grant(vault.dir, 'ops', ['a-server', 'bank']);
+vault.grant(vault.dir, 'devops', ['b-server']);
+const tokenA = vault.addTeamToken(vault.dir, 'ops').token;
+const tokenB = vault.addTeamToken(vault.dir, 'devops').token;
 await vault.start();
 
 const HOST_TOKEN = JSON.parse(fs.readFileSync(path.join(vault.dir, 'agent-tokens.json'), 'utf8')).__host;
@@ -60,7 +59,7 @@ const call = async (pathname, { token, body } = {}) => {
 
 const exec = (token, body) => call('/v1/exec', { token, body });
 
-test("l'agente col token di A non usa i segreti di B; senza token niente", async () => {
+test('un agente col token del team A non usa i segreti del team B; senza token niente', async () => {
   const a = await call('/v1/secrets', { token: tokenA });
   assert.deepEqual(a.json.secrets.map((s) => s.name), ['a-server', 'bank']);
   const b = await call('/v1/secrets', { token: tokenB });
@@ -74,19 +73,19 @@ test("l'agente col token di A non usa i segreti di B; senza token niente", async
   for (const token of [undefined, '', 'inventato']) {
     assert.equal((await exec(token, { secret: 'a-server', command: 'uptime' })).status, 401);
   }
-  // il token di un agente non è un token del Mac: non vede tutto
+  // il token di un team non è un token del Mac: non vede tutto
   assert.equal((await call('/v1/secrets', { token: tokenA })).json.secrets.length < 3, true);
   assert.equal((await call('/v1/secrets', { token: HOST_TOKEN })).json.secrets.length, 3);
 });
 
-test('il login web resta solo agli agenti con il permesso', async () => {
+test('il login web resta solo ai team con il permesso', async () => {
   const denied = await call('/v1/login', { token: tokenA, body: { secret: 'bank' } });
   assert.equal(denied.status, 403);
   assert.equal(denied.json.error.code, 'WEB_NOT_ALLOWED');
-  vault.setWeb(vault.dir, 'ops/triage', true);
+  vault.setWeb(vault.dir, 'ops', true);
   const allowed = await call('/v1/login', { token: tokenA, body: { secret: 'bank' } });
   assert.notEqual(allowed.status, 403, 'col permesso non si ferma sulla policy');
-  vault.setWeb(vault.dir, 'ops/triage', false);
+  vault.setWeb(vault.dir, 'ops', false);
 });
 
 test('un comando pericoloso non parte senza approvazione, anche chiamando il broker direttamente', async () => {
@@ -98,14 +97,14 @@ test('un comando pericoloso non parte senza approvazione, anche chiamando il bro
   assert.deepEqual(sshd.execs, [], 'il server non deve aver ricevuto nulla');
 
   // si approva dal Mac: l'agente non può scrivere quel file né chiamare una rotta che approva
-  vault.recordApproval({ agent: 'ops/triage', secret: 'a-server', command, ok: true, by: 'Alessio da terminale', taskId: 't11' });
+  vault.recordApproval({ secret: 'a-server', command, ok: true, by: 'Alessio da terminale', taskId: 't11' });
   const ok = await exec(tokenA, { secret: 'a-server', command, taskId: 't11' });
   assert.equal(ok.status, 200);
   assert.deepEqual(ok.frames.at(-1), { type: 'exit', code: 0 });
   assert.deepEqual(sshd.execs, [command]);
   // vale solo per quel comando identico, una volta sola
   assert.equal((await exec(tokenA, { secret: 'a-server', command })).status, 428);
-  vault.recordApproval({ agent: 'ops/triage', secret: 'a-server', command: 'reboot', ok: false, by: 'Alessio' });
+  vault.recordApproval({ secret: 'a-server', command: 'reboot', ok: false, by: 'Alessio' });
   const denied = await exec(tokenA, { secret: 'a-server', command: 'reboot' });
   assert.equal(denied.status, 403);
   assert.equal(denied.json.error.code, 'APPROVAL_DENIED');
@@ -135,43 +134,28 @@ test('i valori non compaiono in output, registro, file del container né ambient
     const text = fs.readFileSync(full, 'utf8');
     assert.ok(!text.includes(SSH_PW), `${file} contiene il valore`);
   }
-  // l'ambiente del container: l'indirizzo sì, il token no (arriva solo all'exec dell'agente)
+  // l'ambiente del container: token sì (serve a parlare col broker), valori no
   const env = box.boxEnv('ops', { mqtt: { ops: 'mqtt-pw' }, gateway: { ops: 'gw-token' } });
   assert.equal(env.YANO_VAULT_URL, vault.urlForContainer());
-  assert.equal('YANO_VAULT_TOKEN' in env, false, 'il token non sta nell ambiente condiviso del container');
+  assert.equal(env.YANO_VAULT_TOKEN, tokenA);
   assert.ok(!JSON.stringify(env).includes(SSH_PW));
-  // un team senza nessun agente con permessi non riceve nemmeno il collegamento
+  // un team senza permessi non riceve nemmeno il collegamento
   const none = box.boxEnv('team-and-agent-builder', { mqtt: {}, gateway: {} });
   assert.equal('YANO_VAULT_URL' in none, false);
+  assert.equal('YANO_VAULT_TOKEN' in none, false);
   // l'agente vede il comando nel diario, non il valore
   const diary = fs.readFileSync(new URL('../src/diary.mjs', import.meta.url), 'utf8');
   assert.match(diary, /redact/);
 });
 
-test("ogni uso finisce nel registro del broker, con l'agente che lo ha fatto", async () => {
+test('ogni uso finisce nel registro del broker', async () => {
   const audit = fs.readFileSync(path.join(vault.home, 'audit.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const mine = audit.filter((e) => e.team === 'ops');
   assert.ok(mine.some((e) => e.action === 'exec' && e.result === 'ok'));
   assert.ok(mine.some((e) => e.result === 'approval_required'));
   assert.ok(mine.some((e) => e.result === 'denied'));
   assert.equal(mine.find((e) => e.result === 'ok' && e.action === 'exec').secret, 'a-server');
-  assert.ok(mine.every((e) => e.client === 'agent:ops/triage'));
-  assert.ok(mine.every((e) => e.agent === 'ops/triage'));
-});
-
-test("agentVault: url, token e soli segreti della coppia; un agente senza permessi non ne ha", async () => {
-  const a = vault.agentVault('ops', 'triage', vault.urlForContainer());
-  assert.equal(a.url, vault.urlForContainer());
-  assert.equal(a.token, tokenA);
-  assert.deepEqual(a.secrets.map((s) => s.name).sort(), ['a-server', 'bank']);
-  // il fratello dello stesso team non eredita niente
-  assert.equal(vault.agentVault('ops', 'fixer', vault.urlForContainer()), null);
-  assert.equal(vault.agentVault('devops', 'nonesiste', vault.urlForContainer()), null);
-  // vaultUrl: l'indirizzo a un team che ha almeno un agente con permessi; nessun token
-  assert.equal(vault.vaultUrl('ops', vault.urlForContainer()), vault.urlForContainer());
-  assert.equal(vault.vaultUrl('nessuno', vault.urlForContainer()), null);
-  assert.equal(vault.vaultEnv('ops/triage', vault.urlForContainer()).YANO_VAULT_TOKEN, tokenA);
-  assert.deepEqual(vault.vaultEnv('ops/fixer', vault.urlForContainer()), {}, 'senza permessi niente token');
+  assert.ok(mine.every((e) => e.client === 'team:ops'));
 });
 
 test('il team di prova gira in container, fuori dalla repo, e non dichiara CLI che l\'immagine non ha', async () => {

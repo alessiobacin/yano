@@ -10,7 +10,6 @@ import { startBroker } from '../lib/broker/server.mjs';
 import { startFakeSsh, clientKeyPair } from './helpers/fakessh.mjs';
 import { createHost } from './helpers/fakehost.mjs';
 import { openSession } from '../lib/broker/ssh.mjs';
-import { setupAgents } from './helpers/agenttoken.mjs';
 
 const PASS = 'passphrase-di-prova';
 const SSH_PW = 'Ssh-Test-Pw-123';
@@ -20,8 +19,8 @@ async function scenario(sshSecret, { knownHostsFor } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ysecret-ssh-'));
   const data = emptyVault();
   data.secrets.prod = normalizeSecret('prod', sshSecret);
+  data.tokens['agent-ci'] = { hash: hashToken(TOKEN), allow: ['*'], createdAt: new Date().toISOString() };
   writeVault(home, PASS, data);
-  setupAgents(home, { 'dev/ssh': { token: TOKEN, secrets: ['*'] } });
   if (knownHostsFor) writeFileSync(join(home, 'known_hosts'), knownHostsFor + '\n', { mode: 0o600 });
   const broker = await startBroker({ home, passphrase: PASS, port: 0 });
   return { home, broker, url: `http://127.0.0.1:${broker.port}` };

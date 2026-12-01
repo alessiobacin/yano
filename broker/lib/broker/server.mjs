@@ -7,7 +7,7 @@ import { makeRedactor, redactDeep } from '../redact.mjs';
 import { secretValues } from '../model.mjs';
 import { loadVault, vaultStamp, home as defaultHome } from '../vault.mjs';
 import { bearer, json, readJson, readRaw, sendError } from '../proto.mjs';
-import { scopedSecret } from './auth.mjs';
+import { requireClient, scopedSecret } from './auth.mjs';
 import { authenticate } from './policy.mjs';
 import { classify, classifyHttp, dbReadOnly, digest, httpCommand } from '../../../src/classify.mjs';
 import { REV } from '../../../src/rev.mjs';
@@ -108,7 +108,6 @@ export async function startBroker({
     const redact = makeRedactor(Object.entries(vaultNow.secrets).flatMap(([n, s]) => secretValues(n, s)));
     let client = 'unknown';
     let team;
-    let agent;
     let secretName;
     let task;
     let action;
@@ -117,7 +116,7 @@ export async function startBroker({
     const audit = (fields) => {
       if (audited) return;
       audited = true;
-      const entry = { ts: new Date().toISOString(), client, team, agent, task, ...fields };
+      const entry = { ts: new Date().toISOString(), client, team, task, ...fields };
       for (const [k, v] of Object.entries(entry)) if (typeof v === 'string') entry[k] = redact(v);
       appendAudit(
         Object.fromEntries(Object.entries(entry).filter(([, v]) => v !== undefined)),
@@ -130,7 +129,7 @@ export async function startBroker({
       const { level, why } = risk;
       if (level === 'safe') return;
       const key = digest(secretName, command);
-      const verdict = consumeApproval({ home: controlDir, secret: secretName, command, agent: agent ?? null });
+      const verdict = consumeApproval({ home: controlDir, secret: secretName, command });
       if (verdict === 'ok') {
         approved = key;
         return;
@@ -169,15 +168,11 @@ export async function startBroker({
     try {
       const path = new URL(req.url, 'http://broker').pathname;
       const token = bearer(req);
-      // Identità: solo il token di una coppia <team>/<agente> della policy (o `host`, o
-      // `orchestrator`). Fail-closed: un token che non è in policy non autentica nessuno, nemmeno
-      // se è scritto in `vault.enc`.
+      // Identità: token del team (policy) oppure token della cassaforte creato dall'amministrazione locale.
       const policyId = authenticate({ home: controlDir, token });
-      if (!policyId) throw new YError('UNAUTHORIZED', 'token assente o non valido');
-      const id = policyId;
+      const id = policyId ?? { ...requireClient(vaultNow, token), web: true };
       client = id.client;
       team = id.team ?? undefined;
-      agent = id.agent ?? undefined;
 
       if (req.method === 'GET' && path === '/v1/health') {
         return json(res, 200, { ok: true, version: VERSION, rev: REV, engine, uptimeSec: Math.round((Date.now() - startedAt) / 1000), policy: true, vault: true });

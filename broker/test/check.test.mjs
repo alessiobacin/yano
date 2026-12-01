@@ -1,4 +1,4 @@
-// Capacità di un server in sola lettura: /v1/check con token host e di agente, senza scritture.
+// Capacità di un server in sola lettura: /v1/check con token host e di team, senza scritture.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { emptyVault, writeVault } from '../lib/vault.mjs';
 import { normalizeSecret, secretValues } from '../lib/model.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
-import { addHostToken, addAgentToken, savePolicy } from '../lib/broker/policy.mjs';
+import { addHostToken, addTeamToken, savePolicy } from '../lib/broker/policy.mjs';
 import { startFakeSsh } from './helpers/fakessh.mjs';
 import { createHost } from './helpers/fakehost.mjs';
 import { PROFILE, generateDeployKey, renderSudoers } from '../lib/broker/deploy.mjs';
@@ -42,10 +42,10 @@ async function scenario({ host: hostState = {}, sudo = { mode: 'password', passw
   writeVault(home, PASS, data);
   writeFileSync(join(home, 'known_hosts'), sshd.knownHostsLine() + '\n', { mode: 0o600 });
   const host = addHostToken(home);
-  const agent = addAgentToken(home, 'devops/ops');
-  savePolicy(home, { agents: { 'devops/ops': { secrets: [name, 'bank'], web: false } } });
+  const team = addTeamToken(home, 'devops');
+  savePolicy(home, { teams: { devops: { secrets: [name, 'bank'], web: false } } });
   const broker = await startBroker({ home, passphrase: PASS, port: 0 });
-  return { home, fake, sshd, broker, url: `http://127.0.0.1:${broker.port}`, host, agent, key };
+  return { home, fake, sshd, broker, url: `http://127.0.0.1:${broker.port}`, host, team, key };
 }
 
 async function check(url, token, secret) {
@@ -59,9 +59,9 @@ async function check(url, token, secret) {
 }
 
 test('/v1/check su un server pronto: ok, ssh, sudo, deploy ready, nessun valore', async () => {
-  const { broker, url, host, agent, sshd, fake, key } = await scenario();
+  const { broker, url, host, team, sshd, fake, key } = await scenario();
   try {
-    const r = await check(url, agent.token, 'COMMON');
+    const r = await check(url, team.token, 'COMMON');
     assert.equal(r.status, 200, r.text);
     assert.equal(r.json.ok, true);
     assert.equal(r.json.ssh, 'ok');
@@ -84,9 +84,9 @@ test('/v1/check su un server pronto: ok, ssh, sudo, deploy ready, nessun valore'
 });
 
 test('/v1/check registra action check', async () => {
-  const { broker, url, home, agent, sshd } = await scenario();
+  const { broker, url, home, team, sshd } = await scenario();
   try {
-    await check(url, agent.token, 'COMMON');
+    await check(url, team.token, 'COMMON');
     const log = readFileSync(join(home, 'audit.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const entry = log.find((e) => e.action === 'check');
     assert.ok(entry, 'manca la riga di registro');
@@ -100,9 +100,9 @@ test('/v1/check registra action check', async () => {
 });
 
 test('/v1/check senza utente deploy: ok falso, stato missing, comando esatto nel motivo', async () => {
-  const { broker, url, agent, sshd } = await scenario({ deploy: false });
+  const { broker, url, team, sshd } = await scenario({ deploy: false });
   try {
-    const r = await check(url, agent.token, 'COMMON');
+    const r = await check(url, team.token, 'COMMON');
     assert.equal(r.status, 200, r.text);
     assert.equal(r.json.ok, false);
     assert.equal(r.json.deploy.state, 'absent');
@@ -114,9 +114,9 @@ test('/v1/check senza utente deploy: ok falso, stato missing, comando esatto nel
 });
 
 test('/v1/check: utente deploy che esiste senza marker -> unmanaged, ok falso', async () => {
-  const { broker, url, agent, sshd } = await scenario({ host: { deployMarker: '{"managedBy":"altro"}' } });
+  const { broker, url, team, sshd } = await scenario({ host: { deployMarker: '{"managedBy":"altro"}' } });
   try {
-    const r = await check(url, agent.token, 'COMMON');
+    const r = await check(url, team.token, 'COMMON');
     assert.equal(r.json.deploy.state, 'unmanaged');
     assert.equal(r.json.ok, false);
     assert.match(r.json.reason, /yano server check COMMON/);
@@ -127,9 +127,9 @@ test('/v1/check: utente deploy che esiste senza marker -> unmanaged, ok falso', 
 });
 
 test('/v1/check: server pronto ma con differenze (appDir di un altro) -> differs, ok falso', async () => {
-  const { broker, url, agent, sshd } = await scenario({ host: { appDirOwner: 'root' } });
+  const { broker, url, team, sshd } = await scenario({ host: { appDirOwner: 'root' } });
   try {
-    const r = await check(url, agent.token, 'COMMON');
+    const r = await check(url, team.token, 'COMMON');
     assert.equal(r.json.deploy.state, 'differs');
     assert.equal(r.json.ok, false);
     assert.match(r.json.reason, /yano server check COMMON/);
@@ -183,15 +183,15 @@ test('GET /v1/secrets mostra deploy come identità degli agenti e nessun valore'
 });
 
 test('/v1/check: 401 senza token, 403 su segreto non concesso, 404 su segreto inesistente, 400 senza nome', async () => {
-  const { broker, url, agent, sshd } = await scenario();
+  const { broker, url, team, sshd } = await scenario();
   try {
     assert.equal((await check(url, 'indovinato', 'COMMON')).status, 401);
-    const denied = await check(url, agent.token, 'altro-server');
+    const denied = await check(url, team.token, 'altro-server');
     assert.equal(denied.status, 403);
     assert.equal(denied.json.error.code, 'FORBIDDEN');
-    const missing = await check(url, agent.token, 'non-esiste');
+    const missing = await check(url, team.token, 'non-esiste');
     assert.equal([403, 404].includes(missing.status), true);
-    const bad = await fetch(`${url}/v1/check`, { method: 'POST', headers: { authorization: `Bearer ${agent.token}`, 'content-type': 'application/json' }, body: '{}' });
+    const bad = await fetch(`${url}/v1/check`, { method: 'POST', headers: { authorization: `Bearer ${team.token}`, 'content-type': 'application/json' }, body: '{}' });
     assert.equal(bad.status, 400);
     assert.equal((await bad.json()).error.code, 'BAD_REQUEST');
   } finally {
