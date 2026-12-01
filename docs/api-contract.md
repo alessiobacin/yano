@@ -6990,3 +6990,33 @@ yano vault audit [n]                            registro, con l'agente che ha us
 
 Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t51`. Database di
 prova: `yano_t51`.
+
+## J. Correzioni fatte in implementazione (backend, t51)
+
+Il contratto sopra resta com'è; qui ciò che l'implementazione ha precisato o aggiunto.
+
+1. **`/home/node/.gitconfig` anche per il motore.** Oltre a `/home/node/agents/.gitconfig` (agenti),
+   la preparazione scrive lo stesso contenuto (`safe.directory = *`, `user.name/email`) in
+   `/home/node/.gitconfig`, che è il file che git legge quando gira come `node`: anche l'exec del
+   motore lavora su worktree creati da un altro uid senza `dubious ownership`.
+2. **`orchestrator` non è una coppia.** `agentVault(team, agente, base)` riguarda solo le coppie;
+   l'orchestratore ha `orchestratorVault()` (stessa forma `{ url, token, secrets }`), e
+   `vaultEnv("orchestrator")` resta l'identità speciale di v28. Nessuna scorciatoiaper gli altri.
+3. **`/work/tmp`, `/work/tasks`, `/work/repos`** sono create dalla preparazione come
+   `node:agents`, `2775`: le cartelle temporanee dei task nascono già scrivibili dagli agenti.
+4. **API esportate in più** (per i test, senza docker): `provisionArgs(team)` (l'argv del container
+   usa-e-getta) e `engineExecArgs(team, args, { cwd, input })` (l'argv dell'exec del motore, con
+   `--user node` e `umask 0002`).
+5. **`approvals.json` v1 non vale più.** Le voci vecchie erano chiavate su `digest(segreto, comando)`:
+   non combaciano con la chiave per agente, quindi un comando fermo va riapprovato (direzione
+   stretta: nessuna approvazione implicita).
+6. **`policy.json`**: `orchestrator` viene riscritto solo se c'era (come in v28); `teams` v1 viene
+   ricopiato tal quale a ogni scrittura, così nessun dato dell'utente si perde.
+7. **La prova end-to-end** (`test/vault-isolation.test.mjs`) gira dove ci sono docker e la
+   configurazione llmProxy del Mac (`~/.pi/agent/models.json`); altrove il test **si dichiara
+   saltato col motivo**. Nei container dei task, che non hanno docker, si esegue solo la parte di
+   composizione del lancio. Le due prove sul Mac sono state eseguite dall'orchestratore (container
+   `yano-ops` reale): **2 pass, 0 fail, 0 skip**, criterio 11 verificato.
+8. **La ricerca del token da parte di B** guarda gli `environ` dei processi e le case degli agenti
+   (`/proc/<pid>/environ`, `/home/node/agents`), con un limite di tempo: `grep -r /proc` non è
+   utilizzabile (dentro c'è `/proc/kcore`, che non finisce più).
