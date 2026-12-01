@@ -60,7 +60,7 @@ test("un team in container consegna solo i propri task e non comanda il motore",
   const herdr = { agentCommand: real.agentCommand, launchScript: real.launchScript, openTab: () => ({ tab: `w:${++n}` }), closeTab: () => {}, alert: () => {}, reportAgent: (_ref, role, status) => reported.push(`${role} ${status}`) };
   const ok = async () => ({ name: "x", ok: true });
   const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {} };
-  const daemon = startDaemon({ boxed: () => false, herdr, health, log: () => {}, tickMs: 0 });
+  const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr, health, log: () => {}, tickMs: 0 });
   const client = connect();
   await new Promise((r) => client.once("connect", r));
   await new Promise((r) => setTimeout(r, 200));

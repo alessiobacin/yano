@@ -210,7 +210,7 @@ test("il motore assicura i workspace residenti all'avvio e a ogni giro, senza ca
     ensureWorkspaces: (found, opts) => { seen.push(found); assert.equal(typeof opts?.onError, "function"); if (failing.length) throw new Error("herdr non risponde"); },
   };
   const logs = [];
-  const daemon = startDaemon({ boxed: () => false, herdr: fake, health, log: (m) => logs.push(String(m)), graceMs: 0, tickMs: 100, watch });
+  const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr: fake, health, log: (m) => logs.push(String(m)), graceMs: 0, tickMs: 100, watch });
   try {
     assert.deepEqual(seen[0], ["sviluppo"]);
     for (let i = 0; i < 100 && seen.length < 3; i++) await new Promise((r) => setTimeout(r, 20));
@@ -237,7 +237,7 @@ test("un fake senza ensureWorkspaces resta compatibile", { timeout: 30_000 }, as
   const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {} };
   const watch = { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 };
   const fake = { openTab: () => ({ tab: "w:1" }), closeTab: () => {}, alert: () => {} };
-  const daemon = startDaemon({ boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0, watch });
+  const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0, watch });
   await daemon.stop();
   aedes.close();
   broker.close();

@@ -65,7 +65,7 @@ async function harness({ watch = {}, graceMs = 90_000, trace = [] } = {}) {
   const boxes = { RUN_DIR: "/run", APP: "/app", AGENT_DIR: "/agent", boxName: () => "yano-box", ensureBox() {}, writeFile() {}, killAgents: () => trace.push("killAgents") };
   // La pulizia dei processi orfani è iniettata: nei test non si tocca nessun processo vero.
   const procs = { killMarked: async (id) => void (cleaned.push(id), trace.push("killMarked")) };
-  const daemon = startDaemon({ boxed: () => false, herdr: fake, health, boxes, procs, graceMs, log: () => {}, tickMs: 0, watch });
+  const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr: fake, health, boxes, procs, graceMs, log: () => {}, tickMs: 0, watch });
   const client = connect();
   const wait = (ms = 150) => new Promise((r) => setTimeout(r, ms));
   const call = async (msg) => (await request(client, msg, 5000)).data;

@@ -46,6 +46,16 @@ test("diff oltre 20000 caratteri: si tronca e si dice dove sta quello completo",
   assert.equal(brief.includes("riga 899"), false, "la coda del diff non entra nel brief");
 });
 
+test("saltati e isolamento: il controllore sa quanti test non sono girati e dove", () => {
+  const t = make();
+  const a = assign(t, "reviewer", "backend", "review");
+  const inContainer = engine.brief(t, a, pkg({ tests: tests({ counts: { pass: 10, fail: 0, skipped: 2 }, isolation: { mode: "container", image: null, network: "none", warning: null } }) }));
+  assert.match(inContainer, /10 pass \/ 0 fail \/ 2 saltati \(saltato non è superato\)/);
+  assert.equal(inContainer.includes("Isolamento:"), false, "in container non serve un avviso");
+  const local = engine.brief(t, a, pkg({ tests: tests({ isolation: { mode: "local", image: null, network: "host", warning: "docker non disponibile: HOME temporanea" } }) }));
+  assert.match(local, /Isolamento: docker non disponibile: HOME temporanea/);
+});
+
 test("gli errori della suite entrano completi nel brief", () => {
   const t = make();
   const errors = `# fail 3\n${"dettaglio\n".repeat(1500)}ULTIMO ERRORE`;
@@ -131,7 +141,7 @@ test("un segreto del motore non arriva al controllore nemmeno passando dal rappo
   process.env[nome] = marca;
   process.env.YANO_TESTS_CMD = "node suite.mjs";
   try {
-    const report = runSuite(dir);
+    const report = runSuite(dir, { sandbox: false });
     assert.equal(report.status, "failed");
     const t = make();
     const pkg = { commit: head(dir), files: "", diff: "", diffFile: "/p/.yano/review/backend.diff", tests: { ...report, command: "node suite.mjs", file: reportPath(dir, report.commit) } };

@@ -1025,8 +1025,10 @@ function packageLines(task, a, pkg) {
   } else if (t.status === "not_run") {
     lines.push(`Test: non eseguiti (${t.command ?? "script assente"}), commit ${shortSha(t.commit)}: nessun test conta come superato.`);
   } else {
-    const counts = t.counts ? `${t.counts.pass} pass / ${t.counts.fail} fail` : "conteggio non disponibile";
+    const counts = t.counts ? `${t.counts.pass} pass / ${t.counts.fail} fail${t.counts.skipped ? ` / ${t.counts.skipped} saltati (saltato non è superato)` : ""}` : "conteggio non disponibile";
     lines.push(`Test: ${t.status} — comando ${t.command}, ${t.durationMs} ms, ${counts}, commit ${shortSha(t.commit)}`);
+    // Il rapporto dice dove è girata la suite: fuori da un container è un avviso, non un dettaglio.
+    if (t.isolation?.warning) lines.push(`Isolamento: ${t.isolation.warning}`);
   }
   // Gli errori non si accorciano: si mostrano tutti, ma solo quando c'è qualcosa da correggere.
   if (t.status !== "passed" && t.errors?.trim()) lines.push("Errori della suite:", t.errors);

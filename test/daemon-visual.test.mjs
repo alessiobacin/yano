@@ -53,7 +53,7 @@ test("QA visuale non eseguita: rapporto scritto, diario not_run, notifica, QA as
     calls.push(step);
     return { status: "unavailable", checks: [], findings: [], probes: [], models: [], calls: 3, errors: ["nessun modello ha risposto"] };
   };
-  const daemon = startDaemon({ boxed: () => false, herdr: fake, health, visual, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
+  const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr: fake, health, visual, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
   const client = connect();
   const call = async (msg) => {
     const r = await request(client, msg, 5000);

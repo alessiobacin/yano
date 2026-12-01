@@ -77,7 +77,7 @@ json(configFile, {
   spend: { day: null, input: 0, output: 0, runs: 0 }, lastRun: null, lastDay: null,
 });
 
-const daemon = startDaemon({ boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0, analyst: { askAnalyst, deliver } });
+const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0, analyst: { askAnalyst, deliver } });
 const client = connect();
 const spy = connect();
 await new Promise((r) => client.once("connect", r));

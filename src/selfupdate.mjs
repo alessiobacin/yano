@@ -7,7 +7,7 @@ import { HOME, ROOT, readJson, writeJson } from "./config.mjs";
 import { head } from "./git.mjs";
 import { checkAll, staleFails } from "./health.mjs";
 import { install } from "./deps.mjs";
-import { runSuite } from "./tests.mjs";
+import { ensureReport } from "./tests.mjs";
 
 export const UPDATE_FILE = path.join(HOME, "update.json");
 const PHASES = ["idle", "pending", "restarting", "tests_failed", "broken"];
@@ -111,7 +111,7 @@ const depReason = (err) => (/^dipendenze non installate/.test(err.message) ? err
 
 // Suite, immagini e servizi PRIMA del riavvio: se qualcosa non passa non si riavvia niente e si resta
 // sul codice che sta girando (l'ultima versione funzionante). Ordine: deps → suite → immagini → servizi → riavvio.
-export async function execute(state, { root = ROOT, deps = (files) => install(files, { root }), suite = (dir) => runSuite(dir), images, services, restart, notify = () => {}, log = () => {} } = {}) {
+export async function execute(state, { root = ROOT, deps = (files) => install(files, { root }), suite = (dir) => ensureReport({ projectRoot: dir, suiteDir: dir }).report, images, services, restart, notify = () => {}, log = () => {} } = {}) {
   if (state.phase !== "pending" || !enabled()) return state;
   // Senza un repository la suite non ha senso: è un esito, non un'eccezione (contratto B).
   try {

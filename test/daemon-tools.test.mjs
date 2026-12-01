@@ -62,7 +62,7 @@ test("motore: service, logs, design, import e argomenti di create/queue", { time
     running: () => true,
     docker: (args) => { dockerCalls.push(args); return "riga di log\n"; },
   };
-  const daemon = startDaemon({ boxed: () => false, herdr: fakeHerdr, health, boxes, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 0, maxRestarts: 0 } });
+  const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr: fakeHerdr, health, boxes, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 0, maxRestarts: 0 } });
   const client = connect();
   await new Promise((r) => client.once("connect", r));
   const call = async (msg) => request(client, msg, 5000);

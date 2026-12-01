@@ -70,7 +70,7 @@ let daemon;
 let client;
 const open = async (extra = {}) => {
   // envRetryMs 0: nei test il ritentativo è al giro dopo, senza aspettare un minuto.
-  daemon = startDaemon({ boxed: () => boxedMode, boxes, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0, notifier, envRetryMs: 0, ...extra });
+  daemon = startDaemon({ tests: { sandbox: false }, boxed: () => boxedMode, boxes, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0, notifier, envRetryMs: 0, ...extra });
   client = connect();
   clients.push(client);
   await new Promise((r) => client.once("connect", r));

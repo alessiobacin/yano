@@ -76,7 +76,7 @@ const finish = (task) => {
   task.status = "done";
 };
 
-daemon = startDaemon({ boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0 });
+daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr: fake, health, log: () => {}, graceMs: 0, tickMs: 0 });
 client = connect();
 clients.push(client);
 await new Promise((r) => client.once("connect", r));

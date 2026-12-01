@@ -23,7 +23,7 @@ import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
 import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween } from "./git.mjs";
-import { runSuite, ensureReport, reportPath, readReport, writeReport, labelTriage } from "./tests.mjs";
+import { ensureReport, reportPath, readReport, writeReport, labelTriage } from "./tests.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
@@ -116,7 +116,7 @@ export function prepareOrchestrator({ runtime, promptSource, owner = "", model =
   return { script, promptFile, agentDir, env: envMap };
 }
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, credentials = { missing: vault.missingCredentials }, analyst = {} } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {} } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -299,7 +299,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     root: updateRoot,
     // Dipendenze, servizi e suite sono iniettabili: le prove non avviano npm, docker né processi veri.
     deps: update.deps ?? ((files) => installDeps(files, { root: updateRoot })),
-    suite: update.suite ?? ((dir) => runSuite(dir)),
+    // La suite sul motore nuovo gira come quella dei task: in un container usa e getta.
+    suite: update.suite ?? ((dir) => ensureReport({ projectRoot: dir, suiteDir: dir }).report),
     images: update.images ?? (async () => { for (const team of boxes.boxTeams()) boxes.buildImage(team, { log }); }),
     // Il gestore segreti è un processo staccato: senza questo resta sul codice vecchio (contratto v24, A).
     services: update.services ?? (async () => { await healthApi.restartVault(); await healthApi.startBroker(); }),
@@ -475,11 +476,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   async function testsStep(task, a) {
     const dir = task.worktree ?? task.root;
     try {
-      const r = task.box ? testsInBox(task) : ensureReport({ root: task.root, dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined });
+      const r = task.box ? testsInBox(task) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox });
       const { report } = r;
       if (!r.cached) observeTriage(task.root ?? dir, report);
       const before = task.tests?.status;
-      task.tests = { commit: report.commit, status: report.status, file: r.file, durationMs: report.durationMs, command: report.command, counts: report.counts };
+      task.tests = { commit: report.commit, status: report.status, file: r.file, durationMs: report.durationMs, command: report.command, counts: report.counts, isolation: report.isolation };
       // Suite fallita: è un tentativo fallito, con il ruolo di chi sta lavorando. Passata dopo un
       // fallimento: la lezione di cosa ha funzionato (v19, B).
       if (task.memory?.enabled === true && !r.cached) {
@@ -492,7 +493,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       engine.record(task, { type: "tests", commit: report.commit, status: report.status, cached: r.cached, text: `Test: ${report.status} sul commit ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}` });
     } catch (err) {
       // Un test non eseguito non è mai superato.
-      task.tests = { commit: null, status: "not_run", file: null, durationMs: 0, command: null, counts: null };
+      task.tests = { commit: null, status: "not_run", file: null, durationMs: 0, command: null, counts: null, isolation: null };
       log(`[${task.id}] test non eseguiti: ${err.message}`);
       engine.record(task, { type: "tests", status: "not_run", text: `suite non eseguita: ${err.message}` });
     }
@@ -507,7 +508,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (cached) return { report: cached, file: reportPath(task.root, sha), cached: true };
     // Il TMPDIR del task vale là dove gira la suite: dentro il container è il suo /work/tmp/<id>.
     const env = task.tmp === boxes.tmpDir(task.id) ? ["env", `TMPDIR=${task.tmp}`] : [];
-    const report = JSON.parse(boxes.exec(task.team, [...env, "node", path.join(boxes.APP, "src", "tests.mjs"), dir, "--json"]));
+    const out = JSON.parse(boxes.exec(task.team, [...env, "node", path.join(boxes.APP, "src", "tests.mjs"), dir, "--json"]));
+    // Qui la suite gira già nel container del team: il container usa e getta non serve, ma il
+    // rapporto deve dire che era isolata.
+    const report = { ...out, isolation: { mode: "container", image: null, network: null, warning: null } };
     return { report, file: writeReport(task.root, report), cached: false };
   }
 

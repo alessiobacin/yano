@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-teams-"));
 process.env.YANO_HOME = path.join(tmp, "home");
@@ -41,13 +41,20 @@ write(path.join(source, "pack.json"), JSON.stringify({
   ] }],
 }));
 
-test("sorgenti: pacchetto singolo, cartella di pacchetti e zip", () => {
+// Senza zip/unzip lo zip non si prova: saltato e dichiarato, mai rosso per l'ambiente. L'immagine
+// yano-base li ha (`teams/yano-base.Dockerfile`), quindi dentro il container il test gira.
+const hasZip = ["zip", "unzip"].every((bin) => spawnSync(bin, ["-v"], { stdio: "ignore" }).status === 0);
+
+test("sorgenti: pacchetto singolo e cartella di pacchetti", () => {
   assert.deepEqual(teams.readSource(source).map((p) => [p.name, p.agents]), [["acme-sec", 3]]);
+  assert.throws(() => teams.readSource(path.join(tmp, "home-vuota")), /non trovata/);
+});
+
+test("sorgenti: pacchetto zip", { skip: hasZip ? false : "zip o unzip assenti sul sistema" }, () => {
   const dir = path.join(tmp, "zips");
   fs.mkdirSync(dir);
   execFileSync("zip", ["-qry", path.join(dir, "acme-sec.zip"), "."], { cwd: source });
   assert.equal(teams.readSource(dir)[0].name, "acme-sec");
-  assert.throws(() => teams.readSource(path.join(tmp, "home-vuota")), /non trovata/);
 });
 
 test("conversione: prompt senza Paperclip, playbook valido, modelli diversi, MCP spenti", () => {

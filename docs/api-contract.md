@@ -8564,3 +8564,64 @@ differenze osservative trovate implementandolo. Nessun comportamento del §A–�
    e consulenza, non il lavoro ordinario.
 10. **`resolvedAgents` in `health.mjs`**: `checkTeamModels` e le sonde dei ruoli leggono i modelli dalla vista
    risolta per **ogni** playbook del team, non da `agents[ruolo].model` (§B-bis, criterio 14).
+
+# Contratto — la suite del motore gira in un container usa e getta (task t60)
+
+Nessuna rotta HTTP nuova, nessun messaggio MQTT nuovo, nessun comando `yano` nuovo. Cambia il
+contratto di `src/tests.mjs` del §A di v11 (che vale ancora per tutto il resto) e il modulo nuovo
+`src/sandbox.mjs`. Frontend: nessuno. Dati: nessun database; un campo nuovo `isolation` in
+`.yano/tests/<sha>.json` e in `task.tests`.
+
+## A. Radici e moduli
+
+| nome | cos'è |
+|---|---|
+| `projectRoot` | radice del progetto testato: cache e rapporti `<projectRoot>/.yano/tests/<sha>.json`, `<projectRoot>/node_modules` in sola lettura |
+| `suiteDir` | **unico** percorso montato ed eseguito (`cwd`): il worktree, o la checkout del motore per l'aggiornamento |
+| `engineRoot` | installazione di yano: `teams/yano-base.Dockerfile` e contesto di build (`src/imagetag.mjs`, ricavato dalla posizione del modulo) |
+
+```js
+// src/imagetag.mjs (solo stdlib, nessun import di box.mjs)
+export const ENGINE_ROOT;                       // <installazione>/ da import.meta.url
+export function baseTag(engineRoot = ENGINE_ROOT) → "yano-base:<12 hex>";  // Dockerfile + package.json + package-lock.json
+export const buildArgs = (tag, engineRoot = ENGINE_ROOT, extraTags = []) → ["build","-f",…,"-t",tag,…,engineRoot];
+
+// src/sandbox.mjs
+export const dockerUp = () => bool;
+export function mountsFor({ projectRoot, suiteDir, tmp, home }) → string[];   // ["-v", "<suiteDir>:/work", node_modules ro, tmp, home]
+export function runLocal({ command, cwd, env, timeoutMs }) → spawnSync result;
+export function runIsolated({ command, projectRoot, suiteDir, engineRoot, env, timeoutMs, build })
+  → { r, isolation };   // r = spawnSync result; isolation = { mode, image, network, warning }
+
+// src/tests.mjs
+export function runSuite(suiteDir, { timeoutMs, env, projectRoot = suiteDir, sandbox } = {}) → report;
+export function ensureReport({ projectRoot, suiteDir = projectRoot, env, sandbox }) → { report, file, cached };
+```
+
+`box.mjs` importa `baseTag`/`buildArgs` da `imagetag.mjs` e **riesporta** `baseTag` (direzione
+`box → imagetag`, mai il contrario).
+
+## B. Isolamento
+
+- `sandbox !== false` → container usa e getta `--rm --init`, `--network $YANO_TESTS_NET` (`none` di
+  default), `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 4096`, `--user
+  <uid>:<gid>`; montati **solo** `suiteDir:/work` (rw), `<projectRoot>/node_modules:/work/node_modules`
+  (ro, se esiste), un TMPDIR (`/tmp/yano-tmp`) e una HOME (`/tmp/yano-home`) temporanei. Nessun mount
+  di `projectRoot` né di `engineRoot`. L'ambiente della suite passa con `-e` (mai `PATH`, `HOME`,
+  `TMPDIR`/`TMP`/`TEMP` del Mac).
+- L'immagine si costruisce dal Dockerfile di `engineRoot` con il contesto `engineRoot`: un progetto
+  **senza** `teams/` funziona, e il tag non cambia al cambiare del progetto.
+- **Senza docker** la suite gira sul Mac con HOME e TMPDIR temporanee: `isolation.mode = "local"` e
+  `isolation.warning` con il motivo. Se l'immagine non si costruisce `runIsolated` lancia: la suite
+  non è eseguita (`not_run`), non si finge un verde.
+- `sandbox: false` è **solo** per i test del motore: `startDaemon({ tests: { sandbox: false } })` →
+  `ensureReport({ …, sandbox: tests.sandbox })`. Nessun interruttore d'ambiente. `test/no-local-suite.test.mjs`
+  verifica che **ogni** `startDaemon(` nei test dichiari l'opt-out, salvo i file della sandbox in una
+  lista bianca esplicita, e che `runSuite` sia chiamata solo da `tests.mjs`.
+
+## C. Rapporto e brief
+
+`report` guadagna `isolation: { mode: "container" | "local" | "none", image, network, warning }`;
+`counts` può contenere `skipped` (TAP: `# skipped N`) e i saltati restano saltati.
+`task.tests = { commit, status, file, durationMs, command, counts?, isolation }`. Il brief di chi
+controlla stampa `counts.skipped` («saltato non è superato») e, se c'è, la riga `Isolamento: <warning>`.

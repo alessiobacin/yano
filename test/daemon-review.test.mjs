@@ -97,7 +97,7 @@ const boxes = {
 // La QA visuale la esegue il motore: qui risponde sempre superata.
 const visual = async () => ({ status: "ok", checks: [{ name: "console", status: "ok", found: 0 }, { name: "overflow", status: "ok", found: 0 }, { name: "axe", status: "ok", found: 0 }], findings: [], probes: [], models: ["m"], calls: 0, errors: [] });
 
-const daemon = startDaemon({ boxed: () => inBox, boxes, herdr, health, visual, deliver, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
+const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => inBox, boxes, herdr, health, visual, deliver, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
 await new Promise((r) => setTimeout(r, 150));
 
 const call = async (msg) => {

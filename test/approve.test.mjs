@@ -42,7 +42,7 @@ test('autorizzazione: solo il comando identico approvato passa, e il broker la r
   const fake = { agentCommand: real.agentCommand, launchScript: real.launchScript, openTab: ({ script }) => (scripts.push(script), { tab: `w:${++n}` }), closeTab: () => {}, alert: () => {} };
   const ok = async () => ({ name: 'x', ok: true });
   const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => '', startBroker: async () => {} };
-  const daemon = startDaemon({ herdr: fake, health, log: () => {}, tickMs: 0, boxed: () => false });
+  const daemon = startDaemon({ tests: { sandbox: false }, herdr: fake, health, log: () => {}, tickMs: 0, boxed: () => false });
   const client = connect();
   const call = async (msg) => {
     const r = await request(client, msg, 5000);
