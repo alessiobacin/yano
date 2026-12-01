@@ -142,8 +142,22 @@ function shadow(task, step, use, text) {
   celeris.shadowOn(step, use, text, { project: task.root ?? task.worktree });
 }
 
+// I ritocchi non aprono un giro: restano in elenco sul passo e nel diario (contratto v29).
+function keepTouchups(task, role, id, texts) {
+  for (const text of texts) {
+    task.steps[id].touchups = [...(task.steps[id].touchups ?? []), text];
+    record(task, { type: "touchup", role, step: id, text });
+  }
+}
+
 function sendBack(task, id, feedback) {
   const step = task.steps[id];
+  // I ritocchi non hanno un giro dedicato: si applicano alla prima volta che il passo torna
+  // a lavorare, qualunque sia la causa (contratto v29).
+  if (step.touchups?.length) {
+    feedback = `Ritocchi da applicare in questo giro (non bloccanti): ${step.touchups.join("; ")}; ${feedback}`;
+    step.touchups = [];
+  }
   // Unico segno che il passo è già stato bocciato: da lì in poi il brief indica la riserva.
   step.rejected = true;
   step.skipped = false;
@@ -193,7 +207,7 @@ export function visualApplicable(task) {
   return files.some((f) => UI_FILE.some((re) => re.test(f)));
 }
 
-export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], frontend, paths, visual = [], suppressions, usage, tools, actions, errors }) {
+export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], frontend, paths, visual = [], suppressions, findings: notes, usage, tools, actions, errors }) {
   const a = task.assignments[role];
   if (task.status !== "running" || !a || a.id !== assignmentId) return { ok: false, error: "incarico non attivo", effects: [] };
   const id = a.step;
@@ -235,7 +249,21 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     const bad = suppressionsError(step, proposed);
     if (bad) return { ok: false, error: bad, effects: [] };
   }
-  if (verdict === "changes_requested" && !summary.trim()) return { ok: false, error: "elenca i difetti in summary", effects: [] };
+  // Solo la review classifica i rilievi: i bloccanti rimandano indietro, i ritocchi no (contratto v29).
+  let texts = [];
+  let touchups = [];
+  if (notes !== undefined) {
+    if (a.kind !== "review") return { ok: false, error: "findings vale solo nella review", effects: [] };
+    if (!Array.isArray(notes) || notes.some((f) => !String(f?.text ?? "").trim() || typeof f?.blocking !== "boolean")) {
+      return { ok: false, error: "rilievo incompleto: servono text (non vuoto) e blocking (true/false)", effects: [] };
+    }
+    const blocking = notes.filter((f) => f.blocking);
+    if (verdict === "approved" && blocking.length) return { ok: false, error: "un rilievo bloccante non si approva: usa changes_requested", effects: [] };
+    if (verdict === "changes_requested" && !blocking.length) return { ok: false, error: "senza bloccanti i ritocchi non rimandano indietro: consegna approved", effects: [] };
+    texts = blocking.map((f) => String(f.text).trim());
+    touchups = notes.filter((f) => !f.blocking).map((f) => String(f.text).trim());
+  }
+  if (verdict === "changes_requested" && !notes?.length && !summary.trim()) return { ok: false, error: "elenca i difetti in summary", effects: [] };
   if (verdict === "failed") {
     const bad = defects.filter((x) => !d.fixes?.includes(x.step));
     if (!defects.length || bad.length) return { ok: false, error: `ogni difetto deve avere step tra: ${d.fixes?.join(", ")}`, effects: [] };
@@ -307,6 +335,10 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   const effects = [];
   // Ricordi deterministici di questo evento (contratto v19): il daemon li scrive, qui non c'è I/O.
   const memo = [];
+  // Un solo formato per le due review: i bloccanti ci sono sempre, i ritocchi in coda (contract v29).
+  const reviewText = notes?.length
+    ? `Review (bloccanti): ${texts.join("; ")}${touchups.length ? `; ritocchi: ${touchups.join("; ")}` : ""}`
+    : `Review: ${summary}${touchups.length ? `; ritocchi: ${touchups.join("; ")}` : ""}`;
 
   if (a.kind === "work") {
     if (d.allowSkip) step.skip = skip;
@@ -323,20 +355,23 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     // Controllo di una pulizia o di un conflitto risolto prima del merge.
     if (verdict === "approved") {
       step.status = "pending";
+      keepTouchups(task, role, id, touchups);
       // Dopo un conflitto risolto il codice è cambiato: il QA va rifatto.
       if (step.fix.kind === "conflict") recheck(task, d);
     } else if (step.round < MAX_MERGE_FIXES) {
       step.round += 1;
-      step.feedback.push(`Review: ${summary}`);
+      step.feedback.push(reviewText);
       step.status = "fix_queued";
     } else {
       step.status = "blocked";
-      effects.push({ type: "notify", event: "blocked", step: id, reason: summary });
+      effects.push({ type: "notify", event: "blocked", step: id, reason: reviewText });
     }
   } else if (a.kind === "review") {
     if (verdict === "approved") {
       step.status = "done";
       effects.push({ type: "commit", step: id, files: step.files });
+      // I ritocchi non fermano il passo: restano in elenco e si applicano al primo giro utile.
+      keepTouchups(task, role, id, touchups);
       if (d.allowSkip) memo.push(...memoryEntries.plan(task, { id, paths: step.paths }));
       // Il piano approvato lascia la sua dichiarazione al task: lo sviluppo aspetta il gate.
       if (step.paths) {
@@ -351,7 +386,8 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
       }
     } else {
       memo.push(...memoryEntries.reviewFailed(task, { step: id, role: def(task, id).role, summary }));
-      effects.push(...sendBack(task, id, `Review: ${summary}`));
+      // Un solo giro: insieme ai bloccanti l'autore applica anche i ritocchi di questo controllo.
+      effects.push(...sendBack(task, id, reviewText));
     }
   } else if (a.kind === "gate") {
     step.summary = summary;
@@ -846,7 +882,7 @@ export function brief(task, a, pkg, mems = []) {
     task.paths ? `Percorsi dichiarati dal piano: ${task.paths.join(", ")}.` : ``,
     a.kind === "cleanup" ? `Prima del merge nel worktree ci sono file non committati:\n${step.fix.detail}\nOccupatene tu: i file che servono al progetto elencali in files (li committa yano); gli altri cancellali oppure aggiungili a .gitignore (ed elenca .gitignore in files). Ciò che sta in consegne/ sono risultati del task: non si cancella mai, anche se si può rigenerare.`
     : a.kind === "conflict" ? `Il merge di ${task.base} nel branch del task va in conflitto:\n${step.fix.detail}\nNel worktree esegui "git merge ${task.base}", risolvi i conflitti, verifica e chiudi il merge con git commit (solo in questo caso il commit lo fai tu).`
-    : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Consegna: ${step.summary}`].filter(Boolean).join("\n") : d.goal,
+    : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", `Classifica ogni rilievo in findings di yano_submit: [{text, blocking}]. blocking true (bloccante) solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato, e allora il verdetto è changes_requested. Ogni altro rilievo è blocking false (ritocco): resta nel diario e non rimanda indietro il passo (si applica al giro successivo, se c'è), e con soli ritocchi il verdetto è approved.`, step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Consegna: ${step.summary}`].filter(Boolean).join("\n") : d.goal,
     a.kind === "escalation" ? `Il passo non passa la review. Scrivi indicazioni precise per chi lo realizza.` : "",
   ];
   if (task.credentials?.length) lines.push(`Credenziali richieste e verificate: ${task.credentials.join(", ")}.`);
