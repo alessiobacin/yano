@@ -260,9 +260,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const a = task.assignments[role];
     if (!a) return;
     const ref = task.tabs?.[role];
-    // Passo diverso (o tab aperta senza incarico): sessione pi nuova. Si riavvia la tab;
-    // l'incarico parte quando l'agente si ricollega.
-    if (ref && (ref.step ?? "idle") !== a.step) return relaunch(agentId(task, role));
+    // Passo diverso, tab aperta senza incarico, o nessuna tab (dopo `ok` o una sospensione): la tab si
+    // riapre sul passo dell'incarico, quindi con la stessa sessione pi. L'incarico parte quando
+    // l'agente si ricollega.
+    if (!ref || (ref.step ?? "idle") !== a.step) return relaunch(agentId(task, role));
     // Prima di ogni incarico di controllo il rapporto del commit corrente; se c'è già si riusa.
     if (CONTROL_KINDS.has(a.kind)) await testsStep(task, a);
     if (online.has(agentId(task, role))) {
@@ -390,7 +391,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         catch (err) { log(`[${task.id}] memoria non scritta: ${err.message}`); }
       } else if (e.type === "notify") {
         await notify(task, e);
+        if (e.event === "task_review") await announceReview(task);
         if (e.event === "task_done") await release(task);
+      } else if (e.type === "suspend") {
+        await suspend(task);
       }
     }
     save(task);
@@ -640,6 +644,51 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     } catch (err) {
       // Dopo il merge il worktree di solito non c'è già più: non è un errore.
       if (!/is not a working tree/.test(err.message)) log(`[${task.id}] pulizia incompleta: ${err.message}`);
+    }
+  }
+
+  // Sospensione: tab e processi chiusi, worktree e sessioni intatti (contratto v29, D).
+  async function suspend(task) {
+    try {
+      for (const ref of Object.values(task.tabs ?? {})) herdr.closeTab(ref);
+      task.tabs = {};
+      for (const role of Object.keys(loadTeam(task.team).agents)) await reapAgent(agentId(task, role));
+      if (task.box) boxes.killAgents(task.team, `${task.id}\\.`);
+    } catch (err) {
+      log(`[${task.id}] sospensione incompleta: ${err.message}`);
+    }
+  }
+
+  // L'avviso di verifica: testo deterministico e Telegram vero, best-effort (contratto v29, D).
+  async function announceReview(task) {
+    const commit = (() => { try { return head(task.root); } catch { return null; } })();
+    const text = engine.reviewText(task, { commit });
+    try { herdr.alert?.(`yano: ${task.id} da verificare`, text); } catch {}
+    try { await deliver(text); } catch (err) { log(`telegram: ${err.message}`); }
+  }
+
+  // Worktree nuovo dal branch unito con la base aggiornata: le sessioni restano quelle dei passi.
+  async function rework(task) {
+    // Nel container il branch vive là dentro: lo controlla `resumeBoxWorktree`.
+    if (task.box) return boxes.resumeBoxWorktree(task);
+    if (!branchExists(task.root, task.branch)) throw new Error(`il branch ${task.branch} non esiste più: non si può riprendere`);
+    if (fs.existsSync(task.worktree)) removeWorktree(task);
+    git(task.root, "worktree", "add", task.worktree, task.branch);
+    try {
+      git(task.worktree, "merge", "--no-ff", "-m", `yano: ${task.title}`, task.base);
+    } catch (err) {
+      // Niente stato a metà: merge annullato, worktree tolto, task com'era.
+      try { git(task.worktree, "merge", "--abort"); } catch {}
+      try { removeWorktree(task); } catch {}
+      throw new Error(`la base ${task.base} va in conflitto con ${task.branch}: ${String(err.stdout || err.stderr || err.message).slice(0, 600)}`);
+    }
+  }
+
+  // Nessuna risposta entro la scadenza: i processi si fermano, il task resta da verificare.
+  async function reviewTick({ now = new Date() } = {}) {
+    for (const task of tasks.values()) {
+      const r = engine.suspendReview(task, { now });
+      if (r.ok) await run(task, r.effects);
     }
   }
 
@@ -1501,6 +1550,32 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       return resumed;
     },
+    // L'utente conferma: il task si chiude come prima della v29 (worktree rimosso, branch conservato).
+    async ok({ taskId, by = env.owner() } = {}) {
+      const task = need(taskId);
+      if (task.status !== "review_pending") throw new Error(`il task ${taskId} non è da verificare (stato: ${task.status})`);
+      const r = engine.okReview(task, { by });
+      if (!r.ok) throw new Error(r.error);
+      await run(task, r.effects);
+      return { ...engine.summarize(task), approved: task.approved };
+    },
+    // Riesuma un agente o il team intero, anche su un task già confermato e chiuso.
+    async resume({ taskId, roles = [], note, by = env.owner() } = {}) {
+      const task = need(taskId);
+      const why = String(note ?? "").trim();
+      if (!why) throw new Error(`scrivi cosa cambiare: yano resume ${taskId} "…"`);
+      const check = engine.resumeCheck(task, { roles });
+      if (!check.ok) throw new Error(check.error);
+      const other = [...tasks.values()].find((t) => t.id !== task.id && engine.occupying(t) && queueApi.samePath(t.root, task.root));
+      if (other) throw new Error(`progetto occupato da ${other.id}: le riprese rispettano un task per progetto`);
+      // Prima git, poi lo stato: se il worktree non torna su, il task resta com'era.
+      await rework(task);
+      const r = engine.resume(task, { steps: check.steps, note: why, by });
+      // Si riaprono solo gli agenti dei passi riesumati: gli altri (review, QA, sicurezza) tornano
+      // quando il loro incarico arriva, con la sessione del loro passo (vedi `dispatch`).
+      await run(task, r.effects);
+      return engine.summarize(task);
+    },
     async retry({ taskId, note }) {
       const task = need(taskId);
       if (note) {
@@ -1697,6 +1772,24 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   const external = {
     async telegram(text) {
+      // Conferma e ripresa: comandi deterministici, prima dell'orchestratore (contratto v29, F).
+      const command = engine.parseReviewAnswer(text);
+      if (command) {
+        try {
+          const by = `${env.owner()} da Telegram`;
+          // Senza id vale solo se c'è un solo task da verificare: altrimenti si elencano.
+          const pending = [...tasks.values()].filter((t) => t.status === "review_pending");
+          const taskId = command.taskId ?? (pending.length === 1 ? pending[0].id : null);
+          if (!taskId) throw new Error(pending.length ? `quale task? da verificare: ${pending.map((t) => t.id).join(", ")}` : "nessun task da verificare");
+          const r = command.kind === "ok"
+            ? await queued(() => ops.ok({ taskId, by }))
+            : await queued(() => ops.resume({ taskId, roles: command.roles, note: command.note, by }));
+          await tellUser(command.kind === "ok" ? `yano: ${r.id} confermato e chiuso` : `yano: ${r.id} ripreso: i controlli si rifanno da capo`);
+        } catch (err) {
+          await tellUser(`yano: ${err.message}`);
+        }
+        return;
+      }
       // Le risposte alle proposte si riconoscono prima di passarle all'orchestratore (contratto v20, E).
       const answer = analystApi.parseAnswer(text);
       if (answer) {
@@ -1782,9 +1875,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   client.on("close", () => online.clear());
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => schedule()).then(analystStep).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, promote, gate, schedule, settleUpdate, hooks, external, recheck: () => queued(() => ops.recheck()), analystTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, recheck: () => queued(() => ops.recheck()), analystTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

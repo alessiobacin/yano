@@ -80,7 +80,7 @@ function memoryTable(task) {
 export function render(task) {
   const history = task.history ?? [];
   const delivered = history.filter((h) => h.type === "deliver");
-  const status = { done: "completato e unito al progetto", cancelled: "annullato", running: Object.values(task.steps).some((s) => s.status === "blocked") ? "fermo, in attesa" : "in corso" }[task.status] ?? task.status;
+  const status = { done: "completato e unito al progetto", review_pending: "unito, da verificare", cancelled: "annullato", running: Object.values(task.steps).some((s) => s.status === "blocked") ? "fermo, in attesa" : "in corso" }[task.status] ?? task.status;
   const roles = [...new Set(delivered.map((h) => h.role).filter(Boolean))];
   const tools = {};
   for (const h of delivered) for (const [name, n] of Object.entries(h.tools ?? {})) tools[name] = (tools[name] ?? 0) + n;

@@ -7020,3 +7020,52 @@ dell'estensione e quelli MCP.
 - Su una ripresa di un task già unito il branch `yano/<id>` è un antenato della base: il "worktree
   nuovo dal principale aggiornato" è un fast-forward, e il nuovo lavoro si unisce con il merge
   normale (nuova revisione completa, nessuna scorciatoia).
+
+## O. Correzioni fatte in implementazione (backend, t52)
+
+Il contratto resta valido; qui ciò che l'implementazione ha dovuto precisare.
+
+1. **`reviewText(task, { commit } = {})`**: il commit del merge lo conosce il daemon (lo legge da
+   `head(task.root)` dopo un merge riuscito), quindi arriva come secondo argomento. Il motore resta
+   senza I/O e la riga compare solo se il commit è noto. `review` nel task resta
+   `{ since, dueAt, suspended }` — nessun campo nuovo.
+2. **`parseReviewAnswer` e il ruolo ignoto**: in un messaggio Telegram non c'è modo di distinguere un
+   ruolo sconosciuto dall'inizio di una nota (`resume t12 tester x` è una nota, non un errore). Il ruolo
+   viene riconosciuto solo se è `backend` o `frontend` (i ruoli che lavorano nel playbook di oggi);
+   ogni altra parola apre la nota. L'errore `ruolo sconosciuto: … (ammessi: …)` resta sulla strada
+   della CLI, dove il ruolo è un argomento separato e lo valida `resumeCheck` col playbook del task:
+   `yano resume <task> <ruolo> "nota"` sono tre argomenti, `yano resume <task> "nota"` due (test CLI in
+   `daemon-review.test.mjs`). `resume t12` e `no t12` senza nota **sono** comandi: arrivano al motore,
+   che risponde «scrivi cosa cambiare» — un comando monco non si spaccia per una frase da dare
+   all'orchestratore. Solo `resume`/`no` da soli (senza id) restano messaggi qualsiasi.
+3. **`resume` azzera anche `skipped` e `approved`**: un passo riaperto non può restare "saltato" (lo
+   `satisfied` del merge e la QA visuale leggerebbero un passo saltato che ha lavorato), e `approved`
+   resta solo dove il contratto B lo prevede, cioè su un task `done`.
+4. **`branchExists` non vale per i team in container**: lì il branch `yano/<id>` vive dentro il
+   container, quindi la verifica la fa `resumeBoxWorktree` (il `worktree add` fallisce con un errore
+   suo). Sul Mac la verifica resta nel daemon, prima di toccare git, come da E4.
+5. **`src/pack.mjs`**: `reachesMerge` simulava il playbook e considerava finito il task solo con
+   `status === "done"`. Ora accetta anche `review_pending`, altrimenti `yano team pack` rifiuterebbe
+   ogni team. Stessa modifica, una riga, nessun'altra parte di `pack.mjs`.
+6. **`src/diary.mjs`**: `review_pending` ha un testo suo nel diario («unito, da verificare») invece del
+   codice grezzo dello stato.
+7. **`test/daemon-review.test.mjs` e il caso box**: il team in container viene provato con un fake di
+   `boxes` e un task portato allo stato `done` (i passi si marcano a mano). Il flusso intero dentro un
+   container vero lo esegue la suite con docker; qui conta che la ripresa chiami
+   `resumeBoxWorktree` e **mai** `createBoxWorktree`.
+8. **Effetti**: `suspend` chiude tab e processi per tutti i ruoli del team (`loadTeam(task.team).agents`),
+   non solo per gli incarichi aperti: dopo il merge gli incarichi sono zero e i processi sono comunque
+   da chiudere.
+9. **`ops.resume` riapre solo gli agenti dei passi riesumati** (`check.steps`). La prima versione
+   riapriva le tab di tutti i ruoli del team, quindi `yano resume t12 backend "…"` rianimava anche
+   frontend, CTO, reviewer, QA e sicurezza: non è quello che chiede il contratto. Adesso il resto
+   riparte **pigramente** in `dispatch`: quando un incarico arriva a un ruolo senza tab (o con la tab
+   ferma su un altro passo) la tab si riapre lì. È lo stesso percorso che `onDemand` già usava, e il
+   passo è lo stesso, quindi il `--session-id` è lo stesso. Nessuna tab doppia se le tab erano ancora
+   aperte (`review_pending` prima di `ok`). Test: «resume di un solo agente» (subito solo `backend`),
+   «resume da task ancora da verificare» (nessun doppione), «anche review, QA e sicurezza ripartono» (il
+   ciclo si chiude in una nuova verifica senza il frontend e senza il CTO).
+10. **CLI `yano resume`**: il ruolo è il terzo argomento, quando c'è; con due argomenti il secondo è
+    la nota e si riesuma il team. La CLI non tiene una lista di ruoli propria (prima la teneva, e un
+    `yano resume t1 qa "fix"` diventava una ripresa del team con nota `qa`): la validazione è solo nel
+    motore, quindi vale per qualunque playbook e nessuno stato viene toccato prima dell'errore.

@@ -164,19 +164,22 @@ const hostGit = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "ut
 const repoDir = (root) => `/work/repos/${createHash("sha256").update(root).digest("hex").slice(0, 12)}.git`;
 export const worktreeGit = (team, worktree) => (...args) => exec(team, ["git", "-C", worktree, ...args]);
 
-// Il branch di partenza del Mac entra nel container.
-export function syncBase(task) {
+// Un branch del Mac entra nel container (la base all'avvio, il branch del task quando si riesuma).
+function syncBranch(task, branch) {
   const tmp = path.join(os.tmpdir(), `yano-${randomUUID()}.bundle`);
   const inside = `/tmp/${path.basename(tmp)}`;
   try {
-    hostGit(task.root, "bundle", "create", tmp, task.base);
+    hostGit(task.root, "bundle", "create", tmp, branch);
     writeFile(task.team, inside, fs.readFileSync(tmp));
-    exec(task.team, ["git", "-C", repoDir(task.root), "fetch", "-q", inside, `+refs/heads/${task.base}:refs/heads/${task.base}`]);
+    exec(task.team, ["git", "-C", repoDir(task.root), "fetch", "-q", inside, `+refs/heads/${branch}:refs/heads/${branch}`]);
   } finally {
     fs.rmSync(tmp, { force: true });
     tryDocker(["exec", boxName(task.team), "rm", "-f", inside]);
   }
 }
+
+// Il branch di partenza del Mac entra nel container.
+export const syncBase = (task) => syncBranch(task, task.base);
 
 // Il branch del task esce dal container e arriva nel progetto, senza eseguire hook.
 export function publishBranch(task) {
@@ -214,6 +217,25 @@ export function createBoxWorktree(team, project, id) {
 }
 
 export const removeBoxWorktree = (task) => exec(task.team, ["git", "-C", repoDir(task.root), "worktree", "remove", task.worktree]);
+
+// Ripresa di un task in container: il worktree si rifà dal branch del task unito con la base
+// aggiornata. `createBoxWorktree` farebbe `worktree add -B`, azzerando il branch: qui non si ricrea.
+export function resumeBoxWorktree(task) {
+  const repo = repoDir(task.root);
+  const git_ = (...args) => exec(task.team, ["git", "-C", repo, ...args]);
+  tryDocker(["exec", boxName(task.team), "git", "-C", repo, "worktree", "remove", "--force", task.worktree]);
+  syncBranch(task, task.base);
+  syncBranch(task, task.branch);
+  exec(task.team, ["git", "-C", repo, "worktree", "add", "-q", task.worktree, task.branch]);
+  try {
+    exec(task.team, ["git", "-C", task.worktree, "merge", "--no-ff", "-m", `yano: ${task.title}`, task.base]);
+  } catch (err) {
+    // Niente stato a metà: merge annullato e worktree tolto, il task resta com'era.
+    tryDocker(["exec", boxName(task.team), "git", "-C", task.worktree, "merge", "--abort"]);
+    git_("worktree", "remove", "--force", task.worktree);
+    throw new Error(`la base ${task.base} va in conflitto con ${task.branch}: ${String(err.stdout || err.stderr || err.message).slice(0, 600)}`);
+  }
+}
 
 export function copyIn(team, files, dir) {
   return files.map((f) => {

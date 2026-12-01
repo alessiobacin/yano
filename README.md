@@ -326,9 +326,53 @@ perché `sandbox-exec` non esiste: non è una copertura mancante del codice, è 
    La revisione di sicurezza usa un modello diverso da chi ha scritto il codice. Il CTO può approvare di saltarla solo per modifiche piccole che non toccano accessi, dati, input, rete, dipendenze o segreti. È la lettura di un agente con `npm audit`: non sostituisce un'analisi di sicurezza professionale.
 
 4. **Merge automatico** nel branch del progetto. File non committati, conflitti o progetto andato avanti vengono gestiti e ricontrollati. Yano non fa push né deploy se non sono nel brief.
-5. **Quando si ferma.** Solo per decisioni importanti (rischio di perdere dati, azioni irreversibili o verso l'esterno, spese, credenziali mancanti, requisiti in contraddizione) o per un blocco che non riesce a risolvere.
+5. **Verifica dell'utente.** Dopo il merge il task passa a **da verificare**: gli agenti restano aperti e ti arriva l'avviso con cosa controllare. Si chiude solo col tuo `yano ok`; `yano resume` riesuma un agente o il team (vedi «Verifica: il task resta aperto finché non dai l'ok»).
+6. **Quando si ferma.** Solo per decisioni importanti (rischio di perdere dati, azioni irreversibili o verso l'esterno, spese, credenziali mancanti, requisiti in contraddizione) o per un blocco che non riesce a risolvere.
 
 Il motore sorveglia broker, modelli, CLI, MCP, skill ed estensioni; riavvia gli agenti spariti, richiama quelli fermi e, se serve, chiama l'advisor.
+
+## Verifica: il task resta aperto finché non dai l'ok
+
+Dopo il merge il task non è chiuso: passa a **da verificare**. Gli agenti restano aperti (tab Herdr e
+worktree intatti), il lavoro è già nel branch del progetto, e ti arriva un avviso con **cosa
+controllare**: titolo e id, branch e commit del merge, la prima riga dei rapporti di QA visuale, QA e
+sicurezza, i file dichiarati nel piano, il percorso del diario e i due comandi. Il testo lo compone il
+motore, senza LLM.
+
+- Il task da verificare **non tiene posto**: la coda va avanti, anche con un altro task sullo stesso
+  progetto, e le voci che aspettavano lui partono.
+- **`yano ok t12`** (o `ok t12` in Telegram) conferma: il task diventa `done`, le tab si chiudono, il
+  worktree si rimuove, il branch `yano/t12` resta come sempre. Ripetere l'ok su un task già confermato
+  è un errore, non un silenzio.
+- **`yano resume t12 "cosa cambiare"`** riesuma tutto il team; `yano resume t12 backend "solo il fix"`
+  un agente solo. Funziona anche su un task già confermato e chiuso. `yano no t12 "cosa cambiare"` è
+  lo stesso: un rifiuto con nota **è** una ripresa.
+- La ripresa rifà il worktree dal branch del task riunito con il progetto aggiornato, riapre i passi
+  chiesti (la tua nota finisce nel brief) e **ripassa da review, QA visuale, QA, scansione, sicurezza e
+  merge**, anche quando riesumi un solo agente. Gli altri agenti non si accendono per niente: tornano
+  quando arriva il loro incarico. Le sessioni pi sono le stesse: l'agente ritrova la sua conversazione e
+  il lavoro resta nel branch.
+- **Senza risposta per 24 ore** tab e processi si sospendono (`YANO_REVIEW_HOURS` per le prove), ma il
+  worktree e le sessioni restano e il task **non** è approvato: lo trovi ancora in `yano status`. Da lì
+  `yano ok` e `yano resume` funzionano come prima.
+- **Nessun agente può confermare al posto tuo**: `ok` e `resume` non sono in `TEAM_OPS` e non esistono
+  come strumento dell'estensione né MCP. Restano solo il tuo terminale e la chat Telegram configurata.
+- Una ripresa rispetta **un task per progetto**: se un altro task sta girando lì, l'errore dice quale.
+- Da Telegram: `ok`, `ok t12`, `no t12 <nota>`, `resume t12 [ruolo] <nota>`. Un messaggio senza id vale
+  se c'è un solo task da verificare. Ogni altro messaggio va all'orchestratore come prima.
+
+### Limiti dichiarati
+
+- L'avviso di verifica arriva **anche** se sei al Mac: è una tua richiesta esplicita, quindi non passa
+  dal filtro «sei assente» degli altri avvisi.
+- Le sessioni sopravvivono alla sospensione perché restano nella HOME dell'agente
+  (`$TMPDIR/yano-agenti/<task>` sul Mac, il volume del container altrove): cancellando quella cartella o
+  il tmp di sistema le perdi. Il worktree resta nel progetto.
+- In Telegram un ruolo si riconosce solo se è `backend` o `frontend`; ogni altra parola dopo l'id è
+  l'inizio della nota (`resume t12 tester x` è una nota). Da terminale un ruolo sconosciuto dà errore.
+- Su un task già unito il branch `yano/<id>` è dentro la base: il «worktree nuovo dal principale
+  aggiornato» è un fast-forward, e il nuovo lavoro passa dal merge normale (revisione completa, nessuna
+  scorciatoia).
 
 ## I team
 
@@ -665,6 +709,7 @@ yano queue start q3         # rilascia una voce che aspetta te
 - Lo stato sta in `~/.yano/queue.json`, leggibile solo da te. Riavviare il motore non perde voci e non
   ne avvia due volte: un id di task riservato senza task viene ritentato con lo stesso id.
 - La coda non è raggiungibile dai team in container: la comandi solo tu.
+- Una voce il cui task è **da verificare** è conclusa per la coda (libera posto, progetto e dipendenze): il task resta in `yano status` finché non dai `yano ok`.
 - **L'orchestratore la vede e la segue**: ha lo strumento `yano_queue` (`list`, `add`, `start`, `remove`),
   quindi puoi chiederglielo anche a parole, in chat o da Telegram. Mette una voce in coda quando glielo
   chiedi o quando c'è già un task in corso sullo stesso progetto (senza creare un secondo task); `start`
@@ -978,7 +1023,7 @@ Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo 
 - Gli agenti di un team possono leggere le variabili che gli concedi; le chiavi e le password dei server restano nel gestore segreti, fuori dai container.
 - Pagine web, log dei server e file importati possono contenere istruzioni ostili: i prompt dicono di ignorarle, ma non è una garanzia.
 - Le CLI assegnate sono dichiarate e controllate, non c'è un blocco sulle altre.
-- Il merge nel branch corrente è automatico.
+- Il merge nel branch corrente è automatico; dopo il merge il task resta **da verificare** finché non dai `yano ok`. Nessun agente può confermare: solo il tuo terminale o la chat Telegram configurata.
 - L'aggiornamento automatico del motore (**`~/.yano/update.json`**) esegue la suite e si riavvia da solo: durante la suite il motore sta fermo, come quando esegue i test di un task. Se non vuoi che si riavvii, `YANO_UPDATE=off`. Il rollback automatico è `git reset --hard` sul commit sano: il lavoro unito resta sul branch `yano/<task>` e nel reflog, ma `main` torna indietro di un commit.
 
 ## Memoria degli agenti
@@ -1032,6 +1077,7 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano update [status\|retry]` | aggiornamento del motore: cosa è in sospeso, come riprovare |
 | `yano celeris …` | decisioni veloci: stato, rapporto, accendi/spegni un uso, abilita un progetto |
 | `yano retry`, `close`, `approve` | gestione di un task |
+| `yano ok`, `yano no`, `yano resume` | verifica di un task unito: conferma e chiude, rifiuta con nota, riesuma un agente o il team |
 | `yano team …`, `model …`, `cli …`, `build` | team e modelli |
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |
 | `yano memory [status\|list\|search\|retry\|rm\|stats\|start]` | memoria degli agenti: salvati/in attesa/falliti, cosa ha scritto yano, ricerca, recupero e riscrittura, cancellazione a monte, misura, avvio |
