@@ -200,6 +200,40 @@ test("perimetro: la repo di yano non è leggibile, nemmeno per una sua sottocart
   }
 });
 
+test("esperimenti dell'analista: i cloni si accettano, ma gli strumenti non li leggono", () => {
+  const yanoHome = process.env.YANO_HOME;
+  const experiments = path.join(yanoHome, "experiments");
+  const clone = path.join(experiments, "e1");
+  fs.mkdirSync(clone, { recursive: true });
+  fs.writeFileSync(path.join(clone, "README.md"), "clone\n");
+  fs.mkdirSync(path.join(clone, "src"), { recursive: true });
+  fs.mkdirSync(path.join(clone, "repo", "src"), { recursive: true });
+  // Il clone che il motore mette in coda è `e<N>/repo`.
+  assert.equal(projects.checkProject(path.join(clone, "repo")), fs.realpathSync(path.join(clone, "repo")));
+  assert.throws(() => projects.checkProject(path.join(clone, "repo", "src")), /cartella riservata/);
+  fs.mkdirSync(path.join(experiments, "altro"), { recursive: true });
+  // create e queue li accettano, col percorso vero.
+  assert.equal(projects.checkProject(clone), fs.realpathSync(clone));
+  // Il resto di YANO_HOME resta riservato: la cartella experiments, le sue altre voci e le sottocartelle.
+  assert.throws(() => projects.checkProject(yanoHome), /cartella riservata/);
+  assert.throws(() => projects.checkProject(experiments), /cartella riservata/);
+  assert.throws(() => projects.checkProject(path.join(experiments, "altro")), /cartella riservata/);
+  assert.throws(() => projects.checkProject(path.join(clone, "src")), /cartella riservata/);
+  // Un link dentro experiments/ che punta fuori non è un clone.
+  const outside = path.join(tmp, "fuori-clone");
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(experiments, "e9"));
+  // Il link si risolve al bersaglio: non è un clone, quindi non gode dell'eccezione.
+  assert.equal(projects.experimentDir(fs.realpathSync(path.join(experiments, "e9"))), false);
+  // Gli strumenti di lettura non li registrano e non li leggono.
+  const before = projects.list();
+  projects.register(clone);
+  assert.deepEqual(projects.list(), before, "un clone è entrato nel registro di lettura");
+  assert.throws(() => projects.read({ project: clone, path: "README.md" }), /progetto non registrato/);
+  assert.throws(() => projects.search({ project: clone, query: "clone" }), /progetto non registrato/);
+  assert.throws(() => projects.list(clone), /progetto non registrato/);
+});
+
 test("registro: nessun percorso duplicato fra cartelle annidate", () => {
   const before = projects.list();
   projects.add(path.join(project, "src"));

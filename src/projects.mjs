@@ -65,6 +65,15 @@ export function list(project, sub) {
   return { project: root, path: path.relative(root, dir) || ".", entries };
 }
 
+// I cloni degli esperimenti dell'analista vivono in ~/.yano/experiments/e<N>: sono progetti validi
+// per create e queue, ma restano fuori dal perimetro di lettura degli strumenti.
+// Il clone vero e proprio è `e<N>/repo` (vedi src/analystrun.mjs): solo questi due livelli.
+const EXPERIMENT = /^e\d+(\/repo)?$/;
+export function experimentDir(dir, home = HOME) {
+  const root = real(path.join(home, "experiments"));
+  return inside(root, dir) && EXPERIMENT.test(path.relative(root, dir).split(path.sep).join("/"));
+}
+
 // La cartella deve esistere, non essere un segreto e non essere la repo di yano.
 export function checkProject(project) {
   const given = String(project ?? "");
@@ -73,12 +82,15 @@ export function checkProject(project) {
   if (!fs.statSync(given).isDirectory()) throw new Error(`progetto non ammesso: non è una cartella (${given})`);
   const dir = real(given);
   if (inside(real(ROOT), dir)) throw new Error(`progetto non ammesso: è la repo di yano (${dir})`);
-  if (secretDirs().some((s) => inside(real(s), dir))) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
+  const reserved = secretDirs().some((s) => inside(real(s), dir));
+  if (reserved && !experimentDir(dir)) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
   return dir;
 }
 
 export function add(project) {
   const dir = checkProject(project);
+  // Il perimetro di lettura resta quello di prima: né ~/.yano né i cloni degli esperimenti.
+  if (secretDirs().some((s) => inside(real(s), dir))) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
   const state = load();
   // Una cartella già coperta da un progetto registrato non si aggiunge: niente percorsi duplicati.
   if (state.dirs.some((d) => inside(real(d), dir))) return dir;
@@ -128,8 +140,9 @@ export function projectRoot(project) {
   const roots = load().dirs.map(real);
   const root = roots.find((r) => inside(r, dir));
   if (!root) throw new Error(`progetto non registrato: ${given} (yano projects add ${given})`);
-  // Un registro vecchio o modificato a mano non rende leggibile la repo di yano.
+  // Un registro vecchio o modificato a mano non rende leggibile la repo di yano né i segreti.
   if (inside(real(ROOT), dir)) throw new Error(`progetto non ammesso: è la repo di yano (${dir})`);
+  if (secretDirs().some((s) => inside(real(s), dir))) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
   return root;
 }
 

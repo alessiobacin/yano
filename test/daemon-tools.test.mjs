@@ -222,6 +222,12 @@ test("motore: service, logs, design, import e argomenti di create/queue", { time
     assert.ok(fs.existsSync(path.join(process.env.YANO_WORK, "teams", "prova3")), "il team non è finito fuori dalla repo");
     assert.equal(fs.existsSync(path.join(process.cwd(), "teams", "prova3")), false, "l'import ha scritto nella repo di yano");
 
+    // I cloni degli esperimenti dell'analista vivono in ~/.yano/experiments/eN: la coda li accetta.
+    const clone = path.join(process.env.YANO_HOME, "experiments", "e1");
+    fs.mkdirSync(clone, { recursive: true });
+    const experiment = await call({ op: "queue", action: "add", project: clone, title: "esperimento", description: "b" });
+    assert.equal(experiment.ok, true, experiment.error);
+
     // Il registro non si scrive se il task non nasce.
     const fresh = path.join(tmp, "app-nuovo");
     fs.mkdirSync(fresh);
