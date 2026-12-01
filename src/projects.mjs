@@ -38,8 +38,16 @@ export const secretDirs = (home = os.homedir()) => [
   path.join(home, "Library", "Keychains"), HOME,
 ];
 
-// Mai un progetto, mai una sorgente di immagini: la home stessa e le sue dot-dir con credenziali.
-const reservedDir = (dir, home = os.homedir()) => dir === real(home) || secretDirs(home).some((s) => inside(real(s), dir));
+// Mai un progetto, mai una sorgente di immagini: la home, le sue dot-dir con credenziali e anche
+// ogni loro ANTENATO (`/`, un genitore della home): registrare un antenato renderebbe leggibile tutto
+// ciò che contiene, segreti compresi.
+const reservedDir = (dir, home = os.homedir()) => {
+  if (dir === real(home)) return true;
+  return secretDirs(home).some((s) => {
+    const secret = real(s);
+    return inside(secret, dir) || inside(dir, secret);
+  });
+};
 
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 // Confronto per componenti, non per prefisso di stringa: /a/bc non è dentro /a/b.
@@ -148,7 +156,7 @@ export function projectRoot(project) {
   if (!root) throw new Error(`progetto non registrato: ${given} (yano projects add ${given})`);
   // Un registro vecchio o modificato a mano non rende leggibile la repo di yano né i segreti.
   if (inside(real(ROOT), dir)) throw new Error(`progetto non ammesso: è la repo di yano (${dir})`);
-  if (reservedDir(dir)) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
+  if (reservedDir(dir) || reservedDir(root)) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
   return root;
 }
 

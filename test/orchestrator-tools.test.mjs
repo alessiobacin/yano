@@ -60,6 +60,16 @@ test("estensione: yano_submit dichiara ogni parametro una volta sola", () => {
   assert.deepEqual(keys.filter((k, i) => keys.indexOf(k) !== i), [], "parametri duplicati in yano_submit");
 });
 
+test("estensione: yano_team_import non promette parametri che il motore ignora", () => {
+  const src = fs.readFileSync(new URL("../extension/yano.ts", import.meta.url), "utf8");
+  const start = src.indexOf('tool("yano_team_import"');
+  assert.ok(start > 0, "yano_team_import non trovato nell'estensione");
+  const block = src.slice(start, src.indexOf("async (p) =>", start));
+  // L'import dell'orchestratore va sempre fuori dalla repo di yano: `outside` non è una scelta.
+  assert.doesNotMatch(block, /\boutside:/, "lo schema dichiara outside, che il motore ignora");
+  for (const name of ["source:", "names:", "all:", "into:"]) assert.match(block, new RegExp(`\\b${name}`), `manca ${name}`);
+});
+
 // --- prova in un pty vero, con un modello finto in locale ---
 // Ogni evento SSE si chiude con una riga vuota: senza, il client legge il corpo come errore.
 const SSE = (text) => [

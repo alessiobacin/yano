@@ -248,11 +248,34 @@ test("esperimenti dell'analista: i cloni si accettano, ma gli strumenti non li l
   assert.throws(() => projects.list(clone), /progetto non registrato/);
 });
 
+test("perimetro: un antenato dei segreti non è un progetto", () => {
+  const yanoHome = process.env.YANO_HOME;
+  const home = process.env.HOME;
+  const parent = path.dirname(yanoHome);
+  fs.writeFileSync(path.join(yanoHome, "vault-token"), "VAULT-FINTO\n");
+  for (const d of ["/", parent, path.dirname(home)]) {
+    assert.throws(() => projects.checkProject(d), /cartella riservata/, `${d} è stato accettato`);
+    assert.throws(() => projects.add(d), /cartella riservata/, `${d} è stato registrato`);
+  }
+  // Difesa in profondità: un registro manomesso con "/" o col genitore non apre read e search.
+  const before = projects.load();
+  projects.save({ version: 1, dirs: [...before.dirs, "/", parent] });
+  try {
+    const secret = path.join(home, ".supermemory", "key");
+    assert.throws(() => projects.read({ project: "/", path: path.relative("/", secret) }), /progetto non ammesso|progetto non registrato|percorso riservato/);
+    assert.throws(() => projects.search({ project: "/", query: "MASTER-FINTO" }), /progetto non ammesso|progetto non registrato/);
+    assert.throws(() => projects.read({ project: parent, path: "home/vault-token" }), /progetto non ammesso|progetto non registrato|percorso riservato/);
+    assert.throws(() => projects.search({ project: parent, query: "VAULT-FINTO" }), /progetto non ammesso|progetto non registrato/);
+  } finally {
+    projects.save(before);
+  }
+});
+
 test("perimetro: la home e le sue dot-dir sensibili non sono progetti", () => {
   const home = process.env.HOME;
   for (const d of [".pi/agent", ".supermemory", ".config/llmproxy", ".docker"]) fs.mkdirSync(path.join(home, d), { recursive: true });
   fs.writeFileSync(path.join(home, ".pi", "agent", "auth.json"), '{"key":"FAKE"}\n');
-  fs.writeFileSync(path.join(home, ".supermemory", "key"), "FAKE\n");
+  fs.writeFileSync(path.join(home, ".supermemory", "key"), "MASTER-FINTO\n");
   fs.writeFileSync(path.join(home, ".config", "llmproxy", "token"), "FAKE\n");
   for (const d of [home, path.join(home, ".pi"), path.join(home, ".supermemory"), path.join(home, ".config", "llmproxy"), path.join(home, ".docker")]) {
     assert.throws(() => projects.checkProject(d), /cartella riservata/, `${d} è stato accettato`);
