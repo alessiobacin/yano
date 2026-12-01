@@ -19,6 +19,7 @@ import * as notify from "../src/notify.mjs";
 import * as mcp from "../src/mcp.mjs";
 import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
+import * as sandbox from "../src/sandbox.mjs";
 import * as serverCli from "../src/server.mjs";
 import * as teams from "../src/teams.mjs";
 import * as paperclip from "../src/paperclip.mjs";
@@ -98,6 +99,9 @@ yano vault init              crea la cassaforte e il token del Mac
 yano vault add <nome> [--kind ssh|web|api|db|generic …]  aggiunge un segreto (valore chiesto di nascosto)
 yano vault use <nome> --program … --env VAR   come un generic usa il valore (mcp|exec)
 yano vault import-env <NOME>  sposta una variabile da .env alla cassaforte, senza mostrarla
+yano sandbox                 sandbox dell'orchestratore: profilo, percorsi negati, vie di fuga (cosa resta aperto)
+yano sandbox add|remove <cartella>   cartelle in più da negare (~/.yano/sandbox.json)
+yano sandbox test            esegue i controlli; esce 1 se la sandbox non è chiusa
 yano vault list              nomi, destinazioni, usabilità e team autorizzati
 yano vault edit <nome> [opzioni] [--password-stdin]   modifica destinazione o credenziale
 yano vault rm <nome>         elimina
@@ -1131,6 +1135,41 @@ const teamOrThrow = (team) => {
   return team;
 };
 
+const sandboxFile = () => path.join(HOME, "sandbox.json");
+const sandboxDirs = () => sandbox.readExtraDirs(HOME);
+const orchestratorRuntime = () => path.join(process.env.YANO_WORK || path.join(os.homedir(), "yano-work"), "orchestrator");
+
+// Sandbox dell'orchestratore: profilo, percorsi negati, vie di fuga con esito. Mai un valore.
+async function sandboxCommand(sub, value) {
+  if (sub === "add" || sub === "remove") {
+    if (!value) throw new Error(`uso: yano sandbox ${sub} <cartella>`);
+    const dir = path.resolve(value);
+    const dirs = new Set(sandboxDirs());
+    if (sub === "add") dirs.add(dir);
+    else dirs.delete(dir);
+    writeJson(sandboxFile(), { dirs: [...dirs] });
+    fs.chmodSync(sandboxFile(), 0o600);
+    console.log(`${sub === "add" ? "negata" : "tolta"}: ${dir}`);
+    return;
+  }
+  if (sub && sub !== "test") throw new Error("uso: yano sandbox [add|remove <cartella>|test]");
+  const dirs = sandboxDirs();
+  const runtime = orchestratorRuntime();
+  let out;
+  try {
+    out = sandbox.prepare({ home: os.homedir(), yanoHome: HOME, runtime, root: ROOT, extraDirs: dirs });
+  } catch (err) {
+    console.log(`sandbox: NON CHIUSA: ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`runtime: ${runtime}\nprofilo: ${out.profile}\n`);
+  console.log("percorsi negati:");
+  for (const p of out.denied) console.log(`  ${p}`);
+  console.log(`\n${sandbox.report({ enforced: out.enforced, reason: out.reason, probe: out.probe, sockets: out.sockets, bins: sandbox.escapeBins() }).join("\n")}`);
+  if (sub === "test" && !out.enforced) process.exitCode = 1;
+}
+
 async function vaultCommand(sub, ...rest) {
   if (sub === "init") {
     const pass = rest.includes("--passphrase") ? await readSecret("Passphrase della cassaforte (non viene mostrata)") : undefined;
@@ -1144,7 +1183,9 @@ async function vaultCommand(sub, ...rest) {
     console.log(`gestore segreti: ${running ? `attivo (pid ${running}) su ${vault.url()}` : "fermo (yano up)"}`);
     console.log(`permessi: ${path.join(vault.dir, "policy.json")}`);
     if (!vault.initialized()) return;
-    for (const [team, rules] of Object.entries(vault.loadPolicy(vault.dir).teams)) console.log(`  ${team.padEnd(16)} segreti: ${rules.secrets.join(", ") || "-"}${rules.web ? " · login web" : ""}`);
+    const policy = vault.loadPolicy(vault.dir);
+    for (const [team, rules] of Object.entries(policy.teams)) console.log(`  ${team.padEnd(16)} segreti: ${rules.secrets.join(", ") || "-"}${rules.web ? " · login web" : ""}`);
+    if (policy.orchestrator) console.log(`  ${"orchestrator".padEnd(16)} segreti: ${policy.orchestrator.secrets.join(", ") || "-"} (sandbox, niente web)`);
     return;
   }
   if (sub === "add") {
@@ -1206,6 +1247,21 @@ async function vaultCommand(sub, ...rest) {
     teamOrThrow(team);
     const existing = new Set(vault.list().map((s) => s.name));
     for (const name of names) if (name !== "*" && !existing.has(name)) throw new Error(`segreto sconosciuto: ${name} (yano vault list)`);
+    // L'orchestratore ha permessi propri, non quelli di un team.
+    if (team === "orchestrator") {
+      if (sub === "allow") {
+        const policy = vault.grantOrchestrator(vault.dir, names);
+        console.log(`orchestrator: ${policy.orchestrator.secrets.join(", ")}`);
+        if (!vault.orchestratorToken(vault.dir)) {
+          const { token } = vault.addOrchestratorToken(vault.dir);
+          console.log(`token dell'orchestratore (mostrato una volta sola, va nella sua sandbox):\n\n  ${token}\n`);
+        } else console.log("L'orchestratore riceve il permesso al prossimo avvio.");
+      } else {
+        const policy = vault.revokeOrchestrator(vault.dir, names);
+        console.log(`orchestrator: ${policy.orchestrator?.secrets.join(", ") || "-"}`);
+      }
+      return;
+    }
     if (sub === "allow") {
       const policy = vault.grant(vault.dir, team, names);
       console.log(`${team}: ${policy.teams[team].secrets.join(", ")}`);
@@ -1238,6 +1294,12 @@ async function vaultCommand(sub, ...rest) {
     }
     const f = { rotate: flags.includes("--rotate") };
     const team = teamOrThrow(rest.find((a) => !a.startsWith("--")));
+    if (team === "orchestrator") {
+      if (vault.orchestratorToken(vault.dir) && !f.rotate) throw new Error("il token dell'orchestratore esiste già: per cambiarlo usa --rotate (va riavviato)");
+      const { token } = vault.addOrchestratorToken(vault.dir);
+      console.log(`token dell'orchestratore (mostrato una volta sola):\n\n  ${token}\n\nRiavvia l'orchestratore (yano down e up).`);
+      return;
+    }
     if (vault.agentToken(vault.dir, team) && !f.rotate) throw new Error(`il token di ${team} esiste già: per cambiarlo usa --rotate (il container va riavviato)`);
     const { token } = vault.addTeamToken(vault.dir, team);
     console.log(`token di ${team} (mostrato una volta sola):\n\n  ${token}\n\nRiavvia il container del team (yano down e up).`);
@@ -1414,6 +1476,7 @@ try {
     await envCommand(...args);
   }
   else if (cmd === "vault") await vaultCommand(...args);
+  else if (cmd === "sandbox") await sandboxCommand(a, b);
   else if (cmd === "import") {
     if (a !== "paperclip") throw new Error("uso: yano import paperclip --source <segreto-ssh> [--team <team>] [--apply] [--apply-permissions]");
     process.exitCode = (await paperclip.command(args.slice(1))).exit;

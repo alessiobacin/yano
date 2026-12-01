@@ -13,7 +13,8 @@ import { normalizeSecret } from "../broker/lib/model.mjs";
 import { assertAllowedTarget } from "../broker/lib/broker/net.mjs";
 import { readAudit } from "../broker/lib/audit.mjs";
 import {
-  addHostToken, addTeamToken, agentToken, authenticate, grant, loadPolicy, removeTeamToken, revoke, savePolicy, setWeb,
+  addHostToken, addOrchestratorToken, addTeamToken, agentToken, authenticate, grant, grantOrchestrator, loadPolicy,
+  orchestratorToken, removeTeamToken, revoke, revokeOrchestrator, savePolicy, setWeb,
 } from "../broker/lib/broker/policy.mjs";
 import { recordApproval as record } from "../broker/lib/broker/approvals.mjs";
 
@@ -26,7 +27,7 @@ export const PORT = Number(process.env.YANO_VAULT_PORT || 3200);
 export const url = () => `http://127.0.0.1:${PORT}`;
 export const urlForContainer = () => `http://host.docker.internal:${PORT}`;
 
-export { loadPolicy, savePolicy, grant, revoke, setWeb, addTeamToken, removeTeamToken, addHostToken, agentToken, authenticate };
+export { loadPolicy, savePolicy, grant, revoke, setWeb, addTeamToken, removeTeamToken, addHostToken, agentToken, authenticate, addOrchestratorToken, orchestratorToken, grantOrchestrator, revokeOrchestrator };
 
 export const initialized = () => fs.existsSync(vaultFile(home)) && fs.existsSync(keyFile);
 
@@ -236,6 +237,11 @@ export const recordApproval = ({ secret, command, ok, by, taskId }) => record({ 
 
 /** Collegamento al broker per un team: solo se il playbook di sicurezza glielo concede. */
 export function vaultEnv(team, base = urlForContainer()) {
+  // L'orchestratore sta sul Mac: il socket unix del broker è negato dalla sandbox, si usa il loopback.
+  if (team === "orchestrator") {
+    const token = orchestratorToken(dir);
+    return token ? { YANO_VAULT_URL: url(), YANO_VAULT_TOKEN: token } : {};
+  }
   const rules = loadPolicy(dir).teams[team];
   const token = agentToken(dir, team);
   if (!rules || !token) return {};
@@ -413,6 +419,10 @@ export function agentVault(team, base = urlForContainer()) {
     if (!initialized()) return null;
     const e = vaultEnv(team, base);
     if (!e.YANO_VAULT_TOKEN) return null;
+    if (team === "orchestrator") {
+      const allowed = new Set(loadPolicy(dir).orchestrator?.secrets ?? []);
+      return { url: e.YANO_VAULT_URL, token: e.YANO_VAULT_TOKEN, secrets: list().filter((s) => allowed.has("*") || allowed.has(s.name)) };
+    }
     return { url: e.YANO_VAULT_URL, token: e.YANO_VAULT_TOKEN, secrets: list().filter((s) => s.teams.includes(team)) };
   } catch {
     return null;

@@ -15,6 +15,7 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-"));
   process.env.YANO_HOME = path.join(tmp, "home");
+  process.env.YANO_WORK = path.join(tmp, "work");
   process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
   // La scansione la esegue il motore: strumenti finti e nessun finding.
   process.env.YANO_SCAN_TOOLS = fileURLToPath(new URL("fixtures/scan/tools.json", import.meta.url));

@@ -9,6 +9,7 @@ import { createServer } from "node:net";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-herdr-ws-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+process.env.YANO_WORK = path.join(tmp, "work");
 const HOME = process.env.YANO_HOME;
 
 const herdr = await import("../src/herdr.mjs");

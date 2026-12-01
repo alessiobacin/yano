@@ -29,6 +29,7 @@ import * as queueApi from "./queue.mjs";
 import * as analystApi from "./analyst.mjs";
 import * as analystRun from "./analystrun.mjs";
 import * as healthApi from "./health.mjs";
+import * as sandboxApi from "./sandbox.mjs";
 import { install as installDeps } from "./deps.mjs";
 import * as procsApi from "./procs.mjs";
 import { agentStatus, createWatchdog, hurryText, nudgeText } from "./watchdog.mjs";
@@ -86,9 +87,37 @@ function visualResultOf(report) {
   };
 }
 
-// `envRetryMs`: ogni quanto si ritenta dopo un guasto d'ambiente. Non a ogni giro: una sonda di
-// modello costa un processo `pi-bolt` con 90 secondi di timeout (contratto v27, C).
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, credentials = { missing: vault.missingCredentials }, analyst = {} } = {}) {
+// Runtime dell'orchestratore, fuori da ~/.yano: la sandbox nega ~/.yano, quindi i suoi file
+// (prompt, script, profilo, agent/) devono stare altrove.
+export const orchestratorRuntime = () => path.join(process.env.YANO_WORK || path.join(os.homedir(), "yano-work"), "orchestrator");
+
+/**
+ * Prepara prompt, agent dir, sandbox e script di lancio dell'orchestratore. Prima la sandbox:
+ * se non è applicabile (fail closed) si lancia l'errore e nessuno script viene scritto.
+ */
+export function prepareOrchestrator({ runtime, promptSource, owner = "", model = "llmproxy", gatewayUrl, gatewayKey, mqttUser, mqttPassword, vault: vaultInfo = {}, spec = {}, sandbox = sandboxApi, herdr = herdrApi, home = os.homedir(), yanoHome = HOME, root = ROOT, platform = process.platform } = {}) {
+  // Su host non macOS `prepare` scrive il profilo ma dichiara `enforced: false` (nessun finto isolamento).
+  const sbx = sandbox.prepare({ home, yanoHome, runtime, root, platform });
+  fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
+  const promptFile = path.join(runtime, "orchestrator.md");
+  fs.writeFileSync(promptFile, fs.readFileSync(promptSource, "utf8").replaceAll("{{owner}}", owner), { mode: 0o600 });
+  const agentDir = path.join(runtime, "agent");
+  herdr.prepareAgentDirs({ orchestrator: { dir: agentDir, baseUrl: gatewayUrl, apiKey: gatewayKey } });
+  const command = herdr.agentCommand({ id: ORCH, role: ORCH, cwd: home, team: "dev", spec: { ...spec, model }, promptFile, extensions: herdr.ORCHESTRATOR.extensions, agentDir });
+  // Ambiente a lista bianca: niente valori di .env, niente chiavi vere, niente socket da reindirizzare.
+  const envMap = {
+    ...command.env,
+    YANO_HOME: yanoHome,
+    ...(owner ? { YANO_OWNER: owner } : {}),
+    ...(mqttUser ? { YANO_MQTT_USER: mqttUser } : {}),
+    ...(mqttPassword ? { YANO_MQTT_PASSWORD: mqttPassword } : {}),
+    ...(vaultInfo.url && vaultInfo.token ? { YANO_VAULT_URL: vaultInfo.url, YANO_VAULT_TOKEN: vaultInfo.token } : {}),
+  };
+  const script = herdr.launchScript({ id: ORCH, env: envMap, cwd: home, args: command.args, runDir: runtime, sandbox: sbx.enforced ? sbx.profile : undefined });
+  return { script, profile: sbx.profile, enforced: sbx.enforced, report: sbx.report, promptFile, agentDir, env: envMap };
+}
+
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, sandbox = sandboxApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, credentials = { missing: vault.missingCredentials }, analyst = {} } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -659,13 +688,23 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   function spawnOrchestrator() {
-    const promptFile = path.join(HOME, "run", "orchestrator.md");
-    fs.mkdirSync(path.dirname(promptFile), { recursive: true });
-    fs.writeFileSync(promptFile, owned(fs.readFileSync(path.join(ROOT, "teams", "orchestrator.md"), "utf8")));
-    const command = herdr.agentCommand({ id: ORCH, role: ORCH, cwd: os.homedir(), team: "dev", spec: readJson(orchestratorFile), promptFile, extensions: herdrApi.ORCHESTRATOR.extensions, agentDir: herdrApi.ORCHESTRATOR_DIR });
-    command.env.YANO_OWNER = env.owner();
-    const script = herdr.launchScript({ ...command, secrets: env.envFor(ORCH) });
-    writeJson(orchFile, herdr.openTab({ workspace: herdrApi.ORCHESTRATOR.workspace, tab: ORCH, cwd: os.homedir(), script }));
+    const runtime = orchestratorRuntime();
+    const secretsNow = ensureSecrets([]);
+    const spec = readJson(orchestratorFile);
+    // Gli MCP passano dal broker con l'identità dell'orchestratore: nessun valore arriva a lui.
+    const vaultInfo = vault.agentVault(ORCH, vault.url());
+    // Il finto Herdr dei test può implementare solo openTab: il resto viene dall'API vera.
+    const api = { ...herdrApi, ...herdr };
+    const plan = prepareOrchestrator({
+      runtime, promptSource: path.join(ROOT, "teams", "orchestrator.md"), owner: env.owner(), model: spec.model,
+      gatewayUrl: `http://127.0.0.1:${GATEWAY_PORT}/llm`, gatewayKey: secretsNow.gateway?.orchestrator,
+      mqttUser: "yano", mqttPassword: secretsNow.host, vault: vaultInfo ?? {},
+      spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, {}, { vault: vaultInfo }) },
+      sandbox, herdr: api,
+    });
+    // Il rapporto finisce nel log a ogni avvio: cosa è chiuso e cosa resta aperto.
+    for (const line of plan.report) log(`[${ORCH}] ${line}`);
+    writeJson(orchFile, herdr.openTab({ workspace: herdrApi.ORCHESTRATOR.workspace, tab: ORCH, cwd: os.homedir(), script: plan.script }));
   }
 
   // Supervisore: l'orchestratore e gli agenti con un incarico devono essere vivi.
