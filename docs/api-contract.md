@@ -7789,3 +7789,239 @@ ioctl del tty o da API deprecate del sistema, e la stessa protezione sui tre sis
   validazione di `project`/`images` in `create` e `queue add`.
 - `test/orchestrator-isolation.test.mjs` (modificato): via i casi sandbox, restano ambiente senza
   segreti, modelli dal gateway, permessi del runtime, identità del broker.
+
+# Contratto — installazione per sistema operativo (task t56, v3)
+
+Nessuna rotta HTTP nuova o modificata: il contratto è la **CLI** e vale per `install.sh`,
+`install.ps1`, `bin/install.mjs`, `bin/yano.mjs`, `yano health` e i test. Questa sezione **sostituisce
+per intero** la v2 (che lasciava il fallback `codeload` senza impronta, Node installato prima del
+riepilogo, Homebrew fuori dall'elenco e l'esempio Tailscale `curl | sh` come comando eseguibile).
+
+## 1. Catalogo unico, artefatti generati
+
+Un solo elenco dei requisiti, **`src/requirements.mjs`** (dati + rilevamento + resa del testo; importa
+solo moduli `node:*`). Nessun requisito è scritto a mano altrove.
+
+`bin/gen-bootstrap.mjs` **genera** `install.sh` e `install.ps1` dal catalogo:
+
+- i due file iniziano con `# GENERATO da bin/gen-bootstrap.mjs — non modificare a mano` e si
+  rigenerano con `npm run bootstrap` (in `package.json`);
+- test di sincronia: rigenerare in memoria e confrontare **byte per byte** con i file su disco; se
+  differiscono il test è rosso (nessuna deriva possibile fra elenco e bootstrap);
+- gli ingressi possono quindi stampare il **riepilogo completo senza scaricare Node o il repository**,
+  perché i testi dei comandi sono già compilati dentro, presi dalla stessa fonte.
+
+## 2. Ordine vincolante (macchina a stati)
+
+Nessun download, nessuna scrittura, nessuna installazione prima del riepilogo.
+
+| # | stato | cosa fa | effetti | uscita |
+|---|---|---|---|---|
+| 1 | rilevamento | legge OS, versione e architettura (`uname`, `/etc/os-release`, `sw_vers -productVersion`, `os.release()`); solo lettura | nessuno | — |
+| 2 | `unsupported` | stampa il riepilogo leggibile e `system.reason` (cosa **non** esiste per quel sistema) | **zero** comandi d'installazione, zero rete, zero scritture | `1` |
+| 3 | `missing-bootstrap` (manca Node ≥22 o git) | stampa il riepilogo **completo** di tutti i requisiti con i comandi per quel sistema, poi le istruzioni per Node/git | zero rete, zero scritture: nessuno scarica Node al posto dell'utente | `1` |
+| 4 | `ready` | clona/aggiorna `$YANO_DIR` con `git`, poi passa a `bin/install.mjs install` (§8) | clone in `$YANO_DIR` | secondo §8 |
+| 5 | `install` | ripreflight con la stessa funzione, **una conferma per ogni cosa che manca** mostrando il comando, installazione, ri-verifica (§8: PATH figlio con `$BIN` anteposto), poi dipendenze npm, comando `yano`, PATH persistente, `yano setup`; su EACCES di Docker si ferma prima di npm/setup (§8 bis) | solo quanto confermato | `0` / `1` |
+
+`install.sh --check` e `install.ps1 -Check` eseguono solo gli stati 1–3 e escono `0`/`1`: **mai** un
+effetto. Vale anche su sistema supportato con tutto presente.
+
+## 3. Matrice dei sistemi supportati
+
+| id | supportato | motivo, quando no |
+|---|---|---|
+| `darwin-arm64` | sì | — |
+| `darwin-x64` | **no** | pi-bolt non pubblica un binario `darwin-x64` (`SHA256SUMS` di `bolt-v1.4.0` non lo contiene) |
+| `debian-x64`, `debian-arm64` | sì | pacchetti verificati in bookworm (`docker.io`, `git`) |
+| `ubuntu-x64`, `ubuntu-arm64` | sì | — |
+| altre distro Linux (es. `fedora`) | **no** | nessun comando di pacchetto verificato: si stampa il riepilogo e ci si ferma (niente comandi inventati) |
+| `windows-x64` | sì | — |
+| `windows-arm64` | **no** | herdr pubblica solo `windows-x86_64` |
+| `linux-armv7` (e arch non aarch64/x86_64) | **no** | pi-bolt e herdr non hanno quell'asset |
+
+Non si sostituisce niente: herdr non si rimpiazza con altro terminale, `tmux` non compare mai.
+
+## 4. Requisiti e comandi (un solo elenco)
+
+`privileged` ∈ `none` | `sudo` | `uac` | `script-manuale`; `runnable` = se yano può eseguirlo con
+conferma. `script-manuale` e `runnable: false` significano: solo istruzioni, mai eseguito da yano.
+
+| id | obblig. | rilevamento | macOS (`darwin-*`) | Debian/Ubuntu | Windows |
+|---|---|---|---|---|---|
+| `brew` | sì (solo macOS) | `brew --version` | istruzioni: `/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"` · `script-manuale`, non eseguito | non applicabile | non applicabile |
+| `git` | sì | `git --version` ≥ 2.30 | `brew install git` (richiede `brew`; alternativa `xcode-select --install`) · `none` | `sudo apt-get install -y git` · `sudo` | `winget install --id Git.Git -e` · `uac` |
+| `node` | sì, ≥ 22 | `node --version` | `brew install node` · `none` | download `nodejs.org/dist/v22.23.5/node-v22.23.5-linux-{x64,arm64}.tar.gz` verificato · `none` | `winget install --id OpenJS.NodeJS.LTS -e` · `uac` |
+| `docker` | sì | `docker info` (serve il demone **e** l'accesso al socket, non solo la CLI) | `brew install --cask docker-desktop` + `open -ga Docker` · `none` | `sudo apt-get install -y docker.io` + `sudo systemctl enable --now docker`, poi **accesso non-root manuale** (§8 bis) · `sudo` | `winget install --id Docker.DockerDesktop -e` · `uac` |
+| `herdr` | sì | `herdr --version` | download asset `herdr-macos-aarch64` v0.9.5 · `none` | download asset `herdr-linux-{x86_64,aarch64}` · `none` | download `herdr-windows-x86_64.zip` (sha256, `Expand-Archive`) · `none` |
+| `pi-bolt` | sì | `pi-bolt --version` | asset `pi-bolt-darwin-arm64.tar.gz` · `none` | asset `pi-bolt-linux-{x64,arm64}.tar.gz` · `none` | asset `pi-bolt-win32-x64.zip` · `none` |
+| `tailscale` | no | `tailscale version` | `brew install --cask tailscale-app` · `none` | **solo istruzioni**: `curl -fsSL https://tailscale.com/install.sh \| sh` · `script-manuale`, avviso esplicito che esegue `sudo` al suo interno | `winget install --id Tailscale.Tailscale -e` · `uac` |
+
+Con `brew` mancante, **nessuna** voce macOS che dipende da brew è `runnable`: si mostrano come
+istruzioni (test dedicato).
+
+## 5. Download e impronte
+
+- Ogni asset ha **versione fissata** e **SHA-256 fissato** nel catalogo: `pi-bolt` → `bolt-v1.4.0`,
+  impronta del file `SHA256SUMS` fissata, poi l'impronta del singolo asset presa da quel file;
+  `node` → `v22.23.5`, stesso schema con `SHASUMS256.txt`; `herdr` → `v0.9.5`, impronta per asset dal
+  manifest ufficiale.
+- Mismatch → **rifiuto prima dell'estrazione/esecuzione**, temporaneo cancellato, uscita `1`, nessun
+  file lasciato in `$BIN`.
+- Nessun archivio viene estratto senza verifica: il fallback `codeload` della v2 **non esiste**; senza
+  `git` ci si ferma con le istruzioni.
+- Nessuno script remoto viene eseguito da yano. Limite dichiarato nei docs: la verifica è di
+  **integrità** (artefatto contro impronta pubblicata), non di provenienza (la firma GPG di
+  `SHA256SUMS` non è usata).
+
+## 6. `bin/install.mjs` — ingresso senza dipendenze
+
+Usato da `install.sh`/`install.ps1`. Importa **solo** `node:*` e i moduli locali senza pacchetti npm
+(`src/requirements.mjs`, `src/install.mjs`, `src/deps.mjs`): non passa mai da `bin/yano.mjs`, che
+importa staticamente `bus` → `mqtt` e `vault` → `broker/lib/model.mjs` → `ssh2`. Su un clone appena
+creato (root e broker senza `node_modules`) deve funzionare: test dedicato.
+
+Sottocomandi: `requirements` (§7), `install` (§8), `plan --json` (dati di download verificati, usati
+dagli esecutori di piattaforma: nessun dato duplicato).
+
+## 7. `requirements` / `yano requirements [--json] [--os …] [--arch …]`
+
+Sola lettura. `--os` ∈ `macos|debian|ubuntu|fedora|windows|altro`, `--arch` ∈ `arm64|x64|armv7|…`
+servono ai sistemi simulati e al supporto. Ogni valore dell'enum è un sistema **riconosciuto**: il
+verdetto lo dà `supported`, non il parser. `--os fedora` quindi produce il riepilogo con
+`system.os: "fedora"`, `supported: false` e il motivo, ed esce `1` come *unsupported*; `altro` è la
+valvola per una distro fuori elenco (con `distro` valorizzata) e si comporta allo stesso modo.
+Argomento non valido è solo un valore fuori enum (es. `--os freebsd`): messaggio `yano: …`.
+
+Uscite: `0` tutti gli obbligatori presenti (un facoltativo mancante **non** è rosso); `1` manca un
+obbligatorio, `system.supported: false` o `docker info` nega l'accesso al socket (§8 bis); `1`
+argomenti non validi (`yano: …`).
+
+I soli comandi eseguiti sono quelli di rilevamento in §4 (più la lettura della versione del sistema):
+un test con `run` spia verifica che l'insieme sia esattamente quello.
+
+Output umano: una riga per requisito, poi `system` con nome/versione/architettura e, se non
+supportato, il motivo.
+
+```
+Debian GNU/Linux 12 (bookworm) · arm64 · debian-arm64
+✓ brew  non applicabile
+✓ git 2.39.5
+✗ node: manca, obbligatorio — scarica node-v22.23.5-linux-arm64.tar.gz (impronta verificata)
+! tailscale: manca, facoltativo — https://tailscale.com/install.sh (lo script usa sudo al suo interno)
+```
+
+Output `--json`:
+
+```json
+{
+  "system": { "platform": "linux", "os": "debian", "name": "Debian GNU/Linux",
+              "version": "12", "distro": "debian", "distroVersion": "12",
+              "arch": "arm64", "id": "debian-arm64", "supported": true, "reason": "" },
+  "requirements": [
+    { "id": "git", "name": "git", "required": true, "ok": true, "version": "2.39.5",
+      "minVersion": "2.30", "detail": "", "runnable": true, "privileged": "sudo",
+      "install": { "how": "apt", "text": "sudo apt-get install -y git" } }
+  ],
+  "ok": true,
+  "missingRequired": [],
+  "missingOptional": ["tailscale"]
+}
+```
+
+## 8. `install` / `yano install [--check] [--yes]`
+
+- Riusa lo stesso riepilogo; per ogni mancante **eseguibile** chiede conferma mostrando **il comando
+  completo** (per `sudo`: in primo piano sul terminale, mai `-n`, mai password dallo script).
+- Rifiuto su un obbligatorio, o obbligatorio non eseguibile → istruzioni e uscita `1`, senza
+  installare il resto in modo nascosto.
+- `--yes`/`YANO_YES=1` risponde sì; `--check` non installa mai, nemmeno con `--yes`.
+- Dopo l'installazione: **ri-verifica** con la stessa funzione; se un obbligatorio manca ancora →
+  `1`.
+- **Ambiente della ri-verifica**: `herdr` e `pi-bolt` appena scaricati finiscono in `$BIN`, che
+  normalmente non è ancora nel PATH. Ogni comando della ri-verifica gira quindi in un ambiente
+  figlio con `$BIN` **anteposto** (`[BIN, ...PATH.split(delimiter)].join(delimiter)`, `path.delimiter`),
+  così `herdr --version` e `pi-bolt --version` trovano ciò che è appena stato installato anche con
+  PATH iniziale privo di `$BIN`. Test dedicato (PATH senza `$BIN`, binari solo lì). La modifica
+  **persistente** dei file di profilo resta al passo successivo e subordinata a conferma; `requirements`
+  non scrive niente.
+- Poi, in quest'ordine: `npm ci` di root e `broker` via `src/deps.mjs`, comando `yano` (§9), PATH,
+  `yano setup` (saltabile con `YANO_NO_SETUP=1`).
+- Idempotente: con tutto presente non esegue nessun comando di installazione.
+- **Accesso negato al socket Docker (EACCES)** → §8 bis: ci si ferma con le istruzioni, **prima** di
+  `npm ci`, `yano setup` e di qualsiasi messaggio di successo; uscita `1`.
+
+## 8 bis. Docker senza root (Debian/Ubuntu)
+
+`apt-get install docker.io` + `systemctl enable --now docker` **non** basta: il `postinst` ufficiale
+di bookworm crea il gruppo `docker` ma non aggiunge l'utente. Un utente standard ottiene
+`permission denied` sul socket, cioè `docker info` fallisce con EACCES.
+
+- Il rilevamento **distingue** EACCES (`permission denied` / `access denied` sull'output) dagli altri
+errori (demone spento, comando assente): `detail` dice quale dei due è.
+- Su EACCES l'installatore **non** esegue `usermod` (mai una modifica ai gruppi alle spalle
+dell'utente) e **non** ritenta `docker info` nella stessa sessione: stampa il rimedio e si ferma.
+- Rimedio mostrato, testuale:
+
+  ```
+  ! docker: il demone risponde ma il tuo utente non è nel gruppo docker (EACCES sul socket)
+    sudo usermod -aG docker <utente>          # <utente> = utente corrente
+    ! appartenere al gruppo docker equivale ad avere privilegi di root su questa macchina
+    ! chiudi la sessione, aprine una nuova (o riavvia), poi rilancia l'installazione
+  ```
+
+- Dopo una **nuova sessione** con `docker info` funzionante, una nuova esecuzione completa la verifica
+  (test: prima EACCES → stop con istruzioni e nessun `usermod`; poi `docker info` ok → si prosegue).
+- `sudo docker info` **non** è una prova di accesso non-root e non viene usato come tale.
+
+## 9. Comando `yano` e PATH
+
+- macOS/Linux: symlink `$BIN/yano` → `$YANO_DIR/bin/yano.mjs`; PATH aggiunto a `~/.zprofile` (macOS) o
+  `~/.profile` (Linux) solo dopo conferma, altrimenti istruzione da copiare.
+- **Windows**: **niente symlink** (richiede privilegi e un `.mjs` senza estensione non è eseguibile).
+  `windowsShim()` genera `yano.cmd` col percorso assoluto di node e di `bin\yano.mjs`:
+
+  ```bat
+  @echo off
+  "<node assoluto>" "<app>\bin\yano.mjs" %*
+  ```
+
+  `pathInstructions(system)` produce la riga per il PATH utente:
+  `[Environment]::SetEnvironmentVariable('Path', "<bin>;" + [Environment]::GetEnvironmentVariable('Path','User'), 'User')`,
+  applicata da `install.ps1` solo dopo conferma esplicita. Test su testo dello shim, file generato,
+  riga di PATH e assenza di symlink su Windows.
+
+## 10. `yano health`
+
+Ogni requisito compare come `requisito <id>`: verde se presente **o** facoltativo mancante, rossa
+solo se manca un obbligatorio. Nessun requisito entra in `vitalNames()`: health informa, non blocca
+l'avvio.
+
+## 11. Criteri di accettazione e test
+
+1. Catalogo e bootstrap **in sincronia** (rigenerazione byte per byte) e ogni comando/motivo presente
+   nel catalogo compare identico nell'output del bootstrap per quel sistema.
+2. Sistemi simulati: `darwin-arm64` tutto presente; `ubuntu-x64` senza `docker` e `node`;
+   `windows-x64` senza `pi-bolt`; `fedora` e `darwin-x64` e `linux-armv7` **non supportati** con
+   motivo; `system.version` asserita per macOS, Ubuntu, Windows.
+3. Sola lettura: allowlist dei comandi; nessuna scrittura.
+4. **Non-dry-run**: su sistema non supportato e senza consenso non parte **nessun** download né
+   scrittura (spia su rete/processi e su una HOME temporanea); con `--check` nemmeno su sistema
+   supportato.
+5. Impronta sbagliata → rifiuto prima dell'estrazione, temporaneo rimosso, nessun file in `$BIN`.
+6. PATH senza `git`: istruzioni e stop, zero rete. PATH senza `brew`: voci macOS dipendenti da brew
+   non eseguibili (istruzioni).
+7. Clone pulito senza `node_modules` (root e broker): `bin/install.mjs requirements` funziona.
+8. Nessun comando eseguibile contiene `| sh`, `iex`, `bash -c`, `sudo -n`; `sudo` compare nel testo
+   solo con `privileged: "sudo"`; niente `tmux`.
+9. Windows: `windowsShim()`/`pathInstructions()` testati in node; `install.ps1` verificato per guardia,
+   contenuto e sincronia, **non eseguito** (non provabile qui: va detto nel README).
+10. **Docker/EACCES**: installazione simulata di `docker.io` + avvio servizio, poi `docker info` che
+    risponde `permission denied` → istruzioni con `sudo usermod -aG docker <utente>`, avviso
+    «privilegi di root», richiesta di **nuova sessione**, uscita `1`, **nessun `usermod` eseguito**,
+    nessun `npm ci`/`setup`, nessun `docker info` ripetuto nella stessa esecuzione.
+11. **Seconda esecuzione** con `docker info` funzionante dopo l'aggiunta al gruppo: la verifica
+    completa e l'installazione prosegue (stesso stato, stessa funzione, nessun caso speciale).
+12. **PATH senza `$BIN`**: herdr e pi-bolt presenti solo in `$BIN` → download, ri-verifica con
+    `$BIN` anteposto riesce; il profilo non viene toccato senza conferma e `requirements` non scrive.
+13. **`--os fedora`**: output con `system.os: "fedora"`, `supported: false`, motivo, uscita `1` da
+    unsupported (non da argomento invalido), zero rete/scritture/installazioni.
