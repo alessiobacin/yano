@@ -243,101 +243,73 @@ yano approve t7 --no    # nega (resta negato)
 Valgono anche la chat con l'orchestratore e Telegram. `yano approve` scrive la decisione dove la
 legge il broker: senza quella, il comando riceve `428 APPROVAL_REQUIRED` e non viene eseguito.
 
-## Sandbox dell'orchestratore
+## Cosa può fare l'orchestratore
 
-L'orchestratore resta sul tuo Mac, in una **sandbox di sistema** (macOS Seatbelt): i suoi processi —
-pi e ogni figlio (bash dei comandi, node, MCP locali, agenti lanciati a mano) — girano dentro
-`sandbox-exec -f <runtime>/orchestrator.sb pi-bolt …`. Non è un prompt né un filtro sul testo dei
-comandi: se il profilo non viene applicato (o il sistema lo rifiuta), l'orchestratore **non parte**.
+L'orchestratore resta sul tuo Mac ma **non ha una shell**: parte con `pi-bolt` senza gli strumenti base
+(`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `codemode`, `tool_search`), senza estensioni
+scoperte da sole, senza skill e senza file di contesto. Restano solo le estensioni scelte da yano
+(`extension/yano.ts`, caveman) e un **elenco chiuso di 16 strumenti** passato con `--tools`:
 
-Il runtime sta fuori da `~/.yano`: `~/yano-work/orchestrator` (`$YANO_WORK/orchestrator`) con profilo,
-script di lancio, prompt e `agent/`.
-
-| Negato in lettura e scrittura | Perché |
+| Strumento | Cosa fa |
 |---|---|
-| `~/.yano` | segreti, broker, `.env`, Telegram, MCP, cassaforte |
-| `~/.ssh` | chiavi e `known_hosts` |
-| `~/.pi/agent` | configurazione di pi, chiave vera di llmProxy, `auth.json` |
-| `~/.supermemory` | chiave master della memoria |
-| `~/.paperclip-secrets` | credenziali di importazione |
-| portachiavi (`~/Library/Keychains`, …) | password di sistema |
-| `~/.config/llmproxy`, `~/.llmproxy*`, `~/.cache/llmproxy` | token di llmProxy |
-| `~/.aws`, `~/.config/gcloud`, `~/.kube`, `~/.npmrc`, `~/.docker/config.json` | credenziali di altri strumenti |
-| ogni `.env` di progetto | valori che non deve leggere |
-| cartelle scelte da te (`yano sandbox add <cartella>`) | altro materiale riservato |
+| `yano_teams`, `yano_status`, `yano_queue`, `yano_retry`, `yano_create_task`, `yano_close`, `yano_recurring` | team, task e coda |
+| `yano_projects` | legge i progetti registrati: `list`, `read` (solo testo), `search` (letterale) |
+| `yano_git` | git in sola lettura: `status`, `log`, `diff`, `show` |
+| `yano_service` | stato e riavvio di broker, vault, gateway, memory, orchestrator, engine |
+| `yano_logs` | ultime righe del container di un team |
+| `yano_design` | riferimenti di design: `list`, `brand`, `ref` |
+| `yano_team_import` | importa un team o un agente **dopo la conferma** dell'utente |
+| `yano_health`, `yano_choice`, `yano_approve` | salute dei servizi, scelte dell'utente, decisioni |
 
-La scrittura è **negata di default**: il profilo permette solo queste cartelle — `~/yano-work/orchestrator`
-(`$YANO_WORK/orchestrator`), la cartella temporanea del motore, le cartelle che aggiungi con
-`yano sandbox write <cartella>` — più i device `/dev/null`, `/dev/tty`, `/dev/dtracehelper`, che senza
-rompono bash e il caricatore di macOS. La home, `~/.local/bin` (comandi nel `PATH`), `~/.gitconfig` e
-`~/Library` **non** sono scrivibili.
+Le letture sul disco sono codice di yano (`src/projects.mjs`, `src/gitread.mjs`), non comandi scelti
+dall'agente:
 
-Dentro una cartella scrivibile resta negato ciò che git esegue: ogni `*.git/hooks/*` e `*.git/config`
-(compreso `core.pager`, che girerebbe fuori sandbox), anche nei **gitdir annidati**
-(`.git/modules/*/hooks/*`, `.git/modules/*/config`, `.git/worktrees/*/hooks/*`, `.git/worktrees/*/config`:
-sono i sottomoduli e i worktree, che il tuo git legge ed esegue fuori sandbox). Gli altri divieti
-valgono nei loro percorsi veri — non replicati sotto ogni cartella scrivibile: la repo yano (`ROOT`),
-le shell di login
-(`~/.zshrc`, `~/.zshenv`, `~/.bashrc`, `~/.profile`, …), `~/Library/LaunchAgents`/`LaunchDaemons`,
-`~/.config/autostart`, `~/.config/systemd/user`, `~/.config/fish`, `~/.config/herdr` sono negati nella
-home, che non è scrivibile (e con lei `~/.local/bin` e `~/.gitconfig`).
-Una cartella in `write` è **fiducia piena** su quella cartella: chi ci scrive può preparare file che
-strumenti fuori sandbox eseguono (tranne hook e `config` di git).
+- **perimetro**: si legge solo dentro le cartelle registrate (`~/.yano/projects.json`). Il registro lo
+  cambi con un comando, e una cartella si aggiunge da sola quando nasce un task o una voce di coda su
+  quel progetto. I percorsi si risolvono con `realpath`: `..` e link simbolici non escono.
+- **segreti sempre esclusi**, anche dalla ricerca e da `list`: `.env`, `.env.*`, `*.pem`, `*.key`,
+  `*.p12`, `*.pfx`, `*.crt`, `*.cer`, `*.jks`, `*.kdbx`, `*.ppk`, `*.asc`, `*.gpg`, `id_rsa*`,
+  `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, `.ssh/`, `.gnupg/`, `.aws/`, `.npmrc`, `.netrc`,
+  `.git-credentials`, `known_hosts*`, `credentials*`, `secrets*`, `service-account*.json`,
+  `*.tfstate` e `.git/`. Di `.git` si legge solo con `yano_git`.
+- **git senza codice dalla config del repository**: argv fisso, `--no-pager`, `--no-ext-diff`,
+  `--no-textconv`, `core.fsmonitor=false`, `core.hooksPath` vuoto, `GIT_CONFIG_GLOBAL` e
+  `GIT_CONFIG_SYSTEM` su `/dev/null`. Nessun hook, pager, driver textconv o programma esterno del
+  repository viene eseguito; le righe dei file esclusi non compaiono.
+- **argomenti dei task**: `project` e `images` si validano nel motore (orchestratore, CLI e MCP passano
+  tutti di lì). Una cartella o un'immagine dentro `~/.yano`, `~/.ssh`, `~/.gnupg`, `~/.aws`,
+  `.config/gh`, i portachiavi o la repo di yano viene rifiutata, così come un segreto rinominato
+  (`id_rsa.png`, `.env.png`). Le immagini vere (Download, Incolla, `/tmp`) funzionano come prima.
 
-Una conseguenza pratica: dentro la sandbox **git** è in sola lettura (`status`, `log`, `diff` funzionano).
-`git init`, `git clone` e `git commit` no (nemmeno con sottomoduli o worktree): scrivono `.git/config` e
-`.git/hooks`, che il profilo nega
-perché il tuo git gira **fuori** sandbox e da lì esegue `core.pager`/`core.hooksPath`. Lo script di
-lancio imposta comunque `GIT_TEMPLATE_DIR` su una cartella vuota, così l'errore è quello del file
-davvero negato e non la copia degli hook di esempio.
-
-Vie di fuga chiuse nella sandbox: socket di Docker/Colima/OrbStack e di Herdr (scoperti a runtime),
-`osascript`/AppleEvents, `launchctl`/launchd, `open`, `security`, `ssh-agent`. La rete è solo loopback:
-gateway, broker e MQTT continuano a funzionare.
+```bash
+yano projects                       # cartelle che l'orchestratore può leggere
+yano projects add ~/progetti/app    # aggiunge una cartella al perimetro
+yano projects rm ~/progetti/app     # la toglie
+```
 
 Per le credenziali l'orchestratore non riceve valori da `.env` né la chiave vera di llmProxy: per
-l'inferenza usa una password propria sul gateway; i segreti (MCP, API, chiavi) li usa solo tramite il
-broker, con l'identità `orchestrator` e **nessun permesso per default**:
+l'inferenza usa una password propria sul gateway; gli MCP e i segreti passano solo dal broker, con
+l'identità `orchestrator` e **nessun permesso per default**:
 
 ```bash
 yano vault allow orchestrator github-token   # concede un segreto all'orchestratore
 yano vault token orchestrator                # token dell'orchestratore (mostrato una volta)
-yano sandbox                                 # profilo, percorsi negati, cartelle scrivibili, vie di fuga, cosa resta aperto
-yano sandbox test                            # controlli e prova funzionale; esce 1 se la sandbox non è chiusa
-yano sandbox add ~/Documenti/privato         # cartella in più da negare
-yano sandbox write ~/progetti/mio-repo       # cartella in più dove può scrivere (restano negati hook e config di git)
-yano sandbox unwrite ~/progetti/mio-repo     # toglie il permesso di scrittura
 ```
 
-**Cosa l'orchestratore non può più fare**: non scrive **niente** nella home (né `~/.local/bin`, né
-`~/.gitconfig`, né dotfile, né `~/Library`, nemmeno una rinomina); non scrive nella repo yano né nei
-progetti, quindi niente `git commit`, `git worktree`, hook o file di lavoro fuori dal runtime e dalla
-cartella temporanea; non installa comandi (`npm i -g`, `cp` in `/usr/local/bin`) né cambia `PATH` in
-modo persistente; ha solo rete loopback, quindi niente internet diretto, SSH, `git fetch`, `docker`.
-I comandi `yano` che aprono `~/.yano` (`env`, `vault` amministrativo, `up`/`down`, `sandbox …`) restano
-tuoi: il percorso che funziona è MCP/MQTT verso il motore.
+### Limite dichiarato
 
-**Cosa resta aperto** (dichiarato prima del merge): le scritture nelle cartelle dell'elenco qui sopra;
-i processi avviati **prima** della sandbox o dal motore fuori sandbox; la rete
-loopback (gateway, broker, MQTT); `sandbox-exec` protegge i processi che ci girano dentro, non il
-resto della macchina; il token del broker arriva all'orchestratore (è la sua credenziale). Su host
-**non macOS** la sandbox non esiste: `yano health` è rosso su `sandbox orchestratore` (controllo non
-vitale) e il limite resta questo. Seatbelt è deprecata da Apple ma supportata: se una versione la
-rifiuta, l'orchestratore non parte e non c'è un ripiego «senza sandbox».
+È una **protezione dell'applicazione, non del sistema operativo**: nessun `sandbox-exec`, nessun
+seccomp, nessun container attorno all'orchestratore. Gli strumenti qui sopra non possono leggere
+segreti né uscire dai progetti registrati, ma l'orchestratore gira **come il tuo utente**: se un
+difetto del codice di yano o un'estensione malevola gli desse un altro strumento, il limite non ci
+sarebbe più. Il perimetro è fatto di codice che conosciamo (`src/projects.mjs` e `src/gitread.mjs`) e
+di un elenco di strumenti congelato in `--tools`, **identico su macOS, Linux e Windows**. In cambio:
+nessuna dipendenza da ioctl del tty o da API deprecate del sistema, e la stessa protezione sui tre
+sistemi.
 
-**Prova di enforcement (obbligatoria prima del merge, su macOS).** Su un host macOS i tre test
-`solo macOS: …` eseguono il profilo con `sandbox-exec` vero e devono passare, non essere saltati:
-
-```bash
-HOME=/tmp/t50-qa-home YANO_HOME=/tmp/t50-qa-home/.yano \
-YANO_WORK=/tmp/t50-qa-work TMPDIR=/tmp/t50-qa-tmp \
-node --test test/sandbox.test.mjs     # atteso: 24 pass, 0 fail, 0 skip
-```
-
-Verificato su Darwin 25.5.0 al commit `128ff4fe` (allora 11 test): 11 pass, 0 skip — lettura diretta,
-da processo figlio, `..`, socket di docker/herdr e comandi di fuga negati, canary mai stampato. I test
-di scrittura (t50, contratto v29) sono da eseguire su macOS: su Linux sono `skip` dichiarato perché
-`sandbox-exec` non esiste — non è una copertura mancante del codice, è la piattaforma.
+Per tutto ciò che gli strumenti non coprono (riparare un server, scrivere codice, sistemare un
+servizio rotto in modo strano) l'orchestratore passa il lavoro a un team in container: è il percorso
+normale, non un ripiego.
 
 ## Come lavora
 
@@ -1049,7 +1021,7 @@ Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo 
 
 ## Sicurezza e limiti
 
-- Solo l'orchestratore lavora **sul tuo Mac**, dentro una sandbox Seatbelt che nega `~/.yano`, `~/.ssh`, `~/.pi/agent` e le vie di fuga (vedi «Sandbox dell'orchestratore»); i team lavorano in container.
+- Solo l'orchestratore lavora **sul tuo Mac**, senza shell e con sedici strumenti controllati (vedi «Cosa può fare l'orchestratore»); i team lavorano in container.
 - Gli agenti di un team possono leggere le variabili che gli concedi; le chiavi e le password dei server restano nel gestore segreti, fuori dai container.
 - Pagine web, log dei server e file importati possono contenere istruzioni ostili: i prompt dicono di ignorarle, ma non è una garanzia.
 - Le CLI assegnate sono dichiarate e controllate, non c'è un blocco sulle altre.

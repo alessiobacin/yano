@@ -347,10 +347,14 @@ function build(pkg, out, name, root) {
   return [];
 }
 
-// I team importati sono dati tuoi: git di yano li ignora.
+// I team importati sono dati tuoi: git di yano li ignora. In un worktree `.git` è un file: niente
+// `info/exclude` e niente errore (prima `mkdir` su `.git/info` faceva fallire l'import).
 function exclude(name, root) {
-  const file = path.join(root, ".git", "info", "exclude");
-  if (!fs.existsSync(path.join(root, ".git"))) return;
+  const gitDir = path.join(root, ".git");
+  let st = null;
+  try { st = fs.statSync(gitDir); } catch { return; }
+  if (!st.isDirectory()) return;
+  const file = path.join(gitDir, "info", "exclude");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const line = `/teams/${name}/`;
   if (!read(file).split("\n").includes(line)) fs.appendFileSync(file, `\n${line}\n`);

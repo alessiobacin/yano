@@ -1,6 +1,6 @@
 // Rete di sicurezza per chi lavora su server veri: la classificazione dei comandi sta in
 // src/classify.mjs (la applica il broker, che è l'unico che esegue sui server) e qui vale per il
-// bash degli agenti sul Mac. Codice deterministico: non è una sandbox.
+// bash degli agenti sul Mac. Codice deterministico: è una rete contro gli errori, non un isolamento.
 import { classify } from "./classify.mjs";
 
 /** Motivo per cui il comando va fermato, oppure null se è manutenzione ordinaria. */
