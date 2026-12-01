@@ -171,11 +171,17 @@ Orchestratore in sandbox (Seatbelt): permessi propri, nessuno per default, nient
 ```bash
 yano vault allow orchestrator github-token   # concede un segreto (passa dal broker)
 yano vault token orchestrator --rotate       # token dell'orchestratore (poi riavvialo)
-yano sandbox                                 # profilo, percorsi negati, vie di fuga, cosa resta aperto
-yano sandbox test                            # esce 1 se la sandbox non è chiusa
+yano sandbox                                 # profilo, percorsi negati, cartelle scrivibili, vie di fuga, cosa resta aperto
+yano sandbox test                            # controlli e prova funzionale; esce 1 se la sandbox non è chiusa
 yano sandbox add ~/Documenti/privato         # cartella in più da negare
 yano sandbox remove ~/Documenti/privato
+yano sandbox write ~/progetti/mio-repo       # cartella in più dove può scrivere (negati .git/hooks e .git/config)
+yano sandbox unwrite ~/progetti/mio-repo     # toglie il permesso
 ```
+
+Scrittura negata di default: solo runtime, cartella temporanea e le cartelle `write` (più `/dev/null`,
+`/dev/tty`, `/dev/dtracehelper`). Niente home, `~/.local/bin`, `~/.gitconfig`, `~/Library`; niente
+`git commit`/`init`/`clone` (sola lettura) e solo rete loopback.
 
 > Oggi i permessi sono **per team**. Il permesso per singolo agente è in coda (q44): fino ad allora conviene non concedere chiavi nuove.
 

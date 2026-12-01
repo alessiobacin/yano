@@ -266,6 +266,27 @@ script di lancio, prompt e `agent/`.
 | ogni `.env` di progetto | valori che non deve leggere |
 | cartelle scelte da te (`yano sandbox add <cartella>`) | altro materiale riservato |
 
+La scrittura è **negata di default**: il profilo permette solo queste cartelle — `~/yano-work/orchestrator`
+(`$YANO_WORK/orchestrator`), la cartella temporanea del motore, le cartelle che aggiungi con
+`yano sandbox write <cartella>` — più i device `/dev/null`, `/dev/tty`, `/dev/dtracehelper`, che senza
+rompono bash e il caricatore di macOS. La home, `~/.local/bin` (comandi nel `PATH`), `~/.gitconfig` e
+`~/Library` **non** sono scrivibili.
+
+Dentro una cartella scrivibile resta negato ciò che git esegue: ogni `*.git/hooks/*` e `*.git/config`
+(compreso `core.pager`, che girerebbe fuori sandbox). Gli altri divieti valgono nei loro percorsi
+veri — non replicati sotto ogni cartella scrivibile: la repo yano (`ROOT`), le shell di login
+(`~/.zshrc`, `~/.zshenv`, `~/.bashrc`, `~/.profile`, …), `~/Library/LaunchAgents`/`LaunchDaemons`,
+`~/.config/autostart`, `~/.config/systemd/user`, `~/.config/fish`, `~/.config/herdr` sono negati nella
+home, che non è scrivibile (e con lei `~/.local/bin` e `~/.gitconfig`).
+Una cartella in `write` è **fiducia piena** su quella cartella: chi ci scrive può preparare file che
+strumenti fuori sandbox eseguono (tranne hook e `config` di git).
+
+Una conseguenza pratica: dentro la sandbox **git** è in sola lettura (`status`, `log`, `diff` funzionano).
+`git init`, `git clone` e `git commit` no: scrivono `.git/config` e `.git/hooks`, che il profilo nega
+perché il tuo git gira **fuori** sandbox e da lì esegue `core.pager`/`core.hooksPath`. Lo script di
+lancio imposta comunque `GIT_TEMPLATE_DIR` su una cartella vuota, così l'errore è quello del file
+davvero negato e non la copia degli hook di esempio.
+
 Vie di fuga chiuse nella sandbox: socket di Docker/Colima/OrbStack e di Herdr (scoperti a runtime),
 `osascript`/AppleEvents, `launchctl`/launchd, `open`, `security`, `ssh-agent`. La rete è solo loopback:
 gateway, broker e MQTT continuano a funzionare.
@@ -277,37 +298,42 @@ broker, con l'identità `orchestrator` e **nessun permesso per default**:
 ```bash
 yano vault allow orchestrator github-token   # concede un segreto all'orchestratore
 yano vault token orchestrator                # token dell'orchestratore (mostrato una volta)
-yano sandbox                                 # profilo, percorsi negati, vie di fuga, cosa resta aperto
-yano sandbox test                            # esce 1 se la sandbox non è chiusa
+yano sandbox                                 # profilo, percorsi negati, cartelle scrivibili, vie di fuga, cosa resta aperto
+yano sandbox test                            # controlli e prova funzionale; esce 1 se la sandbox non è chiusa
 yano sandbox add ~/Documenti/privato         # cartella in più da negare
+yano sandbox write ~/progetti/mio-repo       # cartella in più dove può scrivere (restano negati hook e config di git)
+yano sandbox unwrite ~/progetti/mio-repo     # toglie il permesso di scrittura
 ```
 
-**Cosa resta aperto** (dichiarato prima del merge): le scritture consentite dalla whitelist
-(`~/yano-work/orchestrator`, la cartella temporanea, la home **tranne** i percorsi negati e i file
-eseguiti fuori sandbox — shell di login, `~/Library/LaunchAgents`/`LaunchDaemons`, `~/.config/herdr`
-— e le cartelle aggiunte). La repo yano **non** è scrivibile: è codice che il motore esegue fuori
-sandbox. Restano aperti anche i processi avviati **prima** della sandbox o dal motore fuori sandbox; la rete
+**Cosa l'orchestratore non può più fare**: non scrive **niente** nella home (né `~/.local/bin`, né
+`~/.gitconfig`, né dotfile, né `~/Library`, nemmeno una rinomina); non scrive nella repo yano né nei
+progetti, quindi niente `git commit`, `git worktree`, hook o file di lavoro fuori dal runtime e dalla
+cartella temporanea; non installa comandi (`npm i -g`, `cp` in `/usr/local/bin`) né cambia `PATH` in
+modo persistente; ha solo rete loopback, quindi niente internet diretto, SSH, `git fetch`, `docker`.
+I comandi `yano` che aprono `~/.yano` (`env`, `vault` amministrativo, `up`/`down`, `sandbox …`) restano
+tuoi: il percorso che funziona è MCP/MQTT verso il motore.
+
+**Cosa resta aperto** (dichiarato prima del merge): le scritture nelle cartelle dell'elenco qui sopra;
+i processi avviati **prima** della sandbox o dal motore fuori sandbox; la rete
 loopback (gateway, broker, MQTT); `sandbox-exec` protegge i processi che ci girano dentro, non il
 resto della macchina; il token del broker arriva all'orchestratore (è la sua credenziale). Su host
 **non macOS** la sandbox non esiste: `yano health` è rosso su `sandbox orchestratore` (controllo non
 vitale) e il limite resta questo. Seatbelt è deprecata da Apple ma supportata: se una versione la
 rifiuta, l'orchestratore non parte e non c'è un ripiego «senza sandbox».
 
-**Prova di enforcement (obbligatoria prima del merge, su macOS).** Su un host macOS il test
-`solo macOS: lettura diretta, figlio, .., socket e comandi di fuga falliscono davvero` esegue il
-profilo con `sandbox-exec` vero e deve passare, non essere saltato:
+**Prova di enforcement (obbligatoria prima del merge, su macOS).** Su un host macOS i tre test
+`solo macOS: …` eseguono il profilo con `sandbox-exec` vero e devono passare, non essere saltati:
 
 ```bash
-HOME=/tmp/t47-qa-home YANO_HOME=/tmp/t47-qa-home/.yano \
-YANO_WORK=/tmp/t47-qa-work TMPDIR=/tmp/t47-qa-tmp \
-node --test test/sandbox.test.mjs     # atteso: 12 pass, 0 fail, 0 skip
+HOME=/tmp/t50-qa-home YANO_HOME=/tmp/t50-qa-home/.yano \
+YANO_WORK=/tmp/t50-qa-work TMPDIR=/tmp/t50-qa-tmp \
+node --test test/sandbox.test.mjs     # atteso: 24 pass, 0 fail, 0 skip
 ```
 
 Verificato su Darwin 25.5.0 al commit `128ff4fe` (allora 11 test): 11 pass, 0 skip — lettura diretta,
-da processo figlio, `..`, socket di docker/herdr e comandi di fuga negati, canary mai stampato. Dopo
-t47-73 i test sono 12 (varianti `.env`, permessi `0600`/`0700`): la prova macOS va ripetuta (atteso
-12 pass, 0 skip) e fino ad allora non è dichiarata verificata. Su Linux quel caso è `skip` dichiarato
-perché `sandbox-exec` non esiste: non è una copertura mancante del codice, è la piattaforma.
+da processo figlio, `..`, socket di docker/herdr e comandi di fuga negati, canary mai stampato. I test
+di scrittura (t50, contratto v29) sono da eseguire su macOS: su Linux sono `skip` dichiarato perché
+`sandbox-exec` non esiste — non è una copertura mancante del codice, è la piattaforma.
 
 ## Come lavora
 
