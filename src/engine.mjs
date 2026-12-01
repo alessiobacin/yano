@@ -3,6 +3,7 @@ import { measuresFor } from "./visual/measures.mjs";
 import { addUsage } from "./usage.mjs";
 import { normalizeMany, overlap } from "./paths.mjs";
 import { entries as memoryEntries, section as memorySection } from "./memory.mjs";
+import { fileFor as diaryFile } from "./diary.mjs";
 import * as celeris from "./celeris.mjs";
 // Motore del playbook: funzioni pure, nessun LLM e nessun I/O.
 // Ogni operazione muta il task e restituisce gli effetti da eseguire.
@@ -182,11 +183,12 @@ function sendBack(task, id, feedback) {
 }
 
 // Chi controlla deve essere un altro modello: si confrontano quelli che hanno risposto davvero.
-function independent(task, ids, checker) {
+function independent(task, ids, checker, { lead = false } = {}) {
   return ids.every((id) => {
     const { authorModels, advisorModels = [] } = task.steps[id];
-    // Chi controlla non deve essere nemmeno l'advisor: approverebbe un'idea sua.
-    const involved = [...authorModels, ...advisorModels].map(bareModel);
+    // Chi controlla non deve essere nemmeno l'advisor: approverebbe un'idea sua. Fa eccezione il capo
+    // del team (escalateTo), che per scelta può usare lo stesso modello dell'advisor; l'autore mai.
+    const involved = [...authorModels, ...(lead ? [] : advisorModels)].map(bareModel);
     return authorModels.length && checker.length && !checker.some((m) => involved.includes(bareModel(m)));
   });
 }
@@ -311,7 +313,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   }
   if (a.kind === "review" || a.kind === "gate") {
     const checked = (a.kind === "gate" ? d.fixes : [id]).filter((c) => !task.steps[c].skipped);
-    if (!independent(task, checked, models)) {
+    if (!independent(task, checked, models, { lead: role === task.playbook.escalateTo })) {
       delete task.assignments[role];
       step.status = "blocked";
       const reason = `controllo non indipendente: chi controlla ha usato [${models.join(", ")}], chi ha lavorato [${checked.flatMap((c) => task.steps[c].authorModels).join(", ")}]. Cambia modello con "yano model set" e poi riprendi il task.`;
@@ -569,12 +571,12 @@ export function normalizeCredentials(list) {
 
 /** Il motivo arriva dall'agente: una riga sola, corto, senza caratteri di controllo. */
 const WHY_MAX = 120;
-function cleanWhy(why) {
+function cleanWhy(why, max = WHY_MAX) {
   return String(why ?? "")
     .replace(/[\p{Cc}\p{Cf}]+/gu, " ")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, WHY_MAX);
+    .slice(0, max);
 }
 
 /**
@@ -694,8 +696,12 @@ export function merged(task, stepId, { ok, kind, detail = "" }) {
     step.status = "done";
     log(task, "merge completato");
     record(task, { type: "merge", step: stepId, text: `Lavoro unito al branch ${task.base ?? ""} del progetto.` });
-    task.status = "done";
-    const effects = [{ type: "notify", event: "task_done", step: stepId }];
+    // Il task resta aperto finché l'utente non conferma: gli agenti restano al loro posto (v29, C3).
+    const since = new Date().toISOString();
+    task.status = "review_pending";
+    task.review = { since, dueAt: reviewDueAt(since), suspended: null };
+    record(task, { type: "review_pending", step: stepId, text: "Unito: aspetta la verifica dell'utente." });
+    const effects = [{ type: "notify", event: "task_review", step: stepId }];
     if (task.memory?.enabled === true) effects.push({ type: "memory", entries: memoryEntries.merged(task, { summary: task.title }) });
     return { ok: true, effects };
   }
@@ -715,6 +721,127 @@ export function merged(task, stepId, { ok, kind, detail = "" }) {
     return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: detail }] };
   }
   return { ok: true, effects: [...memo, ...schedule(task)] };
+}
+
+// --- Il task resta aperto fino all'ok dell'utente (contratto v29) ---
+export const REVIEW_HOURS = 24;
+// Quante ore si aspetta una risposta prima di sospendere i processi (sessioni e lavoro restano).
+const reviewHours = () => {
+  const n = Number(process.env.YANO_REVIEW_HOURS);
+  return Number.isFinite(n) && n > 0 ? n : REVIEW_HOURS;
+};
+export const reviewDueAt = (since) => new Date(new Date(since).getTime() + reviewHours() * 3600_000).toISOString();
+
+const firstLine = (text) => String(text ?? "").split("\n")[0].trim();
+
+/** Cosa controllare: testo deterministico, nessun LLM. `commit` è quello del merge, se noto. */
+export function reviewText(task, { commit } = {}) {
+  const lines = [
+    `Task ${task.id} — ${task.title}: da verificare.`,
+    `Branch ${task.base ?? "(sconosciuto)"} del progetto${commit ? `, merge ${String(commit).slice(0, 7)}` : ""}.`,
+  ];
+  for (const id of ["visual", "qa", "security"]) {
+    const line = firstLine(task.steps[id]?.summary);
+    if (line) lines.push(`${id}: ${line}`);
+  }
+  if (task.paths?.length) lines.push(`File toccati (dichiarati nel piano): ${task.paths.join(", ")}.`);
+  lines.push(
+    ``,
+    `Cosa controllare: apri il progetto e prova i criteri del brief. Se qualcosa non va, dillo: i passi riaprono.`,
+    `- conferma e chiudi: yano ok ${task.id}`,
+    `- riprendi e cambia qualcosa: yano resume ${task.id} "cosa cambiare"`,
+  );
+  if (task.root) lines.push(`Diario di cosa è successo: ${diaryFile(task)}`);
+  return lines.join("\n");
+}
+
+/** L'utente conferma: da qui il task è chiuso, come prima della v29. */
+export function okReview(task, { by = "utente" } = {}) {
+  if (task.status !== "review_pending") return { ok: false, error: `il task ${task.id} non è da verificare`, effects: [] };
+  task.status = "done";
+  task.approved = { by, at: new Date().toISOString() };
+  log(task, `confermato da ${by}`);
+  record(task, { type: "approved", by, text: `Confermato da ${by}.` });
+  return { ok: true, effects: [{ type: "notify", event: "task_done", step: "merge" }] };
+}
+
+/** Nessuna risposta entro la scadenza: i processi si fermano, il task resta da verificare. */
+export function suspendReview(task, { now = new Date() } = {}) {
+  if (task.status !== "review_pending" || !task.review || task.review.suspended) return { ok: false };
+  if (new Date(now).getTime() < new Date(task.review.dueAt).getTime()) return { ok: false };
+  task.review.suspended = new Date(now).toISOString();
+  log(task, `verifica scaduta: processi sospesi (il task resta da verificare)`);
+  record(task, { type: "review_suspended", text: "Nessuna risposta: processi sospesi, sessioni conservate." });
+  return { ok: true, effects: [{ type: "suspend" }, { type: "notify", event: "review_suspended", step: "merge" }] };
+}
+
+// Gli unici ruoli che si possono riesumare: un passo che lavora davvero, non il piano né i controlli.
+const resumable = (task) => task.playbook.steps.filter((d) => d.role && !d.type && d.kind !== "gate" && !d.allowSkip);
+
+/** Quali passi riaprire, senza mutare niente: lo usa il daemon per validare prima di toccare git. */
+export function resumeCheck(task, { roles = [] } = {}) {
+  if (task.status !== "review_pending" && task.status !== "done") {
+    return { ok: false, steps: [], error: `il task ${task.id} non si riesuma (stato: ${task.status})` };
+  }
+  const steps = resumable(task);
+  const names = [...new Set(steps.map((d) => d.role))];
+  const unknown = roles.filter((r) => !names.includes(r));
+  if (unknown.length) return { ok: false, steps: [], error: `ruolo sconosciuto: ${unknown[0]} (ammessi: ${names.join(", ")})` };
+  const wanted = roles.length ? steps.filter((d) => roles.includes(d.role)) : steps;
+  return { ok: true, steps: wanted.map((d) => d.id), error: null };
+}
+
+/** Riesuma i passi chiesti: stesse sessioni, stesse consegne, controlli a valle da rifare. */
+export function resume(task, { steps = [], note = "", by = "utente" } = {}) {
+  const ids = steps.filter((id) => task.steps[id]);
+  task.status = "running";
+  delete task.review;
+  delete task.approved;
+  for (const id of ids) {
+    // Il lavoro resta nel branch: il passo riparte dallo stesso punto, con la nota dell'utente.
+    Object.assign(task.steps[id], { status: "queued", round: 0, escalations: 0, rejected: false, skipped: false });
+    if (note) task.steps[id].feedback.push(`Indicazioni dell'utente: ${note}`);
+    log(task, `ripreso: ${id}`);
+  }
+  const effects = resetDownstream(task, ids);
+  record(task, { type: "resume", roles: [...new Set(ids.map((id) => def(task, id).role))], note, by });
+  return { ok: true, effects: [...effects, ...schedule(task)] };
+}
+
+const NOTE_MAX = 300;
+/** La nota che l'utente scrive a mano: una riga, corta, senza caratteri di controllo. */
+const cleanNote = (text) => cleanWhy(text, NOTE_MAX);
+// Ruoli riconosciuti in un messaggio: quelli che lavorano nei playbook di oggi. Ogni altra parola è
+// l'inizio della nota; da terminale il ruolo è un argomento e lo valida `resumeCheck`.
+const REVIEW_ROLES = ["backend", "frontend"];
+
+/**
+ * Un messaggio dell'utente che è un comando sulla verifica (contratto v29, F). `null` = non lo è.
+ * Un ruolo si riconosce solo se è fra quelli ammessi: un'altra parola è l'inizio della nota.
+ */
+export function parseReviewAnswer(text) {
+  const line = String(text ?? "").trim();
+  if (!line || /[\r\n]/.test(line)) return null;
+  const ok = /^ok(?:\s+(\S+))?$/i.exec(line);
+  if (ok) {
+    if (ok[1] === undefined) return { kind: "ok", taskId: null };
+    return /^t\d+$/i.test(ok[1]) ? { kind: "ok", taskId: ok[1].toLowerCase() } : null;
+  }
+  const m = /^(no|rifiuta|resume)(?:\s+(\S+))?(?:\s+([\s\S]+))?$/i.exec(line);
+  if (!m) return null;
+  const [, verb, id, rest = ""] = m;
+  const taskId = /^t\d+$/i.test(id ?? "") ? id.toLowerCase() : null;
+  if (id !== undefined && !taskId) return null;
+  const isNo = verb.toLowerCase() !== "resume";
+  // `no t12` e `resume t12` senza nota arrivano al motore, che risponde "scrivi cosa cambiare":
+  // un comando monco non va spacciato per una frase da dare all'orchestratore.
+  if (!rest.trim()) return taskId ? { kind: "resume", taskId, roles: [], note: "" } : null;
+  if (isNo) return { kind: "resume", taskId, roles: [], note: cleanNote(rest) };
+  const [first, ...others] = rest.trim().split(/\s+/);
+  const role = REVIEW_ROLES.find((r) => r === first.toLowerCase());
+  const roles = role ? [role] : [];
+  const note = cleanNote(role ? others.join(" ") : rest);
+  return { kind: "resume", taskId, roles, note };
 }
 
 // Riprende i passi bloccati; note porta la decisione o l'indicazione a chi lavora.
@@ -794,6 +921,7 @@ export function summarize(task) {
     port: task.port,
     ...(task.paths ? { paths: task.paths } : {}),
     ...(task.paused ? { paused: task.paused } : {}),
+    ...(task.review ? { review: { ...task.review, ...(task.approved ? { approved: task.approved } : {}) } } : {}),
     steps: Object.fromEntries(task.playbook.steps.map((d) => [d.id, `${task.steps[d.id].status}${task.steps[d.id].round ? ` (giro ${task.steps[d.id].round})` : ""}`])),
     blocked: task.playbook.steps.filter((d) => task.steps[d.id].status === "blocked").map((d) => d.id),
   };

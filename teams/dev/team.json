@@ -35,7 +35,7 @@
   },
   "agents": {
     "cto": {
-      "model": "opencode-go:muse-spark-1.3-contributor",
+      "model": "group:kimi-k3.1-pro",
       "prompt": "cto.md",
       "skills": [
         "technical-architecture-and-delegation"

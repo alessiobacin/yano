@@ -266,6 +266,31 @@ script di lancio, prompt e `agent/`.
 | ogni `.env` di progetto | valori che non deve leggere |
 | cartelle scelte da te (`yano sandbox add <cartella>`) | altro materiale riservato |
 
+La scrittura è **negata di default**: il profilo permette solo queste cartelle — `~/yano-work/orchestrator`
+(`$YANO_WORK/orchestrator`), la cartella temporanea del motore, le cartelle che aggiungi con
+`yano sandbox write <cartella>` — più i device `/dev/null`, `/dev/tty`, `/dev/dtracehelper`, che senza
+rompono bash e il caricatore di macOS. La home, `~/.local/bin` (comandi nel `PATH`), `~/.gitconfig` e
+`~/Library` **non** sono scrivibili.
+
+Dentro una cartella scrivibile resta negato ciò che git esegue: ogni `*.git/hooks/*` e `*.git/config`
+(compreso `core.pager`, che girerebbe fuori sandbox), anche nei **gitdir annidati**
+(`.git/modules/*/hooks/*`, `.git/modules/*/config`, `.git/worktrees/*/hooks/*`, `.git/worktrees/*/config`:
+sono i sottomoduli e i worktree, che il tuo git legge ed esegue fuori sandbox). Gli altri divieti
+valgono nei loro percorsi veri — non replicati sotto ogni cartella scrivibile: la repo yano (`ROOT`),
+le shell di login
+(`~/.zshrc`, `~/.zshenv`, `~/.bashrc`, `~/.profile`, …), `~/Library/LaunchAgents`/`LaunchDaemons`,
+`~/.config/autostart`, `~/.config/systemd/user`, `~/.config/fish`, `~/.config/herdr` sono negati nella
+home, che non è scrivibile (e con lei `~/.local/bin` e `~/.gitconfig`).
+Una cartella in `write` è **fiducia piena** su quella cartella: chi ci scrive può preparare file che
+strumenti fuori sandbox eseguono (tranne hook e `config` di git).
+
+Una conseguenza pratica: dentro la sandbox **git** è in sola lettura (`status`, `log`, `diff` funzionano).
+`git init`, `git clone` e `git commit` no (nemmeno con sottomoduli o worktree): scrivono `.git/config` e
+`.git/hooks`, che il profilo nega
+perché il tuo git gira **fuori** sandbox e da lì esegue `core.pager`/`core.hooksPath`. Lo script di
+lancio imposta comunque `GIT_TEMPLATE_DIR` su una cartella vuota, così l'errore è quello del file
+davvero negato e non la copia degli hook di esempio.
+
 Vie di fuga chiuse nella sandbox: socket di Docker/Colima/OrbStack e di Herdr (scoperti a runtime),
 `osascript`/AppleEvents, `launchctl`/launchd, `open`, `security`, `ssh-agent`. La rete è solo loopback:
 gateway, broker e MQTT continuano a funzionare.
@@ -277,37 +302,42 @@ broker, con l'identità `orchestrator` e **nessun permesso per default**:
 ```bash
 yano vault allow orchestrator github-token   # concede un segreto all'orchestratore
 yano vault token orchestrator                # token dell'orchestratore (mostrato una volta)
-yano sandbox                                 # profilo, percorsi negati, vie di fuga, cosa resta aperto
-yano sandbox test                            # esce 1 se la sandbox non è chiusa
+yano sandbox                                 # profilo, percorsi negati, cartelle scrivibili, vie di fuga, cosa resta aperto
+yano sandbox test                            # controlli e prova funzionale; esce 1 se la sandbox non è chiusa
 yano sandbox add ~/Documenti/privato         # cartella in più da negare
+yano sandbox write ~/progetti/mio-repo       # cartella in più dove può scrivere (restano negati hook e config di git)
+yano sandbox unwrite ~/progetti/mio-repo     # toglie il permesso di scrittura
 ```
 
-**Cosa resta aperto** (dichiarato prima del merge): le scritture consentite dalla whitelist
-(`~/yano-work/orchestrator`, la cartella temporanea, la home **tranne** i percorsi negati e i file
-eseguiti fuori sandbox — shell di login, `~/Library/LaunchAgents`/`LaunchDaemons`, `~/.config/herdr`
-— e le cartelle aggiunte). La repo yano **non** è scrivibile: è codice che il motore esegue fuori
-sandbox. Restano aperti anche i processi avviati **prima** della sandbox o dal motore fuori sandbox; la rete
+**Cosa l'orchestratore non può più fare**: non scrive **niente** nella home (né `~/.local/bin`, né
+`~/.gitconfig`, né dotfile, né `~/Library`, nemmeno una rinomina); non scrive nella repo yano né nei
+progetti, quindi niente `git commit`, `git worktree`, hook o file di lavoro fuori dal runtime e dalla
+cartella temporanea; non installa comandi (`npm i -g`, `cp` in `/usr/local/bin`) né cambia `PATH` in
+modo persistente; ha solo rete loopback, quindi niente internet diretto, SSH, `git fetch`, `docker`.
+I comandi `yano` che aprono `~/.yano` (`env`, `vault` amministrativo, `up`/`down`, `sandbox …`) restano
+tuoi: il percorso che funziona è MCP/MQTT verso il motore.
+
+**Cosa resta aperto** (dichiarato prima del merge): le scritture nelle cartelle dell'elenco qui sopra;
+i processi avviati **prima** della sandbox o dal motore fuori sandbox; la rete
 loopback (gateway, broker, MQTT); `sandbox-exec` protegge i processi che ci girano dentro, non il
 resto della macchina; il token del broker arriva all'orchestratore (è la sua credenziale). Su host
 **non macOS** la sandbox non esiste: `yano health` è rosso su `sandbox orchestratore` (controllo non
 vitale) e il limite resta questo. Seatbelt è deprecata da Apple ma supportata: se una versione la
 rifiuta, l'orchestratore non parte e non c'è un ripiego «senza sandbox».
 
-**Prova di enforcement (obbligatoria prima del merge, su macOS).** Su un host macOS il test
-`solo macOS: lettura diretta, figlio, .., socket e comandi di fuga falliscono davvero` esegue il
-profilo con `sandbox-exec` vero e deve passare, non essere saltato:
+**Prova di enforcement (obbligatoria prima del merge, su macOS).** Su un host macOS i tre test
+`solo macOS: …` eseguono il profilo con `sandbox-exec` vero e devono passare, non essere saltati:
 
 ```bash
-HOME=/tmp/t47-qa-home YANO_HOME=/tmp/t47-qa-home/.yano \
-YANO_WORK=/tmp/t47-qa-work TMPDIR=/tmp/t47-qa-tmp \
-node --test test/sandbox.test.mjs     # atteso: 12 pass, 0 fail, 0 skip
+HOME=/tmp/t50-qa-home YANO_HOME=/tmp/t50-qa-home/.yano \
+YANO_WORK=/tmp/t50-qa-work TMPDIR=/tmp/t50-qa-tmp \
+node --test test/sandbox.test.mjs     # atteso: 24 pass, 0 fail, 0 skip
 ```
 
 Verificato su Darwin 25.5.0 al commit `128ff4fe` (allora 11 test): 11 pass, 0 skip — lettura diretta,
-da processo figlio, `..`, socket di docker/herdr e comandi di fuga negati, canary mai stampato. Dopo
-t47-73 i test sono 12 (varianti `.env`, permessi `0600`/`0700`): la prova macOS va ripetuta (atteso
-12 pass, 0 skip) e fino ad allora non è dichiarata verificata. Su Linux quel caso è `skip` dichiarato
-perché `sandbox-exec` non esiste: non è una copertura mancante del codice, è la piattaforma.
+da processo figlio, `..`, socket di docker/herdr e comandi di fuga negati, canary mai stampato. I test
+di scrittura (t50, contratto v29) sono da eseguire su macOS: su Linux sono `skip` dichiarato perché
+`sandbox-exec` non esiste — non è una copertura mancante del codice, è la piattaforma.
 
 ## Come lavora
 
@@ -328,9 +358,53 @@ perché `sandbox-exec` non esiste: non è una copertura mancante del codice, è 
    La review classifica ogni rilievo in `yano_submit` (`findings: [{text, blocking}]`): **bloccante** solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato; il resto è un **ritocco** che non rimanda indietro il passo e l'autore applica al primo giro successivo. Il motore lo rende coercibile: un bloccante non si approva, soli ritocchi non si bocciano. QA, gate, scansioni e revisione di sicurezza non cambiano.
 
 4. **Merge automatico** nel branch del progetto. File non committati, conflitti o progetto andato avanti vengono gestiti e ricontrollati. Yano non fa push né deploy se non sono nel brief.
-5. **Quando si ferma.** Solo per decisioni importanti (rischio di perdere dati, azioni irreversibili o verso l'esterno, spese, credenziali mancanti, requisiti in contraddizione) o per un blocco che non riesce a risolvere.
+5. **Verifica dell'utente.** Dopo il merge il task passa a **da verificare**: gli agenti restano aperti e ti arriva l'avviso con cosa controllare. Si chiude solo col tuo `yano ok`; `yano resume` riesuma un agente o il team (vedi «Verifica: il task resta aperto finché non dai l'ok»).
+6. **Quando si ferma.** Solo per decisioni importanti (rischio di perdere dati, azioni irreversibili o verso l'esterno, spese, credenziali mancanti, requisiti in contraddizione) o per un blocco che non riesce a risolvere.
 
 Il motore sorveglia broker, modelli, CLI, MCP, skill ed estensioni; riavvia gli agenti spariti, richiama quelli fermi e, se serve, chiama l'advisor.
+
+## Verifica: il task resta aperto finché non dai l'ok
+
+Dopo il merge il task non è chiuso: passa a **da verificare**. Gli agenti restano aperti (tab Herdr e
+worktree intatti), il lavoro è già nel branch del progetto, e ti arriva un avviso con **cosa
+controllare**: titolo e id, branch e commit del merge, la prima riga dei rapporti di QA visuale, QA e
+sicurezza, i file dichiarati nel piano, il percorso del diario e i due comandi. Il testo lo compone il
+motore, senza LLM.
+
+- Il task da verificare **non tiene posto**: la coda va avanti, anche con un altro task sullo stesso
+  progetto, e le voci che aspettavano lui partono.
+- **`yano ok t12`** (o `ok t12` in Telegram) conferma: il task diventa `done`, le tab si chiudono, il
+  worktree si rimuove, il branch `yano/t12` resta come sempre. Ripetere l'ok su un task già confermato
+  è un errore, non un silenzio.
+- **`yano resume t12 "cosa cambiare"`** riesuma tutto il team; `yano resume t12 backend "solo il fix"`
+  un agente solo. Funziona anche su un task già confermato e chiuso. `yano no t12 "cosa cambiare"` è
+  lo stesso: un rifiuto con nota **è** una ripresa.
+- La ripresa rifà il worktree dal branch del task riunito con il progetto aggiornato, riapre i passi
+  chiesti (la tua nota finisce nel brief) e **ripassa da review, QA visuale, QA, scansione, sicurezza e
+  merge**, anche quando riesumi un solo agente. Gli altri agenti non si accendono per niente: tornano
+  quando arriva il loro incarico. Le sessioni pi sono le stesse: l'agente ritrova la sua conversazione e
+  il lavoro resta nel branch.
+- **Senza risposta per 24 ore** tab e processi si sospendono (`YANO_REVIEW_HOURS` per le prove), ma il
+  worktree e le sessioni restano e il task **non** è approvato: lo trovi ancora in `yano status`. Da lì
+  `yano ok` e `yano resume` funzionano come prima.
+- **Nessun agente può confermare al posto tuo**: `ok` e `resume` non sono in `TEAM_OPS` e non esistono
+  come strumento dell'estensione né MCP. Restano solo il tuo terminale e la chat Telegram configurata.
+- Una ripresa rispetta **un task per progetto**: se un altro task sta girando lì, l'errore dice quale.
+- Da Telegram: `ok`, `ok t12`, `no t12 <nota>`, `resume t12 [ruolo] <nota>`. Un messaggio senza id vale
+  se c'è un solo task da verificare. Ogni altro messaggio va all'orchestratore come prima.
+
+### Limiti dichiarati
+
+- L'avviso di verifica arriva **anche** se sei al Mac: è una tua richiesta esplicita, quindi non passa
+  dal filtro «sei assente» degli altri avvisi.
+- Le sessioni sopravvivono alla sospensione perché restano nella HOME dell'agente
+  (`$TMPDIR/yano-agenti/<task>` sul Mac, il volume del container altrove): cancellando quella cartella o
+  il tmp di sistema le perdi. Il worktree resta nel progetto.
+- In Telegram un ruolo si riconosce solo se è `backend` o `frontend`; ogni altra parola dopo l'id è
+  l'inizio della nota (`resume t12 tester x` è una nota). Da terminale un ruolo sconosciuto dà errore.
+- Su un task già unito il branch `yano/<id>` è dentro la base: il «worktree nuovo dal principale
+  aggiornato» è un fast-forward, e il nuovo lavoro passa dal merge normale (revisione completa, nessuna
+  scorciatoia).
 
 ## I team
 
@@ -672,6 +746,7 @@ yano queue start q3         # rilascia una voce che aspetta te
 - Lo stato sta in `~/.yano/queue.json`, leggibile solo da te. Riavviare il motore non perde voci e non
   ne avvia due volte: un id di task riservato senza task viene ritentato con lo stesso id.
 - La coda non è raggiungibile dai team in container: la comandi solo tu.
+- Una voce il cui task è **da verificare** è conclusa per la coda (libera posto, progetto e dipendenze): il task resta in `yano status` finché non dai `yano ok`.
 - **L'orchestratore la vede e la segue**: ha lo strumento `yano_queue` (`list`, `add`, `start`, `remove`),
   quindi puoi chiederglielo anche a parole, in chat o da Telegram. Mette una voce in coda quando glielo
   chiedi o quando c'è già un task in corso sullo stesso progetto (senza creare un secondo task); `start`
@@ -986,7 +1061,7 @@ Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo 
 - Gli agenti di un team possono leggere le variabili che gli concedi; le chiavi e le password dei server restano nel gestore segreti, fuori dai container.
 - Pagine web, log dei server e file importati possono contenere istruzioni ostili: i prompt dicono di ignorarle, ma non è una garanzia.
 - Le CLI assegnate sono dichiarate e controllate, non c'è un blocco sulle altre.
-- Il merge nel branch corrente è automatico.
+- Il merge nel branch corrente è automatico; dopo il merge il task resta **da verificare** finché non dai `yano ok`. Nessun agente può confermare: solo il tuo terminale o la chat Telegram configurata.
 - L'aggiornamento automatico del motore (**`~/.yano/update.json`**) esegue la suite e si riavvia da solo: durante la suite il motore sta fermo, come quando esegue i test di un task. Se non vuoi che si riavvii, `YANO_UPDATE=off`. Il rollback automatico è `git reset --hard` sul commit sano: il lavoro unito resta sul branch `yano/<task>` e nel reflog, ma `main` torna indietro di un commit.
 
 ## Memoria degli agenti
@@ -1040,6 +1115,7 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano update [status\|retry]` | aggiornamento del motore: cosa è in sospeso, come riprovare |
 | `yano celeris …` | decisioni veloci: stato, rapporto, accendi/spegni un uso, abilita un progetto |
 | `yano retry`, `close`, `approve` | gestione di un task |
+| `yano ok`, `yano no`, `yano resume` | verifica di un task unito: conferma e chiude, rifiuta con nota, riesuma un agente o il team |
 | `yano team …`, `model …`, `cli …`, `build` | team e modelli |
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |
 | `yano memory [status\|list\|search\|retry\|rm\|stats\|start]` | memoria degli agenti: salvati/in attesa/falliti, cosa ha scritto yano, ricerca, recupero e riscrittura, cancellazione a monte, misura, avvio |

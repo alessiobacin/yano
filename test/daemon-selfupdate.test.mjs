@@ -205,7 +205,8 @@ const runTask = async (project, { onlyDocs = false } = {}) => {
     await agent.send(T.presence(id), { online: true }, { retain: true });
   }
   assert.ok(roles.get(task.id)?.length, "nessun agente collegato");
-  await waitFor(() => live0.status === "done");
+  // Il flusso completo ora si ferma alla verifica dell'utente (contratto v29).
+  await waitFor(() => live0.status === "review_pending");
   return live0;
 };
 // Nessun incarico aperto: i task dei test precedenti non trattengono l'aggiornamento.

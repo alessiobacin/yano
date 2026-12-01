@@ -40,7 +40,7 @@ function reachesMerge(playbook, team) {
     const verdict = a.kind === "review" ? "approved" : a.kind === "gate" ? "passed" : "done";
     if (!engine.submit(task, role, { assignmentId: a.id, verdict, summary: "s", models: [team.agents[role]?.model] }).ok) return false;
   }
-  return task.status === "done";
+  return task.status === "done" || task.status === "review_pending";
 }
 
 export function validateTeam(dir) {

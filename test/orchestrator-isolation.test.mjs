@@ -159,6 +159,9 @@ test("daemon: base la home utente e sandbox.json nel profilo dell'orchestratore"
   assert.ok(text.includes(JSON.stringify(path.join(os.homedir(), ".ssh"))), "base sbagliata: serve la home utente");
   assert.ok(!text.includes(JSON.stringify(path.join(HOME, ".ssh"))), "base sbagliata: YANO_HOME/.ssh");
   assert.match(text, /remote ip "localhost:\*"/);
+  // .git/hooks è negato: lo script punta a template di git vuoti, altrimenti `git init` muore
+  assert.ok(fs.readFileSync(plan.script, "utf8").includes(`GIT_TEMPLATE_DIR='${path.join(runtime, "git-templates")}'`), "manca GIT_TEMPLATE_DIR nello script");
+  assert.equal(fs.readdirSync(path.join(runtime, "git-templates")).length, 0, "template di git non vuoti");
 });
 
 test("permessi del runtime dell'orchestratore: dir 0700 e file 0600", () => {

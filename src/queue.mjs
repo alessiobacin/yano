@@ -225,7 +225,8 @@ export function reconcile(state, { taskOf, branchOf }) {
       if (task) next = ["started", null, false];
       else if (branchOf(item)) next = ["stopped", `avvio interrotto dal riavvio; il branch yano/${item.taskId} resta nel progetto`, false];
     } else if (!task) next = ["stopped", `task ${item.taskId} non trovato`, false];
-    else if (task.status === "done") next = ["done", null, false];
+    // Da verificare: unito come un task finito, la voce non resta ferma (contratto v29, H).
+    else if (task.status === "done" || task.status === "review_pending") next = ["done", null, false];
     else if (task.status === "cancelled") next = ["stopped", `task ${item.taskId} annullato`, false];
     else {
       const why = halted(task);

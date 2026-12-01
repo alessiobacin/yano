@@ -79,6 +79,11 @@ test("il QA parte solo a review superate e riapre solo il responsabile", () => {
   send(t, "security", "passed");
   assert.equal(t.steps.merge.status, "merging");
   assert.ok(engine.merged(t, "merge", { ok: true }).ok);
+  // Il task resta aperto finché l'utente non conferma (contratto v29).
+  assert.equal(t.status, "review_pending");
+  assert.equal(t.steps.merge.status, "done");
+  assert.ok(t.review.dueAt);
+  assert.ok(engine.okReview(t, { by: "Maria" }).ok);
   assert.equal(t.status, "done");
 });
 
@@ -649,4 +654,18 @@ test("memoria: il blocco sta dopo l'obiettivo e prima dei risultati precedenti",
   assert.match(noToken, /# Memoria degli agenti: non disponibile \(manca il token del team\)\. Prosegui con il codice\./);
   assert.doesNotMatch(noToken, /indicazioni: possono essere vecchie/);
   assert.doesNotMatch(down, /indicazioni: possono essere vecchie/);
+});
+
+test("il capo del team può avere il modello dell'advisor, gli altri controllori no", () => {
+  const team = loadTeam("dev");
+  const playbook = loadPlaybook("feature");
+  team.agents[playbook.escalateTo].model = team.advisor.model;
+  assert.deepEqual(modelRuleErrors(team, playbook), []);
+  team.agents.reviewer.model = team.advisor.model;
+  assert.ok(modelRuleErrors(team, playbook).some((e) => /advisor e reviewer/.test(e)));
+  const t = make();
+  t.steps.plan.advisorModels = ["consigliere"];
+  send(t, "backend", "done");
+  send(t, "cto", "approved", { models: ["consigliere"] });
+  assert.equal(t.steps.plan.status, "done");
 });

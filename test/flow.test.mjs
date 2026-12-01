@@ -103,15 +103,29 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
     await agent.send(T.presence(id), { online: true }, { retain: true });
   }
 
-  // Nessun intervento: dalla creazione al merge da solo.
+  // Nessun intervento: dalla creazione al merge da solo, poi si ferma per la verifica (v29).
   let final;
-  for (let i = 0; i < 100 && final?.status !== "done"; i++) {
+  for (let i = 0; i < 100 && final?.status !== "review_pending"; i++) {
     await new Promise((r) => setTimeout(r, 50));
     final = await call({ op: "status", taskId: task.id });
   }
-  assert.equal(final.status, "done", JSON.stringify(final));
+  assert.equal(final.status, "review_pending", JSON.stringify(final));
+  assert.ok(final.review?.dueAt);
+  assert.equal(final.review.suspended, null);
+  assert.equal("approved" in final.review, false);
+  // Agenti aperti e worktree ancora lì: dopo il merge non si chiude niente.
+  const closedAtReview = closed.length;
+  assert.equal(fs.existsSync(task.worktree), true, "il worktree resta");
   assert.ok(fs.existsSync(path.join(project, "AGENTS.md")));
-  assert.equal(fs.existsSync(task.worktree), false);
+
+  // L'utente conferma: ora (e solo ora) il task si chiude.
+  const approved = await call({ op: "ok", taskId: task.id, by: "Maria da terminale" });
+  assert.equal(approved.status, "done");
+  assert.equal(approved.approved.by, "Maria da terminale");
+  assert.equal(fs.existsSync(task.worktree), false, "a conferma avvenuta il worktree si rimuove");
+  assert.ok(closed.length > closedAtReview, "le tab si chiudono alla conferma");
+  assert.equal(git("rev-parse", "--verify", `refs/heads/yano/${task.id}`).trim().length, 40, "il branch resta");
+  await assert.rejects(call({ op: "ok", taskId: task.id }), /non è da verificare/);
   for (const f of ["plan.txt", "backend.txt", "frontend.txt"]) assert.ok(fs.existsSync(path.join(project, f)), f);
   const diary = fs.readFileSync(final.diary, "utf8");
   assert.ok(final.diary.startsWith(path.join(fs.realpathSync(project), ".yano", "logs")) || final.diary.startsWith(path.join(project, ".yano", "logs")), final.diary);
