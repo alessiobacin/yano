@@ -7922,7 +7922,10 @@ obbligatorio, `system.supported: false` o `docker info` nega l'accesso al socket
 argomenti non validi (`yano: …`).
 
 I soli comandi eseguiti sono quelli di rilevamento in §4 (più la lettura della versione del sistema):
-un test con `run` spia verifica che l'insieme sia esattamente quello.
+un test con `run` spia verifica che l'insieme sia esattamente quello. `run` riceve le opzioni `{ env }`
+(non un env nudo): il `PATH` passato è quello che i comandi vedono, altrimenti il rilevamento cade sul
+PATH di ripiego e trova solo `/usr/bin` (così node e pi-bolt in `/usr/local/bin` risultavano mancanti
+mentre il bootstrap li vedeva).
 
 Output umano: una riga per requisito, poi `system` con nome/versione/architettura e, se non
 supportato, il motivo.
@@ -8058,11 +8061,11 @@ l'avvio.
 
 | file | cosa copre |
 |---|---|
-| `test/requirements.test.mjs` (11 test) | catalogo coerente e senza comandi nascosti; macOS/Ubuntu/Windows simulati; id del contratto (`fedora-x64`, `altro-x64`, `linux-armv7`, `darwin-x64`); non supportati con motivo; `--os fedora` da CLI con HOME temporanea e zero scritture; «non installato» / demone spento / EACCES; versione minima; riepilogo; shim e PATH Windows; `plan --json` senza dati duplicati; `requisito <id>` in health |
+| `test/requirements.test.mjs` (12 test) | catalogo coerente e senza comandi nascosti; macOS/Ubuntu/Windows simulati; id del contratto (`fedora-x64`, `altro-x64`, `linux-armv7`, `darwin-x64`); non supportati con motivo; `--os fedora` da CLI con HOME temporanea e zero scritture; «non installato» / demone spento / EACCES; versione minima; riepilogo; shim e PATH Windows; `plan --json` senza dati duplicati; `requisito <id>` in health; rilevamento vero che usa il PATH ricevuto (regressione QA: le opzioni `{ env }` finivano dritte in `execFileSync` e node/pi-bolt in `/usr/local/bin` risultavano mancanti) |
 | `test/install.test.mjs` (12 test) | `--check` senza effetti; non supportato con zero comandi/rete/scritture; senza consenso zero download; consenso → installa solo il mancante, ri-verifica, `npm ci`, comando `yano`, setup; impronta sbagliata rifiutata prima dell'estrazione con temporaneo rimosso; senza git stop; senza brew istruzioni; EACCES (esce 1, nessun `usermod`, niente npm/setup, `docker info` non ripetuto) e seconda esecuzione che prosegue; PATH senza `$BIN` con profilo intatto; idempotenza; Windows con `.cmd` e PATH solo dopo conferma |
 | `test/bootstrap.test.mjs` (10 test) | sincronia byte per byte dei due file generati; ogni testo del catalogo presente nel bootstrap di quel sistema; motivi degli unsupported; nessun comando nascosto fuori dalle funzioni che stampano; guardia di `install.ps1`; bootstrap vero eseguito con un `PATH` finto (Debian senza Node → uscita 1 e zero scritture, Node 18 → stop, Mac Intel e armv7 → unsupported, Git Bash → rimanda a `install.ps1`) |
 
-Tutti verdi il 1/12 (46 test con `test/health.test.mjs`). Provato **davvero** anche: `sh install.sh --check`
+Tutti verdi il 1/12 (47 test con `test/health.test.mjs`). Provato **davvero** anche: `sh install.sh --check`
 su Debian 12 aarch64 con `HOME` temporanea (riepilogo corretto, uscita `0`, nessun file scritto),
 download reale di `herdr` v0.9.5 con impronta, estrazione, symlink e `herdr --version` = `herdr 0.9.5`,
 rifiuto reale di un'impronta sbagliata. **Non** provati: Windows (`install.ps1` mai eseguito) e macOS

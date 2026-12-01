@@ -189,9 +189,10 @@ export function systemFor(osName, arch, { version, name, distro } = {}) {
   };
 }
 
-const runCommand = (cmd, args, env) => {
+// Le opzioni sono { cwd, env }: chi chiama passa un oggetto, non un env nudo.
+const runCommand = (cmd, args, { cwd, env } = {}) => {
   try {
-    const out = execFileSync(cmd, args, { encoding: "utf8", timeout: 30_000, env: env ?? process.env, stdio: ["ignore", "pipe", "pipe"] });
+    const out = execFileSync(cmd, args, { cwd, env: env ?? process.env, encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] });
     return { ok: true, out: String(out), err: "" };
   } catch (err) {
     // ENOENT non dice niente a chi legge: un comando che non c'è è semplicemente non installato.

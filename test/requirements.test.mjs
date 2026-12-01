@@ -112,6 +112,23 @@ test("sistemi non supportati: motivo chiaro, nessun comando inventato", () => {
   assert.deepEqual([systemFor("fedora", "x64").id, systemFor("altro", "x64").id, systemFor("debian", "armv7").id, systemFor("macos", "x64").id], ["fedora-x64", "altro-x64", "linux-armv7", "darwin-x64"]);
 });
 
+test("il rilevamento vero usa il PATH che gli si dà, non uno di ripiego", () => {
+  // Regressione: run() riceve { env } come opzioni; se finisce dritto in execFileSync il PATH si perde
+  // e i binari fuori da /usr/bin (node, pi-bolt in /usr/local/bin) risultano "non installati".
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-path-"));
+  const fake = (name, out) => fs.writeFileSync(path.join(dir, name), `#!/bin/sh\necho "${out}"\n`, { mode: 0o755 });
+  fake("git", "git version 2.43.0");
+  fake("node", "v22.23.5");
+  fake("pi-bolt", "1.7.0 (Pi-Bolt 1.4.0, linux-arm64, JIT off)");
+  const out = check(systemFor("debian", "arm64"), { env: { PATH: dir } });
+  const by = (id) => out.requirements.find((r) => r.id === id);
+  assert.deepEqual([by("git").ok, by("node").ok, by("pi-bolt").ok], [true, true, true], "tutti trovati nel PATH dato");
+  assert.equal(by("node").version, "22.23.5");
+  // docker non c'è: manca davvero, non è un falso positivo
+  assert.equal(by("docker").ok, false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test("--os fedora è un sistema riconosciuto, non un errore di argomenti", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "yano-t56-home-"));
   const r = spawnSync(process.execPath, ["bin/install.mjs", "requirements", "--os", "fedora", "--arch", "x64", "--json"], { env: { ...process.env, HOME: home, YANO_HOME: path.join(home, ".yano") }, encoding: "utf8" });
