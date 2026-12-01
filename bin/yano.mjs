@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { ROOT, HOME, BROKER, AUTO_MODEL, OUTSIDE_TEAMS, existsTeam, listTeams, loadPlaybook, loadTeam, modelRuleErrors, teamRuleErrors, orchestratorFile, teamDir, writeJson, readJson } from "../src/config.mjs";
 import * as health from "../src/health.mjs";
 import { compactTokens, compactionFor, effectiveThreshold, readModels } from "../src/context.mjs";
@@ -99,9 +101,10 @@ yano vault init              crea la cassaforte e il token del Mac
 yano vault add <nome> [--kind ssh|web|api|db|generic …]  aggiunge un segreto (valore chiesto di nascosto)
 yano vault use <nome> --program … --env VAR   come un generic usa il valore (mcp|exec)
 yano vault import-env <NOME>  sposta una variabile da .env alla cassaforte, senza mostrarla
-yano sandbox                 sandbox dell'orchestratore: profilo, percorsi negati, vie di fuga (cosa resta aperto)
-yano sandbox add|remove <cartella>   cartelle in più da negare (~/.yano/sandbox.json)
-yano sandbox test            esegue i controlli; esce 1 se la sandbox non è chiusa
+yano sandbox                 sandbox dell'orchestratore: profilo, percorsi negati, cartelle scrivibili, vie di fuga (cosa resta aperto)
+yano sandbox add|remove <cartella>   cartelle in più da NEGARE (~/.yano/sandbox.json: dirs)
+yano sandbox write|unwrite <cartella>  cartelle in più da SCRIVERE (sandbox.json: write; negati i loro .git/hooks e .git/config)
+yano sandbox test            esegue i controlli e la prova funzionale; esce 1 se la sandbox non è chiusa
 yano vault list              nomi, destinazioni, usabilità e team autorizzati
 yano vault edit <nome> [opzioni] [--password-stdin]   modifica destinazione o credenziale
 yano vault rm <nome>         elimina
@@ -1131,37 +1134,52 @@ const teamOrThrow = (team) => {
 
 const sandboxFile = () => path.join(HOME, "sandbox.json");
 const sandboxDirs = () => sandbox.readExtraDirs(HOME);
+const sandboxWrites = () => sandbox.readWriteDirs(HOME);
 const orchestratorRuntime = () => path.join(process.env.YANO_WORK || path.join(os.homedir(), "yano-work"), "orchestrator");
 
 // Sandbox dell'orchestratore: profilo, percorsi negati, vie di fuga con esito. Mai un valore.
 async function sandboxCommand(sub, value) {
-  if (sub === "add" || sub === "remove") {
+  if (sub === "add" || sub === "remove" || sub === "write" || sub === "unwrite") {
     if (!value) throw new Error(`uso: yano sandbox ${sub} <cartella>`);
     const dir = path.resolve(value);
-    const dirs = new Set(sandboxDirs());
-    if (sub === "add") dirs.add(dir);
-    else dirs.delete(dir);
-    writeJson(sandboxFile(), { dirs: [...dirs] });
+    const denied = new Set(sandboxDirs());
+    const writable = new Set(sandboxWrites());
+    const target = sub === "add" || sub === "remove" ? denied : writable;
+    if (sub === "add" || sub === "write") target.add(dir);
+    else target.delete(dir);
+    // Entrambe le chiavi: `add` non deve cancellare `write`, né viceversa.
+    writeJson(sandboxFile(), { dirs: [...denied], write: [...writable] });
     fs.chmodSync(sandboxFile(), 0o600);
-    console.log(`${sub === "add" ? "negata" : "tolta"}: ${dir}`);
+    console.log(`${sub === "add" ? "negata" : sub === "remove" ? "tolta" : sub === "write" ? "scrivibile" : "non più scrivibile"}: ${dir}`);
     return;
   }
-  if (sub && sub !== "test") throw new Error("uso: yano sandbox [add|remove <cartella>|test]");
+  if (sub && sub !== "test") throw new Error("uso: yano sandbox [add|remove|write|unwrite <cartella>|test]");
   const dirs = sandboxDirs();
   const runtime = orchestratorRuntime();
   let out;
   try {
-    out = sandbox.prepare({ home: os.homedir(), yanoHome: HOME, runtime, root: ROOT, extraDirs: dirs });
+    out = sandbox.prepare({ home: os.homedir(), yanoHome: HOME, runtime, root: ROOT, extraDirs: dirs, writeDirs: sandboxWrites() });
   } catch (err) {
     console.log(`sandbox: NON CHIUSA: ${err.message}`);
+    console.log("se una cartella di troppo è in `write`: yano sandbox unwrite <cartella>");
     process.exitCode = 1;
     return;
   }
   console.log(`runtime: ${runtime}\nprofilo: ${out.profile}\n`);
   console.log("percorsi negati:");
   for (const p of out.denied) console.log(`  ${p}`);
-  console.log(`\n${sandbox.report({ enforced: out.enforced, reason: out.reason, probe: out.probe, sockets: out.sockets, bins: sandbox.escapeBins() }).join("\n")}`);
-  if (sub === "test" && !out.enforced) process.exitCode = 1;
+  console.log("\ncartelle scrivibili:");
+  for (const p of out.writable) console.log(`  ${p}`);
+  console.log(`\n${sandbox.report({ enforced: out.enforced, reason: out.reason, probe: out.probe, sockets: out.sockets, writable: out.writable, writeIgnored: out.writeIgnored, bins: sandbox.escapeBins() }).join("\n")}`);
+  if (sub !== "test") return;
+  if (!out.enforced) { process.exitCode = 1; return; }
+  // Prova funzionale: l'orchestratore deve poter partire e parlare col motore (contratto v29, §D).
+  const server = net.createServer((s) => s.destroy());
+  const port = await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
+  const proof = sandbox.functional({ profile: out.profile, port, bin: fileURLToPath(new URL("./yano.mjs", import.meta.url)), engineAlive: !!enginePid() });
+  server.close();
+  for (const line of proof.lines) console.log(line);
+  if (!proof.ok) process.exitCode = 1;
 }
 
 async function vaultCommand(sub, ...rest) {
