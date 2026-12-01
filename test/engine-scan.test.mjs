@@ -15,9 +15,12 @@ const send = (t, role, verdict, extra = {}) => {
   return r;
 };
 const visualDone = (t) => {
-  if (t.steps.visual?.status === "visual_qa") assert.ok(engine.visualResult(t, "visual", { status: "ok", summary: "QA visuale superata", findings: [] }).ok);
+  if (t.steps.visual?.status !== "visual_qa") return null;
+  const r = engine.visualResult(t, "visual", { status: "ok", summary: "QA visuale superata", findings: [] });
+  assert.ok(r.ok, r.error);
+  return r;
 };
-// Fino al passo scan: piano, lavoro, review, QA superato.
+// Fino al passo scan: piano, lavoro, review; la QA visuale fa partire anche la scansione.
 const toScan = () => {
   const t = make();
   send(t, "backend", "done");
@@ -25,10 +28,10 @@ const toScan = () => {
   send(t, "backend", "done");
   send(t, "reviewer", "approved");
   send(t, "frontend", "done");
-  send(t, "reviewer", "approved");
-  visualDone(t);
+  const started = send(t, "reviewer", "approved");
+  const visual = visualDone(t);
   const r = send(t, "qa", "passed");
-  return { t, r };
+  return { t, r, visual, started };
 };
 const ok = (t, extra = {}) => engine.scanResult(t, "scan", { status: "ok", clean: true, grave: false, summary: 'Scansione pulita: 0 segnalazioni\nStrumenti: gitleaks ok, semgrep ok', findings: [], ...extra });
 const grave = {
@@ -42,11 +45,12 @@ const grave = {
     `sk-${"abcdefghijklmnopqrstuvwx"}` }],
 };
 
-test("dopo il QA la scansione parte da sola, senza incarico a nessun agente", () => {
-  const { t, r } = toScan();
+test("la scansione parte insieme alla QA visuale, senza incarico a nessun agente", () => {
+  const { t, started } = toScan();
   assert.equal(t.steps.scan.status, "scanning");
-  assert.deepEqual(r.effects.filter((e) => e.type === "scan").map((e) => e.step), ["scan"]);
-  assert.equal(t.steps.security.status, "pending");
+  assert.deepEqual(started.effects.filter((e) => e.type === "scan").map((e) => e.step), ["scan"]);
+  assert.ok(started.effects.some((e) => e.type === "visual"), "QA visuale e scansione partono insieme");
+  assert.equal(t.steps.security.status, "pending", "security aspetta il rapporto della scansione");
   assert.deepEqual(Object.keys(t.assignments), []);
 });
 

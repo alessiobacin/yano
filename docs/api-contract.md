@@ -7356,3 +7356,114 @@ Il contratto resta valido; qui ciò che l'implementazione ha dovuto precisare.
     la nota e si riesuma il team. La CLI non tiene una lista di ruoli propria (prima la teneva, e un
     `yano resume t1 qa "fix"` diventava una ripresa del team con nota `qa`): la validazione è solo nel
     motore, quindi vale per qualunque playbook e nessuno stato viene toccato prima dell'errore.
+
+# Contratto v30 — QA e revisione di sicurezza in parallelo (task t55)
+
+Porta riservata a questo task: **3100**. Cartella temporanea: `TMPDIR=/work/tmp/t55`. Database di
+prova: `yano_t55`. Nessun database nuovo: qui non c'è persistenza. Nessuna API HTTP nuova: il
+contratto è **interno** (motore ↔ daemon ↔ agente), come il resto del motore.
+
+## A. Cosa cambia (comportamento)
+
+Nel playbook `feature` i due gate — `qa` (test end-to-end) e `security` (revisione di sicurezza) —
+partono **insieme**, sullo stesso commit, su porte diverse e senza modificare i file. Il merge parte
+solo se passano **entrambi**. Se uno boccia, i difetti di **tutti** i gate tornano allo sviluppatore
+in un **solo** giro; dopo la correzione i controlli si rifanno con le regole attuali (reset a valle,
+`sendBack`, `recheck`). Security resta saltabile dal piano come oggi (`skip: ["security"]`).
+
+Ordine dei passi nel playbook `feature` (unica modifica ai dati: nessun campo nuovo di schema):
+
+```
+plan → backend, frontend → visual → qa        merge.needs = ["qa","security"]
+                                   ↘ scan     scan.needs  = ["backend","frontend"]
+                                     security
+```
+
+La scansione non aspetta più la QA (che non tocca file): parte con il lavoro finito, insieme alla QA
+visuale, e il gate `security` ne riceve il rapporto nel brief. Gli offset di porta si derivano
+dall'**ordine dei passi `kind: "gate"`**, non da un campo nuovo.
+
+## B. Motore (`src/engine.mjs`), funzioni pure
+
+1. **Stato nuovo `gate_failed`**: un gate che boccia accumula i suoi difetti in `step.defects` e prende
+   `step.status = "gate_failed"`. Non è mai `blocked`: `summarize().blocked`, `retry` e `occupying`
+   non lo vedono. Non riceve incarichi (`schedule` parte solo da `pending`).
+2. **Barriera — regola esatta.** `gateRelease(task)` (esportata) rilascia **solo** se tutte e due:
+   - **nessun incarico attivo** su un gate: `!Object.values(task.assignments).some(a => gate(a.step))`;
+   - **ogni gate non saltato è definitivo**: `gates.every(g => step(g).skipped || ["done","gate_failed"].includes(step(g).status))`.
+   Un gate che boccia mentre il fratello è ancora `pending` (non assegnato: scansione appena finita,
+   ruolo in coda) **non** rilascia niente: la barriera resta chiusa. Un fratello `blocked`
+   (`stalled`/`needs_user`) non è un esito definitivo: il task è bloccato, `retry` lo rimette in coda
+   e al suo esito la barriera si sblocca. Nessun caso speciale: è la regola.
+3. **Rilascio, un solo giro.** `gateRelease` prende i `gate_failed`, raggruppa i difetti per passo da
+   correggere (`defects[].step` ∈ `fixes`), fa **un solo `resetDownstream(fixes)`** e **un solo
+   `sendBack` per passo** con il testo di ogni controllo (`QA: …; revisione di sicurezza: …`). I gate
+   del gruppo tornano `pending`, i difetti si svuotano, e per ogni difetto scrive un ricordo
+   `memory.entries.defects` (solo con `task.memory.enabled`). Il rilascio si tenta **in ogni punto in
+   cui un gate diventa definitivo** (consegna `passed` o `failed`), così «QA boccia presto, security
+   passa dopo» e il caso inverso finiscono in un unico giro.
+4. **Idempotente**: senza `gate_failed` non fa nulla; chiamata due volte non produce doppioni.
+5. **`portFor(task, id)` (esportata)**: `task.port + indice fra i gate del playbook` → `qa` = 3100,
+   `security` = 3101 (i task occupano slot da 10). Per un passo che non è un gate restituisce
+   `task.port`.
+6. **`brief()`**: la porta è quella dell'incarico (`portFor`), e per un gate in un playbook con più di
+   un gate aggiunge la riga «Gira in parallelo ad altri controlli sullo stesso commit: non modificare
+   i file, non fare commit.»
+7. **`resetDownstream`** non tocca un gate `gate_failed`: quel difetto non ancora consegnato non si
+   perde.
+
+## C. Daemon (`src/daemon.mjs`)
+
+Una riga: `YANO_TASK_PORT = String(engine.portFor(task, step))`, con `step` il passo dell'incarico.
+Test, scansione e QA visuale invariati: solo gli incarichi dei gate cambiano porta.
+
+## D. Cosa NON cambia
+
+- Nessun endpoint HTTP, nessun MQTT nuovo, nessun file di stato nuovo: `step.defects` e `gate_failed`
+  vivono nel task come gli altri campi del motore.
+- `fixes`, `review`, escalation, `skip`, advisor, memoria, scansione, QA visuale, merge, verifica
+  dell'utente: invariati.
+- I playbook con un solo gate (per esempio il `build` del team-and-agent-builder) si comportano come
+  prima: un gate solo è sempre definitivo quando consegna.
+
+## E. Criteri di accettazione (verificabili)
+
+1. Con piano approvato e sviluppo finito, `scan` e QA visuale partono insieme; al primo `schedule`
+   utile `task.assignments` contiene `qa` e `security` insieme.
+2. `portFor(t,"qa") === t.port`, `portFor(t,"security") === t.port + 1`; brief e `YANO_TASK_PORT`
+   coerenti.
+3. QA `failed` mentre security lavora: nessun incarico a backend, `qa.status === "gate_failed"`,
+   difetti conservati.
+4. QA `failed` mentre security è **ancora `pending`** (fallimento precoce): nessun `sendBack`,
+   backend non riassegnato, barriera chiusa.
+5. Security `failed` poi: **un solo** `sendBack` a backend con i difetti di entrambi, `backend.round`
+   +1 (non +2), due gate `pending`, `merge` `pending`.
+6. QA `failed` + security `passed`: al done di security un solo rilascio con i soli difetti di QA;
+   security torna `pending`.
+7. Entrambi `passed`: `merge` assegnato; con un gate non definitivo il merge non parte.
+8. `skip: ["security"]`: security `done/skipped` non conta nella barriera, la QA rilascia subito, il
+   merge parte appena passa (scansione già a monte).
+9. Rilascio chiamato due volte: nessun doppione.
+10. Nessuna API HTTP cambiata; client e gateway invariati.
+
+## F. Test
+
+| File | Cosa prova |
+|---|---|
+| `test/engine-gates.test.mjs` (nuovo, motore puro) | criteri 1–9: porta per incarico e righe del brief; scansione e QA visuale insieme e due gate insieme; bocciatura con fratello che lavora e fallimento precoce; rilascio unico con i difetti di entrambi (e solo della QA); merge solo a entrambi passati; security saltata; rilascio idempotente |
+| `test/engine.test.mjs` | flusso riordinato (scansione con il lavoro finito), QA che riapre il responsabile al rilascio della barriera, memoria dei difetti al rilascio |
+| `test/engine-review.test.mjs` | invariato nel comportamento, stesso ordine dei gate fino al merge |
+| `test/engine-scan.test.mjs` | la scansione parte insieme alla QA visuale e non dopo la QA; security aspetta il rapporto |
+| `test/engine-visual.test.mjs`, `test/engine-design.test.mjs` | la bocciatura della QA torna allo sviluppatore al rilascio (security passata o saltata) |
+
+Comandi: `node --test test/engine-gates.test.mjs` e i file qui sopra.
+
+## G. Limiti dichiarati (vanno nel README prima del merge)
+
+- `gate_failed` è uno stato nuovo: chi legge gli stati (CLI, riepilogo) lo vede come un passo non
+  finito, mai come bloccato.
+- Il giudizio della scansione usa il ruolo `security`: può restare in coda al ruolo finché il gate
+  security non consegna (una assegnazione per ruolo). È voluto.
+- Con la scansione a monte, la scansione non vede la QA (che non tocca file): stesso commit; security
+  continua a ricevere il rapporto in brief.
+- Un fratello bloccato tiene chiusa la barriera, ma il task è già bloccato: dopo `retry` riparte.

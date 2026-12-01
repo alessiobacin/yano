@@ -720,7 +720,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const agentHome = !task.box ? sanitizedHome(task) : null;
     Object.assign(command.env, {
       ...(agentHome ? { HOME: agentHome, YANO_HOME: agentHome } : {}),
-      YANO_OWNER: env.owner(), YANO_TASK_ID: task.id, YANO_TASK_PORT: String(task.port), YANO_TASK_DB: `yano_${task.id}`,
+      YANO_OWNER: env.owner(), YANO_TASK_ID: task.id, YANO_TASK_PORT: String(engine.portFor(task, step)), YANO_TASK_DB: `yano_${task.id}`,
       ...(task.tmp ? { YANO_TASK_TMP: task.tmp } : {}),
       YANO_MEMORY: task.memory?.enabled === true ? "on" : "off",
       // Lista chiusa: il ruolo dell'autore non c'è, quindi né il brief né lo strumento lo leggono.

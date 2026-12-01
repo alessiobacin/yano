@@ -66,8 +66,13 @@ test("il QA parte solo a review superate e riapre solo il responsabile", () => {
   send(t, "reviewer", "approved");
   visualDone(t);
   assert.equal(t.assignments.qa.step, "qa");
-  visualDone(t);
+  assert.equal(t.steps.scan.status, "scanning", "la scansione parte con la QA visuale, non dopo la QA");
   send(t, "qa", "failed", { defects: [{ step: "backend", text: "delete rotto" }] });
+  // La bocciatura aspetta l'esito della revisione di sicurezza (contratto v30).
+  assert.equal(t.steps.backend.status, "done");
+  assert.equal(t.steps.qa.status, "gate_failed");
+  scanned(t);
+  send(t, "security", "passed");
   assert.equal(t.steps.backend.status, "working");
   assert.equal(t.steps.frontend.status, "done");
   assert.equal(t.steps.qa.status, "pending");
@@ -619,7 +624,10 @@ test("memoria: un difetto del gate è un fallito per ogni difetto, nel ruolo del
   send(t, "frontend", "done", { files: ["app/page.tsx"] });
   send(t, "reviewer", "approved");
   visualDone(t);
-  const r = send(t, "qa", "failed", { summary: "non passa", defects: [{ step: "backend", text: "404 sul caso limite" }] });
+  send(t, "qa", "failed", { summary: "non passa", defects: [{ step: "backend", text: "404 sul caso limite" }] });
+  // I difetti diventano memoria al rilascio della barriera: qui manca l'esito di security.
+  scanned(t);
+  const r = send(t, "security", "passed");
   const mems = memoryEffects(r).filter((m) => m.kind === "fallito");
   assert.ok(mems.some((m) => m.ns === "progetto_w" && /404 sul caso limite/.test(m.text)));
   assert.ok(mems.some((m) => m.ns === "ruolo_dev_backend"), "il difetto torna a chi lo ha scritto");

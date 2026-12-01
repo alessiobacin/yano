@@ -145,6 +145,10 @@ test("un rilievo vero non può arrivare con passed; con defects torna ai fixes",
   // Con failed e defects verso i fixes: accettato, il lavoro torna indietro.
   const failed = engine.submit(t, "qa", { assignmentId: qa.id, verdict: "failed", summary: "s", models: ["controllore"], visual: verdicts, defects: [{ step: "frontend", text: "header fuori schermo" }] });
   assert.ok(failed.ok, failed.error);
+  // I difetti tornano allo sviluppatore quando anche security ha un esito (contratto v30).
+  assert.equal(t.steps.qa.status, "gate_failed");
+  scanned(t);
+  assert.ok(engine.submit(t, "security", { assignmentId: t.assignments.security.id, verdict: "passed", summary: "s", models: ["controllore"] }).ok);
   assert.equal(t.steps.qa.status, "pending");
   assert.match(t.steps.frontend.feedback.at(-1), /header fuori schermo/);
   // Verdetti nel diario, una riga per rilievo.

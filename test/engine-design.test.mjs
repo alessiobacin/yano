@@ -97,6 +97,10 @@ test("bocciatura della QA: la riserva arriva anche lì", () => {
   assert.equal(engine.visualResult(t, "visual", { status: "ok", summary: "nessun rilievo" }).ok, true);
   const r = engine.submit(t, "qa", { assignmentId: t.assignments.qa.id, verdict: "failed", summary: "difetto", defects: [{ step: "frontend", text: "spaziatura sbagliata" }], models: ["c"] });
   assert.equal(r.ok, true, r.error);
+  // La bocciatura aspetta l'esito di security (contratto v30): i difetti escono al rilascio.
+  assert.equal(t.steps.qa.status, "gate_failed");
+  assert.equal(engine.scanResult(t, "scan", { status: "ok", clean: true, grave: false, summary: "Scansione pulita" }).ok, true);
+  assert.equal(engine.submit(t, "security", { assignmentId: t.assignments.security.id, verdict: "passed", summary: "ok", models: ["d"] }).ok, true);
   assert.equal(t.steps.frontend.rejected, true);
   assert.match(engine.brief(t, t.assignments.frontend), new RegExp(`riserva ${cfg().reserve}`));
 });

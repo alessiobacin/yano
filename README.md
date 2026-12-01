@@ -349,11 +349,19 @@ di scrittura (t50, contratto v29) sono da eseguire su macOS: su Linux sono `skip
    piano e contratto API (backend) → controllo del piano (CTO)
      ├─ backend in TDD ─────────→ review
      └─ frontend sul contratto ─→ review
-   → test end-to-end (QA) → revisione di sicurezza → merge
-   (i difetti tornano al responsabile)
+   → QA visuale e scansione (motore)
+     ├─ test end-to-end (QA) ────────┐
+     └─ revisione di sicurezza ──────┤ in parallelo, porte diverse, stesso commit
+   → merge (solo se passano entrambi)
+   (i difetti di tutti e due tornano al responsabile in un solo giro)
    ```
 
    La revisione di sicurezza usa un modello diverso da chi ha scritto il codice. Il CTO può approvare di saltarla solo per modifiche piccole che non toccano accessi, dati, input, rete, dipendenze o segreti. È la lettura di un agente con `npm audit`: non sostituisce un'analisi di sicurezza professionale.
+
+   QA e revisione di sicurezza girano **insieme** sullo stesso commit, su porte diverse (3100 e 3101),
+   senza modificare i file. Se uno boccia, il merge non parte e i difetti di tutti e due tornano allo
+   sviluppatore in un solo giro; dopo la correzione i controlli si rifanno con le regole di sempre.
+   Security resta saltabile dal piano come prima.
 
 4. **Merge automatico** nel branch del progetto. File non committati, conflitti o progetto andato avanti vengono gestiti e ricontrollati. Yano non fa push né deploy se non sono nel brief.
 5. **Verifica dell'utente.** Dopo il merge il task passa a **da verificare**: gli agenti restano aperti e ti arriva l'avviso con cosa controllare. Si chiude solo col tuo `yano ok`; `yano resume` riesuma un agente o il team (vedi «Verifica: il task resta aperto finché non dai l'ok»).
@@ -1044,6 +1052,7 @@ La suite del progetto la esegue **il motore**, non gli agenti: prima di ogni inc
 - **Pacchetto di revisione** nel brief di chi controlla: elenco dei file toccati, diff (troncato a 20000 caratteri, con il percorso del file completo), esito della suite con gli errori, riepilogo della scansione e l'ordine di non rilanciare la suite.
 - **In sviluppo** l'agente esegue solo i test dei file che tocca: la suite intera è compito del motore.
 - **QA senza interfaccia**: se il task non ha pagine (frontend saltato e nessun file di interfaccia), il gate prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.
+- **Controlli in parallelo**: nel playbook `feature` QA e revisione di sicurezza partono insieme, sullo stesso commit, su porte diverse (3100 e 3101) e senza modificare i file. Il merge parte solo se passano entrambi; se uno boccia, i difetti di tutti e due tornano allo sviluppatore in un solo giro. Security resta saltabile dal piano come prima.
 
 Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo script `test` di `package.json`).
 
