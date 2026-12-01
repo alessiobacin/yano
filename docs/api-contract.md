@@ -8070,3 +8070,124 @@ su Debian 12 aarch64 con `HOME` temporanea (riepilogo corretto, uscita `0`, ness
 download reale di `herdr` v0.9.5 con impronta, estrazione, symlink e `herdr --version` = `herdr 0.9.5`,
 rifiuto reale di un'impronta sbagliata. **Non** provati: Windows (`install.ps1` mai eseguito) e macOS
 (solo simulato).
+
+# Contratto v31 — richiesta di autorizzazione: senza comando è un errore (task t57)
+
+Bug trovato in t53: il revisore, per fare debug, ha mandato al motore `op: "guard"` con `why: "probe"`
+e **senza comando**. Il motore ha creato un `task.pending` vuoto (`label` assente), il task è rimasto
+fermo e la coda mostrava «in attesa di una tua risposta: domanda aperta», senza niente da autorizzare.
+Da qui: `guard` valida la richiesta **prima** di toccare il task, e il motivo in coda dice cosa si aspetta.
+
+Questa è una **operazione del motore** (bus MQTT, `TEAM_OPS`), non una rotta HTTP: nessun endpoint nuovo.
+
+## A. `op: "guard"` — input e validazione
+
+Messaggio sul topic del motore: `{ op: "guard", taskId, role, server, command, why, missing, reqId }`.
+Il motore risponde `{ ok: true, data }` oppure `{ ok: false, error }`; l'estensione, su `ok: false`,
+trasforma `error` in un'eccezione: il testo arriva all'agente così com'è.
+
+| campo | tipo | obbligatorio | regola |
+|---|---|---|---|
+| `taskId` | stringa | sì | task esistente (`task sconosciuto: …` altrimenti) |
+| `role` | stringa non vuota | sì | ruolo presente in `task.assignments` per la via `missing`; per l'autorizzazione basta che sia una stringa |
+| `server` | stringa non vuota | no | nome del server della cassaforte oppure `"locale"`; se c'è deve essere una stringa non vuota |
+| `command` | stringa non vuota | sì, **salvo** via `missing` | spazi ai bordi ignorati; vuota, di soli spazi o di tipo diverso → errore; massimo 2000 caratteri (arriva da un container: non è un campo libero) |
+| `why` | stringa non vuota | sì, **salvo** via `missing` | motivo del fermo, **ripulito prima di essere salvato** con lo stesso `cleanWhy` delle credenziali (una riga, senza caratteri di controllo, max 120); vuoto dopo la pulizia → errore |
+| `missing` | stringa o array di stringhe | no | via «credenziali mancanti»: nomi validati con `normalizeCredentials` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, max 20), almeno uno |
+
+`missing` presente e non vuoto (stringa, oppure array) → via credenziali: `command` e `why` non servono.
+`missing` vuoto (`""`, `[]`, `null`) → vale come assente: serve `command`.
+
+## B. Errori (tutti `{ ok: false, error }`, nessuna scrittura sul task)
+
+| caso | messaggio (prefisso stabile, verificato dai test) | stato del task |
+|---|---|---|
+| `command` assente/vuoto/spazi | `richiesta di autorizzazione senza comando: serve un comando (stringa non vuota) e un motivo (why); i nomi di credenziale mancante vanno in missing` | intatto: nessun `pending`, nessuna voce nel diario |
+| `command` di tipo sbagliato (numero, oggetto, array) | idem, con `comando non valido: attesa una stringa` | intatto |
+| `why` assente/vuoto/spazi (anche dopo la pulizia) | `richiesta di autorizzazione senza motivo: why è obbligatorio (una riga che dice cosa si perde)` | intatto |
+| `command` più lungo di 2000 caratteri | `richiesta non valida: comando troppo lungo (massimo 2000 caratteri)` | intatto |
+| `role` non stringa o vuota | `richiesta non valida: role deve essere una stringa non vuota` | intatto |
+| `server` non stringa, o vuota quando c'è | `richiesta non valida: server deve essere una stringa non vuota` | intatto |
+| via `missing` senza ruoli validi | `richiesta di credenziali senza ruolo valido: <role> non è un ruolo del task` | intatto |
+| via `missing` con nomi non validi | `nome di credenziale non valido: …` (invariato, engine) | intatto |
+| via `missing` senza nomi utili | `serve almeno un nome di credenziale` (invariato, engine) | intatto |
+| pending già aperto **diverso** | `c'è già una richiesta in attesa (<cosa>): va risolta prima di chiederne un'altra` | intatto: il pending esistente resta identico |
+
+«Diverso» = cambia la richiesta: per l'autorizzazione la coppia `(server, command)`; per le credenziali
+l'insieme dei nomi. Una richiesta **identica** a quella in attesa è idempotente: `{ ok: true, data: { allowed: false } }`
+(per `missing`: `{ allowed: false, missing: [...] }`), senza riscrivere il pending.
+
+## C. Esiti leciti (invariati)
+
+- Comando rischioso con `command` + `why` e comando identico già approvato → `{ allowed: true, denied: false }`;
+  già negato → `{ allowed: false, denied: true }`.
+- Comando rischioso da decidere → `{ allowed: false }`, `task.pending = { kind: "command", label, server, command, why, role, at }`
+  (`label` = `[server] command`, oppure il solo `command` senza server) e una voce `watchdog` nel diario.
+  `why` nel pending è quello ripulito (una riga, max 120): oggi ci finisce il testo grezzo del container.
+- Credenziale mancante con nomi validi → `{ allowed: false, missing: [...] }`, `pending.kind === "credentials"`,
+  passo `blocked`, comandi costruiti dal motore (`yano server check <nome>` / `yano env set <nome>`).
+- Eccezioni alla scansione → `pending.kind === "scan"`, decise da `approve`: qui non cambia niente.
+
+## D. Motivo di fermo in coda (`src/queue.mjs`, `halted`)
+
+La coda non mostra più «in attesa di una tua risposta: domanda aperta»: dice cosa aspetta davvero.
+
+| pending | motivo della voce |
+|---|---|
+| comando da autorizzare | `in attesa della tua autorizzazione: [web1] comando` |
+| credenziali | `in attesa delle credenziali: servono credenziali: X` (di norma precede il passo bloccato) |
+| eccezioni alla scansione | `in attesa della tua decisione sulle eccezioni alla scansione: …` |
+
+## E. Criteri di accettazione (verificabili)
+
+1. `guard` con solo `why` → errore che dice «senza comando»; `task.pending` assente e diario senza voci nuove.
+2. `command` `""`, `"   "`, `42`, `[]`, `{}` → stesso errore, task intatto.
+3. `why` assente o vuoto → errore «senza motivo», task intatto.
+4. `role`/`server` di tipo sbagliato → errore «richiesta non valida», task intatto.
+5. Con un pending aperto (comando, credenziali o scansione) una richiesta diversa → errore «già una richiesta
+   in attesa», pending e passo invariati; la richiesta identica è idempotente e non riscrive il pending.
+6. Comando rischioso, credenziale mancante ed eccezioni alla scansione: comportamento e test esistenti invariati.
+7. Coda: il motivo di una voce ferma su un comando dice «in attesa della tua autorizzazione: …».
+8. Suite verde; nessuna richiesta di autorizzazione senza comando può più creare un pending vuoto.
+9. `why` con caratteri di controllo o più lungo di 120 caratteri → nel pending e nel diario c'è la riga
+   ripulita; `command` oltre 2000 caratteri → errore «comando troppo lungo», task intatto.
+
+## F. Cosa NON cambia
+
+- Nessuna rotta HTTP nuova, nessun campo nuovo nelle risposte di `status`.
+- `approve` invariato: decide il pending che c'è; un pending `credentials` o `scan` continua a passare dai suoi rami.
+- `TEAM_OPS` invariato: `guard` resta l'unica operazione di autorizzazione per i team in container.
+- Il broker e `/v1/exec` non si toccano.
+
+## G. File toccati e test
+
+| file | cosa |
+|---|---|
+| `src/daemon.mjs` (`ops.guard`) | validazione di `command`, `why`, `role`, `server` e protezione del pending aperto, prima di ogni scrittura |
+| `src/engine.mjs` (`cleanWhy`) | reso esportato (era privato): una sola regola per ripulire un motivo, quella delle credenziali |
+| `src/queue.mjs` (`halted`) | motivo di fermo per tipo di pending |
+| `test/guard-request.test.mjs` (nuovo) | A–E: sei casi di rifiuto, pending diverso, idempotenza, casi leciti invariati |
+| `test/approve.test.mjs` (aggiornato) | il giro di approvazione non si appoggia più alla sovrascrittura del pending |
+| `test/queue.test.mjs` (un test) | il motivo della voce ferma su un comando |
+
+Passo frontend non necessario: nessuna UI tocca questa operazione. QA visuale: nessuna.
+
+## H. Confine di sicurezza (perché serve il passo `security`)
+
+`guard` è l'unica porta con cui un agente in container chiede il permesso di eseguire qualcosa:
+riceve messaggi MQTT che un container può scrivere, e il loro contenuto finisce nello stato del task
+(`pending`) e nella coda che l'utente legge. La correzione tocca quel confine, quindi la revisione di
+sicurezza ha qualcosa da guardare, non è una formalità:
+
+1. **Nessun pending senza contenuto**: dopo la correzione non può nascere un pending senza comando,
+   motivo o nomi validi; nessun `label` vuoto finisce in coda o in un avviso.
+2. **Testo del container dentro i limiti**: `why` passa da `cleanWhy` (una riga, no caratteri di
+   controllo, max 120) e `command` ha un tetto di 2000 caratteri; non c'è modo di gonfiare il file del
+   task, il diario o il messaggio della coda con un payload arbitrario.
+3. **Nessuna nuova superficie**: nessuna rotta HTTP, nessun campo nuovo, nessun percorso che scriva
+   segreti; gli errori tornano solo a chi ha fatto la richiesta e contengono solo testo già suo più i
+   nomi dei campi.
+4. **Pending protetto**: un container non può sostituire una decisione in attesa dell'utente con una
+   propria (né sovrascrivere un'attesa di credenziali o di eccezioni alla scansione).
+5. **Invarianti esistenti intatti**: `TEAM_OPS` (un container chiede, non approva), `guard.mjs` sui
+   comandi locali, broker e `/v1/exec` non toccati; nessun valore di segreto passa di qui.
