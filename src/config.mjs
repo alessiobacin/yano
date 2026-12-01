@@ -74,7 +74,8 @@ export function modelRuleErrors(team, playbook) {
   if (advisor) {
     if (advisor === AUTO_MODEL) errors.push(`advisor: serve un modello esplicito`);
     const checkers = playbook.steps.flatMap((s) => (s.kind === "gate" ? [s.role] : s.review ? [s.review] : []));
-    for (const role of new Set(checkers)) if (bareModel(model(role)) === bareModel(advisor)) errors.push(`advisor e ${role} (che controlla) usano lo stesso modello (${advisor})`);
+    // Il capo del team (escalateTo) e l'advisor sono entrambi "i modelli più capaci": possono coincidere.
+    for (const role of new Set(checkers)) if (role !== playbook.escalateTo && bareModel(model(role)) === bareModel(advisor)) errors.push(`advisor e ${role} (che controlla) usano lo stesso modello (${advisor})`);
   }
   return [...new Set(errors)];
 }

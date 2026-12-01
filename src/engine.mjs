@@ -169,11 +169,12 @@ function sendBack(task, id, feedback) {
 }
 
 // Chi controlla deve essere un altro modello: si confrontano quelli che hanno risposto davvero.
-function independent(task, ids, checker) {
+function independent(task, ids, checker, { lead = false } = {}) {
   return ids.every((id) => {
     const { authorModels, advisorModels = [] } = task.steps[id];
-    // Chi controlla non deve essere nemmeno l'advisor: approverebbe un'idea sua.
-    const involved = [...authorModels, ...advisorModels].map(bareModel);
+    // Chi controlla non deve essere nemmeno l'advisor: approverebbe un'idea sua. Fa eccezione il capo
+    // del team (escalateTo), che per scelta può usare lo stesso modello dell'advisor; l'autore mai.
+    const involved = [...authorModels, ...(lead ? [] : advisorModels)].map(bareModel);
     return authorModels.length && checker.length && !checker.some((m) => involved.includes(bareModel(m)));
   });
 }
@@ -284,7 +285,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   }
   if (a.kind === "review" || a.kind === "gate") {
     const checked = (a.kind === "gate" ? d.fixes : [id]).filter((c) => !task.steps[c].skipped);
-    if (!independent(task, checked, models)) {
+    if (!independent(task, checked, models, { lead: role === task.playbook.escalateTo })) {
       delete task.assignments[role];
       step.status = "blocked";
       const reason = `controllo non indipendente: chi controlla ha usato [${models.join(", ")}], chi ha lavorato [${checked.flatMap((c) => task.steps[c].authorModels).join(", ")}]. Cambia modello con "yano model set" e poi riprendi il task.`;
