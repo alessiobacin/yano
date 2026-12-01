@@ -15,13 +15,14 @@ description: Formato esatto dei team e degli agenti di yano (team.json, agent.js
   "dependencies": { "apt": [], "npm": [] },
   "variables": [{ "name": "SERP_API_KEY", "description": "a cosa serve e dove si ottiene", "required": true, "secret": true }],
   "agents": {
-    "lead": { "model": "opencode-go:muse-spark-1.3-contributor", "prompt": "lead.md", "skills": ["..."], "cli": { "curl": "a cosa serve" },
+    "lead": { "level": "manager", "prompt": "lead.md", "skills": ["..."], "cli": { "curl": "a cosa serve" },
       "mcp": { "nome": { "command": "npx", "args": ["-y", "pacchetto@versione"], "env": { "SERP_API_KEY": "${SERP_API_KEY}" }, "requires": ["SERP_API_KEY"], "exposure": "deferred" } } }
   }
 }
 ```
 - `workspace`: "documents" se produce documenti; ometterlo se lavora su un progetto di codice.
-- Modelli disponibili: `opencode-go:muse-spark-1.3-contributor`, `opencode-go:deepseek-v4.1-flash`, `group:kimi-k3.1-pro`. Chi controlla ha un modello diverso da chi ha fatto.
+- `level` è obbligatorio per ogni ruolo: `manager` per chi decide (il `escalateTo` del playbook) e `worker` per chi lavora o controlla. I modelli non si scrivono nel team: li sceglie chi installa nei suoi livelli (`~/.yano/levels.json`), così il pacchetto non invecchia. `model` resta ammesso solo come eccezione dichiarata, con un id servito da llmProxy.
+- Chi controlla ha un modello diverso da chi ha fatto: lo garantiscono i livelli (controllori da `workers[0]`, autori da `workers[1]`). Se due ruoli che si controllano hanno lo stesso `model` esplicito, il pacchetto viene bocciato.
 - `cli`: solo comandi che esistono nel container (git, rg, curl, node, npm, npx) o portati da `dependencies`.
 - MCP remoti: `{ "url": "https://…", "headers": { "Authorization": "Bearer ${NOME}" } }`. In env e headers solo `${NOME}`, mai valori.
 - `dependencies`: nomi di pacchetti Debian (apt) e npm globali. Il container lo genera yano.
@@ -51,7 +52,7 @@ agent.json  prompts/<ruolo>.md  skills/<skill>/SKILL.md  README.md (facoltativo)
 ```json
 {
   "role": "seo-auditor", "description": "cosa fa e quando usarlo",
-  "agent": { "model": "opencode-go:deepseek-v4.1-flash", "prompt": "seo-auditor.md", "skills": ["seo-audit"],
+  "agent": { "level": "worker", "prompt": "seo-auditor.md", "skills": ["seo-audit"],
     "cli": { "curl": "leggere pagine pubbliche" },
     "mcp": { "serp": { "command": "npx", "args": ["-y", "serp-mcp@1.2.3"], "env": { "SERP_API_KEY": "${SERP_API_KEY}" }, "exposure": "deferred" } } },
   "variables": [{ "name": "SERP_API_KEY", "description": "a cosa serve e dove si ottiene", "secret": true }],
@@ -60,7 +61,8 @@ agent.json  prompts/<ruolo>.md  skills/<skill>/SKILL.md  README.md (facoltativo)
 ```
 - `role`: minuscole, numeri e trattini, un ruolo che il team di destinazione non ha già.
 - `prompt` è il nome del file dentro `prompts/`; ogni skill ha `skills/<skill>/SKILL.md`.
-- Soliti vincoli: modello esplicito, MCP con `command` o `url`, in env/headers solo `${NOME}`, `variables` senza valori.
+- `agent.level` (`manager` o `worker`) basta; `agent.model` è l'eccezione. Senza né `level` né `model` il pacchetto non passa.
+- Soliti vincoli: MCP con `command` o `url`, in env/headers solo `${NOME}`, `variables` senza valori.
 - L'import aggiunge solo il ruolo e i file: non tocca gli altri agenti, le variabili esistenti, i permessi o i segreti del team.
 
 ## Controllo

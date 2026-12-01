@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as engine from "../src/engine.mjs";
-import { loadPlaybook, loadTeam, modelRuleErrors } from "../src/config.mjs";
+import { loadPlaybook, loadTeam, modelRuleErrors, resolveTeam } from "../src/config.mjs";
 
 const make = () => engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
 const send = (t, role, verdict, extra = {}) => {
@@ -101,7 +101,7 @@ test("scanResult senza scansione in corso è rifiutato", () => {
 });
 
 test("il playbook con la scansione passa il controllo dei modelli; un gate non può correggerla", () => {
-  const team = loadTeam("dev");
+  const team = resolveTeam(loadTeam("dev"), loadPlaybook("feature"));
   assert.deepEqual(modelRuleErrors(team, loadPlaybook("feature")), []);
   const bad = JSON.parse(JSON.stringify(loadPlaybook("feature")));
   bad.steps.find((s) => s.id === "qa").fixes.push("scan");

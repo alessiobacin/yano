@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as engine from "../src/engine.mjs";
 import * as diary from "../src/diary.mjs";
-import { loadPlaybook, loadTeam, modelRuleErrors } from "../src/config.mjs";
+import { loadPlaybook, loadTeam, modelRuleErrors, resolveTeam } from "../src/config.mjs";
 
 const make = () => engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
 const send = (t, role, verdict, extra = {}) => {
@@ -179,8 +179,9 @@ test("nessuno si controlla da solo: stesso modello, o modello ignoto, blocca il 
 });
 
 test("la configurazione del team rispetta il controllo incrociato", () => {
-  const team = loadTeam("dev");
   const playbook = loadPlaybook("feature");
+  // Il team dichiara i livelli (v32): le regole si controllano sulla vista risolta.
+  const team = resolveTeam(loadTeam("dev"), playbook);
   assert.deepEqual(modelRuleErrors(team, playbook), []);
   team.agents.reviewer.model = "deepseek-v4.1-flash@un-account";
   assert.ok(modelRuleErrors(team, playbook).some((e) => /stesso modello/.test(e)));
@@ -247,7 +248,7 @@ test("chi controlla non consulta l'advisor e non può coincidere con lui", () =>
   send(t, "reviewer", "approved");
   assert.equal(t.steps.backend.status, "blocked");
   assert.equal(engine.advisorEligible(t, { kind: "gate", step: "qa" }), false);
-  const team = loadTeam("dev");
+  const team = resolveTeam(loadTeam("dev"), loadPlaybook("feature"));
   team.advisor = { model: team.agents.reviewer.model };
   assert.ok(modelRuleErrors(team, loadPlaybook("feature")).some((e) => /^advisor/.test(e)));
   team.advisor = { model: "un-terzo-modello" };
@@ -665,8 +666,8 @@ test("memoria: il blocco sta dopo l'obiettivo e prima dei risultati precedenti",
 });
 
 test("il capo del team può avere il modello dell'advisor, gli altri controllori no", () => {
-  const team = loadTeam("dev");
   const playbook = loadPlaybook("feature");
+  const team = resolveTeam(loadTeam("dev"), playbook);
   team.agents[playbook.escalateTo].model = team.advisor.model;
   assert.deepEqual(modelRuleErrors(team, playbook), []);
   team.agents.reviewer.model = team.advisor.model;
@@ -676,4 +677,37 @@ test("il capo del team può avere il modello dell'advisor, gli altri controllori
   send(t, "backend", "done");
   send(t, "cto", "approved", { models: ["consigliere"] });
   assert.equal(t.steps.plan.status, "done");
+});
+
+test("manager: contano le voci terminali del capo, mai l'incarico che parte", () => {
+  const t = make();
+  t.manager = { role: "cto", model: "group:kimi-k3.1-pro" };
+  const use = (history) => {
+    t.history = history;
+    return engine.managerUse(t);
+  };
+  const assign = { type: "assign", role: "cto" };
+  const usage = { input: 100, output: 10 };
+  const empty = use([]);
+  assert.deepEqual([empty.role, empty.model, empty.calls, empty.usage.input, empty.usage.output], ["cto", "group:kimi-k3.1-pro", 0, 0, 0]);
+  assert.deepEqual(use([assign, { type: "deliver", role: "cto", usage }]).calls, 1);
+  assert.deepEqual([use([assign, { type: "question", role: "cto", usage }]).calls, use([assign, { type: "question", role: "cto", usage }]).usage.input], [1, 100]);
+  assert.deepEqual([use([assign, { type: "blocked", role: "cto", usage }]).calls, use([assign, { type: "blocked", role: "cto", usage }]).usage.output], [1, 10]);
+  const two = use([assign, { type: "deliver", role: "cto", usage }, { type: "deliver", role: "cto", usage }]);
+  assert.deepEqual([two.calls, two.usage.input], [2, 200]);
+  assert.equal(use([{ type: "deliver", role: "backend", usage }, { type: "assign", role: "cto" }]).calls, 0);
+  // Una voce senza usage conta come intervento, ma non somma token.
+  const noUsage = use([{ type: "deliver", role: "cto" }]);
+  assert.deepEqual([noUsage.calls, noUsage.usage.input], [1, 0]);
+});
+
+test("manager: la consegna vera del capo conta una volta sola, e il diario lo dice", () => {
+  const t = make();
+  t.manager = { role: "cto", model: "group:kimi-k3.1-pro" };
+  assert.match(diary.render(t), /## Manager\nmanager: cto \(group:kimi-k3\.1-pro\) — non interpellato/);
+  send(t, "backend", "done");
+  send(t, "cto", "approved", { usage: { input: 1200, output: 80 } });
+  const { manager } = engine.summarize(t);
+  assert.deepEqual([manager.role, manager.calls, manager.usage.input, manager.usage.output], ["cto", 1, 1200, 80]);
+  assert.match(diary.render(t), /## Manager\nmanager: cto \(group:kimi-k3\.1-pro\) — 1 interventi, 1 200 token in, 80 out/);
 });

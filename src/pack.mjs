@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as engine from "./engine.mjs";
-import { ROOT, AUTO_MODEL, readJson, writeJson, modelRuleErrors } from "./config.mjs";
+import { ROOT, AUTO_MODEL, readJson, writeJson, modelRuleErrors, resolveTeam, validModelId } from "./config.mjs";
 import { checkName } from "./env.mjs";
 import { EXTENSIONS } from "./herdr.mjs";
 
@@ -66,6 +66,8 @@ export function validateTeam(dir) {
   for (const [role, a] of roles) {
     if (!NAME.test(role)) fail(`ruolo non valido: ${role}`);
     if (!a.prompt || !files.includes(`prompts/${a.prompt}`)) fail(`${role}: manca prompts/${a.prompt}`);
+    // L'id del modello arriva da fuori: si valida qui, non diventa mai un comando né un percorso.
+    if (a.model && a.model !== AUTO_MODEL && !validModelId(a.model)) fail(`${role}: modello non valido: ${a.model}`);
     for (const s of a.skills ?? []) if (!files.includes(`skills/${s}/SKILL.md`)) fail(`${role}: manca skills/${s}/SKILL.md`);
     for (const [name, m] of Object.entries(a.mcp ?? {})) if (!m.command && !m.url) fail(`${role}: l'MCP ${name} non ha command né url`);
   }
@@ -144,9 +146,18 @@ export function validateTeam(dir) {
         if (s.type !== "merge" && (!team.agents?.[s.role] || !s.goal)) fail(`${name}/${s.id}: servono role (del team) e goal`);
         if (s.kind !== "gate" && !team.agents?.[s.review]) fail(`${name}/${s.id}: review deve essere un ruolo del team`);
       }
+      // Una sola vista risolta (v32, B-bis): la usano le regole e la simulazione, che con i livelli
+      // non troverebbe il modello scritto nel team.json.
       if (!errors.length) {
-        for (const e of modelRuleErrors(team, p)) fail(`${name}: ${e}`);
-        if (!errors.length && !reachesMerge(p, team)) fail(`${name}: simulando il flusso non si arriva al merge (controlla needs, review e modelli)`);
+        let view;
+        try {
+          view = resolveTeam(team, p);
+        } catch (err) {
+          fail(`${name}: ${err.message}`);
+          continue;
+        }
+        for (const e of modelRuleErrors(view, p)) fail(`${name}: ${e}`);
+        if (!errors.length && !reachesMerge(p, view)) fail(`${name}: simulando il flusso non si arriva al merge (controlla needs, review e modelli)`);
       }
     } catch (err) {
       fail(`playbooks/${name}.json: ${err.message}`);
@@ -196,7 +207,11 @@ export function validateAgent(pkg) {
   const agent = pkg?.agent ?? {};
   if (!agent.prompt || !Object.hasOwn(files, `prompts/${agent.prompt}`)) fail(`${role}: manca prompts/${agent.prompt}`);
   for (const s of agent.skills ?? []) if (!Object.hasOwn(files, `skills/${s}/SKILL.md`)) fail(`${role}: manca skills/${s}/SKILL.md`);
-  if (!agent.model || agent.model === AUTO_MODEL) fail(`${role}: serve un modello esplicito (con "${AUTO_MODEL}" non si sa chi risponde)`);
+  // Il livello è la scelta normale (v32); il modello esplicito resta l'eccezione dichiarata.
+  if (agent.level !== undefined && !["manager", "worker"].includes(agent.level)) fail(`${role}: level deve essere manager o worker`);
+  if (!agent.level && !agent.model) fail(`${role}: serve un modello esplicito o un livello (manager, worker)`);
+  else if (agent.model === AUTO_MODEL) fail(`${role}: serve un modello esplicito (con "${AUTO_MODEL}" non si sa chi risponde)`);
+  if (agent.model && agent.model !== AUTO_MODEL && !validModelId(agent.model)) fail(`${role}: modello non valido: ${agent.model}`);
   for (const [name, m] of Object.entries(agent.mcp ?? {})) {
     if (!m.command && !m.url) fail(`${role}: l'MCP ${name} non ha command né url`);
     for (const [k, v] of Object.entries({ ...m.env, ...m.headers })) if (/KEY|TOKEN|SECRET|PASS|AUTH|CRED/i.test(k) && !/\$\{\w+\}/.test(String(v))) fail(`${role}/${name}: ${k} deve richiamare una variabile con \${NOME}`);

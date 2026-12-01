@@ -23,7 +23,6 @@
   ],
   "agents": {
     "researcher": {
-      "model": "opencode-go:deepseek-v4.1-flash",
       "prompt": "researcher.md",
       "skills": [
         "yano-team-format"
@@ -69,10 +68,10 @@
           ],
           "exposure": "deferred"
         }
-      }
+      },
+      "level": "worker"
     },
     "designer": {
-      "model": "opencode-go:muse-spark-1.3-contributor",
       "prompt": "designer.md",
       "skills": [
         "yano-team-format"
@@ -81,10 +80,10 @@
         "curl": "leggere pagine e API pubbliche",
         "npm": "cercare pacchetti (npm view, npm search)"
       },
-      "mcp": {}
+      "mcp": {},
+      "level": "manager"
     },
     "builder": {
-      "model": "opencode-go:deepseek-v4.1-flash",
       "prompt": "builder.md",
       "skills": [
         "yano-team-format"
@@ -103,10 +102,10 @@
           ],
           "exposure": "deferred"
         }
-      }
+      },
+      "level": "worker"
     },
     "tester": {
-      "model": "opencode-go:muse-spark-1.3-contributor",
       "prompt": "tester.md",
       "skills": [
         "yano-team-format"
@@ -116,10 +115,10 @@
         "npm": "cercare pacchetti (npm view, npm search)",
         "node": "yano team pack"
       },
-      "mcp": {}
+      "mcp": {},
+      "level": "worker"
     },
     "agent-builder": {
-      "model": "opencode-go:deepseek-v4.1-flash",
       "prompt": "agent-builder.md",
       "skills": [
         "yano-team-format"
@@ -138,7 +137,8 @@
           ],
           "exposure": "deferred"
         }
-      }
+      },
+      "level": "worker"
     }
   },
   "extensions": [
@@ -146,7 +146,6 @@
   ],
   "advisor": {
     "maxPerStep": 2,
-    "maxPerTask": 5,
-    "model": "group:kimi-k3.1-pro"
+    "maxPerTask": 5
   }
 }

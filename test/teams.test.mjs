@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-teams-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 process.env.YANO_WORK = path.join(tmp, "work");
-const { ROOT, modelRuleErrors, readJson } = await import("../src/config.mjs");
+const { ROOT, modelRuleErrors, readJson, resolveTeam } = await import("../src/config.mjs");
 const teams = await import("../src/teams.mjs");
 const engine = await import("../src/engine.mjs");
 
@@ -67,7 +67,9 @@ test("conversione: prompt senza Paperclip, playbook valido, modelli diversi, MCP
   assert.deepEqual(team.agents.web.mcp, {});
   assert.deepEqual(team.mcpAvailable.github.needs, ["GH_TOKEN"]);
   const playbook = readJson(path.join(dir, "playbooks", `${team.playbook}.json`));
-  assert.deepEqual(modelRuleErrors(team, playbook), []);
+  // Dopo l'import i ruoli dichiarano il livello, non il modello (v32): chi installa usa i suoi livelli.
+  assert.ok(Object.values(team.agents).every((a) => a.level && !a.model), JSON.stringify(Object.values(team.agents).map((a) => [a.level, a.model])));
+  assert.deepEqual(modelRuleErrors(resolveTeam(team, playbook), playbook), []);
   assert.deepEqual(playbook.steps.map((s) => s.id), ["s1", "s2", "s3", "s4", "merge"]);
   assert.deepEqual(playbook.steps[3].needs, ["s2", "s3"]);
   assert.equal(playbook.steps[3].role, "lead");
@@ -78,7 +80,7 @@ test("conversione: prompt senza Paperclip, playbook valido, modelli diversi, MCP
 
   // Il motore porta il playbook importato fino al merge, saltando un passo facoltativo.
   const { task } = engine.createTask(playbook, { id: "t1", title: "x", description: "d", worktree: "/w", port: 1 });
-  const model = (role) => team.agents[role].model;
+  const model = (role) => resolveTeam(team, playbook).agents[role].model;
   const give = (role, extra) => {
     const a = task.assignments[role];
     const plan = playbook.steps.find((s) => s.id === a.step)?.allowSkip;
@@ -135,7 +137,7 @@ test("un solo ruolo: arriva un revisore; troppi vincoli: errore chiaro", () => {
   assert.deepEqual(r.agents, ["uno", "yano-reviewer"]);
   assert.deepEqual(r.playbooks, ["incarico"]);
   const clique = { escalateTo: "a", steps: [["a", "b"], ["a", "c"], ["a", "d"], ["b", "c"], ["b", "d"], ["c", "d"]].map(([role, review]) => ({ role, review })) };
-  assert.throws(() => teams.assignModels(["a", "b", "c", "d"], [clique]), /servono più di 3 modelli/);
+  assert.throws(() => teams.assignLevels(["a", "b", "c", "d"], [clique]), /servono più di 2 modelli lavoratori/);
   write(path.join(single, "pack.json"), JSON.stringify({ format: "agents-workflows-pack/v1", name: "x", agents: [{ key: "uno", dir: "../.." }] }));
   assert.throws(() => teams.importTeam(teams.readSource(single)[0], { as: "cattivo", root }), /fuori dal pacchetto/);
 });

@@ -21,7 +21,7 @@ import { scan, writeScan } from "./scan.mjs";
 import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
 import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
-import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, orchestratorFile, teamPlaybooks } from "./config.mjs";
+import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween } from "./git.mjs";
 import { runSuite, ensureReport, reportPath, readReport, writeReport, labelTriage } from "./tests.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
@@ -691,9 +691,21 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
+  // I modelli del task: quelli congelati alla creazione, o risolti e persistiti una volta se il task è
+  // legacy (scritto da una versione che non li salvava). Mai riletti da levels.json a ogni spawn.
+  function modelsOf(task) {
+    if (task.models) return task.models;
+    const team = loadTeam(task.team);
+    const levels = loadLevels();
+    task.models = snapshotModels(team, task.playbook, levels);
+    task.manager ??= { role: task.playbook.escalateTo, model: resolveTeam(team, task.playbook, levels).manager };
+    save(task);
+    return task.models;
+  }
+
   function spawnAgent(task, role) {
     const team = loadTeam(task.team);
-    const spec = team.agents[role];
+    const spec = { ...team.agents[role], model: modelsOf(task).agents?.[role] ?? team.agents[role].model };
     const id = agentId(task, role);
     const promptFile = path.join(HOME, "run", `${id}.md`);
     const clis = Object.entries(spec.cli ?? {}).map(([c, note]) => `- ${c}: ${note}`).join("\n") || "- nessuna in particolare";
@@ -738,7 +750,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   function spawnOrchestrator() {
     const runtime = orchestratorRuntime();
     const secretsNow = ensureSecrets([]);
-    const spec = readJson(orchestratorFile);
+    // L'orchestratore è unico e globale: il livello si legge all'avvio, cambiarlo chiede un riavvio.
+    const spec = { model: loadLevels().orchestrator };
     // Gli MCP passano dal broker con l'identità dell'orchestratore: nessun valore arriva a lui.
     const vaultInfo = vault.agentVault(ORCH, vault.url());
     // Il finto Herdr dei test può implementare solo openTab: il resto viene dall'API vera.
@@ -1387,7 +1400,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       const failed = [await health.checkBroker(), await health.checkLlm(), ...(await health.checkTeam(teamName, 5 * 60_000, { probe: true }))].filter((c) => !c.ok);
       if (failed.length) throw envError(new Error(`servizi non pronti, task non creato:\n${health.report(failed)}`));
-      const rule = modelRuleErrors(team, playbook);
+      // Una sola vista risolta (v32, B-bis): regole, advisor e modelli del task vengono da qui.
+      const levels = loadLevels();
+      const view = resolveTeam(team, playbook, levels);
+      const rule = modelRuleErrors(view, playbook);
       if (rule.length) throw envError(new Error(`controllo incrociato non rispettato:\n${rule.join("\n")}`));
       let n = 1;
       // Id imposto dalla coda: riservato su file prima della creazione, quindi un doppione è un errore.
@@ -1409,7 +1425,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         return to;
       });
       const attached = inBox && copies.length ? boxes.copyIn(teamName, copies, `/work/attachments/${id}`) : copies;
-      const advisor = team.advisor?.model ? { maxPerStep: 2, maxPerTask: 5, ...team.advisor } : null;
+      const advisor = view.advisor;
       // Risorse per task (v17, E): la più piccola 3100+10k libera fra i task vivi, e una cartella
       // temporanea sua. In container il percorso deve valere là dentro: uno del Mac non esisterebbe.
       const used = new Set([...tasks.values()].filter(engine.occupying).map((t) => t.port));
@@ -1425,7 +1441,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         fs.mkdirSync(tmp, { recursive: true });
       }
       const memoryState = { enabled: memory.enabled(), written: [], deleted: [] };
-      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [], images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...wt });
+      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [],
+        // I modelli si congelano qui: un cambio di livello vale per i task nuovi, non per questo (v32, B-bis).
+        models: snapshotModels(team, playbook, levels), manager: { role: playbook.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...wt });
       tasks.set(id, task);
       save(task);
       // Il registro si aggiorna solo a task nato: un errore dopo non lascia una cartella registrata.

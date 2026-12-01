@@ -4,7 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { AUTO_MODEL, BROKER, HOME, bareModel, ROOT, loadTeam, listTeams, teamRuleErrors, orchestratorFile, readJson, teamDir } from "./config.mjs";
+import { AUTO_MODEL, BROKER, HOME, bareModel, ROOT, loadTeam, listTeams, teamRuleErrors, loadLevels, levelsErrors, resolveTeam, teamPlaybooks, readJson, teamDir } from "./config.mjs";
 import { AGENT_DIR, EXTENSIONS, ORCHESTRATOR, usableMcp } from "./herdr.mjs";
 import * as box from "./box.mjs";
 import * as env from "./env.mjs";
@@ -217,7 +217,19 @@ export function checkModelRule(name) {
   return result(`controllo incrociato ${name}`, errors.length === 0, errors.join("; "));
 }
 
-const teamModels = (name) => [...new Set(Object.values(loadTeam(name).agents).map((a) => a.model ?? AUTO_MODEL))];
+// I ruoli con il modello risolto (v32, B-bis): con i livelli il team.json non scrive i modelli.
+const resolvedAgents = (team) => {
+  const agents = {};
+  for (const p of teamPlaybooks(team)) {
+    try {
+      Object.assign(agents, resolveTeam(team, p).agents);
+    } catch {
+      // la risoluzione rotta (pochi lavoratori) la dice checkModelRule
+    }
+  }
+  return agents;
+};
+const teamModels = (name) => [...new Set(Object.values(resolvedAgents(loadTeam(name))).map((a) => a.model).filter(Boolean))];
 
 // Un ruolo che punta a un modello non più servito: ruolo e modello per nome (contratto v27, F).
 // Un modello automatico non si controlla: non si sa chi risponde, quindi non si accusa nessuno.
@@ -234,12 +246,35 @@ export async function checkTeamModels(name, { models } = {}) {
     // `models` (lista o funzione) è iniettabile nei test: la rete non deve mai decidere un test.
     const read = models ?? (() => cached("llmproxy:modelli", 30 * 60_000, async () => ({ ok: true, models: await listModels() })).then((v) => v.models));
     const served = await (typeof read === "function" ? read() : read);
-    const issues = teamModelIssues(loadTeam(name).agents, served.map(bare));
+    const issues = teamModelIssues(resolvedAgents(loadTeam(name)), served.map(bare));
     return result(label, issues.length === 0, issues.join("\n"));
   } catch (e) {
     return result(label, true, `lista dei modelli non leggibile (lo dice llmproxy): ${e.message}`);
   }
 }
+
+// I livelli: id validi, niente gratuiti per orchestrazione e consulenza, file leggibile (v32, C/F).
+export function checkLevels() {
+  const name = "livelli dei modelli";
+  try {
+    const levels = loadLevels();
+    const errors = levelsErrors(levels);
+    if (errors.length) return result(name, false, errors.join("; "));
+    const line = `${levels.orchestrator} · ${levels.manager} · controllori ${levels.workers[0] ?? "-"} · autori ${levels.workers.slice(1).join(", ") || levels.workers[0] || "-"} · advisor ${levels.advisor}`;
+    return result(name, true, line);
+  } catch (err) {
+    return result(name, false, err.message);
+  }
+}
+
+// L'orchestratore è globale e viene dai livelli (v32, B): un file rotto non deve far esplodere la health.
+const orchestratorModel = () => {
+  try {
+    return loadLevels().orchestrator;
+  } catch {
+    return AUTO_MODEL;
+  }
+};
 
 export async function checkHerdr() {
   const r = await exec("herdr", ["status", "server"]);
@@ -293,19 +328,28 @@ export function requirementChecks({ system = detectSystem(), run } = {}) {
 }
 
 export async function checkAll({ probe = false, boxes = true } = {}) {
-  const orchestrator = readJson(orchestratorFile).model;
-  const base = await Promise.all([checkHerdr(), ...(await checkServices()), checkLlm(), checkCli("pi-bolt"), checkMemory(), ...requirementChecks(), ...(probe ? [probeModel(orchestrator)] : [])]);
+  const orchestrator = orchestratorModel();
+  const base = await Promise.all([checkHerdr(), ...(await checkServices()), checkLlm(), checkCli("pi-bolt"), checkMemory(), checkLevels(), ...requirementChecks(), ...(probe ? [probeModel(orchestrator)] : [])]);
   // boxes: false prima che il motore (e quindi il gateway) sia partito.
   // I team "su richiesta" si controllano quando si crea un loro task.
   const always = listTeams().filter((t) => !t.onDemand);
   const teams = (await Promise.all(always.filter((t) => boxes || !t.container).map((t) => checkTeam(t.name, 0, { probe })))).flat();
   // L'advisor non blocca i task: se è guasto si lavora senza, ma va saputo.
-  const advisors = probe ? await Promise.all([...new Set(always.map((t) => t.advisor?.model).filter(Boolean))].map(async (m) => ({ ...(await probeModel(m)), name: `advisor ${m}` }))) : [];
+  // L'advisor viene dal livello, salvo eccezione dichiarata nel team (v32, B).
+  const levelAdvisor = (() => {
+    try {
+      return loadLevels().advisor;
+    } catch {
+      return null;
+    }
+  })();
+  const advisorModels = [...new Set([levelAdvisor, ...always.map((t) => t.advisor?.model)].filter(Boolean))];
+  const advisors = probe ? await Promise.all(advisorModels.map(async (m) => ({ ...(await probeModel(m)), name: `advisor ${m}` }))) : [];
   return [...new Map([...base, ...teams, ...advisors].map((c) => [c.name, c])).values()];
 }
 
 // I controlli senza i quali yano non deve girare: gli stessi di `yano up` e del riavvio (v14, C).
-export const vitalNames = () => ["herdr", "mqtt", "cli pi-bolt", "llmproxy", `modello ${readJson(orchestratorFile).model}`, "estensione caveman"];
+export const vitalNames = () => ["herdr", "mqtt", "cli pi-bolt", "llmproxy", `modello ${orchestratorModel()}`, "estensione caveman"];
 export const vitalFails = (checks = []) => {
   const vital = new Set(vitalNames());
   return checks.filter((c) => !c.ok && vital.has(c.name)).map((c) => `${c.name}${c.detail ? `: ${c.detail}` : ""}`);

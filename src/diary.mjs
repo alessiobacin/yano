@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { readSecrets } from "./secrets.mjs";
 import * as env from "./env.mjs";
-import { addUsage, emptyUsage, formatTokens } from "./usage.mjs";
+import { addUsage, emptyUsage, formatTokens, managerLine } from "./usage.mjs";
 
 const PATTERNS = [
   /(authorization\s*[:=]\s*(?:bearer\s+|basic\s+)?)[^\s"']+/gi,
@@ -160,6 +160,8 @@ export function render(task) {
     lines.push(`  - ${fix ? `Correzione di ${fix.role}: ${line(fix.summary, 400)}` : "Non ancora corretto"}`);
   }
   lines.push(...touchupList(task), ...stepTable(task), ...memoryTable(task), ...usageTable(task));
+  // Il capo del team costa: quante volte è intervenuto e con quanti token (contratto v32, D).
+  lines.push("", "## Manager", managerLine(task));
   if (task.approvals?.length) lines.push("", "## Autorizzazioni", ...task.approvals.map((a) => `- ${time(a.at)} ${a.ok ? "approvato" : "negato"} da ${a.by}: \`${line(a.command, 300)}\``));
   if (task.consults?.length) lines.push("", "## Consulenze dell'advisor", ...task.consults.map((c) => `- ${time(c.at)} ${c.role} su ${c.step}: ${c.reason} (${c.served ?? c.model}${c.usage ? `, ${c.usage.input ?? "?"}/${c.usage.output ?? "?"} token` : ""})`));
   return redact(lines.join("\n") + "\n");
