@@ -1211,6 +1211,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       fs.mkdirSync(dir, { recursive: true });
       const run = (...a) => execFileSync("git", a, { cwd: dir, stdio: "ignore" });
       run("init", "-b", "main");
+      // Repo di yano, non del progetto: l'identità è dichiarata qui (contratto v33, C).
       run("-c", "user.name=yano", "-c", "user.email=yano@localhost", "commit", "--allow-empty", "-m", "cartella di lavoro di yano");
     }
     return dir;

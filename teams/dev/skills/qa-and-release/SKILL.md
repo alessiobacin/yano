@@ -17,6 +17,7 @@ description: >
 2. Prioritize user journeys, data boundaries, failure states, integrations, and supported versions by risk.
 3. Run authorized local or staging checks and preserve commands, results, and defects.
 4. Review unresolved findings, migration safety, monitoring, backup, rollback, and required approvals.
+5. Build fake credentials in tests piece by piece (`["sk", "finta", tag].join("-")`), never as the whole string: git history keeps it and secret scanners read it as a real secret.
 
 ## Expected result
 

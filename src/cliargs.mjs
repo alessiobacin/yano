@@ -1,0 +1,160 @@
+// Analisi degli argomenti dei comandi di bin/yano.mjs (contratto v33, B): pura, senza I/O, così i
+// test la coprono. I sottocomandi che parsano dentro src/*.mjs hanno là i loro test.
+const uso = (m) => new Error(`uso: ${m}`);
+
+// --nome: true vuole un valore, false è un booleano. Un flag non dichiarato è un errore, mai scartato.
+export function splitArgs(argv, spec = {}) {
+  const flags = spec.flags ?? {};
+  const values = {};
+  const positional = [];
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (!token.startsWith("--")) {
+      positional.push(token);
+      continue;
+    }
+    if (!Object.hasOwn(flags, token)) throw uso(`flag sconosciuto: ${token}`);
+    if (flags[token]) {
+      const value = argv[i + 1];
+      if (value === undefined) throw uso(`${token} vuole un valore`);
+      values[token] = value;
+      i += 1;
+    } else values[token] = true;
+  }
+  return { values, positional };
+}
+
+const TASK = { flags: { "--design": true, "--credentials": true } };
+
+export function parseTask(argv) {
+  const [project, title, description, ...rest] = argv;
+  if (!project || !title) throw uso('yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design \'<json>\'] [--credentials A,B]');
+  const { values, positional } = splitArgs(rest, TASK);
+  const design = values["--design"] === undefined ? undefined : JSON.parse(values["--design"]);
+  // Credenziali: solo nomi. Un elenco vuoto non è "nessuna credenziale": è un errore di battitura.
+  const credentials = values["--credentials"] === undefined ? undefined : String(values["--credentials"]).split(",").map((x) => x.trim()).filter(Boolean);
+  if (values["--credentials"] !== undefined && !credentials.length) throw uso("--credentials A,B (nomi delle credenziali, mai valori)");
+  const [team = "dev", playbook] = positional;
+  return { project, title, description: description ?? "", team, playbook, design, credentials };
+}
+
+const QUEUE_ADD = { flags: { "--after": true, "--design": true, "--needs-user": false, "--parallel": false } };
+
+export function parseQueueAdd(argv) {
+  const { values, positional } = splitArgs(argv, QUEUE_ADD);
+  const [project, title, brief, team, playbook] = positional;
+  if (!project || !title) throw uso('yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--design \'<json>\']');
+  return {
+    project, title, brief: brief ?? "", team, playbook,
+    after: values["--after"]?.split(",").map((s) => s.trim()).filter(Boolean),
+    needsUser: values["--needs-user"] === true,
+    parallel: values["--parallel"] === true,
+    design: values["--design"] === undefined ? undefined : JSON.parse(values["--design"]),
+  };
+}
+
+const DESIGN = { flags: { "--team": true, "--project": true } };
+
+export function parseDesign(argv) {
+  const [action, ...rest] = argv;
+  const { values, positional } = splitArgs(rest, DESIGN);
+  return { action, value: positional[0], team: values["--team"] ?? "dev", project: values["--project"] };
+}
+
+const SCAN = { flags: { "--json": false, "--tools": true } };
+
+export function parseScan(argv) {
+  const { values, positional } = splitArgs(argv, SCAN);
+  const [target] = positional;
+  if (!target) throw uso("yano scan <cartella> [--json] [--tools <file>]");
+  return { target, json: values["--json"] === true, tools: values["--tools"] };
+}
+
+export function parseContext(argv) {
+  return { probe: splitArgs(argv, { flags: { "--probe": false } }).values["--probe"] === true };
+}
+
+export function parseResume(argv) {
+  const [taskId, ...rest] = splitArgs(argv, {}).positional;
+  if (!taskId) throw uso('yano resume <task> [ruolo] "cosa cambiare"');
+  // Tre argomenti: il secondo è il ruolo, il resto è la nota. Il ruolo lo valida il motore.
+  return rest.length > 1 ? { taskId, roles: [rest[0]], note: rest[1] } : { taskId, roles: [], note: rest[0] };
+}
+
+const CELERIS = { flags: { "--giorni": true, "--force": false } };
+
+export function parseCeleris(argv) {
+  const [sub = "status", ...rest] = argv;
+  const { values, positional } = splitArgs(rest, CELERIS);
+  return { sub, arg: positional[0], file: positional[1], days: values["--giorni"], force: values["--force"] === true };
+}
+
+export function parseAnalystStats(argv) {
+  return { day: splitArgs(argv, { flags: { "--date": true } }).values["--date"] };
+}
+
+const MEMORY = { flags: { "--ns": true, "--task": true, "--limit": true, "--json": false } };
+
+export function parseMemory(argv) {
+  const [action = "status", ...rest] = argv;
+  const { values, positional } = splitArgs(rest, MEMORY);
+  return {
+    action,
+    query: action === "search" ? positional[0] : undefined,
+    id: action === "rm" ? positional[0] : undefined,
+    ns: values["--ns"], task: values["--task"], limit: Number(values["--limit"]) || 20, json: values["--json"] === true,
+  };
+}
+
+// Il contratto documentato degli argomenti: una riga per comando del dispatch di bin/yano.mjs.
+// I flag sono quelli della riga di USAGE (test/cli-args.test.mjs lo verifica).
+const TEAM = { flags: { "--all": false, "--as": true, "--no-build": false, "--yes": false, "--into": true, "--check": false, "--outside": false } };
+const ENV = { flags: { "--team": true } };
+
+export const SPECS = {
+  up: { flags: {} },
+  boot: { flags: {} },
+  autostart: { flags: {} },
+  build: { flags: {} },
+  cron: { flags: { "--when": true, "--text": true, "--on": false, "--off": false } },
+  telegram: { flags: {} },
+  team: TEAM,
+  teams: TEAM,
+  agent: { flags: {} },
+  env: ENV,
+  secret: ENV,
+  secrets: ENV,
+  vault: { flags: { "--kind": true, "--program": true, "--env": true, "--password-stdin": false, "--host": false, "--rotate": false } },
+  projects: { flags: {} },
+  import: { flags: { "--source": true, "--team": true, "--apply": false, "--apply-permissions": false } },
+  server: { flags: { "--host": true, "--user": true, "--auth": true, "--key-file": true, "--sudo": true } },
+  setup: { flags: {} },
+  log: { flags: {} },
+  scan: SCAN,
+  design: DESIGN,
+  approve: { flags: { "--no": false } },
+  mcp: { flags: { "--team": true } },
+  memory: MEMORY,
+  down: { flags: {} },
+  requirements: { flags: { "--json": false } },
+  install: { flags: { "--check": false } },
+  health: { flags: {} },
+  doctor: { flags: {} },
+  logs: { flags: {} },
+  demo: { flags: {} },
+  cli: { flags: {} },
+  model: { flags: {} },
+  shots: { flags: {} },
+  status: { flags: {} },
+  queue: { flags: { "--all": false, "--after": true, "--design": true, "--needs-user": false, "--parallel": false } },
+  analyst: { flags: { "--date": true } },
+  update: { flags: {} },
+  celeris: CELERIS,
+  context: { flags: { "--probe": false } },
+  task: TASK,
+  retry: { flags: {} },
+  ok: { flags: {} },
+  no: { flags: {} },
+  resume: { flags: {} },
+  close: { flags: {} },
+};

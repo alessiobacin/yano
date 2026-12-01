@@ -28,13 +28,28 @@ export function createWorktree(project, id) {
   return { root, base, worktree, branch: `yano/${id}` };
 }
 
+// Identità dei commit del motore (contratto v33, C): quella configurata nella repo del progetto —
+// git dà precedenza al locale sulla globale, quindi se la repo ne ha una vince quella — e il
+// ripiego `yano` solo quando non c'è nessuna identità (HOME vuota: container, test).
+export function gitIdentity(repo) {
+  const read = (key) => {
+    try { return git(repo, "config", key) || undefined; } catch { return undefined; }
+  };
+  return { name: read("user.name") ?? "yano", email: read("user.email") ?? "yano@localhost" };
+}
+
+const identity = (repo) => {
+  const { name, email } = gitIdentity(repo);
+  return ["-c", `user.name=${name}`, "-c", `user.email=${email}`];
+};
+
 // Commit solo dei file dichiarati: frontend e backend condividono il worktree.
 export function commitFiles(worktree, files, message, wt = (...a) => git(worktree, ...a)) {
   const inside = files.map((f) => path.relative(worktree, path.resolve(worktree, f))).filter((f) => f && !f.startsWith(".."));
   const changed = inside.filter((f) => wt("status", "--porcelain", "--", f));
   if (!changed.length) return false;
   wt("add", "-A", "--", ...changed);
-  wt("commit", "-m", message, "--", ...changed);
+  wt(...identity(worktree), "commit", "-m", message, "--", ...changed);
   return true;
 }
 
@@ -98,7 +113,7 @@ export function mergeTask(task, cleanups = 0, box = {}) {
   const head = wt("rev-parse", "HEAD");
   // Il progetto è andato avanti (es. un altro task): si integra nel worktree e si ripete il QA.
   try {
-    wt("merge", "--no-edit", task.base);
+    wt(...identity(task.worktree), "merge", "--no-edit", task.base);
   } catch (e) {
     try { wt("merge", "--abort"); } catch {}
     return { ok: false, kind: "conflict", detail: output(e) };
@@ -106,7 +121,7 @@ export function mergeTask(task, cleanups = 0, box = {}) {
   if (wt("rev-parse", "HEAD") !== head) return { ok: false, kind: "updated", detail: `integrate le novità di ${task.base}` };
   try {
     box.publish?.();
-    git(task.root, ...(box.publish ? ["-c", "core.hooksPath=/dev/null"] : []), "merge", "--no-ff", "-m", `yano: ${task.title}`, task.branch);
+    git(task.root, ...(box.publish ? ["-c", "core.hooksPath=/dev/null"] : []), ...identity(task.root), "merge", "--no-ff", "-m", `yano: ${task.title}`, task.branch);
   } catch (e) {
     try { git(task.root, "merge", "--abort"); } catch {}
     return { ok: false, kind: "user", detail: `git rifiuta il merge nel progetto: ${output(e)}` };

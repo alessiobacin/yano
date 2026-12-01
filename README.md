@@ -364,7 +364,7 @@ normale, non un ripiego.
 
    La review classifica ogni rilievo in `yano_submit` (`findings: [{text, blocking}]`): **bloccante** solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato; il resto è un **ritocco** che non rimanda indietro il passo e l'autore applica al primo giro successivo. Il motore lo rende coercibile: un bloccante non si approva, soli ritocchi non si bocciano. QA, gate, scansioni e revisione di sicurezza non cambiano.
 
-4. **Merge automatico** nel branch del progetto. File non committati, conflitti o progetto andato avanti vengono gestiti e ricontrollati. Yano non fa push né deploy se non sono nel brief.
+4. **Merge automatico** nel branch del progetto. I commit che scrive yano (passi e merge) sono firmati con l'identità git **della repo del progetto**: `user.name`/`user.email` come li risolve git, con la config locale che vince sulla globale. Se nel progetto non c'è nessuna identità yano firma `yano <yano@localhost>` invece di fermarsi. La cartella dei documenti che crea lui resta `yano`. File non committati, conflitti o progetto andato avanti vengono gestiti e ricontrollati. Yano non fa push né deploy se non sono nel brief.
 5. **Verifica dell'utente.** Dopo il merge il task passa a **da verificare**: gli agenti restano aperti e ti arriva l'avviso con cosa controllare. Si chiude solo col tuo `yano ok`; `yano resume` riesuma un agente o il team (vedi «Verifica: il task resta aperto finché non dai l'ok»).
 6. **Quando si ferma.** Solo per decisioni importanti (rischio di perdere dati, azioni irreversibili o verso l'esterno, spese, credenziali mancanti, requisiti in contraddizione) o per un blocco che non riesce a risolvere.
 
@@ -1176,7 +1176,7 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano setup`, `yano env …` | configurazione e variabili |
 | `yano vault …` | gestore segreti: chiavi e password dei server, permessi per team, registro |
 | `yano status [task]`, `yano log …` | stato e diario |
-| `yano task <progetto o -> "titolo" ["descrizione"] [team] [playbook]` | crea un task senza orchestratore |
+| `yano task <progetto o -> "titolo" ["descrizione"] [team] [playbook] [--design '<json>'] [--credentials A,B]` | crea un task senza orchestratore: team di default `dev`, i flag si riconoscono in qualunque posizione e uno sconosciuto è un errore |
 | `yano queue …` | coda dei task: aggiunge, elenca, toglie, rilascia, imposta quanti alla volta |
 | `yano analyst …` | analista giornaliero dei run: stato, statistiche, proposte, accetta/rifiuta/rimanda, ricerca web, rapporto |
 | `yano update [status\|retry]` | aggiornamento del motore: cosa è in sospeso, come riprovare |
@@ -1199,6 +1199,15 @@ npm test            # motore, MQTT e git veri; agenti e Herdr simulati
 
 `npm test` azzera le variabili `YANO_*` dell'ambiente in cui gira (`test/scrub-env.mjs`): dentro un
 container di yano i test userebbero altrimenti i topic e le credenziali dell'agente.
+
+L'analisi degli argomenti dei comandi sta in `src/cliargs.mjs` con `test/cli-args.test.mjs`: un caso per
+ogni comando dispatchato in `bin/yano.mjs` e una guardia che confronta i comandi del dispatch e i flag
+documentati in `USAGE` con la tabella `SPECS`. Un comando nuovo senza caso di test, o un flag
+documentato e non dichiarato, fa fallire il test.
+
+Nei test le chiavi finte si costruiscono a pezzi (`["sk", "finta", tag].join("-")`), mai come stringa
+intera: la storia di git è per sempre e la scansione le legge come segreti veri, così un falso
+positivo costa una soppressione. I commit del motore sono coperti da `test/git-identity.test.mjs`.
 
 Lo script `test` passa `--test-force-exit --test-timeout=60000`: senza il primo un handle lasciato
 aperto da un test tiene in vita il runner (e il comando resta appeso fino al limite); il secondo
