@@ -94,9 +94,11 @@ case "$(uname -s)" in
     ID="darwin-$ARCH"
     ;;
   Linux)
-    SYSNAME=$(sed -n 's/^NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')
-    SYSVERSION=$(sed -n 's/^VERSION_ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
-    DISTRO=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
+    # YANO_OS_RELEASE: solo per le prove, che fingono una distribuzione diversa da quella della macchina.
+    OSREL="${YANO_OS_RELEASE:-/etc/os-release}"
+    SYSNAME=$(sed -n 's/^NAME=//p' "$OSREL" 2>/dev/null | tr -d '"')
+    SYSVERSION=$(sed -n 's/^VERSION_ID=//p' "$OSREL" 2>/dev/null | tr -d '"')
+    DISTRO=$(sed -n 's/^ID=//p' "$OSREL" 2>/dev/null | tr -d '"')
     [ -n "$SYSNAME" ] || SYSNAME=Linux
     case "$ARCH" in
       x64|arm64) ID="${DISTRO:-linux}-$ARCH" ;;

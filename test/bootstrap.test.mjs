@@ -72,6 +72,7 @@ function fakePath({ sys = "Linux", machine = "aarch64", node = "v24.0.0", git = 
   const write = (name, body, mode = 0o755) => fs.writeFileSync(path.join(dir, name), body, { mode });
   write("uname", `#!/bin/sh\ncase "$1" in\n  -s) echo "${sys}" ;;\n  -m) echo "${machine}" ;;\n  *) echo "${sys}" ;;\nesac\n`);
   write("sw_vers", "#!/bin/sh\necho 14.5\n");
+  write("os-release", 'NAME="Debian GNU/Linux"\nVERSION_ID="12"\nID=debian\n', 0o644);
   if (node) write("node", `#!/bin/sh\necho "${node}"\n`);
   if (git) write("git", "#!/bin/sh\necho git version 2.43.0\n");
   for (const tool of ["sed", "tr", "cut"]) {
@@ -83,7 +84,7 @@ function fakePath({ sys = "Linux", machine = "aarch64", node = "v24.0.0", git = 
 const runBootstrap = (fake, { check = "--check" } = {}) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "yano-boot-"));
   const r = spawnSync("/bin/sh", [path.join(ROOT, "install.sh"), ...(check ? [check] : [])], {
-    env: { PATH: fake, HOME: home }, encoding: "utf8",
+    env: { PATH: fake, HOME: home, YANO_OS_RELEASE: path.join(fake, "os-release") }, encoding: "utf8",
   });
   return { ...r, home };
 };
