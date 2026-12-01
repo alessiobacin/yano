@@ -7,6 +7,7 @@ import { writeVault, emptyVault } from '../lib/vault.mjs';
 import { normalizeSecret } from '../lib/model.mjs';
 import { hashToken } from '../lib/broker/auth.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
+import { setupAgents } from './helpers/agenttoken.mjs';
 
 const PASS = 'passphrase-di-prova';
 const PW_SSH = 'Ssh-Test-Pw-123';
@@ -22,9 +23,12 @@ function fixture() {
     kind: 'web', origin: 'https://app.example.com', loginUrl: 'https://app.example.com/login',
     fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'me@example.com', password: PW_WEB,
   });
-  data.tokens['agent-ci'] = { hash: hashToken('tok-ci'), allow: ['prod-web'], createdAt: new Date().toISOString() };
-  data.tokens['agent-all'] = { hash: hashToken('tok-all'), allow: ['*'], createdAt: new Date().toISOString() };
   writeVault(home, PASS, data);
+  setupAgents(home, {
+    'dev/ci': { token: 'tok-ci', secrets: ['prod-web'] },
+    'dev/all': { token: 'tok-all', secrets: ['*'] },
+    'dev/vuoto': { token: 'tok-vuoto', secrets: [] },
+  });
   return home;
 }
 
@@ -138,12 +142,13 @@ test('registro: campi ammessi, nessun valore, anche per le richieste rifiutate',
     const log = readFileSync(join(home, 'audit.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.ok(log.length >= 2);
     const denied = log.find((e) => e.result === 'error');
-    assert.equal(denied.client, 'tok-ci' === '' ? '' : 'agent-ci');
+    assert.equal(denied.client, 'agent:dev/ci');
+    assert.equal(denied.agent, 'dev/ci', 'il registro dice quale agente');
     assert.equal(denied.secret, 'bank');
     assert.equal(denied.action, 'ssh');
     assert.equal(denied.errorCode, 'FORBIDDEN');
     assert.ok(denied.ts);
-    assert.deepEqual(Object.keys(denied).sort(), ['action', 'client', 'errorCode', 'result', 'secret', 'ts']);
+    assert.deepEqual(Object.keys(denied).sort(), ['action', 'agent', 'client', 'errorCode', 'result', 'secret', 'team', 'ts']);
     assert.ok(!JSON.stringify(log).includes(PW_SSH));
     assert.ok(!JSON.stringify(log).includes(PW_WEB));
   } finally {
@@ -154,13 +159,15 @@ test('registro: campi ammessi, nessun valore, anche per le richieste rifiutate',
 test('il broker ricarica la cassaforte modificata dall amministrazione locale', async () => {
   const { broker, url, home } = await boot();
   try {
-    const data = { ...emptyVault(), tokens: { 'agent-ci': { hash: hashToken('tok-ci'), allow: ['*'] } } };
+    const data = { ...emptyVault() };
     data.secrets.bank = normalizeSecret('bank', {
       kind: 'web', origin: 'https://app.example.com', loginUrl: 'https://app.example.com/login',
       fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'me', password: PW_WEB,
     });
     writeVault(home, PASS, data);
-    const r = await req(url, '/v1/secrets', { token: 'tok-ci' });
+    // l'identità resta nella policy: il broker deve rileggere la cassaforte, non il token
+    setupAgents(home, { 'dev/reload': { token: 'tok-reload', secrets: ['bank'] } });
+    const r = await req(url, '/v1/secrets', { token: 'tok-reload' });
     assert.deepEqual((await r.json()).secrets.map((s) => s.name), ['bank']);
   } finally {
     await broker.close();
@@ -193,8 +200,8 @@ test('token con allow vuoto non ha accesso a nulla (non diventa wildcard)', asyn
   data.secrets['prod-web'] = normalizeSecret('prod-web', {
     kind: 'ssh', host: '127.0.0.1', user: 'deploy', auth: { type: 'password', password: PW_SSH },
   });
-  data.tokens['agent-vuoto'] = { hash: hashToken('tok-vuoto'), allow: [], createdAt: new Date().toISOString() };
   writeVault(home, PASS, data);
+  setupAgents(home, { 'dev/vuoto': { token: 'tok-vuoto', secrets: [] } });
   const broker = await startBroker({ home, passphrase: PASS, port: 0 });
   const url = `http://127.0.0.1:${broker.port}`;
   try {

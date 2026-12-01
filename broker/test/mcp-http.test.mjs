@@ -11,6 +11,7 @@ import { hashToken } from '../lib/broker/auth.mjs';
 import { readAudit } from '../lib/audit.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
 import { addOrchestratorToken, grantOrchestrator } from '../lib/broker/policy.mjs';
+import { setupAgents } from './helpers/agenttoken.mjs';
 
 const PASS = 'passphrase-di-prova';
 const KEY = ['Fake', 'Bearer', 'Segreto', '42'].join('-');
@@ -61,10 +62,12 @@ async function boot() {
   data.secrets.TWO_PATHS = api({ allow: { methods: ['POST'], paths: ['/mcp', '/altro'] } });
   data.secrets.QUERY_AUTH = api({ auth: { type: 'query', name: 'api_key' } });
   data.secrets.OTHER = api();
-  data.tokens['agent-mcp'] = { hash: hashToken('tok-mcp'), allow: ['REMOTE_MCP', 'NOTIFY', 'NOT_FOUND_TOKEN'], createdAt: new Date().toISOString() };
-  data.tokens['agent-two'] = { hash: hashToken('tok-two'), allow: ['TWO_PATHS', 'QUERY_AUTH'], createdAt: new Date().toISOString() };
-  data.tokens['agent-other'] = { hash: hashToken('tok-other'), allow: ['OTHER'], createdAt: new Date().toISOString() };
   writeVault(home, PASS, data);
+  setupAgents(home, {
+    'dev/mcp': { token: 'tok-mcp', secrets: ['REMOTE_MCP', 'NOTIFY', 'NOT_FOUND_TOKEN'] },
+    'dev/two': { token: 'tok-two', secrets: ['TWO_PATHS', 'QUERY_AUTH'] },
+    'dev/other': { token: 'tok-other', secrets: ['OTHER'] },
+  });
   const broker = await startBroker({ home, passphrase: PASS, port: 0, socketPath: null });
   return { home, upstream, broker, url: `http://127.0.0.1:${broker.port}` };
 }
