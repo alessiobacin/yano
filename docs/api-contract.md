@@ -8625,3 +8625,117 @@ export function ensureReport({ projectRoot, suiteDir = projectRoot, env, sandbox
 `counts` può contenere `skipped` (TAP: `# skipped N`) e i saltati restano saltati.
 `task.tests = { commit, status, file, durationMs, command, counts?, isolation }`. Il brief di chi
 controlla stampa `counts.skipped` («saltato non è superato») e, se c'è, la riga `Isolamento: <warning>`.
+
+# Contratto v33 — argomenti della CLI, chiavi finte nei test, identità dei commit (task t61)
+
+Versione: **33** (task t61, fase piano). Le v1–v32 restano **vincolanti e invariate** dove non
+toccate. Nessun endpoint HTTP nuovo, nessun messaggio MQTT nuovo, nessun file di dati nuovo: cambia il
+comportamento di `yano task`, la firma dei commit del motore e due regole di testo per chi scrive test.
+Frontend: nessuno.
+
+## A. `yano task`
+
+```
+yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design '<json>'] [--credentials A,B]
+```
+
+- I flag si estraggono **per nome, in qualunque posizione** dopo la descrizione; non fanno parte dei
+  positional. `team` mancante → `dev`. Flag sconosciuto → errore `uso: flag sconosciuto: --x`, non più
+  scarto silenzioso. Flag con valore senza valore → `uso: --x vuole un valore`. `--credentials` con
+  elenco vuoto resta un errore.
+- `--design` è JSON e arriva al motore come oggi; `--credentials` è un elenco di **nomi** (mai valori).
+- Esempi vincolanti:
+
+| comando | team | playbook |
+|---|---|---|
+| `yano task /p "t"` | `dev` | assente |
+| `yano task /p "t" "d" ops` | `ops` | assente |
+| `yano task /p "t" "d" ops feature` | `ops` | `feature` |
+| `yano task /p "t" "d" ops feature --design '{"marchio":"acme"}'` | `ops` | `feature` |
+
+Il terzo esempio prima era rotto: senza `--design` il parser inline considerava "preso" l'indice 0 e
+scartava il nome del team (il team diventava la descrizione).
+
+## B. Analisi degli argomenti (`src/cliargs.mjs`)
+
+Modulo nuovo, puro, senza I/O, così i test lo coprono senza avviare il CLI.
+
+```js
+export function splitArgs(argv, spec = {}) → { values, positional };
+// spec.flags: { "--nome": true } vuole un valore, { "--nome": false } è un booleano.
+// values["--nome"] = valore | true; positional = gli argomenti non-flag nell'ordine dato.
+// Flag non dichiarato → Error("uso: flag sconosciuto: --x"); valore mancante → Error("uso: --x vuole un valore").
+
+export const SPECS;   // comando → { flags: { "--nome": true|false } }: il contratto degli argomenti
+export function parseTask(argv);          // { project, title, description, team = "dev", playbook, design, credentials }
+export function parseQueueAdd(argv);      // { project, title, brief, team, playbook, after, needsUser, parallel, design }
+export function parseDesign(argv);        // { action, value, team = "dev", project }
+export function parseScan(argv);          // { target, json, tools }
+export function parseContext(argv);       // { probe }
+export function parseResume(argv);        // { taskId, roles, note }   (2 argomenti = nota, 3 = ruolo + nota)
+export function parseCeleris(argv);       // { sub = "status", arg, file, days, force }
+export function parseAnalystStats(argv);  // { day }
+export function parseMemory(argv);        // { action = "status", query, id, ns, task, limit = 20, json }
+```
+
+`SPECS` è il contratto documentato degli argomenti: una riga per comando del dispatch di
+`bin/yano.mjs`, con i soli flag dichiarati nella sua riga di `USAGE`. `test/cli-args.test.mjs` lo
+verifica: l'insieme dei comandi dispatchati (alias `teams`/`secret`/`secrets`/`doctor` inclusi) = le
+chiavi di `SPECS` = i casi del test, e i flag di `SPECS` = i `--flag` di `USAGE`. Un comando nuovo
+senza caso di test, o un flag documentato e non dichiarato, fa fallire il test.
+
+I comandi con parser dedicato usano `splitArgs` da qui: `task`, `queue add`, `design`, `scan`,
+`context`, `resume`, `celeris`, `analyst stats`, `memory` (`search` e `rm` non cercano più il
+positional con `args.find`, che sbagliava quando un valore somigliava a un flag).
+
+## C. Identità dei commit del motore
+
+- `gitIdentity(repo) → { name, email }` legge `user.name`/`user.email` **nella repo del progetto**: git
+  dà precedenza alla config locale sulla globale, quindi se la repo ne ha una vince quella e la globale
+  non si usa mai al posto suo.
+- `commitFiles` e il commit di merge di `mergeTask` passano `-c user.name=… -c user.email=…` con quella
+  identità: il commit non dipende più dalla config globale della macchina e non fallisce con
+  «Author identity unknown» dove la `HOME` è vuota o temporanea (container della suite, test).
+- Ripiego: `yano <yano@localhost>`, **solo** quando non c'è nessuna identità (né locale né globale).
+- La cartella dei documenti creata da yano (`daemon.documentsProject`) usa l'identità `yano`: è una
+  repo di yano, non del progetto.
+
+## D. Regola delle chiavi finte nei test
+
+Nei test le chiavi finte si costruiscono **a pezzi** (`["sk", "finta", tag].join("-")` o `"sk-" + "…"`),
+mai come stringa intera: la storia di git è per sempre e la scansione legge la stringa intera come un
+segreto vero, falso positivo che poi costa una soppressione. La regola sta in
+`teams/dev/prompts/backend.md`, `frontend.md`, `reviewer.md` (chi rivede la segnala come ritocco, non
+come bloccante), `teams/dev/skills/qa-and-release/SKILL.md` e `teams/dev/skills/security-review/SKILL.md`
+(una chiave finta costruita a pezzi è un falso positivo **dimostrabile**; una stringa intera no).
+
+## E. Criteri di accettazione verificabili
+
+1. `node --test test/cli-args.test.mjs` verde, con un caso per ogni comando dispatchato in
+   `bin/yano.mjs`; la guardia fallisce se ne manca uno.
+2. `yano task /p "t" "d" ops feature` crea il task con `team: "ops"`, `playbook: "feature"` senza
+   `--design` (test su `parseTask` e prova reale del CLI contro un motore di prova).
+3. `parseTask` con `--design`/`--credentials` restituisce team e playbook giusti e i flag interpretati;
+   `--credentials ""` resta errore.
+4. `commitFiles`: con identità locale firma quella (mai la globale); senza locale firma la globale;
+   senza nessuna identità committa con `yano` senza errore.
+5. `mergeTask` firma il merge con l'identità della repo del progetto.
+6. Nessuna chiave finta scritta intera nei file di test toccati o creati.
+7. Prompt e skill contengono la regola delle chiavi finte; README e questo contratto la riportano.
+8. Solo i test dei file toccati eseguiti dal passo; la suite intera la esegue il motore.
+
+## F. File toccati
+
+`src/cliargs.mjs` (nuovo), `bin/yano.mjs`, `src/git.mjs`, `src/daemon.mjs` (una riga di commento),
+`test/cli-args.test.mjs` (nuovo), `test/git-identity.test.mjs` (nuovo), `docs/api-contract.md`,
+`README.md`, `teams/dev/prompts/{backend,frontend,reviewer}.md`,
+`teams/dev/skills/{qa-and-release,security-review}/SKILL.md`.
+
+## G. Limiti dichiarati
+
+- L'analisi profonda dei sottocomandi che vivono in `src/*.mjs` resta là con i suoi test (`vault-cli`,
+  `memory-cli`, `models`, `teams`): `cliargs` copre il livello bin e i flag dichiarati in `USAGE`.
+- La tassonomia di `SPECS` va aggiornata a mano quando nasce un comando: la guardia anti-deriva la
+  impone, ma non la scrive da sola.
+- Un flag sconosciuto è un errore solo nei comandi con parser dedicato (elenco in B); gli altri
+  passano gli argomenti ai loro moduli come prima.

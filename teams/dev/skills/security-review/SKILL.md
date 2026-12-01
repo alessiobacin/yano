@@ -8,7 +8,8 @@ description: Revisione di sicurezza di quanto un task consegna, prima del merge
    `.yano/scan/scan.json`). È ripetibile e non conosce falsi positivi: per ogni finding scrivi nel
    summary se è vero o falso positivo e **perché**.
    - Falso positivo dimostrato (fixture, chiave finta, esempio nella documentazione): proponi la riga
-     in `suppressions` di `yano_submit` con `reason`. Le eccezioni le salva yano solo dopo l'ok
+     in `suppressions` di `yano_submit` con `reason`. Una chiave finta costruita a pezzi (`"sk" + "-finta"`)
+     è dimostrabile; una stringa intera no: è indistinguibile da un segreto vero. Le eccezioni le salva yano solo dopo l'ok
      dell'utente: non scriverle tu, e senza ok non valgono. Senza motivo la scansione la rifiuta: non
      è un'eccezione.
    - Vero difetto: va in `defects`, con file, riga e come riprodurlo.

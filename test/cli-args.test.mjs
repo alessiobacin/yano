@@ -1,0 +1,162 @@
+// Analisi degli argomenti dei comandi di bin/yano.mjs (contratto v33, B): pura e senza I/O.
+// La guardia finale confronta i comandi dispatchati in bin, le chiavi di SPECS e i flag della
+// riga di USAGE: un comando nuovo senza caso di test, o un flag documentato e non dichiarato,
+// fa fallire il test.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  splitArgs, SPECS, parseTask, parseQueueAdd, parseDesign, parseScan, parseContext,
+  parseResume, parseCeleris, parseAnalystStats, parseMemory,
+} from "../src/cliargs.mjs";
+
+const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "yano.mjs");
+
+test("splitArgs: flag con valore, booleani, ordine dei positional, valore mancante", () => {
+  const spec = { flags: { "--uno": true, "--due": false } };
+  assert.deepEqual(splitArgs(["a", "--uno", "x", "b", "--due"], spec), { values: { "--uno": "x", "--due": true }, positional: ["a", "b"] });
+  assert.deepEqual(splitArgs([], spec), { values: {}, positional: [] });
+  // Un valore che sembra un flag resta il valore del flag che lo precede.
+  assert.deepEqual(splitArgs(["--uno", "--due"], spec), { values: { "--uno": "--due" }, positional: [] });
+  assert.throws(() => splitArgs(["a", "--uno"], spec), /uso: --uno vuole un valore/);
+  assert.throws(() => splitArgs(["--sconosciuto"], spec), /uso: flag sconosciuto: --sconosciuto/);
+});
+
+// Un caso per ogni comando dispatchato in bin/yano.mjs: argv → positional e flag interpretati.
+// I comandi senza flag dichiarati non devono inventarne: i positional restano intatti.
+const CASES = {
+  up: { argv: [], values: {}, positional: [] },
+  boot: { argv: [], values: {}, positional: [] },
+  autostart: { argv: ["on"], values: {}, positional: ["on"] },
+  build: { argv: ["dev"], values: {}, positional: ["dev"] },
+  cron: { argv: ["edit", "c1", "--when", "0 9 * * 1", "--on"], values: { "--when": "0 9 * * 1", "--on": true }, positional: ["edit", "c1"] },
+  telegram: { argv: ["after", "30"], values: {}, positional: ["after", "30"] },
+  team: { argv: ["import", "x.pack", "--all"], values: { "--all": true }, positional: ["import", "x.pack"] },
+  teams: { argv: ["list", "sorgente"], values: {}, positional: ["list", "sorgente"] },
+  agent: { argv: ["pack", "/tmp/agente"], values: {}, positional: ["pack", "/tmp/agente"] },
+  env: { argv: ["set", "NOME", "--team", "dev"], values: { "--team": "dev" }, positional: ["set", "NOME"] },
+  secret: { argv: ["rm", "NOME"], values: {}, positional: ["rm", "NOME"] },
+  secrets: { argv: ["apply"], values: {}, positional: ["apply"] },
+  vault: { argv: ["add", "nome", "--kind", "ssh"], values: { "--kind": "ssh" }, positional: ["add", "nome"] },
+  projects: { argv: ["add", "/tmp/progetto"], values: {}, positional: ["add", "/tmp/progetto"] },
+  import: { argv: ["paperclip", "--source", "segreto-ssh", "--apply"], values: { "--source": "segreto-ssh", "--apply": true }, positional: ["paperclip"] },
+  server: { argv: ["add", "s1", "--host", "h", "--auth", "key"], values: { "--host": "h", "--auth": "key" }, positional: ["add", "s1"] },
+  setup: { argv: [], values: {}, positional: [] },
+  log: { argv: ["t1"], values: {}, positional: ["t1"] },
+  scan: { argv: ["/tmp/progetto", "--json", "--tools", "/tmp/tools.json"], values: { "--json": true, "--tools": "/tmp/tools.json" }, positional: ["/tmp/progetto"] },
+  design: { argv: ["brand", "acme", "--team", "dev", "--project", "/tmp/p"], values: { "--team": "dev", "--project": "/tmp/p" }, positional: ["brand", "acme"] },
+  approve: { argv: ["t1", "--no"], values: { "--no": true }, positional: ["t1"] },
+  mcp: { argv: ["key", "add", "nome", "--team", "dev"], values: { "--team": "dev" }, positional: ["key", "add", "nome"] },
+  memory: { argv: ["search", "testo", "--ns", "utente", "--limit", "5", "--json"], values: { "--ns": "utente", "--limit": "5", "--json": true }, positional: ["search", "testo"] },
+  down: { argv: [], values: {}, positional: [] },
+  requirements: { argv: ["--json"], values: { "--json": true }, positional: [] },
+  install: { argv: ["--check"], values: { "--check": true }, positional: [] },
+  health: { argv: [], values: {}, positional: [] },
+  doctor: { argv: [], values: {}, positional: [] },
+  logs: { argv: [], values: {}, positional: [] },
+  demo: { argv: ["/tmp/app"], values: {}, positional: ["/tmp/app"] },
+  cli: { argv: ["add", "dev", "backend", "node", "serve"], values: {}, positional: ["add", "dev", "backend", "node", "serve"] },
+  model: { argv: ["set", "dev", "backend", "x"], values: {}, positional: ["set", "dev", "backend", "x"] },
+  shots: { argv: ["https://example.test"], values: {}, positional: ["https://example.test"] },
+  status: { argv: ["t1"], values: {}, positional: ["t1"] },
+  queue: { argv: ["add", "/tmp/p", "titolo", "brief", "dev", "feature", "--after", "q1,q2", "--needs-user", "--parallel"], values: { "--after": "q1,q2", "--needs-user": true, "--parallel": true }, positional: ["add", "/tmp/p", "titolo", "brief", "dev", "feature"] },
+  analyst: { argv: ["stats", "--date", "2026-01-02"], values: { "--date": "2026-01-02" }, positional: ["stats"] },
+  update: { argv: ["retry"], values: {}, positional: ["retry"] },
+  celeris: { argv: ["on", "xss", "--force"], values: { "--force": true }, positional: ["on", "xss"] },
+  context: { argv: ["--probe"], values: { "--probe": true }, positional: [] },
+  task: { argv: ["/tmp/p", "titolo", "descrizione", "ops", "feature", "--design", '{"a":1}', "--credentials", "A,B"], values: { "--design": '{"a":1}', "--credentials": "A,B" }, positional: ["/tmp/p", "titolo", "descrizione", "ops", "feature"] },
+  retry: { argv: ["t1", "nota"], values: {}, positional: ["t1", "nota"] },
+  ok: { argv: ["t1"], values: {}, positional: ["t1"] },
+  no: { argv: ["t1", "nota"], values: {}, positional: ["t1", "nota"] },
+  resume: { argv: ["t1", "backend", "nota"], values: {}, positional: ["t1", "backend", "nota"] },
+  close: { argv: ["t1"], values: {}, positional: ["t1"] },
+};
+
+for (const [cmd, c] of Object.entries(CASES)) {
+  test(`argomenti di \`yano ${cmd}\``, () => {
+    assert.deepEqual(splitArgs(c.argv, SPECS[cmd]), { values: c.values, positional: c.positional });
+  });
+}
+
+// Regressione: senza --design il nome del team spariva (dj = -1 rendeva "preso" l'indice 0).
+test("task senza --design: team e playbook restano al loro posto", () => {
+  const t = parseTask(["/p", "titolo", "descrizione", "ops", "feature"]);
+  assert.equal(t.team, "ops");
+  assert.equal(t.playbook, "feature");
+  assert.equal(t.description, "descrizione");
+  assert.equal(t.design, undefined);
+  assert.equal(t.credentials, undefined);
+});
+
+test("task: default dev, flag estratti per nome in qualunque posizione", () => {
+  assert.equal(parseTask(["/p", "titolo"]).team, "dev");
+  assert.equal(parseTask(["/p", "titolo"]).project, "/p");
+  const t = parseTask(["/p", "titolo", "descrizione", "ops", "feature", "--design", '{"marchio":"acme"}', "--credentials", "A, B"]);
+  assert.deepEqual([t.team, t.playbook], ["ops", "feature"]);
+  assert.deepEqual(t.design, { marchio: "acme" });
+  assert.deepEqual(t.credentials, ["A", "B"]);
+  assert.throws(() => parseTask(["/p", "titolo", "descrizione", "--credentials", ""]), /uso: --credentials/);
+  assert.throws(() => parseTask(["/p", "titolo", "descrizione", "--sconosciuto"]), /uso: flag sconosciuto/);
+  assert.throws(() => parseTask(["/p", "titolo", "descrizione", "--design"]), /uso: --design vuole un valore/);
+  assert.throws(() => parseTask(["/p"]), /uso: yano task/);
+});
+
+test("queue add, design, scan, context, resume, celeris, analyst stats, memory", () => {
+  const q = parseQueueAdd(["/p", "titolo", "brief", "dev", "feature", "--after", "q1, q2", "--needs-user", "--parallel", "--design", '{"a":1}']);
+  assert.deepEqual([q.project, q.title, q.brief, q.team, q.playbook], ["/p", "titolo", "brief", "dev", "feature"]);
+  assert.deepEqual(q.after, ["q1", "q2"]);
+  assert.deepEqual([q.needsUser, q.parallel, q.design], [true, true, { a: 1 }]);
+  assert.throws(() => parseQueueAdd(["/p"]), /uso: yano queue add/);
+
+  assert.deepEqual(parseDesign(["list"]), { action: "list", value: undefined, team: "dev", project: undefined });
+  assert.deepEqual(parseDesign(["ref", "https://esempio.test", "--project", "/p"]), { action: "ref", value: "https://esempio.test", team: "dev", project: "/p" });
+
+  assert.deepEqual(parseScan(["/p", "--json"]), { target: "/p", json: true, tools: undefined });
+  assert.throws(() => parseScan([]), /uso: yano scan/);
+
+  assert.deepEqual(parseContext([]), { probe: false });
+  assert.deepEqual(parseContext(["--probe"]), { probe: true });
+
+  assert.deepEqual(parseResume(["t1", "nota"]), { taskId: "t1", roles: [], note: "nota" });
+  assert.deepEqual(parseResume(["t1", "backend", "nota lunga"]), { taskId: "t1", roles: ["backend"], note: "nota lunga" });
+  assert.throws(() => parseResume([]), /uso: yano resume/);
+
+  assert.deepEqual(parseCeleris(["report", "--giorni", "7"]), { sub: "report", arg: undefined, file: undefined, days: "7", force: false });
+  assert.deepEqual(parseCeleris(["eval", "xss", "campioni.jsonl"]), { sub: "eval", arg: "xss", file: "campioni.jsonl", days: undefined, force: false });
+  assert.deepEqual(parseCeleris(["on", "xss", "--force"]), { sub: "on", arg: "xss", file: undefined, days: undefined, force: true });
+  assert.deepEqual(parseCeleris([]), { sub: "status", arg: undefined, file: undefined, days: undefined, force: false });
+
+  assert.deepEqual(parseAnalystStats(["--date", "2026-01-02"]), { day: "2026-01-02" });
+  assert.deepEqual(parseAnalystStats([]), { day: undefined });
+
+  assert.deepEqual(parseMemory(["search", "testo", "--ns", "utente", "--limit", "5"]), { action: "search", query: "testo", id: undefined, ns: "utente", task: undefined, limit: 5, json: false });
+  assert.deepEqual(parseMemory(["rm", "abc", "--ns", "utente"]), { action: "rm", query: undefined, id: "abc", ns: "utente", task: undefined, limit: 20, json: false });
+  assert.deepEqual(parseMemory(["status"]), { action: "status", query: undefined, id: undefined, ns: undefined, task: undefined, limit: 20, json: false });
+});
+
+// Guardia anti-deriva: comandi dispatchati in bin = chiavi di SPECS = casi di questo test;
+// e i flag dichiarati in SPECS per un comando sono quelli della sua riga di USAGE.
+test("SPECS, dispatch in bin/yano.mjs e USAGE restano allineati", () => {
+  const source = fs.readFileSync(bin, "utf8");
+  const dispatched = [...new Set([...source.matchAll(/cmd === "([a-z]+)"/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(Object.keys(SPECS).sort(), dispatched, "ogni comando dispatchato ha la sua riga in SPECS");
+  assert.deepEqual(Object.keys(CASES).sort(), dispatched, "ogni comando dispatchato ha il suo caso di test");
+
+  const usage = source.slice(source.indexOf("const USAGE = `") + 15, source.indexOf("`;", source.indexOf("const USAGE = `")));
+  const aliases = { teams: "team", secret: "env", secrets: "env", doctor: "health" };
+  const documented = {};
+  for (const line of usage.split("\n")) {
+    const [syntax] = line.split(/\s{2,}/);
+    const m = syntax.match(/^yano ([a-z]+)\b/);
+    if (!m) continue;
+    const flags = (syntax.match(/--[a-z][a-z-]*(?=[\s\]|]|$)/g) ?? []).sort();
+    documented[m[1]] = [...new Set([...(documented[m[1]] ?? []), ...flags])].sort();
+  }
+  for (const cmd of Object.keys(SPECS)) {
+    const name = aliases[cmd] ?? cmd;
+    assert.deepEqual(Object.keys(SPECS[cmd].flags).sort(), documented[name] ?? [],
+      `i flag di \`yano ${cmd}\` in SPECS sono quelli della riga di USAGE`);
+  }
+});

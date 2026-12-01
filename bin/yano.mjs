@@ -28,6 +28,7 @@ import * as memory from "../src/memory.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
 import * as design from "../src/design.mjs";
+import { parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory } from "../src/cliargs.mjs";
 import readline from "node:readline";
 
 const [cmd, ...args] = process.argv.slice(2);
@@ -43,7 +44,7 @@ yano context [--probe]       soglia di compattazione, sessioni per passo, prova 
 yano logs                    ultime righe del motore
 yano status [task]           stato dei task
 yano queue [list] [--all]    coda dei task: cosa aspetta di partire (--all: anche le concluse)
-yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel]
+yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--design '<json>']
 yano queue remove <id>       toglie una voce non ancora avviata
 yano queue start <id>        rilascia una voce che aspetta l'utente
 yano queue max [n]           quanti task alla volta (1-8, default 2)
@@ -56,7 +57,7 @@ yano analyst at "06:30" | off | on | budget [n]
 yano analyst web [nome url|off]   ricerca web dell'analista (MCP)
 yano analyst report [AAAA-MM-GG] rapporto del giorno
 yano update [status|retry]   aggiornamento del motore: cosa è in sospeso, come riprovare
-yano celeris [status|report|on <uso>|off <uso>|allow <progetto>|eval <uso> <file>|clear]   decisioni veloci: stato, rapporto, valutazione
+yano celeris [status|report [--giorni N]|on <uso> [--force]|off <uso>|allow <progetto>|eval <uso> <file>|clear]   decisioni veloci: stato, rapporto, valutazione
 yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design '<json>'] [--credentials A,B]
 yano design list             marchi ammessi, commit fissato, versione dell'estrattore
 yano design brand <marchio> [--project <cartella>] [--team dev]
@@ -155,6 +156,7 @@ async function check({ boxes = true } = {}) {
 
 // Soglia, sessioni e cache: cosa fa yano per non far crescere il contesto (e cosa non si può misurare qui).
 async function contextCommand(args = []) {
+  const { probe } = parseContext(args);
   const threshold = compactTokens();
   const file = path.join(os.homedir(), ".pi", "agent", "models.json");
   const models = readModels(file);
@@ -167,7 +169,7 @@ async function contextCommand(args = []) {
     console.log(`  ${m.id}  finestra ${m.contextWindow} → compatta sopra ${effectiveThreshold(m.contextWindow, override)}${override ? ` (reserveTokens ${override.reserveTokens})` : " (default di pi)"}`);
   }
   console.log("sessioni: yano-<task>-<role>-<step>, una per passo e la stessa nei giri di correzione");
-  if (args.includes("--probe")) {
+  if (probe) {
     const r = await health.checkCache({ file });
     console.log(`cache dei prompt: ${r.ok ? r.cache.line : r.detail}`);
     writeJson(saved, { at: new Date().toISOString(), probe: r.ok ? r.cache : { error: r.detail } });
@@ -242,13 +244,7 @@ async function autostartCommand(action) {
 
 // Memoria degli agenti (contratto v19, F): indice locale, ricerca vera, tetti stretti.
 async function memoryCommand(...rest) {
-  const [action = "status", ...args] = rest;
-  const flag = (name, fallback) => {
-    const at = args.indexOf(name);
-    return at >= 0 ? args[at + 1] : fallback;
-  };
-  const limit = Number(flag("--limit", 20)) || 20;
-  const ns = flag("--ns");
+  const { action, query, id: removeId, ns, task: onlyTask, limit, json } = parseMemory(rest);
   const tasksDir = path.join(HOME, "tasks");
   const readTasks = () =>
     (fs.existsSync(tasksDir) ? fs.readdirSync(tasksDir).filter((f) => f.endsWith(".json")) : [])
@@ -273,14 +269,14 @@ async function memoryCommand(...rest) {
     return;
   }
   if (action === "list") {
-    const rows = memory.index({ ns, taskId: flag("--task"), limit });
+    const rows = memory.index({ ns, taskId: onlyTask, limit });
     const label = (s) => (s === "salvato" ? "salvato" : s === "failed" ? "fallito" : "in attesa");
     for (const r of rows) console.log(`${r.id ?? r.hash}  ${r.kind ?? "-"}  ${r.ns}  ${r.task}  ${r.at ?? "-"}  ${label(r.status)}${r.error ? ` (${r.error})` : ""}`);
     if (!rows.length) console.log("nessun ricordo nell'indice");
     return;
   }
   if (action === "search") {
-    const q = args.find((x) => !x.startsWith("--") && args[args.indexOf(x) - 1] !== "--ns" && args[args.indexOf(x) - 1] !== "--limit");
+    const q = query;
     if (!q) throw new Error('uso: yano memory search "<testo>" [--ns N] [--limit N]');
     const names = ns ? [ns] : [...new Set([...memory.index({ limit: 100_000 }).map((r) => r.ns), "utente"])];
     let found = 0;
@@ -300,7 +296,7 @@ async function memoryCommand(...rest) {
     return;
   }
   if (action === "retry") {
-    const only = flag("--task");
+    const only = onlyTask;
     let recovered = 0;
     let rewritten = 0;
     let unrecoverable = 0;
@@ -322,7 +318,7 @@ async function memoryCommand(...rest) {
     return;
   }
   if (action === "rm") {
-    const id = args.find((x) => !x.startsWith("--") && args[args.indexOf(x) - 1] !== "--ns");
+    const id = removeId;
     if (!id) throw new Error("uso: yano memory rm <id> [--ns N]");
     const hits = memory.index({ ns, limit: 100_000 }).filter((r) => r.id === id || r.hash === id);
     if (!hits.length) throw new Error(`ricordo sconosciuto: ${id}`);
@@ -350,7 +346,7 @@ async function memoryCommand(...rest) {
   }
   if (action === "stats") {
     const data = memory.stats(readTasks());
-    if (args.includes("--json")) return console.log(JSON.stringify(data, null, 2));
+    if (json) return console.log(JSON.stringify(data, null, 2));
     const line = (label, g) => `${label}: ${g.steps} passi, ${g.tokens} token medi, ${g.rounds} giri medi, ${g.chars} caratteri di memoria`;
     console.log(line("con memoria", data.on));
     console.log(line("senza memoria", data.off));
@@ -389,7 +385,7 @@ async function engine(msg, { print = true } = {}) {
 
 // Celeris: stato, rapporto, accensione di un uso solo sopra soglia (contratto t34, G).
 async function celerisCommand(...rest) {
-  const [sub = "status", arg] = rest;
+  const { sub, arg, file: samplesFile, days, force } = parseCeleris(rest);
   const celeris = await import("../src/celeris.mjs");
   const pct = (n) => (n == null ? "n/d" : `${(n * 100).toFixed(1)}%`);
   if (sub === "status") {
@@ -403,8 +399,7 @@ async function celerisCommand(...rest) {
     return;
   }
   if (sub === "report") {
-    const at = rest.indexOf("--giorni");
-    const rep = celeris.report(at >= 0 ? { days: Number(rest[at + 1]) || 30 } : {});
+    const rep = celeris.report(days === undefined ? {} : { days: Number(days) || 30 });
     console.log(`Ultimi ${rep.days} giorni · ${rep.price.usdPerMillionInputTokens} USD/M in ingresso (${rep.price.source})`);
     for (const [use, u] of Object.entries(rep.uses)) {
       const score = u.precision != null ? `precisione ${pct(u.precision)} richiamo ${pct(u.recall)}` : `accuratezza ${pct(u.accuracy)}`;
@@ -414,7 +409,7 @@ async function celerisCommand(...rest) {
     return;
   }
   if (sub === "on") {
-    const r = celeris.activate(arg, { force: rest.includes("--force") });
+    const r = celeris.activate(arg, { force });
     if (!r.ok) {
       process.exitCode = 1;
       console.log(`${arg} resta spento: ${r.reasons.join("; ")}`);
@@ -436,7 +431,7 @@ async function celerisCommand(...rest) {
   }
   if (sub === "eval") {
     if (!arg) throw new Error("uso: yano celeris eval <uso> <campioni.jsonl>");
-    const file = rest[2];
+    const file = samplesFile;
     if (!file) throw new Error("uso: yano celeris eval <uso> <campioni.jsonl>");
     const samples = fs.readFileSync(path.resolve(file), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
     if (!samples.length || samples.some((s) => typeof s.state !== "string" || s.label === undefined)) throw new Error("ogni riga deve avere state (testo) e label (etichetta vera)");
@@ -511,18 +506,8 @@ async function queueCommand(...rest) {
     return;
   }
   if (action === "add") {
-    const flags = new Set(["--after", "--design"]);
-    const opts = {};
-    const positionals = [];
-    for (let i = 0; i < more.length; i++) {
-      if (flags.has(more[i])) opts[more[i]] = more[++i];
-      else if (more[i] === "--needs-user") opts.needsUser = true;
-      else if (more[i] === "--parallel") opts.parallel = true;
-      else positionals.push(more[i]);
-    }
-    const [project, title, brief, team, playbook] = positionals;
-    if (!project || !title) throw new Error('uso: yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN] [--needs-user] [--parallel]');
-    const { item } = await engine({ op: "queue", action: "add", project: project === "-" ? "-" : path.resolve(project), title, description: brief ?? "", team, playbook, after: opts["--after"]?.split(",").map((s) => s.trim()).filter(Boolean), needsUser: !!opts.needsUser, parallel: !!opts.parallel, ...(opts["--design"] ? { design: JSON.parse(opts["--design"]) } : {}) }, { print: false });
+    const { project, title, brief, team, playbook, after, needsUser, parallel, design: choice } = parseQueueAdd(more);
+    const { item } = await engine({ op: "queue", action: "add", project: project === "-" ? "-" : path.resolve(project), title, description: brief, team, playbook, after, needsUser, parallel, ...(choice ? { design: choice } : {}) }, { print: false });
     console.log(`${item.id}: in coda (${item.status})`);
     return;
   }
@@ -563,8 +548,7 @@ async function analystCommand(...rest) {
     return;
   }
   if (action === "stats") {
-    const at = more.indexOf("--date");
-    const day = at >= 0 ? more[at + 1] : analyst.dayBefore();
+    const { day = analyst.dayBefore() } = parseAnalystStats(more);
     console.log(JSON.stringify(analyst.stats(analyst.readTasks(), { ...analyst.windowOf(day), day, queue: queueFile.load().items }), null, 2));
     return;
   }
@@ -1399,8 +1383,7 @@ function demo(target) {
 }
 
 function designCommand(action, ...rest) {
-  const at = (flag) => (rest.indexOf(flag) >= 0 ? rest[rest.indexOf(flag) + 1] : undefined);
-  const team = at("--team") ?? "dev";
+  const { value, team, project } = parseDesign([action, ...rest]);
   if (action === "list") {
     const l = design.list(team);
     console.log(`marchi (commit ${l.commit}): ${l.brands.join(", ")}`);
@@ -1409,11 +1392,6 @@ function designCommand(action, ...rest) {
     return;
   }
   if (action !== "brand" && action !== "ref") throw new Error("uso: yano design list | brand <marchio> | ref <url>");
-  const flags = new Set(["--team", "--project"]);
-  const positionals = [];
-  for (let i = 0; i < rest.length; i++) if (flags.has(rest[i])) i += 1; else positionals.push(rest[i]);
-  const value = positionals[0];
-  const project = at("--project");
   const run = action === "brand" ? design.brand({ team, name: value, project }) : design.ref({ team, url: value, project });
   return run.then(
     (file) => console.log(`${file}: scritto`),
@@ -1424,26 +1402,25 @@ function designCommand(action, ...rest) {
   );
 }
 
-function scanCommand(target, ...rest) {
-  if (!target) throw new Error("uso: yano scan <cartella> [--json] [--tools <file>]");
+function scanCommand(...rest) {
+  const { target, json, tools: toolsFile } = parseScan(rest);
   const dir = path.resolve(target);
   if (!fs.existsSync(dir)) {
     console.error(`yano: cartella inesistente: ${dir}`);
     process.exitCode = 2;
     return;
   }
-  const at = rest.indexOf("--tools");
-  const tools = at >= 0 ? readTools(rest[at + 1]) : undefined;
+  const tools = toolsFile ? readTools(toolsFile) : undefined;
   const result = scan(dir, tools ? { tools } : {});
   const files = writeScan(path.join(dir, ".yano", "scan"), result);
-  if (rest.includes("--json")) process.stdout.write(JSON.stringify(result.report, null, 2) + "\n");
+  if (json) process.stdout.write(JSON.stringify(result.report, null, 2) + "\n");
   else console.log(`${result.summary}\nRapporto: ${path.relative(process.cwd(), files.report)}`);
   const { report } = result;
   const broken = report.errors.length || report.tools.some((t) => t.status === "missing" || t.status === "failed");
   process.exitCode = report.clean ? 0 : broken ? 2 : 1;
 }
 
-const [a, b, c] = args;
+const [a, b] = args;
 try {
   if (cmd === "up") await up();
   else if (cmd === "boot") await boot();
@@ -1476,7 +1453,7 @@ try {
   }
   else if (cmd === "setup") await setup(a);
   else if (cmd === "log") logCommand(a, b);
-  else if (cmd === "scan") scanCommand(a, ...args.slice(1));
+  else if (cmd === "scan") scanCommand(...args);
   else if (cmd === "design") await designCommand(a, ...args.slice(1));
   else if (cmd === "approve") await engine({ op: "approve", taskId: a, ok: b !== "--no", by: `${env.owner()} da terminale` });
   else if (cmd === "mcp") mcpCommand(...args);
@@ -1499,27 +1476,15 @@ try {
   else if (cmd === "celeris") await celerisCommand(...args);
   else if (cmd === "context") await contextCommand(args);
   else if (cmd === "task") {
-    if (!a || !b) throw new Error("uso: yano task <progetto|-> \"titolo\" [\"descrizione\"] [team] [playbook]");
-    const rest = args.slice(3);
-    const dj = rest.indexOf("--design");
-    const choice = dj >= 0 ? JSON.parse(rest[dj + 1]) : undefined;
-    // Credenziali: solo nomi. Il motore non crea il task se una non passa il controllo.
-    const cj = rest.indexOf("--credentials");
-    const credentials = cj >= 0 ? String(rest[cj + 1] ?? "").split(",").map((x) => x.trim()).filter(Boolean) : undefined;
-    // un elenco vuoto non è "nessuna credenziale": è un errore di battitura da dire subito
-    if (cj >= 0 && !credentials?.length) throw new Error("uso: --credentials A,B (nomi delle credenziali, mai valori)");
-    const taken = new Set([dj, dj + 1, cj, cj + 1].filter((i) => i >= 0));
-    const [team = "dev", playbook] = rest.filter((x, i) => !x.startsWith("--") && !taken.has(i));
-    await engine({ op: "create", project: a === "-" ? undefined : path.resolve(a), title: b, description: c ?? "", team, playbook, ...(choice ? { design: choice } : {}), ...(credentials ? { credentials } : {}), requestedBy: `${env.owner()} da terminale` });
+    const t = parseTask(args);
+    await engine({ op: "create", project: t.project === "-" ? undefined : path.resolve(t.project), title: t.title, description: t.description, team: t.team, playbook: t.playbook, ...(t.design ? { design: t.design } : {}), ...(t.credentials ? { credentials: t.credentials } : {}), requestedBy: `${env.owner()} da terminale` });
   } else if (cmd === "retry") await engine({ op: "retry", taskId: a, note: b });
   // La verifica dell'utente (contratto v29): conferma, ripresa, rifiuto con nota.
   else if (cmd === "ok") await engine({ op: "ok", taskId: a, by: `${env.owner()} da terminale` });
   else if (cmd === "no") await engine({ op: "resume", taskId: a, roles: [], note: b, by: `${env.owner()} da terminale` });
   else if (cmd === "resume") {
-    // yano resume <task> [ruolo] "cosa cambiare": con tre argomenti il secondo è il ruolo.
-    // Il ruolo lo valida il motore: qui non si indovina dalla parola.
-    const withRole = c !== undefined;
-    await engine({ op: "resume", taskId: a, roles: withRole ? [b] : [], note: withRole ? c : b, by: `${env.owner()} da terminale` });
+    const r = parseResume(args);
+    await engine({ op: "resume", taskId: r.taskId, roles: r.roles, note: r.note, by: `${env.owner()} da terminale` });
   }
   else if (cmd === "close") await engine({ op: "close", taskId: a });
   else if (cmd) throw new Error(`comando sconosciuto: ${cmd} (yano --help)`);
