@@ -166,7 +166,8 @@ test("motore: service, logs, design, import e argomenti di create/queue", { time
     const sshProject = await created({ project: path.join(USER_HOME, ".ssh"), title: "x", description: "b" });
     assert.equal(sshProject.ok, false);
     assert.match(sshProject.error, /progetto non ammesso/);
-    const yanoRepo = await created({ project: process.cwd(), title: "x", description: "b" });
+    // La radice della repo di yano è ammessa per i task (provata in projects-tools); le sue sottocartelle no.
+    const yanoRepo = await created({ project: path.join(process.cwd(), "src"), title: "x", description: "b" });
     assert.equal(yanoRepo.ok, false);
     assert.match(yanoRepo.error, /progetto non ammesso/);
     const idRsa = path.join(tmp, "cartella", "id_rsa.png");
@@ -198,7 +199,7 @@ test("motore: service, logs, design, import e argomenti di create/queue", { time
     const before = (await call({ op: "queue", action: "list" })).data.items.length;
     for (const msg of [
       { project: path.join(USER_HOME, ".ssh"), title: "x" },
-      { project: process.cwd(), title: "x" },
+      { project: path.join(process.cwd(), "src"), title: "x" },
       { project, title: "x", images: [idRsa] },
       { project, title: "x", images: [path.join(tmp, "manca.png")] },
     ]) {

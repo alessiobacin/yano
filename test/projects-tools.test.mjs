@@ -19,6 +19,7 @@ process.env.HOME = USER_HOME;
 
 const projects = await import("../src/projects.mjs");
 const gitread = await import("../src/gitread.mjs");
+const queue = await import("../src/queue.mjs");
 
 const write = (file, text) => (fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, text));
 const project = path.join(tmp, "app");
@@ -177,6 +178,7 @@ test("argomenti dei task: project e images non sfuggono dal perimetro", () => {
   assert.throws(() => projects.checkProject(path.join(USER_HOME, ".ssh")), /progetto non ammesso/);
   assert.throws(() => projects.checkProject(path.join(tmp, "assente")), /progetto non ammesso/);
   assert.throws(() => projects.checkProject(process.cwd()), /progetto non ammesso/);
+  assert.equal(projects.checkProject(process.cwd(), { task: true }), fs.realpathSync(process.cwd()));
 
   const good = path.join(tmp, "vero.png");
   fs.writeFileSync(good, "png");
@@ -325,6 +327,17 @@ test("git: .git non si tocca nemmeno con maiuscole diverse", () => {
   for (const p of [".git/config", ".GIT/config", "src/../.git/config"]) {
     assert.throws(() => gitread.gitRead({ project, action: "diff", path: p }), /opzione non ammessa/, `${p} è stato accettato`);
   }
+});
+
+test("task e coda sulla repo di yano: ammessi solo sulla radice, mai leggibili", () => {
+  const repo = fs.realpathSync(process.cwd());
+  assert.equal(projects.checkProject(repo, { task: true }), repo);
+  assert.throws(() => projects.checkProject(path.join(repo, "src"), { task: true }), /repo di yano/);
+  const state = { items: [] };
+  assert.equal(queue.add(state, { project: repo, title: "migliora yano" }).project, repo);
+  // La voce di coda non fa entrare la repo nel perimetro di lettura.
+  assert.ok(!projects.load().dirs.includes(repo));
+  assert.throws(() => projects.add(repo), /repo di yano/);
 });
 
 test("images: rifiutata un'immagine dentro la repo di yano", () => {

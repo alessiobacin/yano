@@ -7714,7 +7714,8 @@ Validati nel **motore** (`ops.create`, `ops.queue` → `queue.add`), che è il p
 orchestratore, CLI e MCP:
 
 - `project`: percorso esistente, cartella, `realpath` fuori dal perimetro dei segreti (`~/.yano`,
-  `~/.ssh`, `~/.gnupg`, `~/.aws`, `.config/gh`, portachiavi) e diverso dalla repo di yano → altrimenti
+  `~/.ssh`, `~/.gnupg`, `~/.aws`, `.config/gh`, portachiavi) e diverso dalla repo di yano (eccezione: la
+  radice della repo è ammessa per `create` e `queue add`, resta illeggibile agli strumenti) → altrimenti
   `progetto non ammesso: <perché>`. Il registro dei progetti si aggiorna in automatico.
 - `images`: massimo 10, ognuna file regolare esistente con estensione immagine
   (`png|jpe?g|gif|webp`), `realpath` **non** sotto le cartelle di cui sopra e nome **non** fra le

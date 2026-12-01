@@ -1353,8 +1353,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       if (!project && loadTeam(teamName).workspace === "documents") project = documentsProject(teamName);
       if (!project || !path.isAbsolute(project)) throw new Error("serve il percorso assoluto del progetto");
-      // Il progetto deve esistere, non essere un segreto né la repo di yano; le immagini idem.
-      project = projectsApi.checkProject(project);
+      // Il progetto deve esistere e non essere un segreto (la repo di yano è ammessa per i task); le immagini idem.
+      project = projectsApi.checkProject(project, { task: true });
       if (!title?.trim()) throw new Error("serve un titolo");
       for (const f of images) if (!/\.(png|jpe?g|gif|webp)$/i.test(f) || !fs.existsSync(f)) throw new Error(`immagine non trovata o di tipo non supportato: ${f}`);
       projectsApi.checkImages(images);

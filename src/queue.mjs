@@ -77,7 +77,7 @@ export function add(state, { project, title, description, brief, team: teamName 
   if (project === "-") throw new Error(`la coda vuole il percorso del progetto (non "-")`);
   if (!path.isAbsolute(project)) throw new Error("serve il percorso assoluto del progetto");
   try {
-    projectsApi.checkProject(project);
+    projectsApi.checkProject(project, { task: true });
   } catch (err) {
     throw new Error(err.message.includes("non esiste") ? `progetto non trovato: ${project}` : err.message);
   }

@@ -88,13 +88,15 @@ export function experimentDir(dir, home = HOME) {
 }
 
 // La cartella deve esistere, non essere un segreto e non essere la repo di yano.
-export function checkProject(project) {
+// Eccezione (`task`): task e voci di coda possono lavorare sulla radice della repo di yano, è così che
+// yano si sviluppa. Resta fuori dal perimetro di lettura dell'orchestratore (`add`, `projectRoot`).
+export function checkProject(project, { task = false } = {}) {
   const given = String(project ?? "");
   if (!given) throw new Error("progetto non ammesso: manca il percorso");
   if (!fs.existsSync(given)) throw new Error(`progetto non ammesso: non esiste (${given})`);
   if (!fs.statSync(given).isDirectory()) throw new Error(`progetto non ammesso: non è una cartella (${given})`);
   const dir = real(given);
-  if (inside(real(ROOT), dir)) throw new Error(`progetto non ammesso: è la repo di yano (${dir})`);
+  if (inside(real(ROOT), dir) && !(task && dir === real(ROOT))) throw new Error(`progetto non ammesso: è la repo di yano (${dir})`);
   if (reservedDir(dir) && !experimentDir(dir)) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
   return dir;
 }

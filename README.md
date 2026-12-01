@@ -278,7 +278,8 @@ dall'agente:
   repository viene eseguito; le righe dei file esclusi non compaiono.
 - **argomenti dei task**: `project` e `images` si validano nel motore (orchestratore, CLI e MCP passano
   tutti di lì). Una cartella o un'immagine dentro `~/.yano`, `~/.ssh`, `~/.gnupg`, `~/.aws`,
-  `.config/gh`, i portachiavi o la repo di yano viene rifiutata, così come un segreto rinominato
+  `.config/gh` o i portachiavi viene rifiutata (la radice della repo di yano è ammessa come progetto di un
+  task, mai come cartella leggibile dall'orchestratore), così come un segreto rinominato
   (`id_rsa.png`, `.env.png`). Le immagini vere (Download, Incolla, `/tmp`) funzionano come prima.
 
 ```bash
