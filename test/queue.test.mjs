@@ -282,6 +282,28 @@ test("reconcile: un task sparito ferma la voce", () => {
   assert.match(state.items[0].reason, /task t7 non trovato/);
 });
 
+test("un task da verificare libera la voce, il posto e il progetto: la coda va avanti (v29)", () => {
+  const state = queue.empty();
+  queue.add(state, base);
+  const item = state.items[0];
+  Object.assign(item, { status: "started", taskId: "t1" });
+  // Tutti i passi finiti, in attesa solo dell'ok dell'utente: non occupa niente.
+  const waiting = { id: "t1", status: "review_pending", root: base.project, steps: { plan: { status: "done" }, merge: { status: "done" } } };
+  assert.equal(queue.reconcile(state, { taskOf: () => waiting, branchOf: () => true }), true);
+  assert.equal(item.status, "done", "la voce non resta ferma");
+  assert.equal(item.recoverable, false);
+  // Il posto è libero: gli occupanti si filtrano con engine.occupying, e un task da verificare non c'è.
+  queue.add(state, { ...base, title: "secondo" });
+  const occupants = [waiting].filter(occupying);
+  assert.deepEqual(occupants, [], "un task da verificare non occupa il progetto");
+  const picked = queue.pick(state, occupants);
+  assert.deepEqual(picked.map((i) => i.title), ["secondo"], "parte il secondo task sullo stesso progetto");
+  // E una voce che aspetta lui parte subito.
+  const after = queue.add(state, { ...base, title: "dopo", after: [item.id] });
+  queue.refresh(state);
+  assert.equal(after.status, "pending");
+});
+
 test("reconcile: il fermo per blocco è temporaneo e segue il task", () => {
   const state = queue.empty();
   queue.add(state, base);

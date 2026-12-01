@@ -7060,3 +7060,299 @@ nella repo finta dentro `RUNTIME` (deny che vince sull'allow) e nella repo finta
 permesso, il test macOS fa i `touch` lì (con i genitori già creati, così un fallimento è Seatbelt e non
 ENOENT) e il report nomina `.git/modules/*` e `.git/worktrees/*`. Nessuna eccezione per `*.sample`: la
 protezione di `GIT_TEMPLATE_DIR` resta quella. Non verificato: `sandbox-exec` reale (skip in container).
+
+---
+
+# Contratto v29 — il task resta aperto fino al tuo ok (task t52)
+
+Versione: **29** (task t52, fase piano). Le v1–v28 restano **vincolanti e invariate** dove non
+toccate qui. Nessuna implementazione in questo passo.
+
+## A. Il difetto e la decisione
+
+Oggi `engine.merged()` in caso di successo scrive `task.status = "done"` ed emette
+`notify task_done`: il motore chiude subito tab e worktree (`release`) e il task sparisce dalla
+verifica dell'utente. Decisione dell'utente: dopo merge e controlli il task passa a **`review_pending`**
+("da verificare"), gli agenti restano aperti, arriva un avviso Telegram con **cosa controllare**, la
+coda prosegue, e solo il tuo `ok` chiude tutto. Senza risposta per **24 ore** i processi si sospendono
+(sessioni conservate) ma il task **non** è approvato: resta in `yano status`. `yano resume` riesuma un
+agente o l'intero team, anche su un task già confermato e chiuso.
+
+## B. Dati: `task.status` e `task.review` (`~/.yano/tasks/<id>.json`)
+
+`task.status` acquisisce il valore **`review_pending`**. Valori: `running`, `review_pending`, `done`,
+`cancelled`. Nessun altro campo cambia significato.
+
+```json
+"status": "review_pending",
+"review": { "since": "2026-12-01T10:00:00.000Z", "dueAt": "2026-12-02T10:00:00.000Z", "suspended": null },
+"approved": { "by": "Maria da terminale", "at": "2026-12-01T18:20:00.000Z" }
+```
+
+- `review.since` = istante del merge riuscito; `review.dueAt = since + REVIEW_HOURS` (default **24**,
+  `YANO_REVIEW_HOURS` per i test); `review.suspended` = istante della sospensione o `null`.
+- `approved` compare **solo** dopo `yano ok` (o risposta Telegram). Con `approved` il task è `done`.
+- Dopo `yano resume` il campo `review` **sparisce** (l'episodio resta in `history`); un nuovo merge lo
+  ricrea con una nuova scadenza.
+- `suspended` **non** cambia mai `status`: il task resta `review_pending` e continua a comparire in
+  `yano status`. Nessuna scrittura su `~/.yano` fuori da `task.json` + diario.
+
+## C. Motore (puro, `src/engine.mjs`) — nessun I/O
+
+1. **`occupying(task)`**: invariata. Richiede `status === "running"`, quindi un task `review_pending`
+   non occupa posto, non occupa il progetto e non ferma le dipendenze. Nessuna modifica di codice,
+   solo i test che lo dimostrano.
+2. **`REVIEW_HOURS`** (default `24`) e **`reviewDueAt(since)`** esportati; lo usano motore e test.
+3. **`merged(task, step, {ok:true})`** → `status = "review_pending"`, `review = {since: now, dueAt,
+   suspended: null}`, effetto `{type:"notify", event:"task_review", step}`, `record`
+   `{type:"review_pending"}`. **Non** emette più `task_done` e **non** chiude niente. Il ramo
+   `ok:false` (dirty/conflict/updated/user) resta identico.
+4. **`reviewText(task)`** → testo deterministico di cosa controllare (nessun LLM): titolo e id, branch
+   base e commit del merge, per ogni passo di controllo finito (`qa`, `security`, `visual`) la prima
+   riga del suo `summary`, i file toccati (`task.paths` se presente), i due comandi
+   (`yano ok <id>`, `yano resume <id> "cosa cambiare"`) e il percorso del diario.
+5. **`okReview(task, { by })`** → richiede `status === "review_pending"`; altrimenti
+   `{ok:false, error:"il task <id> non è da verificare"}`. Muta: `status = "done"`,
+   `approved = {by, at}`, `record {type:"approved"}`, effetti `[{type:"notify", event:"task_done", step:"merge"}]`.
+6. **`suspendReview(task, { now })`** → richiede `review_pending`, `review.suspended` assente e
+   `now >= review.dueAt`; altrimenti `{ok:false}` (nessun effetto). Muta: `review.suspended = ISO`,
+   `record {type:"review_suspended"}`, effetti `[{type:"suspend"}, {type:"notify",
+   event:"review_suspended"}]`. `status` resta `review_pending`.
+7. **`resumeCheck(task, { roles = [] })`** → `{ ok, steps, error }`, nessuna mutazione. Ammessi
+   `status` `review_pending` **e** `done` (anche già confermato e chiuso). `roles` vuoto = tutto il
+   team. Un ruolo vale se esiste un passo del playbook con quel `role`, senza `type`, senza
+   `kind === "gate"` e senza `allowSkip` (in `feature`: `backend`, `frontend`). Ruolo ignoto →
+   `error: "ruolo sconosciuto: X (ammessi: backend, frontend)"`. `steps` è la lista degli id da
+   riaprire.
+8. **`resume(task, { steps, note, by })`** → `status = "running"`, `delete task.review`; per ogni
+   passo in `steps`: `status = "queued"`, `round = 0`, `escalations = 0`, `rejected = false`, e
+   `note` **accodata in `feedback`** (`Indicazioni dell'utente: <note>`); poi `resetDownstream` su
+   quegli id: review del passo, `visual`, `qa`, `scan`, `security`, `merge` tornano `pending` (le
+   stesse regole già in uso: la QA visuale/scan si ripetono, il merge si rifà). `record
+   {type:"resume", roles, note, by}`. Effetti: i `cancel` di `resetDownstream` + `schedule(task)`.
+   Le **sessioni sono le stesse**: l'id di sessione pi resta `herdr.sessionId("<id>.<ruolo>", step)`
+   e il passo riaperto è lo stesso passo. Ri-eseguire portando `step.files` intatti non è necessario:
+   il lavoro resta nel branch.
+9. **`parseReviewAnswer(text)`** → `{ kind: "ok", taskId: string|null }` |
+   `{ kind: "resume", taskId: string|null, roles: string[], note }` | `null`. Grammatica
+   (tutto il messaggio, `trim`, case-insensitive, una riga; altrimenti `null` e il messaggio va
+   all'orchestratore come oggi):
+   - `ok` · `ok t12`
+   - `no t12 <nota>` · `rifiuta t12 <nota>` → `resume`, ruoli tutti, `note` **obbligatoria**
+   - `resume t12 <nota>` · `resume t12 backend <nota>` → `resume` (ruolo opzionale, deve essere un
+     ruolo ammesso; un ruolo ignoto produce `null` e lo decide il motore con l'errore giusto)
+   - `taskId` si riconosce con `^t\d+$`; `note` è il resto, ripulito come `cleanWhy` (una riga, 300
+     caratteri).
+
+## D. Effetti nuovi e motore non più puro
+
+Nessuna nuova dipendenza. Il motore resta senza I/O; i tre effetti nuovi li esegue `daemon.mjs`:
+
+| Effetto | Cosa fa il daemon |
+|---|---|
+| `{type:"notify", event:"task_review"}` | consegna all'orchestratore (come oggi) **e** manda all'utente il testo di `engine.reviewText(task)` via `deliver` (Telegram reale), più `herdr.alert`. Best-effort: un errore di Telegram non ferma il task. |
+| `{type:"suspend"}` | `suspend(task)`: `herdr.closeTab` per ogni tab del task, `reapAgent` per ogni ruolo, `task.tabs = {}`. **Non** tocca il worktree, il branch né `~/.pi` (le sessioni restano). `notify` `review_suspended`. |
+| `{type:"notify", event:"task_done"}` | invariato: `release(task)` chiude tab e agenti e, con `status === "done"`, rimuove il worktree. |
+
+`release()` non si tocca. Nasce `suspend(task)` accanto a `release(task)`, che ne è il sottoinsieme
+senza rimozione del worktree.
+
+## E. `ops` del daemon (MQTT `engine/inbox`, stessa coda `queued`)
+
+### `ok` — `{ op: "ok", taskId, by }`
+
+1. `need(taskId)`; se `task.status !== "review_pending"` → errore
+   `il task <id> non è da verificare (stato: <status>)`.
+2. `engine.okReview(task, { by })`, poi `run(task, r.effects)`: `task_done` → `release`, quindi tab
+   chiuse, agenti chiusi, worktree rimosso, branch `yano/<id>` conservato come oggi.
+3. Ritorna `{ ...engine.summarize(task), approved }`. `by` finisce in `task.approved` e nel diario.
+   Ripetuto su un task già confermato → errore al punto 1 (idempotenza non silenziosa).
+
+### `resume` — `{ op: "resume", taskId, roles = [], note, by }`
+
+1. `note` obbligatoria e non vuota → `scrivi cosa cambiare: yano resume <id> "…"`.
+2. `engine.resumeCheck(task, { roles })`; se `!ok` → errore così com'è.
+3. **Un task per progetto**: se un altro task con lo stesso `root` è `occupying` →
+   `progetto occupato da <id>: le riprese rispettano un task per progetto`. Nessuna eccezione
+   `parallel`.
+4. **Worktree nuovo dal branch aggiornato** (`rework(task)`), prima di toccare lo stato:
+   - se il worktree esiste ancora, `removeWorktree(task)`;
+   - se `branchExists(root, "yano/<id>")` è falso → errore `il branch yano/<id> non esiste più: non si
+     può riprendere`;
+   - `git worktree add <worktree> yano/<id>` (branch esistente, non ricreato) e poi
+     `git merge --no-ff <task.base>` **dentro** il worktree: il nuovo giro parte dal principale
+     aggiornato;
+   - se il merge va in conflitto: `git merge --abort`, worktree rimosso, nessuna modifica al task, e
+     errore `la base <base> va in conflitto con yano/<id>: …` (niente stato a metà).
+   - **team in container** (`task.box`, il team `dev` lo è): stessa sequenza dalle funzioni di
+     `src/box.mjs`, perché `createBoxWorktree` fa `worktree add -B <branch> <base>` e **azzererebbe**
+     il branch del task. Nasce `resumeBoxWorktree(task)` che: rimuove il vecchio worktree nel
+     container, porta dentro dal Mac `base` **e** il branch `yano/<id>` (entrambi esistono sul Mac
+     dopo il merge, che li pubblica con `publishBranch`), `git -C <repo> worktree add <worktree>
+     yano/<id>` **senza `-B`**, e `git -C <worktree> merge --no-ff <base>`; conflitto → abort e
+     stesso errore. `createBoxWorktree` resta invariato per i task nuovi.
+5. `engine.resume(task, { steps, note, by })` (non può più fallire), `run(...)`: i `dispatch` degli
+   agenti riaperti riaprono le tab **con lo stesso `--session-id`** (stesso passo ⇒ stessa sessione);
+   `qa`/`scan`/`security`/`merge` vengono rieseguiti per intero, anche con un solo agente rianimato.
+6. Ritorna `engine.summarize(task)`.
+
+### `reviewTick` — `{ now }` (interno, non è un'op pubblica)
+
+Chiamata nella catena del tick (dopo `gate`), e quindi anche al primo giro dopo un riavvio: per ogni
+task `review_pending` senza `suspended` e con `now >= review.dueAt` chiama
+`engine.suspendReview(task, { now })` e `run(task, r.effects)`. Idempotente: il secondo giro non trova
+niente da fare. Nei test `now` è iniettabile (`daemon.reviewTick({ now })`), così le 24 ore non si
+aspettano davvero.
+
+## F. Telegram (deterministico, prima dell'orchestratore)
+
+In `external.telegram`, **prima** di `analystApi.parseAnswer`, si prova `engine.parseReviewAnswer(text)`
+(stesso punto in cui già si intercettano le risposte dell'analista):
+- match → `ops.ok` / `ops.resume` con `by: "<owner> da Telegram"` e la risposta va all'utente
+  (`deliver`), **mai** all'orchestratore. Un taskId assente si risolve solo se **un** task è in
+  `review_pending`: altrimenti l'errore elenca gli id da confermare.
+- nessun match → percorso attuale, invariato.
+- l'accesso è già protetto da `telegram.mjs` (solo chat privata `chatId` e `from.id` uguali alla
+  configurazione, messaggi più vecchi di 15 minuti scartati). Nessuna nuova strada di accesso.
+
+## G. CLI (`bin/yano.mjs`) e `yano status`
+
+| Comando | Op | Note |
+|---|---|---|
+| `yano ok <task>` | `{op:"ok", taskId, by:"<owner> da terminale"}` | conferma e chiude |
+| `yano resume <task> [ruolo] "cosa cambiare"` | `{op:"resume", taskId, roles:[ruolo?], note, by}` | ruolo omesso = tutto il team |
+| `yano no <task> "cosa cambiare"` | uguale a `resume` senza ruolo | il rifiuto con nota **è** una ripresa |
+
+`USAGE` aggiornato con i tre comandi. Errori stampati come oggi (`yano: <messaggio>`, uscita 1).
+`yano status` (e `{op:"status", taskId}`) mostrano `review: {since, dueAt, suspended, approved}`
+quando presente, e i task `review_pending` restano elencati anche dopo il riavvio del motore (i task
+si rileggono da `~/.yano/tasks/*.json`).
+
+## H. Coda (`src/queue.mjs`)
+
+- `reconcile`: `task.status === "review_pending"` → `["done", null, false]`, come un task unito. Le
+  voci dipendenti (`after`) partono, la voce non resta ferma, il posto e il progetto sono liberi
+  (`occupying` è falso). Nessun campo nuovo in `queue.json`.
+- `pick`/`occupants` non cambiano: leggono `engine.occupying`.
+- `halted(task)` non vede mai un `review_pending` (ci pensa `reconcile` prima).
+
+## I. Chi non può confermare
+
+- `TEAM_OPS` resta `["submit","consult","consulted","guard"]`: un container che manda `ok` o `resume`
+  riceve l'errore già esistente `il team <team> non può eseguire ok`.
+- **Nessuno strumento dell'estensione** (`extension/yano.ts`, `yano_submit` e simili) e **nessuno
+  strumento MCP** espone `ok`/`resume`: l'orchestratore e gli agenti non hanno una strada per
+  approvare. Restano solo terminale (Mac) e Telegram della chat configurata.
+- `guard.mjs` non cambia: `yano ok`/`yano resume` non sono comandi da agente.
+
+## J. Criteri di accettazione (verificabili)
+
+1. Dopo un merge riuscito il task è `review_pending`: tab degli agenti **aperte**, worktree ancora
+   presente, `task.review.dueAt = since + 24h`, `task.approved` assente, `yano status` lo elenca.
+2. Nasce l'avviso con cosa controllare: testo deterministico con id, base, commit, prima riga dei
+   rapporti di `qa`/`security`, e i comandi `yano ok` / `yano resume` (testo, non LLM).
+3. `yano ok t52` → `status "done"`, `approved.by` valorizzato, tab chiuse, worktree rimosso, branch
+   `yano/t52` conservato, evento `task_done` come oggi. Un secondo `yano ok` → errore.
+4. Un task `review_pending` **non** occupa posto, progetto né dipendenze: `queue.pick` con `max: 1`
+   fa partire un secondo task sullo stesso progetto, e una voce con `after` su di lui è `pending`.
+5. `yano resume t52 "aggiungi il caso B"` su un task `done` rifà il worktree dal branch
+   `yano/t52` riunito con la base aggiornata, riapre `backend` e `frontend`, rimette `visual`, `qa`,
+   `scan`, `security` e `merge` a `pending`, e passa la nota a chi lavora (`feedback`).
+6. `yano resume t52 backend "solo il fix"` riapre **solo** `backend`, ma `qa`, `scan`, `security` e
+   `merge` vengono rieseguiti lo stesso.
+7. Le sessioni sono le stesse: lo script della tab usa lo stesso `--session-id` del passo prima della
+   ripresa (`herdr.sessionId("<id>.<ruolo>", <step>)`).
+8. `yano no t52 "manca il caso B"` equivale a `resume` con la nota; senza nota → errore.
+9. Trascorse 24 ore senza risposta: tab e processi chiusi, worktree e sessioni intatti,
+   `review.suspended` valorizzato, `status` ancora `review_pending` e presente in `yano status`; dopo
+   la sospensione `yano ok` e `yano resume` funzionano ancora.
+10. Ripresa rifiutata se un altro task è `occupying` sullo stesso progetto (errore con l'id che
+    occupa), anche con un task `parallel`.
+11. Telegram: `ok t52` e `no t52 <nota>` funzionano **senza** orchestratore collegato e non vengono
+    inoltrati all'orchestratore; un messaggio qualsiasi continua ad andare all'orchestratore.
+12. Nessun agente può confermare: `{op:"ok"}` da un container → `il team … non può eseguire ok`; né
+    estensione né MCP hanno lo strumento.
+
+## K. Test che saranno scritti (prima rossi, poi verdi)
+
+| File | Cosa prova |
+|---|---|
+| `test/engine-review.test.mjs` (nuovo, puro) | B3–B8: merge → `review_pending` con scadenza; `reviewText` con i comandi; `okReview` solo in review; `suspendReview` alla scadenza e non prima; `resumeCheck`/`resume` (ruolo singolo e team, reset a valle, nota in `feedback`, `review` sparito); `parseReviewAnswer` (ok, ok con id, no con nota, resume con ruolo, rumore → `null`, nota mancante → errore) |
+| `test/daemon-review.test.mjs` (nuovo, motore + MQTT + git veri, broker finto su `127.0.0.1:3390`) | J1–J12 dove serve un processo vero: merge → tab aperte e worktree presente; `ok` → `release`; sospensione con `reviewTick({ now })`; `resume` da task `done` ricrea il worktree e riapre gli agenti (stesso `--session-id`); ripresa rifiutata con progetto occupato; `external.telegram("ok t1")` senza orchestratore; con `boxes` iniettato, su un team in container la ripresa chiama `resumeBoxWorktree` (mai `createBoxWorktree`, che azzererebbe il branch) |
+| `test/engine.test.mjs` (aggiornato) | il merge riuscito ora porta a `review_pending` (riga 81-82) e `summarize` mostra `review` |
+| `test/flow.test.mjs` (aggiornato) | flusso completo: merge → `review_pending`, agenti aperti, poi `ok` → `done`, worktree rimosso |
+| `test/queue.test.mjs` (aggiornato) | `reconcile` mappa `review_pending` → `done`; `occupying` falso ⇒ posto e progetto liberi |
+| `test/daemon-selfupdate.test.mjs` (aggiornato) | il flusso completo ora si ferma a `review_pending`: `waitFor` guarda quello, poi `ok` per chiudere |
+| `test/merge.test.mjs` (aggiornato se asserisce `done`) | cosa resta dopo merge e ripresa |
+
+## L. File dell'implementazione (backend t52)
+
+`src/engine.mjs`, `src/daemon.mjs`, `src/queue.mjs`, `src/box.mjs` (solo `resumeBoxWorktree`),
+`bin/yano.mjs`, `README.md`, `docs/api-contract.md`, e i test qui sopra. **Nessun frontend**: non c'è interfaccia in questo task
+(`frontend: nessuna`), il `frontend` del piano si salta.
+
+## M. Cosa NON cambia
+
+Merge in caso di conflitto o worktree sporco, `release()`, la coda `queue.json` (schema), il broker, la
+cassaforte, la memoria, l'analista, il watchdog degli incarichi, `TEAM_OPS`, gli strumenti
+dell'estensione e quelli MCP.
+
+## N. Limiti dichiarati (vanno nel README prima del merge)
+
+- L'avviso di verifica arriva **anche** se sei al Mac (un messaggio per task unito): è una tua
+  richiesta esplicita, quindi non passa dal filtro "sei assente" degli altri avvisi.
+- Le sessioni sopravvivono alla sospensione perché restano nel `HOME` dell'agente
+  (`$TMPDIR/yano-agenti/<task>` per i task sul Mac, il volume del container altrove): una pulizia
+  manuale di quella cartella o del tmp di sistema le perde. Il worktree resta nel progetto.
+- Su una ripresa di un task già unito il branch `yano/<id>` è un antenato della base: il "worktree
+  nuovo dal principale aggiornato" è un fast-forward, e il nuovo lavoro si unisce con il merge
+  normale (nuova revisione completa, nessuna scorciatoia).
+
+## O. Correzioni fatte in implementazione (backend, t52)
+
+Il contratto resta valido; qui ciò che l'implementazione ha dovuto precisare.
+
+1. **`reviewText(task, { commit } = {})`**: il commit del merge lo conosce il daemon (lo legge da
+   `head(task.root)` dopo un merge riuscito), quindi arriva come secondo argomento. Il motore resta
+   senza I/O e la riga compare solo se il commit è noto. `review` nel task resta
+   `{ since, dueAt, suspended }` — nessun campo nuovo.
+2. **`parseReviewAnswer` e il ruolo ignoto**: in un messaggio Telegram non c'è modo di distinguere un
+   ruolo sconosciuto dall'inizio di una nota (`resume t12 tester x` è una nota, non un errore). Il ruolo
+   viene riconosciuto solo se è `backend` o `frontend` (i ruoli che lavorano nel playbook di oggi);
+   ogni altra parola apre la nota. L'errore `ruolo sconosciuto: … (ammessi: …)` resta sulla strada
+   della CLI, dove il ruolo è un argomento separato e lo valida `resumeCheck` col playbook del task:
+   `yano resume <task> <ruolo> "nota"` sono tre argomenti, `yano resume <task> "nota"` due (test CLI in
+   `daemon-review.test.mjs`). `resume t12` e `no t12` senza nota **sono** comandi: arrivano al motore,
+   che risponde «scrivi cosa cambiare» — un comando monco non si spaccia per una frase da dare
+   all'orchestratore. Solo `resume`/`no` da soli (senza id) restano messaggi qualsiasi.
+3. **`resume` azzera anche `skipped` e `approved`**: un passo riaperto non può restare "saltato" (lo
+   `satisfied` del merge e la QA visuale leggerebbero un passo saltato che ha lavorato), e `approved`
+   resta solo dove il contratto B lo prevede, cioè su un task `done`.
+4. **`branchExists` non vale per i team in container**: lì il branch `yano/<id>` vive dentro il
+   container, quindi la verifica la fa `resumeBoxWorktree` (il `worktree add` fallisce con un errore
+   suo). Sul Mac la verifica resta nel daemon, prima di toccare git, come da E4.
+5. **`src/pack.mjs`**: `reachesMerge` simulava il playbook e considerava finito il task solo con
+   `status === "done"`. Ora accetta anche `review_pending`, altrimenti `yano team pack` rifiuterebbe
+   ogni team. Stessa modifica, una riga, nessun'altra parte di `pack.mjs`.
+6. **`src/diary.mjs`**: `review_pending` ha un testo suo nel diario («unito, da verificare») invece del
+   codice grezzo dello stato.
+7. **`test/daemon-review.test.mjs` e il caso box**: il team in container viene provato con un fake di
+   `boxes` e un task portato allo stato `done` (i passi si marcano a mano). Il flusso intero dentro un
+   container vero lo esegue la suite con docker; qui conta che la ripresa chiami
+   `resumeBoxWorktree` e **mai** `createBoxWorktree`.
+8. **Effetti**: `suspend` chiude tab e processi per tutti i ruoli del team (`loadTeam(task.team).agents`),
+   non solo per gli incarichi aperti: dopo il merge gli incarichi sono zero e i processi sono comunque
+   da chiudere.
+9. **`ops.resume` riapre solo gli agenti dei passi riesumati** (`check.steps`). La prima versione
+   riapriva le tab di tutti i ruoli del team, quindi `yano resume t12 backend "…"` rianimava anche
+   frontend, CTO, reviewer, QA e sicurezza: non è quello che chiede il contratto. Adesso il resto
+   riparte **pigramente** in `dispatch`: quando un incarico arriva a un ruolo senza tab (o con la tab
+   ferma su un altro passo) la tab si riapre lì. È lo stesso percorso che `onDemand` già usava, e il
+   passo è lo stesso, quindi il `--session-id` è lo stesso. Nessuna tab doppia se le tab erano ancora
+   aperte (`review_pending` prima di `ok`). Test: «resume di un solo agente» (subito solo `backend`),
+   «resume da task ancora da verificare» (nessun doppione), «anche review, QA e sicurezza ripartono» (il
+   ciclo si chiude in una nuova verifica senza il frontend e senza il CTO).
+10. **CLI `yano resume`**: il ruolo è il terzo argomento, quando c'è; con due argomenti il secondo è
+    la nota e si riesuma il team. La CLI non tiene una lista di ruoli propria (prima la teneva, e un
+    `yano resume t1 qa "fix"` diventava una ripresa del team con nota `qa`): la validazione è solo nel
+    motore, quindi vale per qualunque playbook e nessuno stato viene toccato prima dell'errore.

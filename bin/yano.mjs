@@ -62,6 +62,9 @@ yano design list             marchi ammessi, commit fissato, versione dell'estra
 yano design brand <marchio> [--project <cartella>] [--team dev]
 yano design ref <url>       [--project <cartella>] [--team dev]
 yano retry <task> ["nota"]   riprende i passi bloccati
+yano ok <task>               conferma la verifica e chiude il task
+yano no <task> "cosa cambiare"   rifiuta: riapre il team con la nota (come resume)
+yano resume <task> [ruolo] "cosa cambiare"   riesuma un agente o il team, anche a task chiuso
 yano close <task>            chiude gli agenti del task
 yano model                   modelli assegnati e disponibili
 yano model set <team> <ruolo> <modello>
@@ -1534,6 +1537,15 @@ try {
     const [team = "dev", playbook] = rest.filter((x, i) => !x.startsWith("--") && !taken.has(i));
     await engine({ op: "create", project: a === "-" ? undefined : path.resolve(a), title: b, description: c ?? "", team, playbook, ...(choice ? { design: choice } : {}), ...(credentials ? { credentials } : {}), requestedBy: `${env.owner()} da terminale` });
   } else if (cmd === "retry") await engine({ op: "retry", taskId: a, note: b });
+  // La verifica dell'utente (contratto v29): conferma, ripresa, rifiuto con nota.
+  else if (cmd === "ok") await engine({ op: "ok", taskId: a, by: `${env.owner()} da terminale` });
+  else if (cmd === "no") await engine({ op: "resume", taskId: a, roles: [], note: b, by: `${env.owner()} da terminale` });
+  else if (cmd === "resume") {
+    // yano resume <task> [ruolo] "cosa cambiare": con tre argomenti il secondo è il ruolo.
+    // Il ruolo lo valida il motore: qui non si indovina dalla parola.
+    const withRole = c !== undefined;
+    await engine({ op: "resume", taskId: a, roles: withRole ? [b] : [], note: withRole ? c : b, by: `${env.owner()} da terminale` });
+  }
   else if (cmd === "close") await engine({ op: "close", taskId: a });
   else console.log(USAGE);
 } catch (e) {

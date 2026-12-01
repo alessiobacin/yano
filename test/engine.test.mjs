@@ -79,6 +79,11 @@ test("il QA parte solo a review superate e riapre solo il responsabile", () => {
   send(t, "security", "passed");
   assert.equal(t.steps.merge.status, "merging");
   assert.ok(engine.merged(t, "merge", { ok: true }).ok);
+  // Il task resta aperto finché l'utente non conferma (contratto v29).
+  assert.equal(t.status, "review_pending");
+  assert.equal(t.steps.merge.status, "done");
+  assert.ok(t.review.dueAt);
+  assert.ok(engine.okReview(t, { by: "Maria" }).ok);
   assert.equal(t.status, "done");
 });
 
