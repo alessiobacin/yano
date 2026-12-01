@@ -10,29 +10,55 @@ Parli con l'orchestratore, vi mettete d'accordo, e il lavoro va avanti da solo f
 
 ## Installazione
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/alessiobacin/yano/main/install.sh | bash
+**macOS (Apple Silicon) e Linux (Debian 12, Ubuntu)**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/alessiobacin/yano/main/install.sh | sh
 ```
 
-Serve macOS su Apple Silicon. Lo script controlla le dipendenze, chiede prima di installare quelle che mancano, scarica Yano in `~/.yano/app`, mette il comando `yano` in `~/.local/bin` e avvia la configurazione guidata.
+**Windows** (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/alessiobacin/yano/main/install.ps1 | iex
+```
+
+Prima di toccare qualunque cosa l'installazione **mostra un riepilogo** dei requisiti per il tuo sistema: cosa c'è, cosa manca e il comando esatto per installarlo lì (apt su Debian/Ubuntu, Homebrew su macOS, winget su Windows). Ogni cosa che manca viene installata **solo dopo la tua conferma**, mostrando prima il comando; `sudo` gira in primo piano sul terminale, mai di nascosto. Se manca qualcosa di obbligatorio che non si può installare, si ferma con le istruzioni. Vedere prima cosa serve, senza modificare niente:
+
+```sh
+sh install.sh --check          # oppure: .\install.ps1 -Check  su Windows
+node bin/install.mjs requirements   # stesso controllo, da un clone del repository
+```
 
 | Serve | Perché | Se manca |
 |---|---|---|
-| Homebrew, git, Node.js ≥ 22 | base | li installa |
-| Docker Desktop | broker MQTT e container dei team | lo installa (va aperto una volta) |
-| Herdr | le tab in cui lavorano gli agenti | lo installa |
-| pi-bolt | l'agente | lo scarica e verifica l'impronta |
-| Tailscale | solo per il server MCP o per un team che raggiunge server (per esempio `remediation`, installato fuori dalla repo) | avvisa |
+| git, Node.js ≥ 22 | base | te lo dice e si ferma: nessuno scarica Node o il repository al posto tuo |
+| Homebrew (solo macOS) | per installare il resto | istruzioni: script ufficiale di Homebrew, mai eseguito da yano |
+| Docker (Desktop su macOS/Windows, `docker.io` su Linux) | broker MQTT e container dei team | `brew`/`apt` con conferma; su Windows comando `winget` da eseguire tu (UAC) |
+| herdr | le tab in cui lavorano gli agenti | download verificato con impronta; se non esiste un asset per la tua architettura lo dice e si ferma (mai un altro terminale, mai `tmux`) |
+| pi-bolt | l'agente | download verificato con impronta |
+| Tailscale | solo per il server MCP o per un team che raggiunge server (per esempio `remediation`, installato fuori dalla repo) | avvisa: facoltativo |
 | llmProxy | i modelli | **non lo installa**: ti servono indirizzo e chiave |
+
+Poi Yano va in `~/.yano/app` (su Windows `%USERPROFILE%\.yano\app`), il comando `yano` in `~/.local/bin` (`yano.cmd` su Windows), il PATH si modifica solo dopo conferma, e parte la configurazione guidata. Dettaglio completo dei requisiti, delle impronte e dei sistemi supportati: [docs/requisiti.md](docs/requisiti.md).
+
+**Sistemi non supportati** (per ora): Mac Intel, Windows ARM, architetture senza asset (armv7), distro Linux diverse da Debian/Ubuntu. Il controllo lo dice con il motivo, senza inventare comandi.
 
 Durante la configurazione incolli le variabili di base (Invio per saltare). Per installare senza domande, passale prima:
 
 ```bash
 export LLMPROXY_BASE_URL=http://100.x.y.z:7045 LLMPROXY_API_KEY=… YANO_OWNER=Maria
-curl -fsSL https://raw.githubusercontent.com/alessiobacin/yano/main/install.sh | YANO_YES=1 bash
+curl -fsSL https://raw.githubusercontent.com/alessiobacin/yano/main/install.sh | YANO_YES=1 sh
 ```
 
 Aggiornare: rilancia lo stesso comando. Rimuovere: `yano autostart off`, `yano down`, poi elimina `~/.yano` e `~/.local/bin/yano`.
+
+### Cosa è stato provato davvero, e cosa no
+
+Provato **davvero** su Debian 12 aarch64: il riepilogo (`sh install.sh --check`, `node bin/install.mjs requirements`), il download di `herdr` v0.9.5 con impronta verificata, estrazione e comando funzionante, il rifiuto di un archivio con impronta sbagliata, e il confronto delle impronte di pi-bolt e Node con i file ufficiali (`SHA256SUMS`, `SHASUMS256.txt`).
+
+Provato **simulato** (test, nessun `apt`/`sudo` reale): macOS Apple Silicon con tutto presente, Ubuntu senza Node e Docker, Windows senza pi-bolt, i sistemi non supportati (Mac Intel, armv7, fedora), Docker con socket negato dopo l'installazione (EACCES) e la seconda esecuzione dopo l'aggiunta al gruppo, PATH senza `~/.local/bin`, nessun consenso.
+
+**Non provato:** Windows non era disponibile: `install.ps1` è verificato solo per guardia, contenuto e sincronia byte per byte con il generatore, mai eseguito. macOS è solo simulato. Alcuni punti di yano restano solo macOS: elenco in [docs/macos-only.md](docs/macos-only.md).
 
 ## Primo avvio
 

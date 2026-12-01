@@ -33,6 +33,10 @@ yano logs                      # ultime righe del motore
 yano context                   # soglia di compattazione e sessioni per passo
 yano context --probe           # prova la cache dei prompt
 yano setup                     # prima configurazione guidata
+yano requirements              # cosa manca su questo sistema e il comando esatto (solo lettura)
+yano requirements --json       # lo stesso, in JSON
+yano install --check           # controlla e basta: non installa niente
+yano install                   # installa ciò che manca, una conferma per ognuno
 yano build dev                 # costruisce o aggiorna il container di un team
 ```
 

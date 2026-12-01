@@ -7831,7 +7831,7 @@ effetto. Vale anche su sistema supportato con tutto presente.
 | id | supportato | motivo, quando no |
 |---|---|---|
 | `darwin-arm64` | sì | — |
-| `darwin-x64` | **no** | pi-bolt non pubblica un binario `darwin-x64` (`SHA256SUMS` di `bolt-v1.4.0` non lo contiene) |
+| `darwin-x64` | **no** | pi-bolt non pubblica un binario `darwin-x64` (`SHA256SUMS` di `bolt-v1.4.0` non lo contiene). herdr invece ha `macos-x86_64`: l'unico motivo dello stop è pi-bolt, non herdr |
 | `debian-x64`, `debian-arm64` | sì | pacchetti verificati in bookworm (`docker.io`, `git`) |
 | `ubuntu-x64`, `ubuntu-arm64` | sì | — |
 | altre distro Linux (es. `fedora`) | **no** | nessun comando di pacchetto verificato: si stampa il riepilogo e ci si ferma (niente comandi inventati) |
@@ -7845,6 +7845,11 @@ Non si sostituisce niente: herdr non si rimpiazza con altro terminale, `tmux` no
 
 `privileged` ∈ `none` | `sudo` | `uac` | `script-manuale`; `runnable` = se yano può eseguirlo con
 conferma. `script-manuale` e `runnable: false` significano: solo istruzioni, mai eseguito da yano.
+
+**Correzione al passo backend (t56-9):** le voci Windows con `privileged: "uac"` (git, node, docker,
+tailscale via `winget`) sono `runnable: false`. `winget` chiede il consenso UAC in una finestra che
+yano non può garantire da uno script: il comando si **mostra** e lo esegue l'utente. Su Windows yano
+esegue solo i download verificati di `herdr` e `pi-bolt` e crea gli shim.
 
 | id | obblig. | rilevamento | macOS (`darwin-*`) | Debian/Ubuntu | Windows |
 |---|---|---|---|---|---|
@@ -7872,6 +7877,26 @@ istruzioni (test dedicato).
 - Nessuno script remoto viene eseguito da yano. Limite dichiarato nei docs: la verifica è di
   **integrità** (artefatto contro impronta pubblicata), non di provenienza (la firma GPG di
   `SHA256SUMS` non è usata).
+
+### 5 bis. Fonti verificate il 1/12/2026 (passo backend t56-9)
+
+Verifica fatta sulle fonti ufficiali, non dedotta dai nomi: gli archivi sono stati **scaricati** e
+confrontati con il file di impronte pubblicato.
+
+| fonte | cosa dice |
+|---|---|
+| `herdr.dev/latest.json` | `version: 0.9.5`; asset `herdr-{linux-x86_64,linux-aarch64,macos-x86_64,macos-aarch64}` e `herdr-windows-x86_64.zip`, con `sha256` per target. L'installer ufficiale (`herdr.dev/install.sh`) è uno script remoto: **non** lo eseguiamo, scarichiamo l'asset con l'impronta del manifest |
+| `github.com/opensec-git/Pi-Bolt` release `bolt-v1.4.0` | asset `pi-bolt-darwin-arm64.tar.gz`, `pi-bolt-linux-{x64,arm64}.tar.gz`, `pi-bolt-win32-x64.zip`, più `SHA256SUMS`. **Nessun** `darwin-x64` (confermata la matrice §3) |
+| `nodejs.org/dist/v22.23.5/SHASUMS256.txt` | `node-v22.23.5-linux-{x64,arm64}.tar.gz`, `node-v22.23.5-win-x64.zip` con impronta |
+| `packages.debian.org/bookworm` | `git` e `docker.io` esistono; `nodejs` è **18.20.4**, troppo vecchio → il catalogo scarica Node da nodejs.org. `packages.ubuntu.com/noble` ha `git` e `docker.io` |
+| `formulae.brew.sh` | formula `git`, `node`, `herdr` (0.9.5); cask `docker-desktop` e `tailscale-app`. I nomi `docker` e `tailscale` **non** esistono più come cask: il catalogo usa quelli giusti |
+| `microsoft/winget-pkgs` | `Git.Git`, `OpenJS.NodeJS.LTS`, `Docker.DockerDesktop`, `Tailscale.Tailscale` esistono |
+
+Contenuto degli archivi, ispezionato dopo il download (l'estrattore cerca il binario per nome, non
+lo indovina dal percorso): `pi-bolt-<target>/pi` (zip Windows: `pi-bolt-win32-x64/pi-bolt.exe`),
+herdr è un singolo eseguibile (zip Windows: `herdr.exe` **più** la cartella `conpty/`, quindi si
+extrae la cartella intera e lo shim punta all'exe), node ha `bin/node`, `bin/npm`, `bin/npx`
+(zip Windows: `node.exe` nella radice).
 
 ## 6. `bin/install.mjs` — ingresso senza dipendenze
 
@@ -7986,8 +8011,11 @@ dell'utente) e **non** ritenta `docker info` nella stessa sessione: stampa il ri
   ```
 
   `pathInstructions(system)` produce la riga per il PATH utente:
-  `[Environment]::SetEnvironmentVariable('Path', "<bin>;" + [Environment]::GetEnvironmentVariable('Path','User'), 'User')`,
-  applicata da `install.ps1` solo dopo conferma esplicita. Test su testo dello shim, file generato,
+  `[Environment]::SetEnvironmentVariable('Path', "<bin>;" + [Environment]::GetEnvironmentVariable('Path','User'), 'User')`.
+  **Correzione al passo backend (t56-9):** la riga la applica `src/install.mjs` (node, la stessa
+  funzione per tutti e tre i sistemi) e solo dopo conferma esplicita; `install.ps1` resta il solo
+  ingresso bootstrap (riepilogo, git/Node, clone, poi `bin/install.mjs install`). Un'implementazione
+  sola invece di due evita che Windows e Linux divergano. Test su testo dello shim, file generato,
   riga di PATH e assenza di symlink su Windows.
 
 ## 10. `yano health`
@@ -8025,3 +8053,17 @@ l'avvio.
     `$BIN` anteposto riesce; il profilo non viene toccato senza conferma e `requirements` non scrive.
 13. **`--os fedora`**: output con `system.os: "fedora"`, `supported: false`, motivo, uscita `1` da
     unsupported (non da argomento invalido), zero rete/scritture/installazioni.
+
+### 11 bis. Esito del passo backend (t56-9)
+
+| file | cosa copre |
+|---|---|
+| `test/requirements.test.mjs` (11 test) | catalogo coerente e senza comandi nascosti; macOS/Ubuntu/Windows simulati; id del contratto (`fedora-x64`, `altro-x64`, `linux-armv7`, `darwin-x64`); non supportati con motivo; `--os fedora` da CLI con HOME temporanea e zero scritture; «non installato» / demone spento / EACCES; versione minima; riepilogo; shim e PATH Windows; `plan --json` senza dati duplicati; `requisito <id>` in health |
+| `test/install.test.mjs` (12 test) | `--check` senza effetti; non supportato con zero comandi/rete/scritture; senza consenso zero download; consenso → installa solo il mancante, ri-verifica, `npm ci`, comando `yano`, setup; impronta sbagliata rifiutata prima dell'estrazione con temporaneo rimosso; senza git stop; senza brew istruzioni; EACCES (esce 1, nessun `usermod`, niente npm/setup, `docker info` non ripetuto) e seconda esecuzione che prosegue; PATH senza `$BIN` con profilo intatto; idempotenza; Windows con `.cmd` e PATH solo dopo conferma |
+| `test/bootstrap.test.mjs` (10 test) | sincronia byte per byte dei due file generati; ogni testo del catalogo presente nel bootstrap di quel sistema; motivi degli unsupported; nessun comando nascosto fuori dalle funzioni che stampano; guardia di `install.ps1`; bootstrap vero eseguito con un `PATH` finto (Debian senza Node → uscita 1 e zero scritture, Node 18 → stop, Mac Intel e armv7 → unsupported, Git Bash → rimanda a `install.ps1`) |
+
+Tutti verdi il 1/12 (46 test con `test/health.test.mjs`). Provato **davvero** anche: `sh install.sh --check`
+su Debian 12 aarch64 con `HOME` temporanea (riepilogo corretto, uscita `0`, nessun file scritto),
+download reale di `herdr` v0.9.5 con impronta, estrazione, symlink e `herdr --version` = `herdr 0.9.5`,
+rifiuto reale di un'impronta sbagliata. **Non** provati: Windows (`install.ps1` mai eseguito) e macOS
+(solo simulato).

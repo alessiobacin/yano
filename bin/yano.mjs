@@ -37,6 +37,8 @@ const has = (bin) => spawnSync("/usr/bin/env", ["bash", "-c", `command -v "$1"`,
 const USAGE = `yano up                      controlla i servizi e avvia broker, motore e orchestratore
 yano autostart on|off|status  avvio automatico al login
 yano health                  controlla davvero tutti i servizi
+yano requirements [--json]  cosa manca su questo sistema e il comando per installarlo (solo lettura)
+yano install [--check]      installa i pacchetti mancanti, una conferma per ognuno (--check: non tocca niente)
 yano context [--probe]       soglia di compattazione, sessioni per passo, prova della cache
 yano logs                    ultime righe del motore
 yano status [task]           stato dei task
@@ -1479,6 +1481,10 @@ try {
   else if (cmd === "mcp") mcpCommand(...args);
   else if (cmd === "memory") await memoryCommand(...args);
   else if (cmd === "down") await down();
+  else if (cmd === "requirements" || cmd === "install") {
+    // Un'implementazione sola: l'ingresso senza dipendenze bin/install.mjs (funziona su un clone pulito).
+    process.exitCode = spawnSync(process.execPath, [path.join(ROOT, "bin", "install.mjs"), cmd, ...args], { stdio: "inherit" }).status ?? 1;
+  }
   else if (cmd === "health" || cmd === "doctor") process.exitCode = (await check()).every((c) => c.ok) ? 0 : 1;
   else if (cmd === "logs") process.stdout.write(fs.readFileSync(logFile, "utf8").split("\n").slice(-60).join("\n"));
   else if (cmd === "demo") demo(a);

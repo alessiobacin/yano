@@ -12,6 +12,7 @@ import * as memory from "./memory.mjs";
 import { BROKER_DIR, writeBrokerConfig } from "./broker.mjs";
 import { PORT } from "./gateway.mjs";
 import { REV, sameRev, shortRev } from "./rev.mjs";
+import { check as checkRequirements, detectSystem } from "./requirements.mjs";
 import * as vault from "./vault.mjs";
 import { formatTokens } from "./usage.mjs";
 
@@ -285,9 +286,15 @@ export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
   return [...(inBox ? [result(`container ${name}`, true, box.boxName(name))] : []), ...gateway, ...checks, ...models, checkModelRule(name), ...missing, await checkTeamModels(name)];
 }
 
+// Informativo: un requisito mancante si vede, ma non entra in vitalNames().
+export function requirementChecks({ system = detectSystem(), run } = {}) {
+  const out = checkRequirements(system, run ? { run } : {});
+  return out.requirements.map((r) => result(`requisito ${r.id}`, r.ok || !r.required, [r.version, r.detail].filter(Boolean).join(" ")));
+}
+
 export async function checkAll({ probe = false, boxes = true } = {}) {
   const orchestrator = readJson(orchestratorFile).model;
-  const base = await Promise.all([checkHerdr(), ...(await checkServices()), checkLlm(), checkCli("pi-bolt"), checkMemory(), ...(probe ? [probeModel(orchestrator)] : [])]);
+  const base = await Promise.all([checkHerdr(), ...(await checkServices()), checkLlm(), checkCli("pi-bolt"), checkMemory(), ...requirementChecks(), ...(probe ? [probeModel(orchestrator)] : [])]);
   // boxes: false prima che il motore (e quindi il gateway) sia partito.
   // I team "su richiesta" si controllano quando si crea un loro task.
   const always = listTeams().filter((t) => !t.onDemand);

@@ -1,126 +1,147 @@
-#!/usr/bin/env bash
-# Installa Yano (macOS Apple Silicon): controlla le dipendenze, installa quelle mancanti,
-# scarica yano e chiede le variabili di base.
-#   curl -fsSL https://raw.githubusercontent.com/alessiobacin/yano/main/install.sh | bash
-# Opzioni (variabili d'ambiente): YANO_YES=1 non chiede conferme, YANO_NO_SETUP=1 salta la configurazione,
-# YANO_DIR, YANO_REPO, YANO_BIN per cambiare destinazione, sorgente e cartella del comando.
-set -euo pipefail
-
+#!/bin/sh
+# GENERATO da bin/gen-bootstrap.mjs — non modificare a mano
+# Installa yano: prima il riepilogo dei requisiti per questo sistema operativo, poi il resto.
+#   curl -fsSL https://raw.githubusercontent.com/alessiobacin/yano/main/install.sh | sh
+#   sh install.sh --check    solo il controllo: non modifica niente
+# Su Windows questo file non si usa: c'è install.ps1.
+set -eu
 REPO="${YANO_REPO:-https://github.com/alessiobacin/yano.git}"
 DIR="${YANO_DIR:-$HOME/.yano/app}"
-BIN="${YANO_BIN:-$HOME/.local/bin}"
-PIBOLT_VERSION="bolt-v1.3.1"
-PIBOLT_SHA256="d9d111c4c1a48479e72b2519fd41d3970540c8d276a3e06decb3b7fbd84655ee"
+CHECK=0
+[ "${1:-}" = "--check" ] && CHECK=1
 
-say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
-ok() { printf '  ✓ %s\n' "$*"; }
-warn() { printf '  ! %s\n' "$*"; }
-die() { printf '\nInstallazione interrotta: %s\n' "$*" >&2; exit 1; }
-has() { command -v "$1" >/dev/null 2>&1; }
-# Con "curl | bash" l'ingresso è lo script: le risposte si leggono dal terminale.
-tty_ok() { (: </dev/tty) 2>/dev/null; }
-confirm() {
-  [ "${YANO_YES:-}" = "1" ] && return 0
-  tty_ok || return 1
-  local answer
-  read -r -p "  $1 [S/n] " answer </dev/tty
-  [[ ! "$answer" =~ ^[nN] ]]
+fail() { printf '\n%s\n' "$*" >&2; exit 1; }
+header() { printf '\n%s %s · %s · %s\n' "$1" "$2" "$3" "$4"; }
+not_applicable() { printf '  ✓ %s  non applicabile\n' "$1"; }
+show() { # show <id> <comando> <obbligatorio> <testo>
+  if command -v "$2" >/dev/null 2>&1; then printf '  ✓ %s\n' "$1"
+  elif [ "$3" = 1 ]; then printf '  ✗ %s: manca, obbligatorio — %s\n' "$1" "$4"
+  else printf '  ! %s: manca, facoltativo — %s\n' "$1" "$4"; fi
 }
-need() { # need <comando> <nome> <comando di installazione…>
-  local cmd="$1" name="$2"
-  shift 2
-  if has "$cmd"; then ok "$name"; return; fi
-  confirm "$name non c'è. Lo installo ($*)?" || die "serve $name"
-  "$@"
-  has "$cmd" || die "$name non risulta installato"
-  ok "$name installato"
+show_docker() { # show_docker <obbligatorio> <testo>
+  if docker info >/dev/null 2>&1; then printf '  ✓ docker\n'
+  elif [ "$1" = 1 ]; then printf '  ✗ docker: manca o il demone non risponde, obbligatorio — %s\n' "$2"
+  else printf '  ! docker: manca o il demone non risponde, facoltativo — %s\n' "$2"; fi
 }
+unsupported() { printf '\nsistema non supportato: %s\n' "$1"; exit 1; }
 
-main() {
-  [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ] || die "per ora Yano gira solo su macOS con Apple Silicon"
-
-  say "1/4 Dipendenze"
-  export PATH="$BIN:/opt/homebrew/bin:$PATH"
-  if ! has brew; then
-    confirm "Homebrew non c'è. Lo installo?" || die "serve Homebrew (https://brew.sh)"
-    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" </dev/tty
-    eval "$(/opt/homebrew/bin/brew shellenv)"
-  fi
-  ok "Homebrew"
-  need git "git" brew install git
-  need node "Node.js" brew install node
-  [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ] || die "serve Node.js 22 o più recente (brew upgrade node)"
-  need docker "Docker Desktop" brew install --cask docker
-  if ! docker info >/dev/null 2>&1; then
-    warn "avvio Docker (al primo avvio può chiederti di accettare le condizioni)"
-    open -ga Docker || true
-    for _ in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 3; done
-    docker info >/dev/null 2>&1 && ok "Docker attivo" || warn "Docker non risponde ancora: aprilo prima di usare yano"
-  fi
-  need herdr "Herdr" brew install herdr
-
-  if has pi-bolt; then
-    ok "pi-bolt"
-  else
-    confirm "pi-bolt non c'è. Lo scarico in ~/.pi-bolt?" || die "serve pi-bolt"
-    local tmp
-    tmp="$(mktemp -d)"
-    curl -fsSL -o "$tmp/pibolt.tgz" "https://github.com/opensec-git/Pi-Bolt/releases/download/$PIBOLT_VERSION/pi-bolt-darwin-arm64.tar.gz"
-    echo "$PIBOLT_SHA256  $tmp/pibolt.tgz" | shasum -a 256 -c - >/dev/null || die "il file di pi-bolt non corrisponde all'impronta attesa"
-    mkdir -p "$HOME/.pi-bolt" "$BIN"
-    tar -xzf "$tmp/pibolt.tgz" -C "$HOME/.pi-bolt"
-    local exe
-    exe="$(find "$HOME/.pi-bolt" -maxdepth 2 -type f -name pi | head -n 1)"
-    [ -n "$exe" ] || die "pi-bolt: eseguibile non trovato"
-    ln -sf "$exe" "$BIN/pi-bolt"
-    ok "pi-bolt installato"
-  fi
-
-  if has tailscale || [ -d /Applications/Tailscale.app ]; then
-    ok "Tailscale"
-  else
-    warn "Tailscale non c'è: serve solo per il server MCP e per i team che raggiungono server (https://tailscale.com/download)"
-  fi
-
-  say "2/4 Yano"
-  if [ -d "$DIR/.git" ]; then
-    git -C "$DIR" pull --ff-only || warn "non aggiornato: in $DIR ci sono modifiche tue (git -C $DIR status)"
-  else
-    mkdir -p "$(dirname "$DIR")"
-    git clone --depth 1 "$REPO" "$DIR"
-  fi
-  (cd "$DIR" && npm ci --omit=dev --legacy-peer-deps --no-audit --no-fund)
-  # il gestore segreti ha dipendenze sue (ssh2, playwright-core)
-  (cd "$DIR/broker" && npm ci --omit=dev --no-audit --no-fund)
-  mkdir -p "$BIN"
-  chmod +x "$DIR/bin/yano.mjs"
-  ln -sf "$DIR/bin/yano.mjs" "$BIN/yano"
-  ok "comando yano in $BIN"
-
-  say "3/4 PATH"
-  case ":${ORIGINAL_PATH}:" in
-    *":$BIN:"*) ok "già a posto" ;;
-    *)
-      if confirm "Aggiungo $BIN al PATH in ~/.zprofile?"; then
-        printf '\nexport PATH="%s:$PATH"\n' "$BIN" >>"$HOME/.zprofile"
-        ok "fatto: vale dal prossimo terminale"
-      else
-        warn "aggiungi tu $BIN al PATH, oppure usa $BIN/yano"
-      fi
-      ;;
-  esac
-
-  say "4/4 Configurazione"
-  if [ "${YANO_NO_SETUP:-}" = "1" ]; then
-    warn "saltata: quando vuoi, yano setup"
-  elif tty_ok; then
-    "$BIN/yano" setup </dev/tty
-  else
-    "$BIN/yano" setup --yes
-  fi
-
-  say "Fatto. Comandi utili: yano up · yano health · yano env · yano team"
+# --- riepilogo per sistema: generato dal catalogo dei requisiti ---
+summary_darwin_arm64() {
+  header "$SYSNAME" "$SYSVERSION" "arm64" "darwin-arm64"
+  show "brew" "brew" 1 '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
+  show "git" "git" 1 'brew install git'
+  show "node" "node" 1 'brew install node'
+  show_docker 1 'brew install --cask docker-desktop && open -ga Docker'
+  show "herdr" "herdr" 1 'scarica herdr-macos-aarch64 v0.9.5 in ~/.herdr (impronta verificata)'
+  show "pi-bolt" "pi-bolt" 1 'scarica pi-bolt-darwin-arm64.tar.gz in ~/.pi-bolt (impronta verificata)'
+  show "tailscale" "tailscale" 0 'brew install --cask tailscale-app'
 }
 
-ORIGINAL_PATH="$PATH"
-main "$@"
+summary_debian_x64() {
+  header "$SYSNAME" "$SYSVERSION" "x64" "debian-x64"
+  not_applicable "brew"
+  show "git" "git" 1 'sudo apt-get install -y git'
+  show "node" "node" 1 'scarica node-v22.23.5-linux-x64.tar.gz in ~/22.23.5 (impronta verificata)'
+  show_docker 1 'sudo apt-get install -y docker.io && sudo systemctl enable --now docker'
+  show "herdr" "herdr" 1 'scarica herdr-linux-x86_64 v0.9.5 in ~/.herdr (impronta verificata)'
+  show "pi-bolt" "pi-bolt" 1 'scarica pi-bolt-linux-x64.tar.gz in ~/.pi-bolt (impronta verificata)'
+  show "tailscale" "tailscale" 0 'curl -fsSL https://tailscale.com/install.sh | sh — script ufficiale: esegue sudo al suo interno'
+}
+
+summary_debian_arm64() {
+  header "$SYSNAME" "$SYSVERSION" "arm64" "debian-arm64"
+  not_applicable "brew"
+  show "git" "git" 1 'sudo apt-get install -y git'
+  show "node" "node" 1 'scarica node-v22.23.5-linux-arm64.tar.gz in ~/22.23.5 (impronta verificata)'
+  show_docker 1 'sudo apt-get install -y docker.io && sudo systemctl enable --now docker'
+  show "herdr" "herdr" 1 'scarica herdr-linux-aarch64 v0.9.5 in ~/.herdr (impronta verificata)'
+  show "pi-bolt" "pi-bolt" 1 'scarica pi-bolt-linux-arm64.tar.gz in ~/.pi-bolt (impronta verificata)'
+  show "tailscale" "tailscale" 0 'curl -fsSL https://tailscale.com/install.sh | sh — script ufficiale: esegue sudo al suo interno'
+}
+
+summary_ubuntu_x64() {
+  header "$SYSNAME" "$SYSVERSION" "x64" "ubuntu-x64"
+  not_applicable "brew"
+  show "git" "git" 1 'sudo apt-get install -y git'
+  show "node" "node" 1 'scarica node-v22.23.5-linux-x64.tar.gz in ~/22.23.5 (impronta verificata)'
+  show_docker 1 'sudo apt-get install -y docker.io && sudo systemctl enable --now docker'
+  show "herdr" "herdr" 1 'scarica herdr-linux-x86_64 v0.9.5 in ~/.herdr (impronta verificata)'
+  show "pi-bolt" "pi-bolt" 1 'scarica pi-bolt-linux-x64.tar.gz in ~/.pi-bolt (impronta verificata)'
+  show "tailscale" "tailscale" 0 'curl -fsSL https://tailscale.com/install.sh | sh — script ufficiale: esegue sudo al suo interno'
+}
+
+summary_ubuntu_arm64() {
+  header "$SYSNAME" "$SYSVERSION" "arm64" "ubuntu-arm64"
+  not_applicable "brew"
+  show "git" "git" 1 'sudo apt-get install -y git'
+  show "node" "node" 1 'scarica node-v22.23.5-linux-arm64.tar.gz in ~/22.23.5 (impronta verificata)'
+  show_docker 1 'sudo apt-get install -y docker.io && sudo systemctl enable --now docker'
+  show "herdr" "herdr" 1 'scarica herdr-linux-aarch64 v0.9.5 in ~/.herdr (impronta verificata)'
+  show "pi-bolt" "pi-bolt" 1 'scarica pi-bolt-linux-arm64.tar.gz in ~/.pi-bolt (impronta verificata)'
+  show "tailscale" "tailscale" 0 'curl -fsSL https://tailscale.com/install.sh | sh — script ufficiale: esegue sudo al suo interno'
+}
+
+case "$(uname -m)" in
+  x86_64|amd64) ARCH=x64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  *) ARCH=$(uname -m) ;;
+esac
+
+case "$(uname -s)" in
+  Darwin)
+    SYSNAME=macOS
+    SYSVERSION=$(sw_vers -productVersion 2>/dev/null || true)
+    ID="darwin-$ARCH"
+    ;;
+  Linux)
+    SYSNAME=$(sed -n 's/^NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')
+    SYSVERSION=$(sed -n 's/^VERSION_ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
+    DISTRO=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
+    [ -n "$SYSNAME" ] || SYSNAME=Linux
+    case "$ARCH" in
+      x64|arm64) ID="${DISTRO:-linux}-$ARCH" ;;
+      *) ID="linux-$ARCH" ;;
+    esac
+    ;;
+  MINGW*|MSYS*|CYGWIN*)
+    fail "su Windows usa install.ps1 in PowerShell: https://raw.githubusercontent.com/alessiobacin/yano/main/install.ps1"
+    ;;
+  *)
+    fail "sistema non riconosciuto: $(uname -s)"
+    ;;
+esac
+
+case "$ID" in
+  darwin-arm64) summary_darwin_arm64 ;;
+  debian-x64) summary_debian_x64 ;;
+  debian-arm64) summary_debian_arm64 ;;
+  ubuntu-x64) summary_ubuntu_x64 ;;
+  ubuntu-arm64) summary_ubuntu_arm64 ;;
+  darwin-x64) unsupported 'pi-bolt non pubblica un asset darwin-x64 (SHA256SUMS di bolt-v1.4.0 ha solo darwin-arm64)' ;;
+  windows-arm64) unsupported 'herdr pubblica solo windows-x86_64 e pi-bolt solo win32-x64: Windows ARM non ha una build verificata' ;;
+  linux-armv7) unsupported 'pi-bolt e herdr non hanno un asset linux-armv7' ;;
+  fedora-x64) unsupported 'nessun comando di pacchetto verificato per fedora: si mostra il riepilogo e ci si ferma (niente comandi inventati)' ;;
+  fedora-arm64) unsupported 'nessun comando di pacchetto verificato per fedora: si mostra il riepilogo e ci si ferma (niente comandi inventati)' ;;
+  altro-x64) unsupported 'nessun comando di pacchetto verificato per altro: si mostra il riepilogo e ci si ferma (niente comandi inventati)' ;;
+  altro-arm64) unsupported 'nessun comando di pacchetto verificato per altro: si mostra il riepilogo e ci si ferma (niente comandi inventati)' ;;
+  *) unsupported "nessun comando di pacchetto verificato per $ID" ;;
+esac
+
+# Da qui in poi servono git e Node.js 22 o più recente: nessuno li scarica al posto tuo.
+command -v git >/dev/null 2>&1 || fail "serve git: installalo con il comando qui sopra e rilancia"
+node_major() { node --version 2>/dev/null | sed 's/^v//' | cut -d. -f1; }
+command -v node >/dev/null 2>&1 || fail "serve Node.js 22 o più recente: usa il comando qui sopra e rilancia"
+[ "$(node_major)" -ge 22 ] || fail "serve Node.js 22 o più recente (trovato $(node --version))"
+
+if [ "$CHECK" = 1 ]; then
+  printf '\ncontrollo finito: niente è stato modificato.\n'
+  exit 0
+fi
+
+if [ -d "$DIR/.git" ]; then
+  git -C "$DIR" pull --ff-only || printf '  ! non aggiornato: in %s ci sono modifiche tue\n' "$DIR"
+else
+  mkdir -p "$(dirname "$DIR")"
+  git clone --depth 1 "$REPO" "$DIR"
+fi
+exec node "$DIR/bin/install.mjs" install
