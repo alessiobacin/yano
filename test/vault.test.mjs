@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yano-vault-'));
+// Il broker apre un socket unix: nel container /tmp è una cartella del Mac e non li supporta, /dev/shm sì.
+const tmp = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'yano-vault-'));
 process.env.YANO_HOME = path.join(tmp, 'home');
 process.env.YANO_WORK = path.join(tmp, 'work');
 process.env.YANO_VAULT_PORT = '3210'; // porta riservata a questo task
