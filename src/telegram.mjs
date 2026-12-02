@@ -2,13 +2,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, readJson, writeJson } from "./config.mjs";
-import { createOutageLog, readConfig, telegram } from "./notify.mjs";
+import { collect, telegramText } from "./pending.mjs";
+import { createOutageLog, readConfig, splitText, telegram } from "./notify.mjs";
 
 const offsetFile = path.join(HOME, "telegram-offset.json");
 const STALE_SECONDS = 15 * 60;
 const RETRY_MAX = 60_000;
 
-export async function handleUpdate(update, { chatId, api, reply, now = Date.now, log = console.log, attempt = 1 }) {
+export async function handleUpdate(update, { chatId, api, reply, pending = () => telegramText(collect().waiting), now = Date.now, log = console.log, attempt = 1 }) {
   const m = update.message;
   if (!m) return;
   // Chiunque può scrivere al bot: vale solo la tua chat privata.
@@ -16,6 +17,11 @@ export async function handleUpdate(update, { chatId, api, reply, now = Date.now,
   if (now() / 1000 - m.date > STALE_SECONDS) return reply("Questo messaggio è arrivato mentre ero spento: se vale ancora, rimandalo.");
   if (!m.text) return reply("Per ora leggo solo il testo.");
   if (m.text === "/start") return reply("yano: scrivimi qui e parlo con l'orchestratore.");
+  // Lo stesso elenco della CLI, spezzato come `send`: non passa dall'orchestratore.
+  if (m.text === "/pending") {
+    for (const block of splitText(pending())) await reply(block);
+    return;
+  }
   try {
     await api.telegram(m.text);
   } catch (err) {

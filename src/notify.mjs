@@ -56,11 +56,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function send(text, { config = readConfig, fetcher, baseUrl, pause = sleep } = {}) {
   const current = config();
   if (!current) throw new Error("Telegram non configurato (yano telegram setup)");
-  // Telegram taglia a 4096 caratteri: i messaggi lunghi si spezzano.
-  for (let i = 0; i < Math.min(text.length, 16_000); i += 4000) {
+  // Telegram taglia a 4096 caratteri: splitText spezza senza perdere niente e senza tetto complessivo.
+  for (const block of splitText(text)) {
     for (let attempt = 1; ; attempt++) {
       try {
-        await telegram(current.token, "sendMessage", { chat_id: current.chatId, text: text.slice(i, i + 4000) }, { fetcher, baseUrl });
+        await telegram(current.token, "sendMessage", { chat_id: current.chatId, text: block }, { fetcher, baseUrl });
         break;
       } catch (err) {
         // shortcut: oltre ~15 s di buio l'invio diretto si arrende; l'avviso in attesa resta al notificatore, che ritenta a ogni tick.
@@ -69,6 +69,35 @@ export async function send(text, { config = readConfig, fetcher, baseUrl, pause 
       }
     }
   }
+}
+
+// Blocchi di al più `max` caratteri: righe intere finché ci stanno, una riga più lunga di `max`
+// spezzata duramente. La concatenazione dei blocchi, senza separatori aggiunti, è il testo in ingresso.
+export function splitText(text, max = 4000) {
+  const blocks = [];
+  let cur = "";
+  const flush = () => {
+    if (cur) blocks.push(cur);
+    cur = "";
+  };
+  const lines = String(text ?? "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i] + (i < lines.length - 1 ? "\n" : "");
+    if (!line) continue;
+    if (line.length > max) {
+      flush();
+      while (line.length > max) {
+        blocks.push(line.slice(0, max));
+        line = line.slice(max);
+      }
+      cur = line;
+      continue;
+    }
+    if (cur.length + line.length > max) flush();
+    cur += line;
+  }
+  flush();
+  return blocks;
 }
 
 // Un guasto: una riga all'inizio e una al ritorno, niente righe a ogni tentativo.

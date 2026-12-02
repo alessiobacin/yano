@@ -8,6 +8,7 @@ Aggiornato al 30/11/2026 (commit `2cb360c7`). Fa fede l'help: `yano --help`.
 
 ```bash
 yano health                    # è tutto a posto?
+yano pending                   # cosa aspetta te, con il comando da lanciare
 yano queue list                # cosa è in corso, cosa aspetta e perché
 yano status t7                 # un task nel dettaglio
 yano log t7                    # cosa è successo in quel task
@@ -292,6 +293,27 @@ yano cron run r1
 yano cron rm r1
 ```
 
+## Cosa aspetta te (terminale, Telegram, pagina)
+
+```bash
+yano pending                   # approvazioni, credenziali, domande, blocchi, verifiche, coda
+yano pending --json            # la stessa lista in JSON ({"version":1,"count":N,…})
+yano pending --telegram        # la manda su Telegram, un messaggio ogni 4000 caratteri
+```
+
+Funziona anche a motore fermo: legge `~/.yano/tasks/*.json` e `~/.yano/queue.json`. Ogni riga finisce con il comando da lanciare. Elenco vuoto: `niente in attesa: tutto va avanti da solo`. In chat: `/pending` risponde con lo stesso elenco.
+
+### Pagina di stato (sola lettura, solo Tailscale)
+
+```bash
+yano page key add telefono     # stampa la chiave una volta sola e l'indirizzo
+yano page                      # accesa/spenta, indirizzo, chiavi
+yano page key rm telefono
+yano page serve --host 127.0.0.1 --port 3100   # prova locale, primo piano
+```
+
+La pagina si apre solo sull'indirizzo IPv4 Tailscale (porta 3100, `YANO_PAGE_PORT` per cambiarla) e solo se c'è almeno una chiave: senza Tailscale resta chiusa. Si entra con l'indirizzo stampato da `yano page key add` (`?k=…`), che diventa un cookie di sessione di 12 h; `Authorization: Bearer <chiave>` vale per `curl`. Mostra task, passi, coda, attese, durata e consumo. Non ha nessun tasto: non si approva, non si scrive niente. I segreti sono redatti e i titoli escapati.
+
 ## Design, QA visuale, scansione, prove
 
 ```bash
@@ -368,6 +390,7 @@ Docker Desktop, Tailscale e Herdr partono con l'avvio automatico di yano.
 | Cosa | Dove |
 |---|---|
 | Coda | `~/.yano/queue.json` |
+| Chiavi della pagina di stato | `~/.yano/page.json` (solo impronte, `0600`) |
 | Task | `~/.yano/tasks/` |
 | Registro del motore | `~/.yano/engine.log` (`yano logs`) |
 | Stato aggiornamento | `~/.yano/update.json` |

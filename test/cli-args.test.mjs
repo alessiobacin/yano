@@ -49,6 +49,8 @@ const CASES = {
   design: { argv: ["brand", "acme", "--team", "dev", "--project", "/tmp/p"], values: { "--team": "dev", "--project": "/tmp/p" }, positional: ["brand", "acme"] },
   approve: { argv: ["t1", "--no"], values: { "--no": true }, positional: ["t1"] },
   mcp: { argv: ["key", "add", "nome", "--team", "dev"], values: { "--team": "dev" }, positional: ["key", "add", "nome"] },
+  pending: { argv: ["--json", "--telegram"], values: { "--json": true, "--telegram": true }, positional: [] },
+  page: { argv: ["serve", "--port", "3100", "--host", "127.0.0.1"], values: { "--port": "3100", "--host": "127.0.0.1" }, positional: ["serve"] },
   memory: { argv: ["search", "testo", "--ns", "utente", "--limit", "5", "--json"], values: { "--ns": "utente", "--limit": "5", "--json": true }, positional: ["search", "testo"] },
   down: { argv: [], values: {}, positional: [] },
   requirements: { argv: ["--json"], values: { "--json": true }, positional: [] },

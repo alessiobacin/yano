@@ -134,6 +134,8 @@ export const SPECS = {
   design: DESIGN,
   approve: { flags: { "--no": false } },
   mcp: { flags: { "--team": true } },
+  pending: { flags: { "--json": false, "--telegram": false } },
+  page: { flags: { "--port": true, "--host": true } },
   memory: MEMORY,
   down: { flags: {} },
   requirements: { flags: { "--json": false } },

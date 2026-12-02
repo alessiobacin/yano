@@ -17,6 +17,7 @@ import * as diary from "./diary.mjs";
 import * as memory from "./memory.mjs";
 import { PORT as GATEWAY_PORT } from "./gateway.mjs";
 import { startMcp } from "./mcp.mjs";
+import { startPage } from "./statuspage.mjs";
 import { scan, writeScan } from "./scan.mjs";
 import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
 import { loadModels } from "./visual/ask.mjs";
@@ -2172,11 +2173,13 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   startGateway();
   const daemon = startDaemon({ log });
   const mcp = startMcp(daemon.external, { log });
+  const page = startPage({ log });
   const chat = startTelegram(daemon.external, { log });
   const shutdown = () => {
     stopping = true;
     gateway?.kill();
     mcp.stop();
+    page.stop();
     chat.stop();
   };
   // Riavvio dell'aggiornamento: motore nuovo staccato, stesso log di `yano up`; il vecchio esce con 0.

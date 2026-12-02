@@ -1,0 +1,205 @@
+// Pagina di stato in sola lettura: solo Tailscale (o loopback esplicito) e solo con chiave.
+// Nessun `<script>`, nessuna rotta di scrittura, nessun segreto: legge i file e li mostra.
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import fs from "node:fs";
+import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { HOME, ROOT, readJson, writeJson } from "./config.mjs";
+import { tailscaleAddress } from "./mcp.mjs";
+import { collect, KIND_LABEL } from "./pending.mjs";
+import { formatTokens } from "./usage.mjs";
+
+export const PORT = Number(process.env.YANO_PAGE_PORT || 3100);
+export const pageFile = (home = HOME) => path.join(home, "page.json");
+const SESSION_MS = 12 * 60 * 60 * 1000;
+const MAX_KEYS = 20;
+
+const pageHtml = fs.readFileSync(path.join(ROOT, "src", "statuspage", "page.html"), "utf8");
+const pageCss = fs.readFileSync(path.join(ROOT, "src", "statuspage", "page.css"), "utf8");
+
+const hash = (key) => createHash("sha256").update(String(key)).digest();
+
+export const readPage = (home = HOME) => {
+  const file = pageFile(home);
+  if (!fs.existsSync(file)) return { version: 1, keys: [] };
+  return { version: 1, keys: [], ...readJson(file) };
+};
+
+const writePage = (home, config) => {
+  const file = pageFile(home);
+  writeJson(file, config);
+  fs.chmodSync(file, 0o600);
+};
+
+// Si conserva solo l'impronta: la chiave si vede una volta, quando la crei.
+export function addKey(name, home = HOME) {
+  if (!/^[a-z0-9-]{1,40}$/.test(name ?? "")) throw new Error("nome chiave: minuscole, numeri e trattini");
+  const config = readPage(home);
+  if (config.keys.some((k) => k.name === name)) throw new Error(`esiste già una chiave "${name}"`);
+  if (config.keys.length >= MAX_KEYS) throw new Error(`massimo ${MAX_KEYS} chiavi: revocane una`);
+  const key = `yano_page_${randomBytes(32).toString("base64url")}`;
+  config.keys.push({ name, hash: hash(key).toString("hex"), createdAt: new Date().toISOString() });
+  writePage(home, config);
+  return key;
+}
+
+export function removeKey(name, home = HOME) {
+  const config = readPage(home);
+  if (!config.keys.some((k) => k.name === name)) throw new Error(`nessuna chiave "${name}"`);
+  writePage(home, { ...config, keys: config.keys.filter((k) => k.name !== name) });
+}
+
+export const findKey = (keys, key) => {
+  const wanted = hash(key);
+  return keys.find((k) => {
+    const known = Buffer.from(String(k.hash ?? ""), "hex");
+    return known.length === wanted.length && timingSafeEqual(known, wanted);
+  });
+};
+
+// Solo IPv4 Tailscale o loopback esplicito: mai 0.0.0.0, mai un indirizzo di LAN.
+export function bindHost({ interfaces = os.networkInterfaces(), host } = {}) {
+  if (host) {
+    if (host !== "127.0.0.1" && host !== "::1") throw new Error(`host non ammesso: ${host} (solo Tailscale o 127.0.0.1)`);
+    return host;
+  }
+  return tailscaleAddress(interfaces);
+}
+
+const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const duration = (ms) => {
+  if (ms == null) return "-";
+  const min = Math.round(ms / 60000);
+  if (min < 60) return `${min} min`;
+  return `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`;
+};
+const usageLine = (u) => `${formatTokens(u.input)} in / ${formatTokens(u.output)} out · ${u.inferences} chiamate`;
+
+function waitingList(waiting) {
+  if (!waiting.length) return `<p class="empty">niente in attesa</p>`;
+  return `<ul class="waiting">${waiting.map((w) => `<li class="waiting ${esc(w.kind)}">
+        <span class="kind">${esc(KIND_LABEL[w.kind] ?? w.kind)}</span>
+        <span class="who">${esc(w.task ?? w.queue)}</span>
+        <strong class="title">${esc(w.title)}</strong>
+        <span class="where">${esc(w.project ?? "")}</span>
+        <span class="why">${esc(w.why ?? "")}</span>
+        <code>${esc(w.commands?.[0] ?? "")}</code>
+      </li>`).join("")}</ul>`;
+}
+
+function queueSection(queue) {
+  const blocked = queue.blocked ? `<p class="blocked">coda ferma: ${esc(queue.blocked.reason)}</p>` : "";
+  if (!queue.items.length) return `${blocked}<p class="empty">coda vuota</p>`;
+  return `${blocked}<ul class="queue">${queue.items.map((i) => `<li>
+        <span class="who">${esc(i.id)}</span>
+        <span class="status">${esc(i.status ?? "")}</span>
+        <strong class="title">${esc(i.title)}</strong>
+        <span class="where">${esc(i.project ?? "")}</span>
+        <span class="why">${esc(i.reason ?? "")}</span>
+      </li>`).join("")}</ul>`;
+}
+
+function taskSection(task) {
+  const steps = task.steps.map((s) => `<li class="${esc(s.status)}"><span class="step">${esc(s.id)}</span> <span class="status">${esc(s.status)}</span>${s.round ? ` <span class="round">giro ${esc(s.round)}</span>` : ""}</li>`).join("");
+  return `<article class="task ${esc(task.status)}">
+      <header>
+        <h3><span class="who">${esc(task.id)}</span> ${esc(task.title)}</h3>
+        <p class="meta"><span class="status">${esc(task.status)}</span> · ${esc(task.team ?? "-")} · ${esc(task.project ?? "-")} · ${esc(duration(task.durationMs))}</p>
+      </header>
+      <p class="usage">${esc(usageLine(task.usage))}${task.manager?.calls ? ` · manager ${esc(task.manager.role ?? "")}: ${esc(task.manager.calls)} interventi` : ""}</p>
+      <ul class="steps">${steps}</ul>
+      ${task.waiting.length ? waitingList(task.waiting) : ""}
+    </article>`;
+}
+
+export function render(data) {
+  const fill = (html, marker, value) => html.replace(marker, () => value);
+  let out = fill(pageHtml, "{{generated}}", esc(new Date(data.generatedAt).toLocaleString("it-IT")));
+  out = fill(out, "{{waiting}}", waitingList(data.waiting));
+  out = fill(out, "{{queue}}", queueSection(data.queue));
+  out = fill(out, "{{tasks}}", data.tasks.length ? data.tasks.map(taskSection).join("") : `<p class="empty">nessun task</p>`);
+  return fill(out, "{{totals}}", esc(`${data.totals.tasks} task · ${data.totals.running} in corso · ${data.totals.waiting} in attesa`) + " · " + esc(usageLine(data.totals.usage)));
+}
+
+const SECURITY = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "content-security-policy": "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'",
+};
+
+function handler({ home, sessions, log }) {
+  return (req, res) => {
+    const send = (status, body, headers = {}) => {
+      res.writeHead(status, { ...SECURITY, ...headers });
+      res.end(body);
+    };
+    const fail = (status, error) => send(status, JSON.stringify({ error }), { "content-type": "application/json; charset=utf-8" });
+    if (req.method !== "GET") return fail(405, "solo GET");
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const pathname = url.pathname;
+    if (!["/", "/api/status", "/page.css"].includes(pathname)) return fail(404, "non trovato");
+    const { keys } = readPage(home);
+    const queried = url.searchParams.get("k");
+    // La chiave esce dalla barra degli indirizzi: cookie di sessione, HttpOnly e SameSite=Strict.
+    if (pathname === "/" && queried && findKey(keys, queried)) {
+      const session = randomBytes(32).toString("base64url");
+      sessions.set(hash(session).toString("hex"), Date.now() + SESSION_MS);
+      return send(303, "", { location: "/", "set-cookie": `yano_page=${session}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200` });
+    }
+    const cookie = /(?:^|;\s*)yano_page=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
+    const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
+    const ok = (cookie && (sessions.get(hash(cookie).toString("hex")) ?? 0) > Date.now()) || (bearer && findKey(keys, bearer));
+    if (!ok) return fail(401, "chiave mancante o non valida");
+    if (pathname === "/page.css") return send(200, pageCss, { "content-type": "text/css; charset=utf-8" });
+    const data = collect({ home });
+    if (pathname === "/api/status") return send(200, JSON.stringify(data), { "content-type": "application/json; charset=utf-8" });
+    log(`page: GET /`);
+    return send(200, render(data), { "content-type": "text/html; charset=utf-8" });
+  };
+}
+
+/** Apre la porta e torna il server già in ascolto (per `yano page serve` e per i test). */
+export async function listenPage({ port = PORT, host = "127.0.0.1", home = HOME, log = console.log } = {}) {
+  // Le sessioni vivono in memoria: un riavvio fa reinserire la chiave una volta.
+  const sessions = new Map();
+  const server = createServer(handler({ home, sessions, log }));
+  await new Promise((resolve, reject) => {
+    const fail = (err) => reject(err);
+    server.once("error", fail);
+    server.listen(port, host, () => {
+      server.off("error", fail);
+      resolve();
+    });
+  });
+  return server;
+}
+
+// Nel motore: si apre solo con almeno una chiave e un indirizzo Tailscale (o loopback esplicito).
+export function startPage({ log = console.log, port = PORT, host, home = HOME, address = tailscaleAddress, everyMs = 15_000 } = {}) {
+  let server = null;
+  let bound = "";
+  const check = () => {
+    const wanted = readPage(home).keys.length ? (host ?? address()) : undefined;
+    if (wanted === bound || (!wanted && !server)) return;
+    server?.close();
+    server = null;
+    bound = "";
+    if (!wanted) return log("page: chiusa (nessuna chiave o Tailscale assente)");
+    listenPage({ port, host: wanted, home, log })
+      .then((s) => {
+        s.on("error", (err) => {
+          log(`page: ${err.message}`);
+          if (server === s) (server = null), (bound = "");
+        });
+        log(`page: in ascolto su http://${wanted}:${port}/`);
+        server = s;
+        bound = wanted;
+      })
+      .catch((err) => log(`page: ${err.message}`));
+  };
+  check();
+  const timer = setInterval(check, everyMs);
+  return { stop: () => (clearInterval(timer), server?.close()) };
+}
