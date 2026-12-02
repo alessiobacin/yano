@@ -3031,6 +3031,11 @@ Richiesta (topic `yano/engine/inbox`, come le altre operazioni):
 - `retry` → da `tests_failed` o `broken` riporta a `pending` e restituisce lo stesso oggetto di
   `status`. Errori: `nessun aggiornamento da riprovare` (fase `idle`, `pending`, `restarting`);
   `azione sconosciuta: <x>`.
+- Il retry **non riusa un verdetto rosso**: `main` non cambia commit, e un rapporto `failed` in cache
+  renderebbe il comando un no-op con la coda ferma per sempre. La suite viene rieseguita davvero
+  (`updateSuite` in `src/selfupdate.mjs` → `ensureReport({ reuseFailed: false })`) e vale l'esito
+  nuovo: verde → `restarting`, rosso → `tests_failed` con il nuovo motivo. La cache dei rapporti
+  `passed` resta, e le altre chiamate a `ensureReport` (la suite dei task) non cambiano.
 
 ### D2. `queue` — un campo in più nella risposta di `list`
 
@@ -3125,6 +3130,8 @@ git -C <root> status --porcelain
    un secondo tentativo; al secondo esito negativo `broken` senza altri comandi git.
 8. `ops.selfUpdate retry` da `tests_failed`/`broken` riporta a `pending` e la coda riparte dopo un
    aggiornamento riuscito; `retry` in fase `idle` → errore `nessun aggiornamento da riprovare`.
+   Con un rapporto rosso già in cache per lo stesso commit, il retry **riesegue** la suite e vale il
+   verdetto nuovo (verde → `restarting`; rosso → `tests_failed` con il nuovo motivo).
 9. `queue list` espone `update` e `queue.json` resta valido per la v12 (nessuno stato nuovo,
    riconciliazione invariata); un team in container che manda `selfUpdate` riceve
    `il team <team> non può eseguire selfUpdate`.
