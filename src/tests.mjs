@@ -140,10 +140,12 @@ export function writeReport(root, report) {
 // `projectRoot` è il progetto testato (cache, rapporti, node_modules): `suiteDir` è l'unico percorso
 // montato ed eseguito (il worktree, o la checkout del motore per il self-update).
 // `env` sono le variabili della singola esecuzione (il TMPDIR del task, contratto v17 E).
-export async function ensureReport({ projectRoot, suiteDir = projectRoot, env, sandbox }) {
+// `reuseFailed: false` è per chi riprova esplicitamente (il retry del self-update, che non può cambiare
+// commit): un esito rosso è un fatto della singola esecuzione, non un verdetto sul commit.
+export async function ensureReport({ projectRoot, suiteDir = projectRoot, env, sandbox, reuseFailed = true }) {
   const commit = head(suiteDir);
   const cached = readReport(projectRoot, commit);
-  if (cached) return { report: cached, file: reportPath(projectRoot, commit), cached: true };
+  if (cached && (reuseFailed || cached.status === "passed")) return { report: cached, file: reportPath(projectRoot, commit), cached: true };
   const report = await runSuite(suiteDir, { env, sandbox, projectRoot });
   return { report, file: writeReport(projectRoot, report), cached: false };
 }

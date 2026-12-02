@@ -106,12 +106,17 @@ export function status(state, { root = ROOT } = {}) {
 
 const advise = (phase) => (phase === "tests_failed" || phase === "broken" ? ' Correggi e lancia "yano update retry".' : "");
 
+// La suite del self-update (contratto v14, C): `main` è la punta del motore e il retry non la sposta,
+// quindi un verdetto rosso in cache non si riusa: altrimenti `yano update retry` non rieseguirebbe mai
+// la suite e la coda resterebbe in `tests_failed` anche ad ambiente corretto.
+export const updateSuite = async (dir) => (await ensureReport({ projectRoot: dir, suiteDir: dir, reuseFailed: false })).report;
+
 // Dipendenze prima della suite: il codice nuovo deve girare con le sue dipendenze (contratto v24, D).
 const depReason = (err) => (/^dipendenze non installate/.test(err.message) ? err.message : `dipendenze non installate: ${err.message}`);
 
 // Suite, immagini e servizi PRIMA del riavvio: se qualcosa non passa non si riavvia niente e si resta
 // sul codice che sta girando (l'ultima versione funzionante). Ordine: deps → suite → immagini → servizi → riavvio.
-export async function execute(state, { root = ROOT, deps = (files) => install(files, { root }), suite = async (dir) => (await ensureReport({ projectRoot: dir, suiteDir: dir })).report, images, services, restart, notify = () => {}, log = () => {} } = {}) {
+export async function execute(state, { root = ROOT, deps = (files) => install(files, { root }), suite = updateSuite, images, services, restart, notify = () => {}, log = () => {} } = {}) {
   if (state.phase !== "pending" || !enabled()) return state;
   // Senza un repository la suite non ha senso: è un esito, non un'eccezione (contratto B).
   try {

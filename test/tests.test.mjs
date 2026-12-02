@@ -159,6 +159,35 @@ test("stesso commit: stesso rapporto, la suite parte una volta; commit nuovo = n
   });
 });
 
+test("retry esplicito: un rapporto rosso in cache non si riusa, le altre chiamate sì", async () => {
+  const dir = project("cache-retry", "node suite.mjs fail");
+  const counter = path.join(tmp, "cache-retry-runs");
+  suite(dir, { counter });
+  await withCmd("node suite.mjs fail", async () => {
+    const first = await ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false });
+    assert.equal(first.report.status, "failed");
+    assert.equal(first.cached, false);
+    // Le altre chiamate non cambiano: il rapporto resta in cache com'era prima di questa correzione.
+    assert.equal((await ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false })).cached, true);
+    assert.equal(fs.readFileSync(counter, "utf8"), "x");
+    // Retry esplicito sullo stesso commit: la suite riesegue e il verdetto è quello nuovo.
+    const retried = await ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false, reuseFailed: false });
+    assert.equal(retried.cached, false, "il verdetto rosso non si riusa: la suite è rieseguita");
+    assert.equal(retried.report.status, "failed");
+    assert.equal(fs.readFileSync(counter, "utf8"), "xx", "la suite è partita due volte");
+  });
+  // Stesso commit, esito nuovo verde (l'ambiente o le dipendenze sono state corrette): si esce dal rosso.
+  await withCmd("node suite.mjs ok", async () => {
+    const green = await ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false, reuseFailed: false });
+    assert.equal(green.cached, false);
+    assert.equal(green.report.status, "passed");
+    assert.equal(fs.readFileSync(counter, "utf8"), "xxx");
+    // Il verde invece si riusa, anche al tentativo successivo.
+    assert.equal((await ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false, reuseFailed: false })).cached, true);
+    assert.equal(fs.readFileSync(counter, "utf8"), "xxx");
+  });
+});
+
 test("pacchetto per il container: il diff si legge dove sta il worktree (CLI --pack)", () => {
   const dir = project("pack", "node suite.mjs ok");
   suite(dir);

@@ -79,6 +79,14 @@ test("la suite si lancia solo da tests.mjs (o dalla sandbox), mai da altri modul
   assert.deepEqual(offenders, [], `la suite va lanciata da tests.mjs, non da: ${offenders.join(", ")}`);
 });
 
+test("il retry del self-update non riusa un rapporto rosso: la suite di default è updateSuite", () => {
+  const src = fs.readFileSync(path.join(repo, "src", "daemon.mjs"), "utf8");
+  // `main` non cambia commit con un retry: se il motore cablasse qui un `ensureReport` che riusa il
+  // rapporto rosso, `yano update retry` tornerebbe a essere un no-op e la coda resterebbe ferma.
+  assert.match(src, /suite: update\.suite \?\? selfUpdateApi\.updateSuite/, "il self-update usa la suite che ignora il rosso in cache");
+  assert.doesNotMatch(src, /suite: update\.suite \?\? \(\(dir\) => ensureReport/, "nessun ritorno al rapporto riusato");
+});
+
 test("il motore non passa la scelta della sandbox ai figli: nessun interruttore d'ambiente per l'opt-out", () => {
   const daemon = sources.has("daemon-tests.test.mjs") ? fs.readFileSync(path.join(testDir, "daemon-tests.test.mjs"), "utf8") : "";
   assert.ok(daemon.length > 0);
