@@ -8748,6 +8748,83 @@ come bloccante), `teams/dev/skills/qa-and-release/SKILL.md` e `teams/dev/skills/
 - Un flag sconosciuto è un errore solo nei comandi con parser dedicato (elenco in B); gli altri
   passano gli argomenti ai loro moduli come prima.
 
+# Contratto — Telegram: diagnosi, riprova, registro (task t65)
+
+Nessuna API HTTP, nessuna rotta, nessuna UI: cambiano il registro del motore e il comportamento del
+polling. Frontend: niente.
+
+## A. Cause accertate (riprodotte con server finto in `test/telegram.test.mjs`)
+
+1. `notify.telegram` inghiottiva il motivo: timeout del long poll, rete assente e sospensione del Mac
+   davano tutti `Telegram non raggiungibile`. Ora l'errore dice metodo e motivo
+   (`Telegram getUpdates: timeout dopo 40s`, `rete: ECONNREFUSED`, `500 …`, `429 … retry_after 30`).
+2. Righe ripetute: `startTelegram` riprovava ogni 10 s e loggava ogni tentativo; `createNotifier`
+   riloggava lo stesso errore a ogni tick.
+3. Risposte perse: l'offset veniva scritto **prima** di `handleUpdate`, che a sua volta inghiottiva
+   l'errore di consegna.
+4. Poll a vuoto: risposte immediate di `getUpdates` facevano girare il ciclo senza attese.
+5. `409 Conflict` = due consumatori dello stesso bot (`yano telegram setup` col motore acceso, o
+   vecchio e nuovo motore insieme).
+
+## B. Formato delle righe di registro
+
+- `telegram: guasto (getUpdates): <motivo> — riprovo fra <n>s` — una sola riga all'inizio del guasto.
+- `telegram: di nuovo raggiungibile dopo <n>s` — una sola riga al ritorno.
+- `telegram: risposta non consegnata: <motivo> — riprovo` — una all'inizio del guasto di consegna.
+- `telegram: risposta consegnata dopo <N> tentativi (<n>s)` — una al ritorno.
+- `409 … (un altro processo usa lo stesso bot)` — la diagnosi del doppio consumatore.
+
+Mai il token, mai un URL: il motivo è sanificato (`String(x).replaceAll(token, "***")` e URL → `***`),
+anche quando è una `description` di Telegram a rimandare indietro il token. «Telegram non
+raggiungibile» non compare più.
+
+## C. Freschezza, offset, riprove
+
+- La scadenza dei 15 minuti si valuta **all'arrivo del lotto** di `getUpdates`: `pickedAt` è letto una
+  volta per lotto e passato a tutti gli update e a tutti i loro ritentativi. Un retry lungo non fa
+  diventare vecchio il secondo update dello stesso lotto.
+- `telegram-offset.json` si scrive **solo dopo** la gestione riuscita dell'update: durante i
+  fallimenti resta fermo, quindi un riavvio riesegue invece di perdere.
+- Consegna: retry sequenziale sullo stesso update, attese 5→10→20→40→60 s (tetto 60), senza limite di
+  tentativi; l'utente riceve **un solo** avviso `Non consegnato: <motivo> (riprovo)`.
+- `getUpdates` fallito: attese 2→4→…→60 s, una riga all'inizio e una al ritorno.
+- Poll che tornano in meno di 1 s: attesa fino a 1 s.
+- `stop()` interrompe attese e retry senza avanzare l'offset.
+
+`send()` senza `telegram.json` lancia `Telegram non configurato (yano telegram setup)` e nient'altro:
+il default dell'opzione `config` è la funzione `readConfig`, non il suo valore (un `readConfig()`
+valutato subito faceva esplodere ogni avviso con `TypeError: config is not a function`).
+
+## D. Cosa non cambia
+
+- Validazione di `handleUpdate`: solo chat privata dell'utente, solo testo, `/start`, messaggi più
+  vecchi di 15 minuti scartati con la risposta «rimandalo».
+- `createNotifier`: avviso in attesa (`pending`) conservato sui fallimenti, ripetizione a 30 minuti,
+  `away` obbligatorio.
+- Prima configurazione con un bot nuovo: i messaggi già in coda si saltano.
+
+## E. Criteri verificabili (tutti in `test/telegram.test.mjs`)
+
+1. Lotto con due update freschi, il primo in retry oltre 15 minuti di orologio: il secondo è
+   consegnato una volta, nessun «rimandalo», offset finale `secondo.update_id + 1`.
+2. Update già vecchio all'arrivo del lotto: «rimandalo», zero consegne, offset che avanza.
+3. 12 fallimenti poi successo: consegnato, attese `[5000 … 60000]` mai oltre, una riga per fase.
+4. `handleUpdate` rilancia l'errore di consegna e avvisa una sola volta (`assert.rejects`).
+5. `notify.telegram`: timeout, `ECONNREFUSED`, 409 col suggerimento, 500/HTML, `retry_after`; nessun
+   messaggio contiene token o URL.
+6. `send` ritenta il blocco fallito e consegna una volta sola.
+7. `getUpdates`: una riga per guasto e una al ritorno, attese crescenti, niente spin, 409 senza
+   ripetizioni.
+8. `createNotifier`: due `flush` falliti = una riga, ripresa = una riga, `pending` conservato
+   (`test/away.test.mjs`).
+9. `send("…")` chiamato senza opzioni e senza configurazione dice come configurarla, non esplode.
+
+## F. Limiti dichiarati
+
+- Un update che fallisce sempre tiene ferma la chat: non si perde niente, ma i successivi aspettano.
+- Un crash durante i retry riprende dal lotto non confermato: si riesegue l'update, non si salta.
+- Lo sleep del Mac non è riproducibile nei test: dopo il fix diventa diagnosticabile come `timeout
+  dopo 40s`, non come «non raggiungibile».
 # Contratto — il motore resta reattivo durante docker e test (task t64)
 
 Osservato il 29/11: durante test e comandi docker `yano queue list/add` rispondeva «il motore yano non
