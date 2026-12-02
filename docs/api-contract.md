@@ -2386,7 +2386,8 @@ segue però il proprio task o le proprie dipendenze non appena ripartono (v15).
 
 Stessa busta delle altre operazioni (`src/bus.mjs`, `op` + `reqId`, risposta `{ok, data|error}`).
 Nuova voce in `ops` di `src/daemon.mjs`; **non** entra in `TEAM_OPS`: un container non può toccare
-la coda. Passa dalla stessa catena seriale (`queued`) delle altre operazioni.
+la coda. **Non passa dalla catena seriale dei task**: è una transazione breve e sincrona su
+`queue.json` (`withQueue`), quindi risponde anche mentre la suite o docker lavorano (contratto t64, B).
 
 | Richiesta | Risposta `data` | Errori |
 |---|---|---|
@@ -3009,8 +3010,8 @@ avvio di voce:
      la coda riparte da sola al giro dopo. Nessuna voce viene persa o avviata due volte (vale la
      riconciliazione della v12, D).
 
-La suite e la build girano dentro la catena del motore, come già fanno i test dei task
-(`testsStep`): `shortcut: aggiornamento sincrono nella catena, se serve diventa un effetto asincrono`.
+La suite e la build sono asincrone (`src/child.mjs`, `spawn`) e l'aggiornamento le attende fuori
+dalla sezione critica della coda: la coda risponde mentre girano (contratto t64, A e B).
 
 ## D. Superfici (MQTT, CLI). Nessuna rotta HTTP nuova
 
@@ -8746,3 +8747,111 @@ come bloccante), `teams/dev/skills/qa-and-release/SKILL.md` e `teams/dev/skills/
   impone, ma non la scrive da sola.
 - Un flag sconosciuto è un errore solo nei comandi con parser dedicato (elenco in B); gli altri
   passano gli argomenti ai loro moduli come prima.
+
+# Contratto — il motore resta reattivo durante docker e test (task t64)
+
+Osservato il 29/11: durante test e comandi docker `yano queue list/add` rispondeva «il motore yano non
+risponde» e nel log si ripeteva `mqtt: read ECONNRESET`. La causa era doppia e ora è chiusa:
+`execFileSync`/`spawnSync` bloccavano il loop (docker e suite), e le operazioni della coda passavano
+dalla stessa catena seriale dei task, dietro un `promote()` che aspettava `ops.create()` e
+`applyUpdate()`. `mqtt: read ECONNRESET` non era un guasto del broker: era la conseguenza del loop
+fermo (niente ping/keepalive).
+
+## A. API asincrone (`src/child.mjs`, `box`, `sandbox`, `tests`)
+
+Questo contratto **supera** il §A di t60 e la nota «aggiornamento sincrono nella catena»: le stesse
+funzioni esistono una volta sola, asincrona.
+
+- `run(cmd, args, { cwd, env, input, encoding, maxBuffer, timeout, killSignal, stdio })` →
+  `Promise<{ status, signal, stdout, stderr, error, truncated }>`. **Non lancia mai**: un'uscita
+  diversa da 0 è un risultato (`status: 1`), non un'eccezione. `error` resta `null` per un'uscita
+  ≠ 0; si popola per gli errori di avvio o di tempo: `ENOENT` per un comando che non esiste,
+  `ETIMEDOUT` quando scade `timeout` (il figlio viene ucciso con `killSignal`, default `SIGTERM`;
+  `status: null`). `input` scrive stdin (serve a `writeFile`, `docker exec -i`), `encoding: null`
+  restituisce Buffer (serve a `publishBranch`), `stdio: "inherit"` lascia i log al terminale e
+  riporta solo l'esito. Oltre `maxBuffer` l'uscita è troncata e `truncated: true`.
+- `runOrThrow(cmd, args, opts)` → `Promise<string>` (lo stdout). Lancia un `Error` con `.status`,
+  `.signal`, `.stdout`, `.stderr`, `.code`: gli stessi campi che i chiamanti leggono da
+  `execFileSync` (docker e git). È costruita su `run`, quindi il loop resta libero.
+- `sandbox.mjs`: `dockerUp`, `runLocal`, `runIsolated` sono `async` e usano `run` (risultati, non
+  eccezioni). La pulizia `docker rm -f` dopo `ETIMEDOUT` resta. `mountsFor` resta puro.
+- `tests.mjs`: `runSuite` e `ensureReport` sono `async`; stesso rapporto, stessa cache per commit,
+  stessa redazione. La CLI interna (`tests.mjs <dir> --json|--pack`) fa `await`.
+- `box.mjs`: diventano `async` `docker`, `exec`, `writeFile`, `copyIn`, `running`, `hasImage`,
+  `buildImage`, `ensureBox`, `syncBase`, `publishBranch`, `createBoxWorktree`, `resumeBoxWorktree`,
+  `removeBoxWorktree`, `killAgents`. Restano **sincroni** e dichiarati: i puri (`boxEnv`, `runArgs`,
+  `imageTag`, `imageInputs`, `buildContext`, `piSettings`, `baseTag`), la git locale del Mac
+  (`hostGit`) e **`worktreeGit`** (git *dentro* il container via `docker exec`, ~100 ms per comando,
+  usato in modo sincrono da `mergeTask`). Se diventa un problema: stesso trattamento, `wt` async.
+  `killAgents` è asincrono ma conserva il `sleep 2` TERM→KILL: è il tempo dato ai figli.
+- `mergeTask` è `async` con **due soli** `await` (`box.sync`, `box.publish`): l'ordine dei passi
+  (dirty → branch → base sporca → merge della base nel worktree → publish → merge nel progetto)
+  non cambia.
+
+## B. Coda: transazioni corte, mai attraverso un `await`
+
+Regola nuova: **`queue.json` si tocca solo in transazioni sincrone** (`withQueue` in
+`src/daemon.mjs`). Una funzione asincrona passata lì dentro è un errore esplicito
+(`sezione critica della coda asincrona: nessun await dentro`), non un'attesa. Ci passano solo le
+scritture brevi: `ops.queue` (tutte le azioni), l'`add` di `analystAccept` e `promote`, spezzato in
+tre:
+
+1. **claim** (sincrono, in `withQueue`): carica, `reconcile`+`refresh`, decide il modo
+   (`update` | ferma | `launch`); per le voci da avviare riserva `taskId` (con un insieme di id già
+   presi nella stessa transazione), mette `status: "starting"`, `recoverable: false` e salva; torna
+   dati (`{id, taskId, project, title, brief, team, playbook, images, design, parallel}`).
+2. **attese fuori dalla sezione critica**: `applyUpdate()` (suite, immagini, servizi) oppure, per
+   ogni job, `ops.create(...)`.
+3. **settle** (sincrono, in `withQueue`): ricarica, ritrova la voce per id e applica l'esito
+   (`started` / `pending`+blocco / `stopped`), sblocca la coda se non resta niente in attesa,
+   aggiorna i flag `notified*`, salva; torna l'elenco degli avvisi. Gli avvisi (`announceBlocked`,
+   `announceUnblocked`, `announceStopped`, `announceResumed`, `announceIdle`, `client.send`)
+   partono **dopo**, fuori, sui dati tornati.
+
+L'operazione MQTT `queue` è gestita **prima** della catena seriale dei task (`src/daemon.mjs`,
+`client.on("message")`): non aspetta un incarico in corso.
+
+Invarianti, verificate da `test/daemon-reactive.test.mjs` e dai test della coda:
+- **nessuna voce persa**: una voce tolta mentre `ops.create` è in volo non viene reinventata; il
+  task creato resta e il motore logga `coda: <id> rimossa durante l'avvio`;
+- **nessun doppio avvio**: `pick` prende solo `pending` e il claim è su file prima dell'attesa;
+  `reconcile` dopo un riavvio ferma una `starting` senza task;
+- **ordine dei passi di un task invariato**: la catena `chain` resta una sola per i task, ogni passo
+  atteso prima del successivo; la corsia della coda tocca solo `queue.json`, mai `task.json`;
+- **avvisi dopo il salvataggio**: nessun avviso su uno stato non ancora su file.
+
+`updateDeps.suite` è asincrono per default
+(`async (dir) => (await ensureReport({ projectRoot: dir, suiteDir: dir })).report`), così anche
+l'aggiornamento non ferma la coda.
+
+## C. Criteri di accettazione
+
+1. `test/async-exec.test.mjs` verde: risultati vs errori distinti, nessun blocco del loop, suite
+   rossa = risultato (`status: "failed"`), non eccezione.
+2. `test/daemon-reactive.test.mjs` verde: durante una suite lenta, un aggiornamento e una creazione
+   da coda, `queue add`/`list` rispondono **< 900 ms** e la voce resta su file; la review arriva
+   dopo la fine della suite e il rapporto è `passed` sul commit giusto.
+3. La sezione critica rifiuta una funzione asincrona (guardia nel test).
+4. Nel percorso del motore nessun `execFileSync`/`spawnSync` su docker o sulla suite: restano solo
+   `worktreeGit` (`box.mjs`), `procs.mjs`, la git locale e scan/QA visuale sul Mac.
+5. Nessuna riga `mqtt:` di errore nel log del motore durante le prove.
+
+## D. File toccati
+
+`src/child.mjs` (nuovo), `src/box.mjs`, `src/sandbox.mjs`, `src/tests.mjs`, `src/git.mjs`,
+`src/daemon.mjs`, `src/health.mjs`, `src/design.mjs`, `src/selfupdate.mjs`, `bin/yano.mjs`,
+`test/async-exec.test.mjs` (nuovo), `test/daemon-reactive.test.mjs` (nuovo), i test esistenti dei
+file toccati (solo `await`), `docs/api-contract.md`, `README.md`.
+
+## E. Limiti dichiarati
+
+- **Scansione e QA visuale sul Mac** (`src/scan.mjs` con `semgrep`/`osv`/`gitleaks`, timeout 300 s;
+  `src/visual.mjs` con `playwright-cli`, 60 s per comando) restano sincrone: non sono né docker né
+  test del motore. Sono l'unico modo di fermare il motore per decine di secondi o minuti, e qui è
+  scritto invece di essere taciuto. Diventano asincrone con lo stesso trattamento (`run`).
+- `worktreeGit` resta sincrono (motivo in A). `procs.mjs` (`ps`) e le git locali restano sincroni
+  (decine di ms).
+- Un `queue remove` di una voce in avvio non annulla il task già creato: il task resta e il motore
+  lo logga. Servirebbe una cancellazione cooperativa, che non c'è.
+- La coda ha una corsia propria: è un cambio rispetto alla catena unica della v12. Non apre nuove
+  rotte HTTP, nuovi messaggi MQTT o nuovi comandi `yano`.

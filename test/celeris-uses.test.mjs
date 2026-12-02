@@ -252,7 +252,7 @@ test("runSuite non scrive niente in HOME e il triage usa metadati strutturati", 
   env.set("CELERIS_API_KEY", fakeKey("suite-00"));
   try {
     const before = fs.existsSync(process.env.YANO_HOME) ? fs.readdirSync(process.env.YANO_HOME).sort() : [];
-    const r = runSuite(project, { sandbox: false });
+    const r = await runSuite(project, { sandbox: false });
     assert.equal(r.status, "failed");
     const after = fs.existsSync(process.env.YANO_HOME) ? fs.readdirSync(process.env.YANO_HOME).sort() : [];
     assert.deepEqual(after, before, "runSuite resta senza I/O in HOME");

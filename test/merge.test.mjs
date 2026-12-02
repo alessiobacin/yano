@@ -34,24 +34,24 @@ const ready = (id = "t1") => {
   return { project, task };
 };
 
-test("main pulita: il merge avviene come prima", () => {
+test("main pulita: il merge avviene come prima", async () => {
   const { project, task } = ready("t2");
   const before = head(project);
-  assert.deepEqual(mergeTask(task), { ok: true });
+  assert.deepEqual(await mergeTask(task), { ok: true });
   assert.notEqual(head(project), before);
   assert.match(git(project, "log", "-1", "--pretty=%s"), /yano: prova merge/);
   assert.equal(git(project, "status", "--porcelain"), "", "nessun residuo in main");
   assert.equal(fs.readFileSync(path.join(project, "lavoro.txt"), "utf8"), "fatto\n");
 });
 
-test("main con un file modificato e uno non tracciato: rifiutato con l'elenco, nessun merge", () => {
+test("main con un file modificato e uno non tracciato: rifiutato con l'elenco, nessun merge", async () => {
   const { project, task } = ready("t3");
   fs.writeFileSync(path.join(project, "a.txt"), "modificato a mano\n");
   fs.writeFileSync(path.join(project, "appunti.txt"), "non tracciato\n");
   const before = head(project);
   const branchBefore = git(project, "rev-parse", task.branch);
 
-  const r = mergeTask(task);
+  const r = await mergeTask(task);
   assert.equal(r.ok, false);
   assert.equal(r.kind, "user", "non è colpa degli agenti: decide l'utente");
   assert.match(r.detail, /modifiche non committate/);
@@ -67,20 +67,20 @@ test("main con un file modificato e uno non tracciato: rifiutato con l'elenco, n
   assert.equal(fs.existsSync(path.join(project, "lavoro.txt")), false, "il lavoro del task non è entrato");
 });
 
-test("main sporca ma su un altro branch: decide prima il branch sbagliato", () => {
+test("main sporca ma su un altro branch: decide prima il branch sbagliato", async () => {
   const { project, task } = ready("t4");
   git(project, "checkout", "-b", "altro");
   fs.writeFileSync(path.join(project, "appunti.txt"), "x\n");
-  const r = mergeTask(task);
+  const r = await mergeTask(task);
   assert.equal(r.ok, false);
   assert.equal(r.kind, "user");
   assert.match(r.detail, /invece di main/);
 });
 
-test("worktree sporco: resta `dirty`, la pulizia è degli agenti", () => {
+test("worktree sporco: resta `dirty`, la pulizia è degli agenti", async () => {
   const { task } = ready("t5");
   fs.writeFileSync(path.join(task.worktree, "lavoro.txt"), "non committato\n");
-  const r = mergeTask(task);
+  const r = await mergeTask(task);
   assert.equal(r.ok, false);
   assert.equal(r.kind, "dirty");
   assert.match(r.detail, /lavoro\.txt/);
@@ -100,26 +100,26 @@ test("changedPaths: i file del task dal merge-base, più quelli non tracciati", 
   assert.deepEqual(changedPaths(task.worktree, task.base), ["bozza.txt", "lavoro.txt"]);
 });
 
-test("base mossa: `updated`, nessun merge nel progetto", () => {
+test("base mossa: `updated`, nessun merge nel progetto", async () => {
   const { project, task } = ready("t7");
   const before = head(project);
   fs.writeFileSync(path.join(project, "nuovo.txt"), "novità\n");
   git(project, "add", "-A");
   git(project, "commit", "-m", "novità in main");
   const moved = head(project);
-  const r = mergeTask(task);
+  const r = await mergeTask(task);
   assert.equal(r.ok, false);
   assert.equal(r.kind, "updated");
   assert.equal(head(project), moved, "main non è stata toccata dal merge del task");
   assert.equal(fs.existsSync(path.join(task.worktree, "nuovo.txt")), true, "la base è entrata nel ramo del task");
 });
 
-test("conflitto: `kind: \"conflict\"`, il worktree non resta a metà merge", () => {
+test("conflitto: `kind: \"conflict\"`, il worktree non resta a metà merge", async () => {
   const { project, task } = ready("t8");
   fs.writeFileSync(path.join(project, "lavoro.txt"), "versione di main\n");
   git(project, "add", "-A");
   git(project, "commit", "-m", "main tocca lo stesso file");
-  const r = mergeTask(task);
+  const r = await mergeTask(task);
   assert.equal(r.ok, false);
   assert.equal(r.kind, "conflict");
   // git localizzato (Mac LANG=it_IT.UTF-8): "CONFLITTO ... Merge automatico fallito".

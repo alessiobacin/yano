@@ -82,7 +82,7 @@ const COUNT_PARSERS = [
 const parseCounts = (text) => COUNT_PARSERS.map((f) => f(text)).find(Boolean) ?? null;
 
 // Dove si gira: container usa e getta di default, `sandbox: false` solo per i test del motore.
-export function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, projectRoot = suiteDir, sandbox } = {}) {
+export async function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, projectRoot = suiteDir, sandbox } = {}) {
   const args = suiteCommand(suiteDir);
   const commit = head(suiteDir);
   const base = { version: 1, commit, command: args?.join(" ") ?? null };
@@ -91,8 +91,8 @@ export function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, projec
   const started = Date.now();
   const runEnv = suiteEnv(env);
   const out = sandbox === false
-    ? { r: runLocal({ command: args, cwd: suiteDir, env: runEnv, timeoutMs: limit }), isolation }
-    : runIsolated({ command: args, projectRoot, suiteDir, env: runEnv, timeoutMs: limit });
+    ? { r: await runLocal({ command: args, cwd: suiteDir, env: runEnv, timeoutMs: limit }), isolation }
+    : await runIsolated({ command: args, projectRoot, suiteDir, env: runEnv, timeoutMs: limit });
   const r = out.r;
   const durationMs = Date.now() - started;
   const raw = `${r.stdout ?? ""}${r.stderr ?? ""}`;
@@ -142,11 +142,11 @@ export function writeReport(root, report) {
 // `env` sono le variabili della singola esecuzione (il TMPDIR del task, contratto v17 E).
 // `reuseFailed: false` è per chi riprova esplicitamente (il retry del self-update, che non può cambiare
 // commit): un esito rosso è un fatto della singola esecuzione, non un verdetto sul commit.
-export function ensureReport({ projectRoot, suiteDir = projectRoot, env, sandbox, reuseFailed = true }) {
+export async function ensureReport({ projectRoot, suiteDir = projectRoot, env, sandbox, reuseFailed = true }) {
   const commit = head(suiteDir);
   const cached = readReport(projectRoot, commit);
   if (cached && (reuseFailed || cached.status === "passed")) return { report: cached, file: reportPath(projectRoot, commit), cached: true };
-  const report = runSuite(suiteDir, { env, sandbox, projectRoot });
+  const report = await runSuite(suiteDir, { env, sandbox, projectRoot });
   return { report, file: writeReport(projectRoot, report), cached: false };
 }
 
@@ -155,6 +155,6 @@ export function ensureReport({ projectRoot, suiteDir = projectRoot, env, sandbox
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const [dir = process.cwd(), base, flag] = process.argv.slice(2);
   // Qui siamo già dentro il container del team: nessun container annidato.
-  const out = flag === "--pack" ? { commit: head(dir), files: changedFiles(dir, base), diff: diffRange(dir, base) } : runSuite(dir, { sandbox: false });
+  const out = flag === "--pack" ? { commit: head(dir), files: changedFiles(dir, base), diff: diffRange(dir, base) } : await runSuite(dir, { sandbox: false });
   process.stdout.write(JSON.stringify(out));
 }

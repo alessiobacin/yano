@@ -54,11 +54,11 @@ const project = (name, config = {}) => {
 };
 const head = (dir) => git(dir, "rev-parse", "HEAD");
 
-test("build: -f e contesto sono l'installazione di yano, anche per un progetto senza teams/", () => {
+test("build: -f e contesto sono l'installazione di yano, anche per un progetto senza teams/", async () => {
   reset();
   const dir = project("nobuild");
   assert.equal(fs.existsSync(path.join(dir, "teams")), false, "il progetto di prova non ha teams/");
-  const out = runIsolated({ command: ["node", "suite.mjs"], projectRoot: dir, suiteDir: dir, timeoutMs: 5000 });
+  const out = await runIsolated({ command: ["node", "suite.mjs"], projectRoot: dir, suiteDir: dir, timeoutMs: 5000 });
   assert.equal(out.isolation.mode, "container");
   const build = calls().find((c) => c.startsWith("build "));
   assert.ok(build, "l'immagine assente si costruisce");
@@ -67,7 +67,7 @@ test("build: -f e contesto sono l'installazione di yano, anche per un progetto s
   assert.deepEqual(buildArgs("yano-base:x", ENGINE_ROOT), ["build", "-f", path.join(ENGINE_ROOT, "teams", "yano-base.Dockerfile"), "-t", "yano-base:x", ENGINE_ROOT]);
 });
 
-test("mount: solo il progetto (rw), le sue dipendenze (ro), tmp e HOME temporanee", () => {
+test("mount: solo il progetto (rw), le sue dipendenze (ro), tmp e HOME temporanee", async () => {
   reset();
   const dir = project("mount");
   fs.mkdirSync(path.join(dir, "node_modules"));
@@ -80,7 +80,7 @@ test("mount: solo il progetto (rw), le sue dipendenze (ro), tmp e HOME temporane
     "-v", `${path.join(work, "tmp")}:/tmp/yano-tmp`,
     "-v", `${path.join(work, "home")}:/tmp/yano-home`,
   ]);
-  const out = runIsolated({ command: ["node", "suite.mjs"], projectRoot: dir, suiteDir, timeoutMs: 5000 });
+  const out = await runIsolated({ command: ["node", "suite.mjs"], projectRoot: dir, suiteDir, timeoutMs: 5000 });
   assert.equal(out.isolation.network, "none", "rete chiusa di default");
   const args = calls().find((c) => c.startsWith("run "));
   assert.ok(args.includes(`${suiteDir}:/work`), args);
@@ -96,25 +96,25 @@ test("mount: solo il progetto (rw), le sue dipendenze (ro), tmp e HOME temporane
   assert.match(args, /no-new-privileges/);
 });
 
-test("rapporto: cache in <projectRoot>/.yano/tests, mai scritto dal container né nel worktree", () => {
+test("rapporto: cache in <projectRoot>/.yano/tests, mai scritto dal container né nel worktree", async () => {
   reset();
   // Due repository distinti: la projectRoot (cache e rapporti) e il worktree montato nel container.
   const projectRoot = project("cache-root");
   const suiteDir = project("cache-work");
-  const out = runIsolated({ command: ["node", "suite.mjs"], projectRoot, suiteDir, timeoutMs: 5000 });
+  const out = await runIsolated({ command: ["node", "suite.mjs"], projectRoot, suiteDir, timeoutMs: 5000 });
   assert.deepEqual(out.isolation, { mode: "container", image: baseTag(), network: "none", warning: null });
   assert.equal(fs.existsSync(path.join(suiteDir, ".yano")), false, "il container non scrive nel progetto montato");
-  const r = ensureReport({ projectRoot, suiteDir });
+  const r = await ensureReport({ projectRoot, suiteDir });
   assert.equal(r.cached, false);
   assert.equal(r.file, path.join(projectRoot, ".yano", "tests", `${r.report.commit}.json`));
   assert.ok(fs.existsSync(r.file));
   assert.equal(r.report.isolation.mode, "container");
   assert.equal(fs.existsSync(path.join(suiteDir, ".yano")), false, "ensureReport non scrive nel worktree");
   // Stesso commit: il rapporto si riusa, la suite non riparte.
-  assert.equal(ensureReport({ projectRoot, suiteDir }).cached, true);
+  assert.equal((await ensureReport({ projectRoot, suiteDir })).cached, true);
 });
 
-test("senza docker: HOME temporanea e avviso nel rapporto, mai la HOME vera", () => {
+test("senza docker: HOME temporanea e avviso nel rapporto, mai la HOME vera", async () => {
   reset();
   const dir = project("fallback", { scripts: { test: "node suite.mjs" } });
   fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log(JSON.stringify({ home: process.env.HOME }));\n`);
@@ -126,7 +126,7 @@ test("senza docker: HOME temporanea e avviso nel rapporto, mai la HOME vera", ()
   fs.writeFileSync(path.join(noDocker, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   process.env.PATH = `${noDocker}:${oldPath.split(":").filter((p) => p !== fakeBin).join(":")}`;
   try {
-    const report = runSuite(dir, { timeoutMs: 5000 });
+    const report = await runSuite(dir, { timeoutMs: 5000 });
     assert.equal(report.status, "passed");
     assert.equal(report.isolation.mode, "local");
     assert.ok(report.isolation.warning, "il rapporto dice che la suite non era isolata");
@@ -138,16 +138,16 @@ test("senza docker: HOME temporanea e avviso nel rapporto, mai la HOME vera", ()
   }
 });
 
-test("sandbox: false esplicito resta la via locale, senza container", () => {
+test("sandbox: false esplicito resta la via locale, senza container", async () => {
   reset();
   const dir = project("off");
-  const report = runSuite(dir, { timeoutMs: 5000, sandbox: false });
+  const report = await runSuite(dir, { timeoutMs: 5000, sandbox: false });
   assert.equal(report.status, "passed");
   assert.equal(report.isolation.mode, "local");
   assert.deepEqual(calls(), [], "con sandbox: false non si chiama docker");
 });
 
-test("tag dell'immagine: dipende solo dall'installazione, mai dal progetto", () => {
+test("tag dell'immagine: dipende solo dall'installazione, mai dal progetto", async () => {
   const engine = fs.mkdtempSync(path.join(tmp, "engine-"));
   fs.mkdirSync(path.join(engine, "teams"));
   for (const f of ["teams/yano-base.Dockerfile", "package.json", "package-lock.json"]) fs.writeFileSync(path.join(engine, f), "x\n");
@@ -163,12 +163,12 @@ test("tag dell'immagine: dipende solo dall'installazione, mai dal progetto", () 
   assert.notEqual(baseTag(engine), before, "il Dockerfile sì");
 });
 
-test("un test non eseguito non è mai superato: la suite rossa resta failed", () => {
+test("un test non eseguito non è mai superato: la suite rossa resta failed", async () => {
   reset();
   const dir = project("red");
   fs.writeFileSync(path.join(tmp, "run-exit"), "1");
   try {
-    const report = runSuite(dir, { timeoutMs: 5000 });
+    const report = await runSuite(dir, { timeoutMs: 5000 });
     assert.equal(report.status, "failed");
     assert.equal(report.exitCode, 1);
     assert.equal(report.isolation.mode, "container");
@@ -183,7 +183,7 @@ const dockerUp = spawnSync("docker", ["version"], { stdio: "ignore" }).status ==
 const imageUp = dockerUp && spawnSync("docker", ["image", "inspect", base], { stdio: "ignore" }).status === 0;
 const skip = !imageUp ? "docker o immagine yano-base assenti" : false;
 
-test("container vero: il progetto senza teams/ gira, la suite non vede HOME né socket, rete chiusa", { timeout: 120_000, skip }, () => {
+test("container vero: il progetto senza teams/ gira, la suite non vede HOME né socket, rete chiusa", { timeout: 120_000, skip }, async () => {
   const dir = project("vero");
   // La suite controlla di stare in un container: niente ~/.ssh, niente ~/.yano, niente socket docker.
   fs.writeFileSync(
@@ -195,14 +195,14 @@ if (process.env.HOME !== "/tmp/yano-home") { console.log("# fail 1"); console.er
 console.log("# pass 1\\n# fail 0");
 `,
   );
-  const r = ensureReport({ projectRoot: dir, suiteDir: dir });
+  const r = await ensureReport({ projectRoot: dir, suiteDir: dir });
   assert.equal(r.report.status, "passed", r.report.errors);
   assert.equal(r.report.isolation.mode, "container");
   assert.equal(r.report.isolation.network, "none");
   assert.equal(fs.existsSync(path.join(dir, ".yano", "tests", `${head(dir)}.json`)), true);
 });
 
-test("container vero: niente rete verso l'esterno", { timeout: 120_000, skip }, () => {
+test("container vero: niente rete verso l'esterno", { timeout: 120_000, skip }, async () => {
   const dir = project("rete");
   fs.writeFileSync(
     path.join(dir, "suite.mjs"),
@@ -213,6 +213,6 @@ socket.on("error", () => { console.log("# pass 1\\n# fail 0"); process.exit(0); 
 setTimeout(() => { console.log("# fail 1"); process.exit(1); }, 3000).unref();
 `,
   );
-  const r = runSuite(dir, { timeoutMs: 60_000 });
+  const r = await runSuite(dir, { timeoutMs: 60_000 });
   assert.equal(r.status, "passed", r.errors);
 });

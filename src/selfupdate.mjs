@@ -109,7 +109,7 @@ const advise = (phase) => (phase === "tests_failed" || phase === "broken" ? ' Co
 // La suite del self-update (contratto v14, C): `main` è la punta del motore e il retry non la sposta,
 // quindi un verdetto rosso in cache non si riusa: altrimenti `yano update retry` non rieseguirebbe mai
 // la suite e la coda resterebbe in `tests_failed` anche ad ambiente corretto.
-export const updateSuite = (dir) => ensureReport({ projectRoot: dir, suiteDir: dir, reuseFailed: false }).report;
+export const updateSuite = async (dir) => (await ensureReport({ projectRoot: dir, suiteDir: dir, reuseFailed: false })).report;
 
 // Dipendenze prima della suite: il codice nuovo deve girare con le sue dipendenze (contratto v24, D).
 const depReason = (err) => (/^dipendenze non installate/.test(err.message) ? err.message : `dipendenze non installate: ${err.message}`);
