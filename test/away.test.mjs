@@ -96,6 +96,25 @@ test("avvisi: solo da assente, non ripetuti, annullati se risolti", async () => 
   assert.deepEqual(m.pending(), []);
 });
 
+test("avvisi: Telegram giù, una riga sola e una alla ripresa", async () => {
+  const logs = [];
+  const got = [];
+  let fail = true;
+  let time = 0;
+  const n = createNotifier({ configured: () => true, away: () => true, deliver: async (t) => { if (fail) throw new Error("Telegram sendMessage: timeout dopo 20s"); got.push(t); }, now: () => time, log: (l) => logs.push(l) });
+  await n.raise("k", "uno");
+  time += 60_000;
+  await n.flush();
+  // due tick falliti: una riga sola, avviso non perso
+  assert.deepEqual(n.pending(), ["k"]);
+  assert.equal(logs.filter((l) => l.includes("guasto (")).length, 1, logs.join("\n"));
+  fail = false;
+  await n.flush();
+  assert.deepEqual(n.pending(), []);
+  assert.deepEqual(got, ["uno"]);
+  assert.equal(logs.filter((l) => l.includes("di nuovo raggiungibile dopo 60s")).length, 1, logs.join("\n"));
+});
+
 test("riconoscere una domanda", () => {
   assert.ok(isQuestion("Procedo con il merge?"));
   assert.ok(isQuestion("Va bene? Aspetto la tua risposta."));

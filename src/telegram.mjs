@@ -2,12 +2,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, readJson, writeJson } from "./config.mjs";
-import { readConfig, telegram } from "./notify.mjs";
+import { createOutageLog, readConfig, telegram } from "./notify.mjs";
 
 const offsetFile = path.join(HOME, "telegram-offset.json");
 const STALE_SECONDS = 15 * 60;
+const RETRY_MAX = 60_000;
 
-export async function handleUpdate(update, { chatId, api, reply, now = Date.now, log = console.log }) {
+export async function handleUpdate(update, { chatId, api, reply, now = Date.now, log = console.log, attempt = 1 }) {
   const m = update.message;
   if (!m) return;
   // Chiunque può scrivere al bot: vale solo la tua chat privata.
@@ -18,14 +19,48 @@ export async function handleUpdate(update, { chatId, api, reply, now = Date.now,
   try {
     await api.telegram(m.text);
   } catch (err) {
-    await reply(`Non consegnato: ${err.message}`);
+    // L'avviso all'utente si manda una volta sola: chi riprova è il ciclo, non lui.
+    if (attempt === 1) {
+      try {
+        await reply(`Non consegnato: ${err.message} (riprovo)`);
+      } catch {}
+    }
+    throw err;
   }
 }
 
-export function startTelegram(api, { log = console.log, call = telegram, config = readConfig, idleMs = 10_000 } = {}) {
+export function startTelegram(api, { log = console.log, call = telegram, config = readConfig, idleMs = 10_000, now = Date.now, sleep } = {}) {
   let stopped = false;
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms).unref());
+  let release;
+  const stoppedP = new Promise((r) => (release = r));
+  const timers = new Set();
+  const pause = sleep ?? ((ms) => new Promise((done) => {
+    const t = setTimeout(() => (timers.delete(t), done()), ms);
+    timers.add(t);
+  }));
+  const wait = (ms) => (stopped ? Promise.resolve() : Promise.race([pause(ms), stoppedP]));
+  const outage = createOutageLog(log, now);
+  // Un update che fallisce sempre tiene ferma la chat: si ritenta senza perdere niente.
+  const deliver = async (update, ctx) => {
+    let since = 0;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await handleUpdate(update, { ...ctx, attempt });
+        if (attempt > 1) log(`telegram: risposta consegnata dopo ${attempt} tentativi (${Math.round((now() - since) / 1000)}s)`);
+        return true;
+      } catch (err) {
+        if (attempt === 1) {
+          since = now();
+          log(`telegram: risposta non consegnata: ${err.message} — riprovo`);
+        }
+        await wait(Math.min(RETRY_MAX, 5000 * 2 ** (attempt - 1)));
+        if (stopped) return false;
+      }
+    }
+  };
+
   const loop = async () => {
+    let failures = 0;
     while (!stopped) {
       const current = config();
       if (!current) {
@@ -33,28 +68,47 @@ export function startTelegram(api, { log = console.log, call = telegram, config 
         continue;
       }
       const reply = (text) => call(current.token, "sendMessage", { chat_id: current.chatId, text });
+      const bot = current.token.split(":")[0];
+      const polledAt = now();
+      let updates;
       try {
         const saved = fs.existsSync(offsetFile) ? readJson(offsetFile) : null;
-        const bot = current.token.split(":")[0];
         if (saved?.bot !== bot) {
           // Prima volta con questo bot: i messaggi già in coda (quelli della configurazione) si saltano.
           const [last] = await call(current.token, "getUpdates", { offset: -1, timeout: 0 });
           writeJson(offsetFile, { bot, offset: last ? last.update_id + 1 : 0 });
           continue;
         }
-        const updates = await call(current.token, "getUpdates", { offset: saved.offset, timeout: 25, allowed_updates: ["message"] }, { timeoutMs: 40_000 });
-        for (const update of updates) {
-          if (stopped) return;
-          // Prima si segna come letto: dopo un crash non si esegue due volte.
-          writeJson(offsetFile, { bot, offset: update.update_id + 1 });
-          await handleUpdate(update, { chatId: current.chatId, api, reply, log });
-        }
+        updates = await call(current.token, "getUpdates", { offset: saved.offset, timeout: 25, allowed_updates: ["message"] }, { timeoutMs: 40_000 });
+        outage.recovered();
+        failures = 0;
       } catch (err) {
-        log(`telegram: ${err.message}`);
-        await wait(idleMs);
+        const ms = Math.min(RETRY_MAX, 2000 * 2 ** failures++);
+        outage.fail(err.method ?? "getUpdates", err.reason ?? err.message, ms);
+        await wait(ms);
+        continue;
       }
+      // La freschezza si riferisce a quando il lotto è arrivato: una volta per lotto, i retry non la spostano.
+      const pickedAt = now();
+      const ctx = { chatId: current.chatId, api, reply, log, now: () => pickedAt };
+      for (const update of updates) {
+        if (stopped) return;
+        if (!(await deliver(update, ctx))) return;
+        // Si segna come letto solo dopo: dopo un crash si riesegue, non si perde.
+        writeJson(offsetFile, { bot, offset: update.update_id + 1 });
+      }
+      // Risposte immediate non devono far girare il ciclo a vuoto.
+      const elapsed = now() - polledAt;
+      if (elapsed < 1000) await wait(1000 - elapsed);
     }
   };
   loop();
-  return { stop: () => void (stopped = true) };
+  return {
+    stop: () => {
+      stopped = true;
+      for (const t of timers) clearTimeout(t);
+      timers.clear();
+      release();
+    },
+  };
 }
