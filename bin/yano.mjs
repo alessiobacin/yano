@@ -191,9 +191,9 @@ async function up({ foreground = false } = {}) {
   // Anche dopo un riavvio del Mac: `yano boot` passa da qui.
   const mem = await memory.start({ log: (m) => console.log(m) });
   console.log(`memoria: ${mem.started ? "avviata" : mem.reason}`);
-  for (const team of resident()) box.ensureBox(team);
+  for (const team of resident()) await box.ensureBox(team);
   // Le immagini dei team già usati si aggiornano adesso: dentro il motore la build fermerebbe tutto.
-  for (const team of box.boxTeams()) if (loadTeam(team).onDemand && spawnSync("docker", ["container", "inspect", box.boxName(team)], { stdio: "ignore" }).status === 0) box.buildImage(team);
+  for (const team of box.boxTeams()) if (loadTeam(team).onDemand && spawnSync("docker", ["container", "inspect", box.boxName(team)], { stdio: "ignore" }).status === 0) await box.buildImage(team);
   // I team in container si controllano dopo: il loro gateway parte col motore.
   const checks = await check({ boxes: false });
   const vital = health.vitalFails(checks);
@@ -733,7 +733,7 @@ async function teamCommand(sub, ...rest) {
       await askVariables(into);
       if (build) {
         try {
-          box.buildImage(into);
+          await box.buildImage(into);
         } catch (err) {
           console.log(`    ${err.message} (riprova con: yano build ${into})`);
           process.exitCode = 1;
@@ -775,7 +775,7 @@ async function teamCommand(sub, ...rest) {
         if (p.kind !== "paperclip") await askVariables(r.name);
         if (build) {
           try {
-            box.buildImage(r.name);
+            await box.buildImage(r.name);
           } catch (err) {
             console.log(`    ${err.message} (riprova con: yano build ${r.name})`);
             process.exitCode = 1;
@@ -1427,7 +1427,7 @@ try {
   else if (cmd === "autostart") await autostartCommand(a);
   else if (cmd === "build") {
     for (const team of a ? [a] : resident()) {
-      box.ensureBox(team);
+      await box.ensureBox(team);
       console.log(`${box.boxName(team)} pronto (${box.imageTag(team)})`);
     }
   } else if (cmd === "cron") cron(...args);

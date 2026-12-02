@@ -75,13 +75,13 @@ test("commitFiles: nessuna identità da nessuna parte, il commit riesce con yano
   }
 });
 
-test("mergeTask: il commit di merge è firmato dall'identità della repo del progetto", () => {
+test("mergeTask: il commit di merge è firmato dall'identità della repo del progetto", async () => {
   const project = newProject({ identity: { name: "progetto", email: "p@progetto" } });
   const wt = createWorktree(project, "t1");
   fs.writeFileSync(path.join(wt.worktree, "lavoro.txt"), "fatto\n");
   git(wt.worktree, "add", "-A");
   git(wt.worktree, "commit", "-m", "lavoro del task");
   const task = { id: "t1", root: project, base: wt.base, worktree: wt.worktree, branch: wt.branch, title: "prova merge" };
-  assert.deepEqual(mergeTask(task), { ok: true });
+  assert.deepEqual(await mergeTask(task), { ok: true });
   assert.equal(lastAuthor(project), "progetto <p@progetto>");
 });

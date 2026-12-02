@@ -149,11 +149,11 @@ export async function brand({ team = "dev", name, project, base = process.env.YA
 // Estrae solo lo stile con dembrandt, nella cartella temporanea del container: da lì esce solo DESIGN.md.
 export async function extractStyle({ team, url, box }) {
   box ??= await import("./box.mjs");
-  if (!box.running(team)) throw new Error(`il team ${team} non è avviato: yano build ${team}`);
+  if (!(await box.running(team))) throw new Error(`il team ${team} non è avviato: yano build ${team}`);
   const tmp = `/tmp/yano-design-${randomUUID()}`;
   // Argomenti fissi: nessun flag di export, nessun --stealth, nessuna cartella del progetto in mezzo.
   const script = 'mkdir -p "$1" && cd "$1" && dembrandt "$2" --design-md >/dev/null 2>&1; cat DESIGN.md 2>/dev/null; cd / && rm -rf "$1"';
-  return box.exec(team, ["sh", "-c", script, "sh", tmp, url]) || null;
+  return (await box.exec(team, ["sh", "-c", script, "sh", tmp, url])) || null;
 }
 
 export async function ref({ team = "dev", url, project, extract = extractStyle, lookup } = {}) {

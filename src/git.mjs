@@ -93,7 +93,7 @@ export function diffRange(repo, from) {
 
 // Esito, mai eccezioni per i casi previsti: decide il motore chi se ne occupa.
 // box: come si arriva a un worktree che sta in un container.
-export function mergeTask(task, cleanups = 0, box = {}) {
+export async function mergeTask(task, cleanups = 0, box = {}) {
   const wt = box.wt ?? ((...a) => git(task.worktree, ...a));
   const dirty = wt("status", "--porcelain");
   // Dopo una pulizia i file non tracciati rimasti sono voluti: nel merge non entrano.
@@ -109,7 +109,7 @@ export function mergeTask(task, cleanups = 0, box = {}) {
     return { ok: false, kind: "user", detail: `il branch ${task.base} ha modifiche non committate:\n${files}\n\nyano non le tocca: committale o mettile da parte, poi \`yano retry ${task.id}\`` };
   }
   const output = (e) => String(e.stdout || e.stderr || e.message).slice(0, 600);
-  box.sync?.();
+  await box.sync?.();
   const head = wt("rev-parse", "HEAD");
   // Il progetto è andato avanti (es. un altro task): si integra nel worktree e si ripete il QA.
   try {
@@ -120,7 +120,7 @@ export function mergeTask(task, cleanups = 0, box = {}) {
   }
   if (wt("rev-parse", "HEAD") !== head) return { ok: false, kind: "updated", detail: `integrate le novità di ${task.base}` };
   try {
-    box.publish?.();
+    await box.publish?.();
     git(task.root, ...(box.publish ? ["-c", "core.hooksPath=/dev/null"] : []), ...identity(task.root), "merge", "--no-ff", "-m", `yano: ${task.title}`, task.branch);
   } catch (e) {
     try { git(task.root, "merge", "--abort"); } catch {}
