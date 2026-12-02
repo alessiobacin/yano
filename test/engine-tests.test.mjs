@@ -141,7 +141,7 @@ test("un segreto del motore non arriva al controllore nemmeno passando dal rappo
   process.env[nome] = marca;
   process.env.YANO_TESTS_CMD = "node suite.mjs";
   try {
-    const report = runSuite(dir, { sandbox: false });
+    const report = await runSuite(dir, { sandbox: false });
     assert.equal(report.status, "failed");
     const t = make();
     const pkg = { commit: head(dir), files: "", diff: "", diffFile: "/p/.yano/review/backend.diff", tests: { ...report, command: "node suite.mjs", file: reportPath(dir, report.commit) } };

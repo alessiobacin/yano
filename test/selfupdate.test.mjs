@@ -170,6 +170,72 @@ test("suite rossa o non eseguita: tests_failed, nessun riavvio", async () => {
   }
 });
 
+// Repo del motore finto con una suite vera (`npm test`): contatore dei giri, esito deciso da un
+// flag fuori dal repo, messaggio d'errore rileggibile. Niente ~/.yano vero, niente processi del motore.
+const engineWithSuite = (name) => {
+  const dir = newRepo(name);
+  const counter = path.join(tmp, `${name}-runs`);
+  const passFlag = path.join(tmp, `${name}-pass`);
+  const message = path.join(tmp, `${name}-msg`);
+  fs.writeFileSync(message, "primo: atteso 1, ricevuto 2\n");
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "motore-finto", version: "0.0.0", type: "module", scripts: { test: "node suite.mjs" } }));
+  fs.writeFileSync(
+    path.join(dir, "suite.mjs"),
+    `import fs from "node:fs";
+fs.appendFileSync(${JSON.stringify(counter)}, "x");
+const pass = fs.existsSync(${JSON.stringify(passFlag)});
+const why = fs.readFileSync(${JSON.stringify(message)}, "utf8").trim();
+console.log(\`# pass \${pass ? 1 : 0}\\n# fail \${pass ? 0 : 1}\\n\${why}\`);
+process.exit(pass ? 0 : 1);
+`,
+  );
+  git(dir, "add", "-A");
+  git(dir, "commit", "-m", "suite del motore finto");
+  const runs = () => (fs.existsSync(counter) ? fs.readFileSync(counter, "utf8") : "");
+  const report = () => JSON.parse(fs.readFileSync(path.join(dir, ".yano", "tests", `${git(dir, "rev-parse", "HEAD")}.json`), "utf8"));
+  return { dir, counter, passFlag, message, runs, report };
+};
+
+// Il difetto che teneva fermo il self-update: il rapporto rosso in cache impediva al retry sullo
+// stesso commit di rieseguire la suite. Qui gira il percorso vero (`suite` non iniettata).
+test("retry sullo stesso commit: la suite riesegue e con esito verde si esce da tests_failed", { timeout: 120_000 }, async () => {
+  const m = engineWithSuite("retry-verde");
+  fs.rmSync(selfUpdate.UPDATE_FILE, { force: true });
+  const pending = state({ phase: "pending", taskId: "t9", from: "aaa", commit: "bbb", files: ["src/x.mjs"] });
+  const deps = async () => {};
+  const restart = async () => {};
+  const first = await selfUpdate.execute(pending, { root: m.dir, deps, restart, notify: () => {} });
+  assert.equal(first.phase, "tests_failed");
+  assert.match(first.reason, /non passa \(failed\)/);
+  assert.equal(m.runs(), "x", "la suite è partita una volta");
+  assert.match(m.report().errors, /primo: atteso 1, ricevuto 2/);
+
+  // Corretto l'ambiente, nessun commit nuovo: il retry deve rieseguire la suite davvero.
+  fs.writeFileSync(m.passFlag, "");
+  const retried = await selfUpdate.execute(selfUpdate.retry(selfUpdate.load()), { root: m.dir, deps, restart, notify: () => {} });
+  assert.equal(m.runs(), "xx", "la suite è stata rieseguita sullo stesso commit");
+  assert.equal(retried.phase, "restarting", "con il nuovo esito verde si esce da tests_failed");
+  assert.equal(m.report().status, "passed");
+});
+
+test("retry sullo stesso commit con nuovo esito rosso: vale il verdetto nuovo, nessun finto successo", { timeout: 120_000 }, async () => {
+  const m = engineWithSuite("retry-rosso");
+  fs.rmSync(selfUpdate.UPDATE_FILE, { force: true });
+  const pending = state({ phase: "pending", taskId: "t10", from: "aaa", commit: "bbb", files: ["src/x.mjs"] });
+  const deps = async () => {};
+  let restarted = false;
+  const first = await selfUpdate.execute(pending, { root: m.dir, deps, restart: async () => { restarted = true; }, notify: () => {} });
+  assert.equal(first.phase, "tests_failed");
+
+  fs.writeFileSync(m.message, "secondo: atteso 3, ricevuto 4\n");
+  const retried = await selfUpdate.execute(selfUpdate.retry(selfUpdate.load()), { root: m.dir, deps, restart: async () => { restarted = true; }, notify: () => {} });
+  assert.equal(m.runs(), "xx", "la suite è stata rieseguita");
+  assert.equal(retried.phase, "tests_failed", "un nuovo rosso non diventa verde da solo");
+  assert.equal(restarted, false, "senza suite verde non si riavvia niente");
+  assert.match(m.report().errors, /secondo: atteso 3, ricevuto 4/, "nel rapporto c'è il verdetto nuovo, non quello vecchio");
+  assert.doesNotMatch(m.report().errors, /primo: atteso/);
+});
+
 test("immagini non costruite: tests_failed", async () => {
   const repo = newRepo("immagini");
   const next = await selfUpdate.execute(state({ phase: "pending", from: "aaa", commit: "bbb", files: ["teams/dev/team.json"], images: true }), { root: repo, suite: () => ({ status: "passed" }), images: async () => { throw new Error("docker non risponde"); }, restart: async () => {} });

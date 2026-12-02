@@ -226,14 +226,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return client.send(inbox(ORCH), msg);
   };
   // Nel container il worktree non sta sul Mac: file e diff li stampa la stessa CLI laggiù.
-  const packOf = (task) =>
+  const packOf = async (task) =>
     task.box
-      ? JSON.parse(boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "tests.mjs"), task.worktree ?? task.root, task.base, "--pack"]))
+      ? JSON.parse(await boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "tests.mjs"), task.worktree ?? task.root, task.base, "--pack"]))
       : { commit: head(task.worktree), files: changedFiles(task.worktree, task.base), diff: diffRange(task.worktree, task.base) };
   // Se il pacchetto non si legge il brief dice che il rapporto non vale per questo commit.
-  const safePack = (task) => {
+  const safePack = async (task) => {
     try {
-      return packOf(task);
+      return await packOf(task);
     } catch {
       return undefined;
     }
@@ -267,7 +267,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (CONTROL_KINDS.has(a.kind)) await testsStep(task, a);
     if (online.has(agentId(task, role))) {
       const advise = a.kind === "work" ? task.steps[a.step].advise : undefined;
-      const text = await briefFor(task, a, reviewPack(task, a, safePack(task)));
+      const text = await briefFor(task, a, reviewPack(task, a, await safePack(task)));
       return client.send(inbox(agentId(task, role)), { type: "assign", taskId: task.id, assignmentId: a.id, text, advise, context: engine.contextOf(task, a) });
     }
   };
@@ -299,9 +299,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     root: updateRoot,
     // Dipendenze, servizi e suite sono iniettabili: le prove non avviano npm, docker né processi veri.
     deps: update.deps ?? ((files) => installDeps(files, { root: updateRoot })),
-    // La suite sul motore nuovo gira come quella dei task: in un container usa e getta.
-    suite: update.suite ?? ((dir) => ensureReport({ projectRoot: dir, suiteDir: dir }).report),
-    images: update.images ?? (async () => { for (const team of boxes.boxTeams()) boxes.buildImage(team, { log }); }),
+    // La suite sul motore nuovo gira come quella dei task: in un container usa e getta. Un rapporto
+    // rosso in cache non si riusa: il retry sullo stesso commit deve rieseguire la suite.
+    suite: update.suite ?? selfUpdateApi.updateSuite,
+    images: update.images ?? (async () => { for (const team of boxes.boxTeams()) await boxes.buildImage(team, { log }); }),
     // Il gestore segreti è un processo staccato: senza questo resta sul codice vecchio (contratto v24, A).
     services: update.services ?? (async () => { await healthApi.restartVault(); await healthApi.startBroker(); }),
     restart: () => hooks.restart?.(),
@@ -348,7 +349,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } else if (e.type === "dispatch") {
         log(`[${task.id}] ${e.role} <- ${e.assignment.step}`);
         // Nei team numerosi un agente parte solo quando gli tocca.
-        if (task.onDemand && !task.tabs?.[e.role]) spawnAgent(task, e.role);
+        if (task.onDemand && !task.tabs?.[e.role]) await spawnAgent(task, e.role);
         await dispatch(task, e.role);
       } else if (e.type === "cancel") {
         const id = agentId(task, e.role);
@@ -476,7 +477,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   async function testsStep(task, a) {
     const dir = task.worktree ?? task.root;
     try {
-      const r = task.box ? testsInBox(task) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox });
+      // Un solo await: `r` è il risultato (rapporto, file, cache), non la promessa.
+      const r = task.box ? await testsInBox(task) : await ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox });
       const { report } = r;
       if (!r.cached) observeTriage(task.root ?? dir, report);
       const before = task.tests?.status;
@@ -501,14 +503,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Nel container la suite gira dentro l'immagine; il rapporto lo scrive il Mac, fuori da git.
-  function testsInBox(task) {
+  async function testsInBox(task) {
     const dir = task.worktree ?? task.root;
     const sha = wtGit(task)("rev-parse", "HEAD");
     const cached = readReport(task.root, sha);
     if (cached) return { report: cached, file: reportPath(task.root, sha), cached: true };
     // Il TMPDIR del task vale là dove gira la suite: dentro il container è il suo /work/tmp/<id>.
     const env = task.tmp === boxes.tmpDir(task.id) ? ["env", `TMPDIR=${task.tmp}`] : [];
-    const out = JSON.parse(boxes.exec(task.team, [...env, "node", path.join(boxes.APP, "src", "tests.mjs"), dir, "--json"]));
+    const out = JSON.parse(await boxes.exec(task.team, [...env, "node", path.join(boxes.APP, "src", "tests.mjs"), dir, "--json"]));
     // Qui la suite gira già nel container del team: il container usa e getta non serve, ma il
     // rapporto deve dire che era isolata.
     const report = { ...out, isolation: { mode: "container", image: null, network: null, warning: null } };
@@ -521,7 +523,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const outDir = path.join(task.root, ".yano", "scan");
     let result;
     try {
-      const { report, summary } = task.box ? scanInBox(task, dir) : scan(dir, { ignoreFile: ignoreFiles(task, dir), outDir, scope: { base: task.base ?? null } });
+      const { report, summary } = task.box ? await scanInBox(task, dir) : scan(dir, { ignoreFile: ignoreFiles(task, dir), outDir, scope: { base: task.base ?? null } });
       writeScan(outDir, { report, summary }, step);
       const broken = report.errors.length > 0 || report.tools.some((t) => t.status === "missing" || t.status === "failed");
       result = { status: broken ? "failed" : "ok", clean: report.clean, grave: report.grave, summary, findings: report.findings };
@@ -587,15 +589,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Nel container gli strumenti stanno nell'immagine: si scansiona là e si riporta indietro il JSON.
-  function scanInBox(task, dir) {
+  async function scanInBox(task, dir) {
     const projectIgnore = path.join(task.root, ".yano-scan-ignore.json");
     const insideIgnore = path.join(dir, ".yano", "ignore-project.json");
     noteStrayIgnore(task, dir);
     // Solo le eccezioni della radice entrano nel container: il file del worktree non si passa mai.
-    boxes.writeFile(task.team, insideIgnore, fs.existsSync(projectIgnore) ? fs.readFileSync(projectIgnore, "utf8") : JSON.stringify({ version: 1, ignore: [] }));
+    await boxes.writeFile(task.team, insideIgnore, fs.existsSync(projectIgnore) ? fs.readFileSync(projectIgnore, "utf8") : JSON.stringify({ version: 1, ignore: [] }));
     // Il perimetro del ramo passa al processo nel container: senza base, là si torna a tutta la storia.
     const base = task.base ? ["--base", task.base] : ["--base"];
-    return JSON.parse(boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "scan.mjs"), dir, insideIgnore, ...base]));
+    return JSON.parse(await boxes.exec(task.team, ["node", path.join(boxes.APP, "src", "scan.mjs"), dir, insideIgnore, ...base]));
   }
 
   // QA visuale: la esegue il motore come la scansione. Il rapporto resta fuori da git, sul Mac.
@@ -608,9 +610,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (!task.box) return runVisual({ dir, port: task.port, plan, remaining, recheck });
     // Nel container gira la stessa CLI e stampa il rapporto in JSON; anche un'uscita 2 porta il rapporto.
     const planFile = path.join(dir, ".yano", "visual", "plan.txt");
-    boxes.writeFile(task.team, planFile, plan);
+    await boxes.writeFile(task.team, planFile, plan);
     const args = ["node", path.join(boxes.APP, "src", "visual.mjs"), dir, String(task.port), "--json", "--plan", planFile, "--remaining", String(remaining), ...(recheck ? ["--recheck"] : [])];
-    try { return JSON.parse(boxes.exec(task.team, args)); }
+    try { return JSON.parse(await boxes.exec(task.team, args)); }
     catch (err) { if (err.stdout) { try { return JSON.parse(err.stdout); } catch {} } throw err; }
   }
 
@@ -628,7 +630,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   async function merge(task, step) {
     let result;
     const from = (() => { try { return head(task.root); } catch { return null; } })();
-    try { result = mergeTask(task, task.steps[step].round, task.box ? { wt: wtGit(task), sync: () => boxes.syncBase(task), publish: () => boxes.publishBranch(task) } : {}); }
+    try { result = await mergeTask(task, task.steps[step].round, task.box ? { wt: wtGit(task), sync: () => boxes.syncBase(task), publish: () => boxes.publishBranch(task) } : {}); }
     catch (err) { result = { ok: false, kind: "user", detail: err.message }; }
     // Prima di dichiarare il merge: la coda si ferma subito e un'attesa del test non è ambigua.
     if (result.ok) await markUpdate(task, from);
@@ -642,8 +644,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       task.tabs = {};
       // Anche i processi rimasti appesi, per ogni agente del task.
       for (const role of Object.keys(task.assignments ?? {})) await reapAgent(agentId(task, role));
-      if (task.box) boxes.killAgents(task.team, `${task.id}\\.`);
-      if (task.status === "done") task.box ? boxes.removeBoxWorktree(task) : removeWorktree(task);
+      if (task.box) await boxes.killAgents(task.team, `${task.id}\\.`);
+      if (task.status === "done") task.box ? await boxes.removeBoxWorktree(task) : removeWorktree(task);
     } catch (err) {
       // Dopo il merge il worktree di solito non c'è già più: non è un errore.
       if (!/is not a working tree/.test(err.message)) log(`[${task.id}] pulizia incompleta: ${err.message}`);
@@ -656,7 +658,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       for (const ref of Object.values(task.tabs ?? {})) herdr.closeTab(ref);
       task.tabs = {};
       for (const role of Object.keys(loadTeam(task.team).agents)) await reapAgent(agentId(task, role));
-      if (task.box) boxes.killAgents(task.team, `${task.id}\\.`);
+      if (task.box) await boxes.killAgents(task.team, `${task.id}\\.`);
     } catch (err) {
       log(`[${task.id}] sospensione incompleta: ${err.message}`);
     }
@@ -673,7 +675,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // Worktree nuovo dal branch unito con la base aggiornata: le sessioni restano quelle dei passi.
   async function rework(task) {
     // Nel container il branch vive là dentro: lo controlla `resumeBoxWorktree`.
-    if (task.box) return boxes.resumeBoxWorktree(task);
+    if (task.box) return await boxes.resumeBoxWorktree(task);
     if (!branchExists(task.root, task.branch)) throw new Error(`il branch ${task.branch} non esiste più: non si può riprendere`);
     if (fs.existsSync(task.worktree)) removeWorktree(task);
     git(task.root, "worktree", "add", task.worktree, task.branch);
@@ -707,7 +709,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return task.models;
   }
 
-  function spawnAgent(task, role) {
+  async function spawnAgent(task, role) {
     const team = loadTeam(task.team);
     const spec = { ...team.agents[role], model: modelsOf(task).agents?.[role] ?? team.agents[role].model };
     const id = agentId(task, role);
@@ -717,9 +719,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const prompt = `${owned(fs.readFileSync(path.join(teamDir(task.team), "prompts", spec.prompt), "utf8"))}\n## CLI assegnate al tuo ruolo\n${clis}\n\n## Regole\nLavori solo sugli incarichi che arrivano da yano. Ogni incarico si chiude con yano_submit.\n`;
     let where = { cwd: task.worktree, promptFile };
     if (task.box) {
-      boxes.ensureBox(task.team, { log, build: false });
+      await boxes.ensureBox(task.team, { log, build: false });
       where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: boxes.AGENT_DIR } };
-      boxes.writeFile(task.team, where.promptFile, prompt);
+      await boxes.writeFile(task.team, where.promptFile, prompt);
     } else fs.writeFileSync(promptFile, prompt);
     const secrets = env.envFor(task.team, team);
     // La sessione pi è quella del passo che l'agente sta per ricevere.
@@ -786,11 +788,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     client.send(inbox(id), { type: "reap", taskId, reason: "riavvio dell'agente" }).catch(() => {});
     if (task.tabs?.[role]) herdr.closeTab(task.tabs[role]);
     // Due copie dello stesso agente si ruberebbero il collegamento MQTT.
-    if (task.box) boxes.killAgents(task.team, `${task.id}\\.${role}$`);
+    if (task.box) await boxes.killAgents(task.team, `${task.id}\\.${role}$`);
     // La pulizia viene prima della nuova tab: i processi del passo precedente non devono restare.
     await reapAgent(id);
     shown.delete(id);
-    spawnAgent(task, role);
+    await spawnAgent(task, role);
     save(task);
   }
   async function supervise() {
@@ -861,7 +863,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   const advise = async (task, role, a, reason, fallback) => {
     note(task, `${role}: consulenza dell'advisor (${reason})`);
-    const brief = await briefFor(task, a, reviewPack(task, a, safePack(task)));
+    const brief = await briefFor(task, a, reviewPack(task, a, await safePack(task)));
     return client.send(inbox(agentId(task, role)), { type: "advise", assignmentId: a.id, taskId: task.id, reason, fallback, brief });
   };
 
@@ -1044,11 +1046,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const occupants = () => [...tasks.values()].filter(engine.occupying).map((t) => ({ taskId: t.id, root: t.root, paused: !!t.paused }));
   // Coda ferma per un guasto d'ambiente (v27): `retryAt` è in memoria, l'episodio si annuncia una volta.
   let envRetryAt = 0;
-  let envFailed = false;
   let blockedAnnounced = false;
   // Il motivo non si taglia: `notify.send` spezza a 4000 caratteri, non tronca.
-  const announceBlocked = async (state, waiting) => {
-    const reason = state.blocked.reason;
+  const announceBlocked = async (reason, waiting) => {
     const ids = waiting.map((i) => i.id);
     const text = `yano: la coda è ferma, ${ids.length === 1 ? "1 voce aspetta" : `${ids.length} voci aspettano`}. ${reason}`;
     log(`coda: ferma per un guasto d'ambiente: ${reason.split("\n")[0]}`);
@@ -1086,122 +1086,182 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_idle", queueIds: ids, command });
   };
   // L'id del task si riserva su file prima di creare: un riavvio a metà creazione non fa doppioni.
-  const nextTaskId = (project) => {
+  // `taken` tiene gli id già presi nella stessa transazione di claim (più voci in un giro).
+  const nextTaskId = (project, taken) => {
     let n = 1;
-    while (tasks.has(`t${n}`) || branchExists(project, `yano/t${n}`)) n++;
+    while (tasks.has(`t${n}`) || taken?.has(`t${n}`) || branchExists(project, `yano/t${n}`)) n++;
     return `t${n}`;
   };
-  async function launch(state, item) {
-    item.taskId ??= nextTaskId(item.project);
+  // `queue.json` si tocca solo in transazioni sincrone: carica, muta, salva. Una funzione asincrona
+  // dentro è un errore, non un'attesa: la sezione critica è corta e mai attraverso un `await`.
+  let queueLock = Promise.resolve();
+  const withQueue = (fn) => {
+    const r = queueLock.then(() => {
+      const state = queueApi.load();
+      const out = fn(state);
+      if (out?.then) throw new Error("sezione critica della coda asincrona: nessun await dentro");
+      if (out?.changed) queueApi.save(state);
+      return out?.value;
+    });
+    queueLock = r.catch(() => {});
+    return r;
+  };
+  // La voce si riserva su file prima di creare: un riavvio a metà creazione non fa doppioni.
+  function claimItem(state, item, taken) {
+    if (!item.taskId) {
+      item.taskId = nextTaskId(item.project, taken);
+      taken.add(item.taskId);
+    }
     item.status = "starting";
     item.reason = null;
     item.recoverable = false;
-    queueApi.save(state);
-    try {
-      await ops.create({ project: item.project, title: item.title, description: item.brief, team: item.team, playbook: item.playbook, images: item.images, design: item.design ?? undefined, id: item.taskId, queueId: item.id, parallel: item.parallel });
-      item.status = "started";
-      // Lo sblocco si vede dal primo lancio che passa (contratto v27, C.2).
-      state.blocked = null;
-      notifier.clear("queue:blocked");
-    } catch (err) {
-      if (err?.env) {
-        // Guasto d'ambiente, non della voce: la voce torna in attesa e la coda si ferma. Niente è
-        // stato creato (i controlli stanno tutti prima del worktree), quindi il taskId si libera.
-        item.status = "pending";
-        item.taskId = null;
-        item.reason = null;
-        item.recoverable = false;
-        item.notified = false;
-        queueApi.block(state, String(err.message));
-        envRetryAt = Date.now() + envRetryMs;
-        envFailed = true;
-      } else {
-        // Un errore della voce non si ritenta in ciclo: la voce si ferma e l'utente lo sa.
-        item.status = "stopped";
-        item.reason = String(err.message).split("\n")[0];
-      }
-    }
-    log(`coda: ${item.id} -> ${item.status} (${item.taskId})`);
-    return true;
+    return { id: item.id, taskId: item.taskId, project: item.project, title: item.title, brief: item.brief, team: item.team, playbook: item.playbook, images: item.images, design: item.design ?? undefined, parallel: item.parallel };
   }
   async function promote() {
     if (!client.connected) return;
-    const state = queueApi.load();
-    // Coda già ferma su file all'inizio del giro (un riavvio): lo sblocco va detto anche se il fermo
-    // non l'ha annunciato questo processo (contratto v27, D).
-    const wasBlocked = !!state.blocked;
-    let changed = queueApi.reconcile(state, { taskOf: (id) => tasks.get(id), branchOf: (item) => branchExists(item.project, `yano/${item.taskId}`) });
-    changed = queueApi.refresh(state) || changed;
-    envFailed = false;
-    const launched = [];
-    const up = updateState();
-    if (selfUpdateApi.blocks(up)) {
-      // La coda non avvia niente mentre aspetta il riavvio; con "pending" e nessun incarico aperto
-      // l'aggiornamento parte adesso (una voce attiva non viene mai interrotta).
-      if (up.phase === "pending" && !working()) await applyUpdate();
-    } else if (queueApi.isBlocked(state, Date.now(), envRetryAt)) {
-      // Coda ferma per un guasto d'ambiente: nessun lancio finché il controllo non torna ok (v27, C.1).
-    } else {
-      // "starting" rimaste da un riavvio: si ritenta con lo stesso taskId, mai un secondo task.
-      for (const item of state.items.filter((i) => i.status === "starting" && !tasks.has(i.taskId))) {
-        changed = (await launch(state, item)) || changed;
-        if (item.status === "started") launched.push(item.id);
-        if (envFailed) break;
+    // Claim: transazione corta e sincrona. Decide il modo e riserva gli id su file.
+    const claim = await withQueue((state) => {
+      const wasBlocked = !!state.blocked;
+      let changed = queueApi.reconcile(state, { taskOf: (id) => tasks.get(id), branchOf: (item) => branchExists(item.project, `yano/${item.taskId}`) });
+      changed = queueApi.refresh(state) || changed;
+      const jobs = [];
+      const taken = new Set(state.items.map((i) => i.taskId).filter(Boolean));
+      const up = updateState();
+      let mode = "idle";
+      if (selfUpdateApi.blocks(up)) {
+        // La coda non avvia niente mentre aspetta il riavvio; con "pending" e nessun incarico aperto
+        // l'aggiornamento parte adesso (una voce attiva non viene mai interrotta).
+        if (up.phase === "pending" && !working()) mode = "update";
+      } else if (queueApi.isBlocked(state, Date.now(), envRetryAt)) {
+        // Coda ferma per un guasto d'ambiente: nessun lancio finché il controllo non torna ok (v27, C.1).
+      } else {
+        mode = "launch";
+        // "starting" rimaste da un riavvio: si ritenta con lo stesso taskId, mai un secondo task.
+        for (const item of state.items.filter((i) => i.status === "starting" && !tasks.has(i.taskId))) jobs.push(claimItem(state, item, taken));
+        const capsEx = analystApi.loadConfig().caps?.experimentsPerDay ?? 1;
+        const today = analystApi.localDay();
+        const todayTask = (i) => { const t = tasks.get(i.taskId); return !!t?.createdAt && analystApi.localDay(new Date(t.createdAt)) === today; };
+        let experimentsToday = state.items.filter((i) => i.experiment && ["starting", "started", "done"].includes(i.status) && todayTask(i)).length;
+        const experimentRunning = state.items.some((i) => i.experiment && ["starting", "started"].includes(i.status));
+        for (const item of queueApi.pick(state, occupants())) {
+          // Un esperimento al giorno e uno solo in corso: il resto aspetta, senza occupare il posto.
+          if (item.experiment && (experimentRunning || experimentsToday >= capsEx)) continue;
+          jobs.push(claimItem(state, item, taken));
+          if (item.experiment) experimentsToday++;
+        }
+        if (jobs.length) changed = true;
       }
-      const capsEx = analystApi.loadConfig().caps?.experimentsPerDay ?? 1;
-      const today = analystApi.localDay();
-      const todayTask = (i) => { const t = tasks.get(i.taskId); return !!t?.createdAt && analystApi.localDay(new Date(t.createdAt)) === today; };
-      let experimentsToday = state.items.filter((i) => i.experiment && ["starting", "started", "done"].includes(i.status) && todayTask(i)).length;
-      const experimentRunning = state.items.some((i) => i.experiment && ["starting", "started"].includes(i.status));
-      for (const item of queueApi.pick(state, occupants())) {
-        if (envFailed) break;
-        // Un esperimento al giorno e uno solo in corso: il resto aspetta, senza occupare il posto.
-        if (item.experiment && (experimentRunning || experimentsToday >= capsEx)) continue;
-        changed = (await launch(state, item)) || changed;
-        if (item.status === "started") launched.push(item.id);
-        if (item.experiment) experimentsToday++;
+      return { changed, value: { wasBlocked, mode, jobs } };
+    });
+
+    // Attese fuori dalla sezione critica: la coda risponde anche mentre docker e la suite lavorano.
+    if (claim.mode === "update") await applyUpdate();
+    const outcomes = [];
+    let envFailed = false;
+    for (const job of claim.jobs) {
+      // Un guasto d'ambiente su una voce ferma le altre: tornano in attesa nel settle, senza avvio.
+      if (envFailed) { outcomes.push({ id: job.id, status: "skipped" }); continue; }
+      try {
+        await ops.create({ project: job.project, title: job.title, description: job.brief, team: job.team, playbook: job.playbook, images: job.images, design: job.design, id: job.taskId, queueId: job.id, parallel: job.parallel });
+        outcomes.push({ id: job.id, status: "started", taskId: job.taskId });
+      } catch (err) {
+        if (err?.env) { envFailed = true; outcomes.push({ id: job.id, status: "env", message: String(err.message) }); }
+        else outcomes.push({ id: job.id, status: "stopped", reason: String(err.message).split("\n")[0] });
       }
     }
-    // Coda ferma: niente da riprovare se non resta nessuna voce in attesa (tolte o rilasciate).
-    if (state.blocked && !state.items.some((i) => i.status === "pending" || i.status === "starting")) {
-      queueApi.unblock(state);
-      changed = true;
+
+    // Settle: transazione corta e sincrona. Applica gli esiti e dice quali avvisi mandare (dopo).
+    const notes = await withQueue((state) => {
+      let changed = false;
+      const alerts = [];
+      const launched = [];
+      for (const out of outcomes) {
+        const item = state.items.find((i) => i.id === out.id);
+        // Voce tolta mentre `ops.create` era in volo: il task creato resta, la voce non si reinventa.
+        if (!item) { alerts.push({ kind: "missing", id: out.id }); continue; }
+        if (out.status === "started") {
+          item.status = "started";
+          // Lo sblocco si vede dal primo lancio che passa (contratto v27, C.2).
+          state.blocked = null;
+          launched.push(item.id);
+        } else if (out.status === "env") {
+          // Guasto d'ambiente, non della voce: torna in attesa e la coda si ferma. Niente è stato
+          // creato (i controlli stanno tutti prima del worktree), quindi il taskId si libera.
+          item.status = "pending";
+          item.taskId = null;
+          item.reason = null;
+          item.recoverable = false;
+          item.notified = false;
+          queueApi.block(state, out.message);
+          envRetryAt = Date.now() + envRetryMs;
+        } else if (out.status === "stopped") {
+          // Un errore della voce non si ritenta in ciclo: la voce si ferma e l'utente lo sa.
+          item.status = "stopped";
+          item.reason = out.reason;
+        } else {
+          // Non avviata perché l'ambiente ha già fallito su una voce prima: resta in attesa.
+          item.status = "pending";
+          item.taskId = null;
+          item.reason = null;
+          item.recoverable = false;
+          item.notified = false;
+        }
+        changed = true;
+        alerts.push({ kind: "log", id: item.id, status: item.status, taskId: item.taskId });
+      }
+      // Coda ferma: niente da riprovare se non resta nessuna voce in attesa (tolte o rilasciate).
+      if (state.blocked && !state.items.some((i) => i.status === "pending" || i.status === "starting")) {
+        queueApi.unblock(state);
+        changed = true;
+      }
+      if (state.blocked && !blockedAnnounced) {
+        blockedAnnounced = true;
+        changed = true;
+        alerts.push({ kind: "blocked", reason: state.blocked.reason, waiting: state.items.filter((i) => i.status === "pending" || i.status === "starting").map((i) => ({ ...i })) });
+      } else if (!state.blocked && (blockedAnnounced || claim.wasBlocked)) {
+        blockedAnnounced = false;
+        envRetryAt = 0;
+        changed = true;
+        alerts.push({ kind: "unblocked", launched });
+      }
+      // `notified` acceso = fermo già annunciato: se la voce non è più ferma, la ripresa va annunciata una
+      // volta sola. Regge anche se un `queue list` ha già fatto ripartire la voce tra due giri.
+      for (const item of state.items) {
+        if (item.status === "stopped" || !item.notified) continue;
+        item.notified = false;
+        changed = true;
+        alerts.push({ kind: "resumed", item: { ...item } });
+      }
+      for (const item of state.items.filter((i) => i.status === "stopped" && !i.notified)) {
+        item.notified = true;
+        changed = true;
+        alerts.push({ kind: "stopped", item: { ...item } });
+      }
+      // Niente in corso e niente di avviabile: il motore è fermo per una decisione dell'utente.
+      const idle = queueApi.idleWaiting(state, occupants());
+      const idleIds = new Set(idle.map((i) => i.id));
+      const fresh = idle.some((i) => !i.notifiedIdle);
+      for (const item of state.items) {
+        if (!!item.notifiedIdle === idleIds.has(item.id)) continue;
+        item.notifiedIdle = idleIds.has(item.id);
+        changed = true;
+      }
+      if (fresh) alerts.push({ kind: "idle", items: idle.map((i) => ({ ...i })) });
+      else if (!idle.length) alerts.push({ kind: "clearIdle" });
+      return { changed, value: alerts };
+    });
+
+    // Avvisi solo dopo il salvataggio, sui dati tornati dal settle.
+    for (const note of notes) {
+      if (note.kind === "log") log(`coda: ${note.id} -> ${note.status} (${note.taskId})`);
+      else if (note.kind === "missing") log(`coda: ${note.id} rimossa durante l'avvio`);
+      else if (note.kind === "blocked") await announceBlocked(note.reason, note.waiting);
+      else if (note.kind === "unblocked") await announceUnblocked(note.launched);
+      else if (note.kind === "resumed") await announceResumed(note.item);
+      else if (note.kind === "stopped") await announceStopped(note.item);
+      else if (note.kind === "idle") await announceIdle(note.items);
+      else if (note.kind === "clearIdle") notifier.clear("queue:idle");
     }
-    if (state.blocked && !blockedAnnounced) {
-      blockedAnnounced = true;
-      changed = true;
-      await announceBlocked(state, state.items.filter((i) => i.status === "pending" || i.status === "starting"));
-    } else if (!state.blocked && (blockedAnnounced || wasBlocked)) {
-      blockedAnnounced = false;
-      envRetryAt = 0;
-      changed = true;
-      await announceUnblocked(launched);
-    }
-    // `notified` acceso = fermo già annunciato: se la voce non è più ferma, la ripresa va annunciata una
-    // volta sola. Regge anche se un `queue list` ha già fatto ripartire la voce tra due giri.
-    for (const item of state.items) {
-      if (item.status === "stopped" || !item.notified) continue;
-      item.notified = false;
-      changed = true;
-      await announceResumed(item);
-    }
-    for (const item of state.items.filter((i) => i.status === "stopped" && !i.notified)) {
-      item.notified = true;
-      changed = true;
-      await announceStopped(item);
-    }
-    // Niente in corso e niente di avviabile: il motore è fermo per una decisione dell'utente.
-    const idle = queueApi.idleWaiting(state, occupants());
-    const idleIds = new Set(idle.map((i) => i.id));
-    const fresh = idle.some((i) => !i.notifiedIdle);
-    for (const item of state.items) {
-      if (!!item.notifiedIdle === idleIds.has(item.id)) continue;
-      item.notifiedIdle = idleIds.has(item.id);
-      changed = true;
-    }
-    if (fresh) await announceIdle(idle);
-    else if (!idle.length) notifier.clear("queue:idle");
-    if (changed) queueApi.save(state);
   }
 
   // Per i lavori che producono documenti, senza un repository indicato.
@@ -1239,10 +1299,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Solo un «accetta» arriva qui: senza il tuo ok nessuna voce di coda e nessun esperimento (A2).
-  function analystAccept(cfg, item) {
+  async function analystAccept(cfg, item) {
     if (!analystApi.queueAllowed(item)) throw new Error(`la proposta ${item.id} non è accettata`);
     if (!["proposal", "hypothesis"].includes(item.kind)) throw new Error(`una ${item.kind} non diventa una voce di coda`);
-    const state = queueApi.load();
     let project = cfg.project;
     let experiment = false;
     if (item.kind === "hypothesis") {
@@ -1250,14 +1309,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       project = analystRun.cloneExperiment(cfg.project, item.experiment);
       experiment = true;
     }
-    const queueItem = queueApi.add(state, {
-      project,
-      title: item.title,
-      description: analystApi.briefOf(item, { result: experiment ? analystRun.resultFile(item.experiment) : null }),
-      team: "dev",
-      experiment,
-    });
-    queueApi.save(state);
+    // Una scrittura breve, in transazione sincrona come tutte quelle di queue.json.
+    const queueItem = await withQueue((state) => ({
+      changed: true,
+      value: queueApi.add(state, {
+        project,
+        title: item.title,
+        description: analystApi.briefOf(item, { result: experiment ? analystRun.resultFile(item.experiment) : null }),
+        team: "dev",
+        experiment,
+      }),
+    }));
     item.queueId = queueItem.id;
     item.experimentTaskId = null;
     return queueItem;
@@ -1266,7 +1328,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   async function analystAnswer({ id, action, note = "", now = new Date() } = {}) {
     const registry = analystApi.loadProposals();
     const { item } = analystApi.applyAnswer(registry, { id, action, note }, now);
-    const queueItem = item.status === "accepted" ? analystAccept(analystApi.loadConfig(), item) : undefined;
+    const queueItem = item.status === "accepted" ? await analystAccept(analystApi.loadConfig(), item) : undefined;
     analystApi.saveProposals(registry);
     return { item, queueItem };
   }
@@ -1397,7 +1459,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         try {
           // Un team appena importato deve avere il suo accesso al broker.
           await health.startBroker?.();
-          boxes.ensureBox(teamName, { log });
+          await boxes.ensureBox(teamName, { log });
         } catch (err) {
           // Broker o container non pronti: l'ambiente non è pronto, non la voce.
           throw envError(err);
@@ -1421,7 +1483,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         while (tasks.has(`t${n}`) || branchExists(project, `yano/t${n}`)) n++;
       }
       const id = wantedId ?? `t${n}`;
-      const wt = inBox ? boxes.createBoxWorktree(teamName, project, id) : createWorktree(project, id);
+      const wt = inBox ? await boxes.createBoxWorktree(teamName, project, id) : createWorktree(project, id);
       // Copia: gli originali (spesso file temporanei incollati in chat) possono sparire.
       const copies = images.map((f, i) => {
         const to = path.join(HOME, "attachments", id, `${i + 1}-${path.basename(f)}`);
@@ -1429,7 +1491,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         fs.copyFileSync(f, to);
         return to;
       });
-      const attached = inBox && copies.length ? boxes.copyIn(teamName, copies, `/work/attachments/${id}`) : copies;
+      const attached = inBox && copies.length ? await boxes.copyIn(teamName, copies, `/work/attachments/${id}`) : copies;
       const advisor = view.advisor;
       // Risorse per task (v17, E): la più piccola 3100+10k libera fra i task vivi, e una cartella
       // temporanea sua. In container il percorso deve valere là dentro: uno del Mac non esisterebbe.
@@ -1439,7 +1501,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       let tmp;
       if (inBox) {
         tmp = boxes.tmpDir(id);
-        boxes.exec(teamName, ["mkdir", "-p", tmp]);
+        await boxes.exec(teamName, ["mkdir", "-p", tmp]);
       } else {
         // Fuori da `~/.yano`: risalire con `..` non porta a `secrets.json`. La suite lo usa come TMPDIR.
         tmp = path.join(os.tmpdir(), "yano-tmp", id);
@@ -1453,7 +1515,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       save(task);
       // Il registro si aggiorna solo a task nato: un errore dopo non lascia una cartella registrata.
       projectsApi.register(project);
-      if (!team.onDemand) for (const role of Object.keys(team.agents)) spawnAgent(task, role);
+      if (!team.onDemand) for (const role of Object.keys(team.agents)) await spawnAgent(task, role);
       save(task);
       await run(task, effects);
       return { ...engine.summarize(task), diary: diaryFile(task) };
@@ -1752,36 +1814,24 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       throw new Error(`azione sconosciuta: ${action}`);
     },
     // La coda: stato su file, regole in src/queue.mjs. Non è in TEAM_OPS: un container non la tocca.
+    // Ogni azione è una transazione sincrona breve: risponde anche mentre docker e la suite lavorano.
     async queue({ action = "list", ...args }) {
-      const state = queueApi.load();
-      if (action === "add") {
-        const item = queueApi.add(state, args);
-        queueApi.save(state);
-        return { item };
-      }
-      if (action === "list") {
-        // Gli stati che dipendono da altri (after, attesa dell'utente) si ricalcolano: la lista dice il vero.
-        if (queueApi.refresh(state)) queueApi.save(state);
-        const up = updateState();
-        return { max: queueApi.setMax(state), items: state.items.map((i) => (waitingOf(i) ? { ...i, waiting: waitingOf(i) } : i)), update: up.phase === "idle" ? null : { phase: up.phase, reason: up.reason ?? null }, blocked: state.blocked ?? null };
-      }
-      if (action === "remove") {
-        const removed = queueApi.remove(state, args.id);
-        queueApi.save(state);
-        return { removed, items: state.items };
-      }
-      if (action === "start") {
-        const item = queueApi.release(state, args.id);
-        queueApi.save(state);
-        return { item };
-      }
-      if (action === "max") {
-        if (args.value === undefined) return { max: queueApi.setMax(state) };
-        const max = queueApi.setMax(state, Number(args.value));
-        queueApi.save(state);
-        return { max };
-      }
-      throw new Error(`azione sconosciuta: ${action}`);
+      return withQueue((state) => {
+        if (action === "add") return { changed: true, value: { item: queueApi.add(state, args) } };
+        if (action === "list") {
+          // Gli stati che dipendono da altri (after, attesa dell'utente) si ricalcolano: la lista dice il vero.
+          const changed = queueApi.refresh(state);
+          const up = updateState();
+          return { changed, value: { max: queueApi.setMax(state), items: state.items.map((i) => (waitingOf(i) ? { ...i, waiting: waitingOf(i) } : i)), update: up.phase === "idle" ? null : { phase: up.phase, reason: up.reason ?? null }, blocked: state.blocked ?? null } };
+        }
+        if (action === "remove") return { changed: true, value: { removed: queueApi.remove(state, args.id), items: state.items } };
+        if (action === "start") return { changed: true, value: { item: queueApi.release(state, args.id) } };
+        if (action === "max") {
+          if (args.value === undefined) return { changed: false, value: { max: queueApi.setMax(state) } };
+          return { changed: true, value: { max: queueApi.setMax(state, Number(args.value)) } };
+        }
+        throw new Error(`azione sconosciuta: ${action}`);
+      });
     },
     // Operazioni fisse al posto della shell: nessun comando o argomento libero (contratto v30, B).
     async service({ action = "status", name } = {}) {
@@ -1819,9 +1869,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const t = loadTeam(String(team ?? ""));
       if (!t.container) throw new Error(`il team ${team} non gira in container`);
       const container = boxes.boxName(t.name);
-      if (!boxes.running(t.name)) throw new Error(`il container ${container} non è avviato`);
+      if (!(await boxes.running(t.name))) throw new Error(`il container ${container} non è avviato`);
       try {
-        return { team: t.name, container, text: String(boxes.docker(["logs", "--tail", String(n), container])).slice(0, 32 * 1024) };
+        return { team: t.name, container, text: String(await boxes.docker(["logs", "--tail", String(n), container])).slice(0, 32 * 1024) };
       } catch (err) {
         throw new Error(`docker: ${String(err.message).slice(0, 300)}`);
       }
@@ -2042,6 +2092,25 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       show(id, state.busy);
       return;
     }
+    // La coda non passa dalla catena dei task: transazioni brevi su queue.json, risponde sempre,
+    // anche mentre la suite o docker lavorano (contratto t64, B).
+    if (kind !== "presence") {
+      let early;
+      try { early = JSON.parse(payload); } catch { /* lo dice il ramo normale */ }
+      if (early?.op === "queue") {
+        (async () => {
+          let reply;
+          try {
+            if (team) throw new Error(`il team ${team} non può eseguire queue`);
+            reply = { ok: true, data: await ops.queue(early) };
+          } catch (err) {
+            reply = { ok: false, error: err.message };
+          }
+          if (early.reqId) await client.send(T.reply(early.reqId, team ? teamTopics(team) : "yano"), reply);
+        })().catch((err) => log(`errore: ${err.stack}`));
+        return;
+      }
+    }
     chain = chain.then(async () => {
       if (kind === "presence") {
         if (!payload.length || !JSON.parse(payload).online) return void online.delete(id);
@@ -2075,7 +2144,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const recheckMs = credentialsRecheckMs();
   const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, recheck: () => queued(() => ops.recheck()), analystTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), analystTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

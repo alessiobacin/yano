@@ -304,7 +304,7 @@ export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
     for (const s of agent.skills ?? []) if (!fs.existsSync(path.join(teamDir(name), "skills", s, "SKILL.md"))) missing.push(result(`skill ${s}`, false, `mancante (${role})`));
   }
   const inBox = team.container ? name : undefined;
-  if (inBox && !box.running(name)) return [result(`container ${name}`, false, "non è acceso (yano up)"), checkModelRule(name), ...missing, await checkTeamModels(name)];
+  if (inBox && !(await box.running(name))) return [result(`container ${name}`, false, "non è acceso (yano up)"), checkModelRule(name), ...missing, await checkTeamModels(name)];
   // In un container i controlli si fanno dentro e il nome dice di chi sono.
   const at = (r) => (inBox ? { ...r, name: `${name}: ${r.name}` } : r);
   const key = (k) => (inBox ? `${name}: ${k}` : k);
