@@ -8932,3 +8932,309 @@ file toccati (solo `await`), `docs/api-contract.md`, `README.md`.
   lo logga. Servirebbe una cancellazione cooperativa, che non c'è.
 - La coda ha una corsia propria: è un cambio rispetto alla catena unica della v12. Non apre nuove
   rotte HTTP, nuovi messaggi MQTT o nuovi comandi `yano`.
+
+# Contratto v34 — tipi di sviluppo: veloce, medio, approfondito (task t70)
+
+Versione: **34** (task t70, piano rivisto dopo la review t70-3). Le v1–v33 restano **vincolanti e
+invariate** dove non toccate; questa revisione corregge i tre difetti contestati (default del tipo
+assente, filtro del classificatore, diff sensibile in file dal nome neutro). Nessuna rotta HTTP,
+nessun messaggio MQTT e nessun file di dati nuovo: cambiano la creazione del task, il playbook
+`feature` del team `dev` e il brief dell'orchestratore. Frontend: **nessuno** (il prodotto è il motore
+CLI; qui «frontend» è il passo del playbook, non una pagina).
+
+## A. Scelta e trasporto del tipo
+
+Il tipo di sviluppo è una **scelta dell'utente**, chiesta nell'intervista iniziale. Il motore non lo
+deduce dal testo della richiesta: lo riceve e lo valida.
+
+- Valori ammessi: `veloce`, `medio`, `approfondito`. Solo minuscolo, nessun sinonimo.
+- Non valido → il task **non nasce**: `tipo di sviluppo non valido: <valore> (veloce, medio,
+  approfondito)`; nessun worktree, nessuna voce di coda, nessuna cartella registrata.
+- Assente (solo percorsi senza intervista: MCP `create_task`, CLI, coda) → `medio`, con
+  `chosenBy: "predefinito"`. L'orchestratore invece **deve** chiederlo; se l'utente non sceglie,
+  propone `medio` e lo dichiara nel brief. La scelta finisce in `task.development.type` e non cambia più.
+- Il tipo è congelato nel task: modificare `team.json` o il playbook non tocca i task già creati.
+
+Trasporto del campo `development`:
+
+| ingresso | forma |
+|---|---|
+| `yano_create_task` / MCP `create_task` | stringa facoltativa `development` |
+| `yano_queue add` / `queue.add` | stringa facoltativa `development`, salvata sulla voce |
+| `yano task` | `--dev` con valore `veloce`, `medio` o `approfondito` |
+| `yano queue add` | `--dev` con valore `veloce`, `medio` o `approfondito` |
+| motore (`op: "create"`, `op: "queue" action: "add"`) | stringa facoltativa `development` |
+
+`queue` conserva `item.development` e la passa a `create` quando la voce parte, come già fa per
+`design`, `images` e `playbook`. Una voce senza il campo parte come `medio`.
+
+## B. «Solo backend» deciso dai file del progetto
+
+Calcolato **dal motore alla creazione**, mai dalla dichiarazione dell'agente. Stanno in
+`task.development.backendOnly` (booleano) e `task.development.evidence` (elenco breve dei file o delle
+dipendenze che hanno deciso).
+
+1. Elenco file: `git ls-files --cached --others --exclude-standard -z` nella radice del progetto.
+   Errore di git o `package.json` illeggibile → task non creato, nessun ripiego.
+2. C'è interfaccia se almeno una condizione vale:
+   - un file che rispetta il regex già usato da `visualApplicable`
+     (`^(app|pages|src)/.+\.(tsx|jsx|vue|svelte|astro|html)$`, `\.(css|scss|sass|less)$`, `^public/`);
+   - un `index.html` o un `*.html` nella radice;
+   - `package.json` con una dipendenza (o devDependency) fra: `react`, `react-dom`, `next`, `vue`,
+     `nuxt`, `svelte`, `@sveltejs/kit`, `astro`, `vite`, `@angular/core`, `solid-js`, `preact`.
+3. `backendOnly = !interfaccia`.
+
+Il brief del passo di piano riporta il valore calcolato. Il campo `frontend` che il piano dichiara in
+`yano_submit` resta obbligatorio per la skill di design, ma **non** cambia `backendOnly`. Un piano che
+dichiara `frontend: app` su un progetto senza interfaccia è un piano da bocciare in review, non un
+modo per aggiungere passi.
+
+## C. Ricette deterministiche (chi lavora, chi controlla)
+
+Il motore materializza i passi dal playbook `feature` in base a `type × backendOnly`. Gli agenti
+elencati sono quelli che lavorano; il CTO è **in aggiunta** in medio e approfondito. In veloce il CTO
+non c'è e `escalateTo` è chi controlla (QA o reviewer), così un'escalation non chiama un agente che il
+task non ha.
+
+| tipo | interfaccia | agenti | passi attivi (chi → chi controlla) |
+|---|---|---|---|
+| veloce | sì | fullstack, qa | plan (fullstack→qa), sviluppo (fullstack→qa), visual, qa gate, scan, merge (review fullstack) |
+| veloce | no | fullstack, reviewer | plan (fullstack→reviewer), sviluppo (fullstack→reviewer), scan, merge (review fullstack) |
+| medio | sì | cto, frontend, backend, qa | plan (cto→qa), frontend (→qa), backend (→qa), visual, qa gate, scan, merge (review qa) |
+| medio | no | cto, backend, reviewer | plan (cto→reviewer), backend (→reviewer), scan, merge (review reviewer) |
+| approfondito | sì | cto, frontend, backend, reviewer, qa | plan (cto→reviewer), frontend (→reviewer), backend (→reviewer), visual, qa gate, scan, security gate, merge (review reviewer) |
+| approfondito | no | cto, backend, reviewer, qa | plan (cto→reviewer), backend (→reviewer), scan, qa gate (script/API), security gate, merge (review reviewer) |
+
+Regole della tabella, vincolanti:
+
+- `backend` e `frontend` sono `optional` come oggi (il piano può saltarne uno); in veloce il passo
+  unico `fullstack` non è saltabile. La regola vera è **dopo gli skip deve restare almeno un passo di
+  sviluppo attivo** nella ricetta materializzata, non «uno tra backend e frontend»: in medio e
+  approfondito backend-only l'unico passo è `backend`, quindi `skip: ["backend"]` è rifiutato; nelle
+  ricette con due passi saltarne uno resta valido. La validazione guarda gli id dei passi della ricetta
+  (`fullstack`, `backend`, `frontend`), non il nome del team.
+- Il piano dichiara **sempre** `frontend` (anche in veloce, dove il passo si chiama `fullstack`): il
+  controllo del motore guarda il blocco `development` del playbook, non l'id del passo, così la skill
+  di design viene imposta anche al fullstack.
+- `visual` esiste solo se c'è interfaccia; in backend-only è assente (non «saltato»).
+- `qa` in backend-only verifica i criteri con script, comandi o API, senza browser: è il comportamen-
+  to già scritto nel suo `goal`, non una variante nuova.
+- Approfondito backend-only **non** elimina reviewer e QA: il frontend non c'è, i controlli sì.
+- La scansione deterministica c'è **sempre** e non è saltabile in nessun tipo.
+- Il passo `security` (revisione di sicurezza con agente) è attivo **sempre** in approfondito; in
+  veloce e medio solo dopo l'escalation del §D.
+- Il piano lo fa il fullstack in veloce; in medio e approfondito lo fa sempre il CTO, che resta anche
+  `escalateTo` (supervisione).
+- La review del `merge` non è mai di `escalateTo`: pulizia e conflitti li esegue lui (kind
+  `cleanup`/`conflict`), quindi li controlla un altro ruolo (il fullstack in veloce, QA o reviewer
+  altrove). Così `modelRuleErrors` non trova due ruoli con lo stesso modello.
+
+## D. Escalation deterministica per diff sensibile
+
+Deciso dall'utente: se il diff tocca **autenticazione, segreti, pagamenti, dati personali o
+permessi**, il motore aggiunge reviewer e security anche in veloce e medio. In approfondito security
+c'è già: l'escalation cambia solo `sensitive`, non i passi.
+
+Classificazione pura e deterministica, senza LLM (`src/development.mjs`), su percorsi normalizzati e
+sulle righe aggiunte/rimosse del diff. I percorsi si confrontano per **token**, non per sottostringa
+(split su `/`, `.`, `-`, `_` e camelCase, minuscolo): `src/auth/session.ts` sì, `src/author.ts` no,
+`src/authors.md` no. La documentazione è esclusa dal confronto lessicale (`*.md`, `*.mdx`, `*.rst`,
+`*.txt`, `*.adoc`); `.env`, chiavi, certificati e `migrations/` restano controllati comunque, anche se
+il file sta in una cartella di documentazione.
+
+- token del percorso, senza distinzione di maiuscole: `auth`, `login`, `logout`,
+  `session`, `oauth`, `oidc`, `saml`, `jwt`, `password`, `passwd`, `secret`, `secrets`, `credential`,
+  `credentials`, `crypto`, `apikey`, `payment`, `payments`, `billing`, `invoice`,
+  `checkout`, `stripe`, `paypal`, `wallet`, `refund`, `permission`, `permissions`, `permessi`,
+  `role`, `roles`, `rbac`, `acl`, `policy`, `policies`, `admin`, `authorization`, `authorize`,
+  `tenant`, `tenants`, `user`, `users`, `profile`, `profiles`, `customer`, `customers`, `privacy`,
+  `gdpr`, `consent`, `personal`, `anagrafica`;
+- file `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `secrets.*`, `credentials.*`;
+- percorsi sotto `migrations/` o `migrate/`;
+- **riga aggiunta o rimossa** con un segnale forte riconosciuto per token dell'identificatore
+  (split su separatori e camelCase, minuscolo: `verifyJwt` → `jwt`, `passwordHash` → `password`,
+  `controller` non è `role`) o come sigla composta: `password`, `passwd`, `bcrypt`, `argon2`, `jwt`,
+  `jose`, `oauth`, `oidc`, `saml`, `csrf`, `secret`, `private_key`, `api_key`, `access_token`,
+  `refresh_token`, `authenticate`, `authentication`, `authorization`, `authorize`, `signin`, `signup`,
+  `login`, `payment`, `charge`, `refund`, `invoice`, `checkout`, `stripe`, `paypal`, `paddle`, `email`,
+  `phone`, `tax_id`, `iban`, `ssn`, `birth`, `gdpr`, `consent`, `role`, `permission`, `rbac`, `acl`,
+  `is_admin`, `tenant`.
+
+Il controllo del contenuto legge il diff completo (`git diff -U0 <base>...HEAD`, non quello troncato
+per il brief), esclude le intestazioni `+++`/`---` e i file binari, e considera sia le righe aggiunte
+sia quelle rimosse. Per ogni riga riporta solo file, numero di riga e categoria: mai il testo della
+riga, mai il valore del segreto. Un `.md` che nomina `JWT` non conta. Quando scatta (idempotente):
+
+1. `task.development.sensitive = true` e `task.development.escalatedAt`; una riga nel log e nel diario.
+2. Si aggiungono i passi latenti **prima di `merge`** e si aggiorna `merge.needs`:
+   - `reviewer` (kind gate, role `reviewer`, needs `[scan]`, fixes i passi di sviluppo attivi):
+     controllo del diff, verdetto `passed`/`failed`;
+   - `security` (kind gate, role `security`, needs `[scan]`, fixes gli stessi passi): revisione di
+     sicurezza.
+   Se il reviewer è già agente del task (medio backend-only o approfondito) si aggiunge solo ciò che
+   manca; se security c'è già non si aggiunge niente.
+3. Il motore riprende la schedulazione. Entrambi i gate passano dalla barriera dei gate già esistente:
+   i difetti tornano agli sviluppatori in **un solo giro**.
+
+Quando si controlla: (a) all'approvazione del piano, sui `paths` dichiarati; (b) subito prima di
+avviare **ogni** scansione, sui percorsi e sulle righe del diff rispetto a `base` (`git diff
+--name-only`, `git diff -U0`); (c) subito prima di avviare il merge, sull'ultimo diff. Se tra (b) e (c)
+il diff sensibile è cambiato, la scansione torna `pending` e si rifà: il merge non parte mai con una
+valutazione vecchia. Il punto (b) è la garanzia: la scansione non parte mai senza l'escalation decisa.
+Il piano non può dichiarare `sensitive: false`: il campo lo scrive solo il motore.
+
+Senza gate security attivo, le segnalazioni gravi ripetute della scansione sono giudicate dal
+gate `reviewer` se presente, altrimenti da chi controlla la ricetta (QA o reviewer); `judgmentRole`
+non cade più su un ruolo `security` assente.
+
+## E. Dati e API del motore
+
+Nuovo modulo puro `src/development.mjs` (nessun I/O):
+
+```js
+export const TYPES = ["veloce", "medio", "approfondito"];
+export const DEFAULT_TYPE = "medio";
+export function normalizeType(value);                    // → type | Error
+export function backendOnlyOf(files, pkg);                // → { backendOnly, evidence }
+export function sensitivePaths(paths);                    // → [{ file, category }] (niente altro)
+export function sensitiveDiff(diff);                      // → [{ file, line, category }] da righe + e - (niente testo)
+export function recipe(playbook, { type, backendOnly });  // → playbook materializzato (steps attivi, escalateTo)
+export function potential(playbook, development);         // → playbook unione (attivi + latenti) per modelli e regole
+export function escalate(task, { paths, diff });          // → { ok, added: string[], effects }
+```
+
+`task.development` (salvato in `~/.yano/tasks/<id>.json` e restituito da `status`):
+
+```json
+{
+  "type": "medio",
+  "backendOnly": false,
+  "evidence": ["package.json: next", "app/page.tsx"],
+  "sensitive": false,
+  "escalatedAt": null,
+  "chosenBy": "utente"
+}
+```
+
+- `chosenBy`: `utente` se il tipo è arrivato dall'intervista/CLI/MCP, `predefinito` se è stato applicato
+  il default. Non è un'inferenza del motore.
+- `status` aggiunge `development` e mostra solo i passi attivi; i passi latenti non compaiono finché
+  l'escalation non li attiva.
+- Il diario del progetto riporta `tipo di sviluppo: <type> (<solo backend|con interfaccia>)` e, se
+  avvenuta, l'escalation con i percorsi che l'hanno causata.
+- `yano_teams` espone per il team `dev` i tipi ammessi, così l'orchestratore li può proporre senza
+  indovinare.
+
+## F. Modelli: chi controlla non è chi scrive
+
+- `resolveTeam` e `snapshotModels` lavorano sul playbook **potenziale** della ricetta (attivi +
+  latenti): i modelli di `reviewer` e `security` sono assegnati e congelati alla creazione, così
+  un'escalation a metà task non può violare la regola.
+- `modelRuleErrors` valida **tutte** le ricette del playbook (3 tipi × 2 forme × escalation) e non il
+  solo template: un team senza modelli sufficienti non nasce. Con i due lavoratori di partenza le
+  ricette della tabella sono soddisfacibili (autori su un modello, controllori sull'altro); se non lo
+  sono, l'errore dice quali ruoli mancano, come oggi.
+- Il controllo a runtime resta `independent()`: chi consegna una review/gate deve dichiarare modelli
+  diversi da quelli degli autori. In veloce `escalateTo` è il controllore, quindi l'escalation non
+  usa un CTO non presente.
+
+## G. Orchestratore, intervista e CLI
+
+`teams/orchestrator.md` aggiunge, nell'intervista iniziale, la domanda sul tipo con le tre opzioni e
+il costo (2, 3, 4 agenti); ricorda che il motore può aggiungere reviewer e security da solo e che la
+scansione resta sempre. Non deve dedurre il tipo dalla dimensione della richiesta.
+
+- `yano task ... --dev veloce` e `yano queue add ... --dev medio`: stesso parser `splitArgs`, flag
+  dichiarato in `SPECS` e in `USAGE`; flag presente senza valore o tipo ignoto → errore `uso:`/`tipo ...`.
+- `yano_create_task` e `yano_queue` (estensione) hanno `development` come enum facoltativo con la
+  descrizione delle tre opzioni; MCP `create_task` lo accetta e lo passa al motore.
+
+## H. File toccati e test
+
+Nuovi: `src/development.mjs`, `teams/dev/prompts/fullstack.md`, `test/development.test.mjs`,
+`test/engine-development.test.mjs`, `test/daemon-development.test.mjs`.
+
+Modificati: `src/engine.mjs`, `src/daemon.mjs`, `src/config.mjs`, `src/queue.mjs`, `src/cliargs.mjs`,
+`src/git.mjs` (elenco file del progetto), `src/mcp.mjs`, `extension/yano.ts`, `src/summary.mjs`,
+`src/diary.mjs`, `bin/yano.mjs`, `playbooks/feature.json`, `teams/dev/team.json`,
+`teams/dev/prompts/{cto,backend,frontend,qa,reviewer,security}.md`, `teams/orchestrator.md`,
+`README.md`, `docs/api-contract.md`, e i test esistenti dei file toccati
+(`test/{models,cli-args,queue,engine,engine-scan,summary,diary}.test.mjs`).
+
+Test che saranno scritti (elenco vincolante):
+
+1. `development.test.mjs`: normalizzazione e default `medio`; tipo non valido; `backendOnlyOf` con file e
+   `package.json` (UI e solo backend); `sensitivePaths` per ognuna delle cinque categorie e per il filtro
+   token/documentazione (`src/auth/session.ts` sì, `src/author.ts` no, `src/authors.md` no,
+   `docs/authorization.md` no); `sensitiveDiff` su un file neutro (`src/handler.ts` con `verifyJwt` /
+   `passwordHash` → sì; le stesse parole in un `.md` → no; una riga rimossa sensibile → sì; le
+   intestazioni `+++`/`---` → no);
+   `recipe` per le sei combinazioni (ruoli, `needs`, `escalateTo`, passi latenti); `escalate`
+   idempotente, con `merge.needs` aggiornato e la scansione riaperta se il diff sensibile cambia.
+2. `engine-development.test.mjs`: `createTask` per ogni tipo/forma crea solo i passi attivi; piano a
+   fullstack in veloce e a CTO altrove; visual assente in backend-only; scanner sempre presente;
+   escalation aggiunge i gate una volta sola e la barriera li rilascia in un giro; senza security il
+   giudizio della scansione va al controllore; `skip` valido solo se resta almeno un passo di sviluppo:
+   in backend-only `skip: ["backend"]` è rifiutato, con due passi `skip: ["frontend"]` è accettato e
+   in veloce non esiste uno skip che lasci zero sviluppatori.
+3. `daemon-development.test.mjs`: `create` rifiuta un tipo ignoto **prima** del worktree; salva
+   `development` e `backendOnly` calcolato dai file, non dal piano; la coda conserva e ripassa il tipo;
+   un diff su `src/auth/session.ts` aggiunge reviewer e security prima della scansione; un diff con
+   login/JWT in `src/api/handler.ts` (percorso neutro) fa lo stesso e blocca il merge; una riga rimossa
+   sensibile fa scattare gli stessi gate; un diff senza segnali in un file neutro (solo formattazione) non
+   aggiunge nessun gate; nessuna scrittura fuori da `YANO_HOME`/`TMPDIR` del test (niente `~/.yano` né
+   `~/.ssh` veri).
+4. `models.test.mjs`: le regole valgono per tutte le ricette e per il potenziale; lo snapshot contiene
+   i ruoli latenti; con due lavoratori le sei ricette passano.
+5. `cli-args.test.mjs`: `--dev` su task e queue; assente → `medio` con `chosenBy: "predefinito"`;
+   `--dev` senza valore → `uso:`; valore ignoto → `tipo di sviluppo non valido`; `queue add` conserva
+   il campo.
+6. `queue.test.mjs`: `development` salvato, ripassato a `create`, voce senza campo → `medio`.
+7. `engine-scan.test.mjs`: scansione sempre schedulata; nessun percorso che arrivi al merge senza
+   `scan`; giudizio senza gate security.
+8. `summary`/`diary`: `development` in status, riga del tipo nel diario.
+
+## I. Criteri di accettazione (verificabili)
+
+1. `yano task <progetto> "t" "brief" --dev veloce` genera un task con `development.type: "veloce"`
+   e due soli ruoli che lavorano (fullstack + QA, o fullstack + reviewer se backend-only); `status`
+   mostra tipo e forma.
+2. Progetto senza file di interfaccia: `backendOnly: true` anche se il piano dichiara `frontend: app`;
+   nessun passo `visual`, nessun QA browser; il QA (se previsto) prova i criteri con script/API.
+3. Progetto con `next` in `package.json`: `backendOnly: false` e passi frontend/visual attivi secondo
+   la tabella.
+4. Medio con interfaccia: piano a CTO, frontend, backend e QA; security assente finché il diff non è
+   sensibile. Approfondito: security sempre presente, anche backend-only.
+5. Diff su autenticazione, segreti, pagamenti, dati personali o permessi — anche in un file dal nome
+   neutro (`src/api/handler.ts` con `verifyJwt` / `passwordHash`) — in veloce/medio: reviewer e security
+   compaiono **una volta**, prima della scansione; l'escalation è rivalutata sul diff prima del merge e,
+   se il diff sensibile è cambiato dopo l'ultima scansione, la scansione si rifà; il merge non parte
+   finché i due gate non sono `done`; i difetti tornano in un solo giro.
+6. Con i due modelli lavoratori di partenza tutte le ricette passano `modelRuleErrors`; chi controlla
+   usa un modello diverso dagli autori, anche per i ruoli latenti.
+7. La scansione deterministica è attiva in tutte le ricette e non esiste un percorso di merge che la
+   salti; `security` non è saltabile in approfondito e non è saltabile quando il diff è sensibile.
+8. Tipo assente su CLI, coda o MCP → `medio` con `chosenBy: "predefinito"`; `--dev` presente senza
+   valore → errore `uso: --dev vuole un valore`; valore presente ma ignoto → errore `tipo di sviluppo
+   non valido: <valore> (veloce, medio, approfondito)`. In ogni caso di errore nessun worktree, voce o
+   file scritto a metà.
+9. Il tipo sopravvive al riavvio del motore e alla coda (`queue add` → `start` → task).
+10. Nei test nessuna chiave finta intera e nessun accesso a `~/.yano` o `~/.ssh` reali: solo
+    `YANO_HOME`/`TMPDIR` temporanei e chiavi finte costruite a pezzi.
+11. Uno `skip` che lascia **zero** passi di sviluppo è rifiutato in ogni ricetta: in medio e
+    approfondito backend-only `skip: ["backend"]` non si accetta; nelle ricette con due passi di
+    sviluppo lo skip di uno resta valido; in veloce `fullstack` non è saltabile.
+
+## J. Limiti dichiarati
+
+- Il riconoscimento del «solo backend» è euristico sui file e sulle dipendenze: un progetto con una
+  UI generata a runtime senza framework noti può risultare backend-only. In quel caso il piano lo
+  segnala in review; il motore non chiede all'agente di correggere il dato.
+- La classificazione del diff sensibile è deterministica ma euristica: token dei percorsi e righe
+  aggiunte/rimosse con segnali forti (auth, token, password, pagamenti, dati personali, permessi).
+  Un cambio sensibile senza nessuno di questi segnali può sfuggire; in approfondito security c'è
+  comunque e il revisore può bocciare. I falsi positivi aggiungono security: costano tempo, non rischio.
+- Il QA in backend-only non ha browser: prova con script, comandi e API, e lo dichiara nel rapporto.
+- Il tipo non si cambia a task in corso: per un altro tipo serve un task nuovo (la scelta è
+  dell'utente e resta nel task).
+- Nessuna nuova rotta HTTP o comando MQTT: il campo viaggia nelle op esistenti.
