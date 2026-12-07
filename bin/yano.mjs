@@ -1494,7 +1494,7 @@ function designCommand(action, ...rest) {
   );
 }
 
-// yano inventory: inventario deterministico, exit 2 se incompleto (contratto v35, C).
+// yano inventory: inventario deterministico, exit 2 se incompleto (contratto v36, C).
 function inventoryCommand(...rest) {
   const { target, json } = parseInventory(rest);
   const dir = /^t\d+$/.test(target)

@@ -581,6 +581,27 @@ Per un comando di test il messaggio porta il limite vero e la variabile giusta (
 `YANO_TEST_TIMEOUT_MS`)»); se il segmento è un `node --test` senza `--test-force-exit` aggiunge cosa
 fare: rilanciare con `--test-force-exit` (e `--test-timeout=60000`).
 
+**Quando l'advisor viene consultato.** Il motore lo chiama di rado, e solo per il tempo di lavoro
+vero del passo:
+
+- **tempo del passo**: una volta sola, quando il passo è al lavoro da **più del doppio** del suo
+  `limitMin`. Conta solo il lavoro vero dell'agente: non l'attesa con l'agente fermo, non il task in
+  attesa dell'utente (credenziali, comandi), non la suite o la scansione eseguite dal motore, non un
+  riavvio. Ogni pausa azzera il cronometro: alla ripresa si riparte da zero, non si somma.
+- **tempo del task**: **mai**. `taskLimitMin` resta un campo dei playbook, ma non chiama più l'advisor:
+  un task lungo si vede nel diario e nel rapporto dell'analista, non in una consulenza.
+- **stallo del watchdog** (dopo l'ultimo richiamo) e **dopo due bocciature**: come prima.
+- **richiesta dell'agente** (`yano_advisor`): come prima.
+
+I limiti sono stati alzati dove la durata vera li superava: `backend` 30 min, `security` 25 (gli altri
+fermi: `plan` 10, `frontend` 20, `visual` 10, `qa` 15, `scan` 5).
+
+Una consulenza fallita (429, 402, rete) **non ferma l'agente**: prosegue da solo, la fallita non
+consuma il tetto `2` per passo / `5` per task, e il motore non ne richiede un'altra verso lo stesso
+errore entro **10 minuti** (poi ritenta una volta). Il fallimento di una consulenza chiesta dall'agente
+o di una di stallo non riabilita quella per il tempo del passo — che dura «una volta sola»; una
+temporale fallita invece si può rifare dopo il cooldown.
+
 **Il watchdog interviene prima dell'advisor.** Il battito dell'agente ora dice anche quale comando è
 in corso e da quando (`toolSince`, `toolName`, `toolCallId`). Se il comando è appeso (nessuna attività
 nella sessione da quando è partito) il motore manda `unstick`: il comando viene chiuso e l'agente

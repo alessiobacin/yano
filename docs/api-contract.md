@@ -9553,7 +9553,135 @@ Aggiunte dichiarate, nessun cambio di comportamento del contratto:
 - §E1 punto 1 è imposto quando almeno un'app è configurata (`enforceApp`): senza nessuna app in
   `apps.json` yano non può sapere che un progetto è un'app. Il primo `yano app add` attiva il rifiuto.
 
-# Contratto v35 — supporto al refactoring: inventario, congelamento, parità (task t68)
+# Contratto v35 — meno consulenze, solo dove serve (task t75)
+
+Versione: **35** (task t75, fase piano). Le v1–v34 restano **vincolanti e invariate** dove non
+toccate. Nessuna rotta HTTP nuova, nessun messaggio MQTT nuovo, nessun file di dati nuovo: cambiano il
+comportamento del motore (`src/daemon.mjs`) e due limiti in `playbooks/feature.json`.
+Frontend: **nessuno** (lavoro sul motore e sui playbook, nessuna pagina toccata).
+
+Misura che motiva il cambio: 145 consulenze su 51 task — 59 per «il task dura troppo», 41 per il
+limite di tempo del passo, 31 dopo bocciature, 14 dal watchdog (12 fallite per 429/402). Il tetto
+`maxPerStep: 2` / `maxPerTask: 5` si consumava sul tempo.
+
+## A. Quando il motore chiama l'advisor
+
+| motivo | prima (v1–v34) | ora (v35) |
+|---|---|---|
+| tempo del passo (`limitMin`) | due consulenze, a 1× e 2× il limite, contando l'orologio dell'incarico | **una sola**, oltre **2×** il limite, contando solo il lavoro vero dell'agente |
+| tempo del task (`taskLimitMin`) | una consulenza al superamento (segno `overtime` per incarico, quindi di nuovo a ogni passo) | **nessuna**: il campo resta nei playbook ma **non chiama l'advisor** |
+| stallo del watchdog (ultimo richiamo) | invariato | invariato |
+| dopo due bocciature (`step.advise` nell'incarico) | invariato | invariato |
+| richiesta dell'agente (`yano_advisor`, op `consult`) | invariata | invariata |
+
+**Lavoro vero** = tick della guardia in cui: lo stato dell'agente è `working` (`agentStatus`), il
+motore **non** sta eseguendo test/scansione/QA visuale per quel task (`task.engineBusy`), il task non
+è in attesa dell'utente (`task.pending`: credenziali, eccezioni alla scansione), il task è `running`.
+
+**Pausa = cronometro azzerato.** `assignment.since` è l'inizio dell'attuale tratto di lavoro:
+- al primo tick non-lavorativo (`idle`, `blocked`, `missing`, `unknown`, motore occupato, attesa
+  utente) `assignment.working` torna `false` («pausa»);
+- l'agente **non collegato** non arriva al tick: la presenza `online: false` lo mette in pausa subito
+  (stessa pausa, `since` azzerato), così un agente caduto o riavviato non accumula tempo;
+- alla ripresa (`working` dopo una pausa) `assignment.since = now` e il task si salva: il tempo della
+  pausa non entra mai nel conteggio;
+- `dispatch` imposta `since = now` e `working = true` quando manda un nuovo incarico (dopo
+  l'eventuale suite dei passi di controllo);
+- all'avvio del motore, per i task `running`, ogni incarico riparte «in pausa» (`working: false`):
+  un riavvio del motore è una pausa.
+
+**Una volta sola**: `step.timeConsulted = true` quando la consulenza per il tempo del passo parte.
+Non si ripete per quel passo nemmeno su un incarico nuovo (giro di correzione o riavvio).
+Il segno `assignment.overtime` e il contatore `assignment.timeConsults` **spariscono**.
+
+Messaggio invariato nella forma, aggiornato nel testo: `tempo: passo al lavoro da <N> min, limite <L>`
+(l'orologio del passo, non quello del task).
+
+**Chi ha chiesto la consulenza** (`consult.origin`): `advise()` scrive sull'incarico
+`assignment.adviseOrigin = { origin: "time" | "stall", reason }` **prima** di spedire il messaggio;
+l'operazione `consult` consuma quel segno solo se il `reason` che riceve è **identico**, e scrive
+`origin` nel record (`"time"`, `"stall"`); in ogni altro caso `origin: "agent"` (consulenza chiesta
+dall'agente, compresa quella dopo le bocciature). Il segno viene cancellato appena consumato o
+sovrascritto dalla consulenza successiva: nessun residuo che possa etichettare la consulenza sbagliata.
+
+## B. Consulenza fallita (429 / 402 / rete)
+
+Resta quanto in v25 §D: `ok: false` **non** consuma `maxPerStep` / `maxPerTask`, non aggiunge modelli
+al passo e non lascia lezioni in memoria; l'agente non si ferma (prosegue da solo, il messaggio
+`advise` senza `fallback` non gli chiede niente). In più:
+
+1. `task.advisorDown = { error, at }` scritto da `consulted` con `ok: false`, cancellato da una
+   consulenza riuscita.
+2. `advise()` (le sole consulenze chieste dal motore: tempo del passo e stallo) **non spedisce**
+   mentre `now - Date.parse(advisorDown.at) < 10 minuti`: nessuna ripetizione ravvicinata verso lo
+   stesso errore. Passati i 10 minuti, se il passo è ancora oltre la soglia, si ritenta una volta.
+3. Un tentativo fallito **non spende** il «una volta sola», ma solo se era **quella** consulenza:
+   `consulted` con `ok: false` toglie `step.timeConsulted` **soltanto** quando il record ha
+   `origin: "time"` e `consult.step` è il passo che lo aveva posto. Il fallimento di una consulenza
+   distinta (chiesta dall'agente, `origin: "agent"`, o di stallo, `origin: "stall"`) **non
+   riabilita** mai quella temporale: dopo una temporale riuscita il passo non la richiede più.
+   `step.timeConsulted` resta quindi l'unico stato della «una volta sola», e non viene toccato dal
+   resto.
+4. Le consulenze **chieste dall'agente** (op `consult`, `yano_advisor`) e quelle **dopo le
+   bocciature** (`step.advise` dentro l'incarico) non passano da `advise()` e non sono toccate: né
+   nel cooldown del punto 2, né nello stato del punto 3.
+
+## C. Limiti dei playbook
+
+`playbooks/feature.json`: `backend` **20 → 30** min, `security` **20 → 25** min. Gli altri passi
+restano come sono (`plan` 10, `frontend` 20, `visual` 10, `qa` 15, `scan` 5).
+`teams/team-and-agent-builder/playbooks/build.json`: **non si tocca** — non ha passi `backend` né
+`security` e `taskLimitMin` resta un campo (da v35 non chiama più l'advisor).
+
+## D. Operazioni MQTT (firma invariata)
+
+`consult` e `consulted` non cambiano input, output né errori rispetto alla v25: nessun client nuovo,
+nessun campo obbligatorio nuovo. `task.json` guadagna solo campi interni del motore
+(`assignment.since`, `assignment.working`, `assignment.adviseOrigin`, `step.timeConsulted`,
+`task.advisorDown`, `task.consults[].origin`), tutti opzionali e ignorati da chi li legge (diario,
+analista, CLI: leggono `step`, `role`, `reason`, `ok`, `advice`).
+
+## E. Criteri di accettazione verificabili
+
+1. Task con `log[0].at` di 3 giorni prima, ripreso e con l'agente al lavoro: **nessun** `advise`.
+2. Due passi consecutivi con oltre 60 minuti totali di task (`taskLimitMin: 60`): **nessuna**
+   consulenza.
+3. Passo sotto 2× il limite: nessuna consulenza; oltre 2× (lavoro vero): **una**; altri tick sopra
+   soglia: **nessuna** seconda.
+4. Agente fermo (`idle`), in attesa dell'utente (`task.pending`), con il motore che esegue i test
+   (`task.engineBusy`) o incarico in pausa: nessuna consulenza e `since` riazzerato alla ripresa.
+5. Consulenza fallita (`429`): l'agente prosegue, il tetto non si consuma, nessun nuovo `advise`
+   entro 10 minuti, ritentativo dopo.
+6. Dopo due bocciature `step.advise` e le consulenze chieste dall'agente restano invariati.
+7. **Il fallimento di una consulenza diversa non riabilita quella temporale**: consulenza temporale
+   riuscita (`origin: "time"`, `step.timeConsulted = true`), poi una consulenza chiesta dall'agente
+   (`origin: "agent"`) fallisce con `429` → `step.timeConsulted` resta `true` e nessun tick, anche
+   oltre 2× il limite, spedisce una seconda consulenza temporale. Idem se a fallire è quella di
+   stallo (`origin: "stall"`).
+
+## F. File toccati (implementazione)
+
+`src/daemon.mjs` (`deadlines`, `advise`, `exhausted` invariato, `dispatch`, `testsStep`,
+`scanStep`, `visualStep`, `engineBusy`, caricamento dei task all'avvio, presenza `online: false`,
+`consult` per `origin`, `consulted` per `advisorDown` e il reset selettivo),
+`playbooks/feature.json`, `test/stall.test.mjs` (aggiornato, nessun test rimosso o saltato),
+`docs/api-contract.md`, `README.md`.
+
+## G. Limiti dichiarati
+
+- Un passo con molte pause non arriva mai a 2× il limite: il cronometro riparte da zero a ogni
+  pausa, non si somma. È il comportamento chiesto («solo il tempo di lavoro vero»), e la
+  conseguenza è che la consulenza per il tempo è rara — che è il punto.
+- Il cooldown di 10 minuti vale **per task**, non per errore distinto: due errori diversi ravvicinati
+  aspettano lo stesso. Non c'è modo di conoscere l'errore prima di ritentare.
+- `consult.origin` è affidato al `reason` dell'ultimo `advise`: se l'agente rigira al motore un testo
+  diverso da quello ricevuto, la consulenza si legge come `"agent"`. Assume il caso peggiore (non
+  riabilita la temporale), quindi sbaglia per difetto, non per eccesso.
+- `taskLimitMin` resta nei playbook e nel piano dell'analista, ma da v35 non produce più consulenze:
+  un task che dura troppo si vede solo nel diario e nel rapporto dell'analista.
+
+
+# Contratto v36 — supporto al refactoring: inventario, congelamento, parità (task t68)
 
 Supporto nel motore a un team di refactoring (il team nasce dopo con `team-builder`, questo task
 consegna solo il motore e il playbook). **Nessuna rotta HTTP nuova, nessun comando che parli con
@@ -10010,7 +10138,7 @@ motore, elencati perché il daemon deve eseguirli.
 
 | metodo / comando | percorso / attore | input | output | errori |
 |---|---|---|---|---|
-| `POST` tool MCP `approve` | MCP, chiave del richiedente | `{taskId, ok}` | `{suppressions?, approved}` oggi; con v35 `{kind, decided, differences?}` | `task sconosciuto`, `il task non ha nulla da autorizzare`, `produzione: <motivo>`, `bug sconosciuto: <id>` |
+| `POST` tool MCP `approve` | MCP, chiave del richiedente | `{taskId, ok}` | `{suppressions?, approved}` oggi; con v36 `{kind, decided, differences?}` | `task sconosciuto`, `il task non ha nulla da autorizzare`, `produzione: <motivo>`, `bug sconosciuto: <id>` |
 | CLI `yano approve <task> [--no]` | terminale, `by = <owner> da terminale` | `taskId`, `ok` | come MCP | come sopra (solo proposta: staging/produzione passano da `yano release approve`, t67) |
 | CLI `yano approve <task> --decide <bug>=copy\|fix [--decide …]` | terminale, solo utente | `taskId`, elenco decisioni | `{decided: [id], pending: null\|…}`; **nessuno sblocco di file e nessun ritorno a `baseline`** (H6) | `nessun bug in attesa`, `bug sconosciuto: <id>`, `decisione non valida: <x> (copy, fix)`, `bug <id>: <t> non fa parte della suite congelata`, `bug <id>: il test <t> passa sulla vecchia app, non è un bug` |
 | CLI `yano approve <task> --unfreeze "<motivo>"` | terminale, solo utente | `taskId`, `why` | `{unfrozen: [file], baseline: "queued"}` | `manca il motivo`, `nessun file congelato`, `motivo troppo lungo (max 120)` |

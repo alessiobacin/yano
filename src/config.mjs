@@ -64,7 +64,7 @@ export const DEFAULT_LEVELS = {
 export const levelsFile = path.join(HOME, "levels.json");
 // Un id di modello è un dato, non un comando: niente spazi, niente percorsi, niente caratteri di controllo.
 const MODEL_ID = /^[A-Za-z0-9._:#/@-]{1,128}$/;
-// Passi che esegue il motore: nessun ruolo né goal (contratto v35, A3.1).
+// Passi che esegue il motore: nessun ruolo né goal (contratto v36, A3.1).
 export const ENGINE_TYPES = new Set(["scan", "visual", "inventory", "stability", "parity"]);
 export const validModelId = (id) => typeof id === "string" && MODEL_ID.test(id);
 // Gratuito = id che finisce con `:free` (la convenzione di src/visual/models.json). Si guarda il nome

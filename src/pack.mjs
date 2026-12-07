@@ -26,7 +26,7 @@ function walk(dir, base = dir) {
   }).sort();
 }
 
-// Si percorre ogni playbook con agenti finti: deve arrivare al merge (contratto v35, A3.2).
+// Si percorre ogni playbook con agenti finti: deve arrivare al merge (contratto v36, A3.2).
 function reachesMerge(playbook, team) {
   const stepOf = (task, status) => Object.keys(task.steps).find((id) => task.steps[id].status === status);
   const { task } = engine.createTask(playbook, { id: "sim", title: "sim", description: "", worktree: "/w", port: 1 });

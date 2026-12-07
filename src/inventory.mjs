@@ -1,4 +1,4 @@
-// Inventario deterministico del progetto: nessun LLM, nessun token (contratto v35, C).
+// Inventario deterministico del progetto: nessun LLM, nessun token (contratto v36, C).
 // O è completo, o non è un inventario: ogni costrutto visto e non classificato finisce in
 // `unrecognized` e l'esito ha `hash: null`.
 import fs from "node:fs";

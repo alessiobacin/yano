@@ -109,7 +109,7 @@ export function parseMemory(argv) {
 // Il contratto documentato degli argomenti: una riga per comando del dispatch di bin/yano.mjs.
 // I flag sono quelli della riga di USAGE (test/cli-args.test.mjs lo verifica).
 
-// approve: --no, --decide <bug>=copy|fix (ripetibile), --unfreeze "motivo" (contratto v35, J).
+// approve: --no, --decide <bug>=copy|fix (ripetibile), --unfreeze "motivo" (contratto v36, J).
 export function parseApprove(argv) {
   const [taskId, ...rest] = argv;
   if (!taskId) throw uso('yano approve <task> [--no] [--decide <bug>=copy|fix ...] [--unfreeze "motivo"]');
