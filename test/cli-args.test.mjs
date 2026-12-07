@@ -48,6 +48,8 @@ const CASES = {
   scan: { argv: ["/tmp/progetto", "--json", "--tools", "/tmp/tools.json"], values: { "--json": true, "--tools": "/tmp/tools.json" }, positional: ["/tmp/progetto"] },
   design: { argv: ["brand", "acme", "--team", "dev", "--project", "/tmp/p"], values: { "--team": "dev", "--project": "/tmp/p" }, positional: ["brand", "acme"] },
   approve: { argv: ["t1", "--no"], values: { "--no": true }, positional: ["t1"] },
+  inventory: { argv: ["/tmp/p", "--json"], values: { "--json": true }, positional: ["/tmp/p"] },
+  parity: { argv: ["t1", "--json"], values: { "--json": true }, positional: ["t1"] },
   mcp: { argv: ["key", "add", "nome", "--team", "dev"], values: { "--team": "dev" }, positional: ["key", "add", "nome"] },
   memory: { argv: ["search", "testo", "--ns", "utente", "--limit", "5", "--json"], values: { "--ns": "utente", "--limit": "5", "--json": true }, positional: ["search", "testo"] },
   down: { argv: [], values: {}, positional: [] },

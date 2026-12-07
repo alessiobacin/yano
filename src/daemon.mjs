@@ -4,6 +4,8 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as engine from "./engine.mjs";
+import { inventory } from "./inventory.mjs";
+import * as parityApi from "./parity.mjs";
 import { connect, T, teamTopics } from "./bus.mjs";
 import * as boxApi from "./box.mjs";
 import * as designApi from "./design.mjs";
@@ -341,6 +343,124 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   };
 
+  // --- Refactoring: effetti deterministici del motore (contratto v34, C/E/G) ---
+  const rsha = (t) => createHash("sha256").update(t).digest("hex");
+  const readOr = (file, def) => { try { return readJson(file); } catch { return def; } };
+  const snapshotDir = (task) => path.join(task.root, ".yano", "refactor", task.id, "suite");
+  const parityFile = (task, step) => path.join(task.root, ".yano", "parity", `${task.id}-${step}.json`);
+  const blockStep = async (task, stepId, reason, kind) => {
+    const step = task.steps[stepId];
+    step.status = "blocked";
+    step.blockReason = reason;
+    engine.record(task, { type: "blocked", step: stepId, kind, text: reason });
+    log(`[${task.id}] ${reason}`);
+    await notify(task, { event: "blocked", step: stepId, reason });
+    save(task);
+  };
+  const hashDir = (dir) => {
+    const list = [];
+    const walk = (base, rel = "") => {
+      for (const e of fs.readdirSync(path.join(base, rel), { withFileTypes: true })) {
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) walk(base, r);
+        else list.push([r, rsha(fs.readFileSync(path.join(base, r)))]);
+      }
+    };
+    if (!fs.existsSync(dir)) return rsha("[]");
+    walk(dir);
+    list.sort((x, y) => x[0].localeCompare(y[0]));
+    return rsha(JSON.stringify(list));
+  };
+  // La suite vive in uno snapshot neutro, fuori dai worktree: la vecchia app non la contiene (E2).
+  const copySnapshot = (task, wt) => {
+    const snap = snapshotDir(task);
+    fs.rmSync(snap, { recursive: true, force: true });
+    const suite = readOr(path.join(wt, "refactor", "suite.json"), { tests: [] });
+    const wanted = [...new Set(["refactor/parity.config.json", "refactor/coverage.json", "refactor/suite.json", ...(suite.tests ?? []).map((t) => t.file).filter(Boolean)])];
+    const files = [];
+    for (const rel of wanted) {
+      const src = path.join(wt, rel);
+      if (!fs.existsSync(src)) continue;
+      const dst = path.join(snap, rel);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+      files.push(rel);
+    }
+    return { snap, files };
+  };
+  const inventoryStep = async (task, stepId) => {
+    let res;
+    try { res = inventory(task.worktree ?? task.root); }
+    catch (err) { res = { complete: false, hash: null, entries: [], unrecognized: [{ source: "-", reason: err.message }] }; }
+    if (res.complete) writeJson(path.join(task.root, ".yano", "refactor", task.id, "inventory.json"), res);
+    const r = engine.inventoryResult(task, stepId, { complete: res.complete, hash: res.hash, entries: res.entries, unrecognized: res.unrecognized, count: res.entries.length });
+    save(task);
+    if (r.ok) await run(task, r.effects);
+  };
+  const stabilityStep = async (task, stepId) => {
+    const wt = task.worktree ?? task.root;
+    const config = readOr(path.join(wt, "refactor", "parity.config.json"), null);
+    const suite = readOr(path.join(wt, "refactor", "suite.json"), null);
+    const coverage = readOr(path.join(wt, "refactor", "coverage.json"), null);
+    if (!config || !suite || !coverage) return blockStep(task, stepId, "manca refactor/parity.config.json, refactor/suite.json o refactor/coverage.json", "stability");
+    const { snap, files } = copySnapshot(task, wt);
+    const hash = hashDir(snap);
+    const tests = (suite.tests ?? []).map((t) => t.id);
+    const check = parityApi.validateCoverage({ map: coverage.map, probes: config.probes, inventoryIds: task.inventory?.ids ?? [], suiteIds: tests });
+    if (check.errors.length) return blockStep(task, stepId, check.errors[0], "stability");
+    const port = (task.port ?? 3100) + 20;
+    const opts = { config, appRoot: wt, suiteDir: snap, port, databaseUrl: `yano_${task.id}_old`, timeoutMs: 120000 };
+    const a = await parityApi.runSide({ side: "old", ...opts });
+    const b = await parityApi.runSide({ side: "old", ...opts });
+    let r;
+    if (!a.ok || !b.ok) r = engine.stabilityResult(task, stepId, { ok: false, reason: a.error ?? b.error ?? "suite non eseguita" });
+    else if (JSON.stringify(a.results) !== JSON.stringify(b.results)) {
+      const diff = a.results.find((x) => (b.results.find((y) => y.test === x.test)?.status ?? "missing") !== x.status);
+      r = engine.stabilityResult(task, stepId, { ok: false, reason: `test instabile: ${diff?.test ?? "?"} (esito A ≠ B)` });
+    } else {
+      const failures = a.results.filter((x) => x.status === "failed").map((x) => x.test);
+      r = engine.stabilityResult(task, stepId, { ok: true, resultsHash: rsha(JSON.stringify(a.results)), failures, hash, files, repoFiles: files, tests });
+    }
+    save(task);
+    if (r.ok) await run(task, r.effects);
+  };
+  const parityStep = async (task, stepId) => {
+    const snap = snapshotDir(task);
+    if (!task.frozen || !fs.existsSync(snap)) return blockStep(task, stepId, "parità: baseline non congelata", "parity");
+    const config = readOr(path.join(snap, "refactor", "parity.config.json"), null);
+    const coverage = readOr(path.join(snap, "refactor", "coverage.json"), null);
+    if (!config || !coverage) return blockStep(task, stepId, "parità: snapshot congelato illeggibile", "parity");
+    if (hashDir(snap) !== task.frozen.hash) return blockStep(task, stepId, "parità: snapshot congelato modificato", "parity");
+    // La vecchia app è la radice del progetto (su task.base), la nuova è il worktree: se manca un
+    // secondo albero il gate non può esistere (mai confrontare la nuova app con sé stessa).
+    const roots = parityApi.sideRoots(task);
+    if (roots.error) return blockStep(task, stepId, roots.error, "parity");
+    if (task.base) {
+      try {
+        const branch = git(roots.old, "rev-parse", "--abbrev-ref", "HEAD");
+        if (branch !== task.base) return blockStep(task, stepId, `parità: la vecchia app non è su ${task.base} (è su ${branch})`, "parity");
+      } catch (err) {
+        return blockStep(task, stepId, `parità: vecchia app illeggibile (${err.message})`, "parity");
+      }
+    }
+    const base = task.port ?? 3100;
+    const a = await parityApi.runSide({ side: "old", config, appRoot: roots.old, suiteDir: snap, port: base + 20, databaseUrl: `yano_${task.id}_old`, timeoutMs: 120000 });
+    const b = await parityApi.runSide({ side: "new", config, appRoot: roots.new, suiteDir: snap, port: base + 21, databaseUrl: `yano_${task.id}`, timeoutMs: 120000 });
+    if (!a.ok || !b.ok) return blockStep(task, stepId, a.error ?? b.error ?? "suite non eseguita", "parity");
+    const probes = (config.probes ?? []).filter((p) => p.kind === "http").map((p) => ({ id: p.id, old: a.values[p.id] ?? null, new: b.values[p.id] ?? null }));
+    // Effetti sul DB: hash del dump per lato e, per ogni probe db, il valore osservato (G3, K12).
+    const db = [];
+    if (config.db?.dump) db.push({ id: "dump", old: a.db ?? null, new: b.db ?? null });
+    for (const p of (config.probes ?? []).filter((x) => x.kind === "db")) db.push({ id: p.id, old: a.values[p.id] ?? null, new: b.values[p.id] ?? null });
+    const cov = parityApi.coverageOf({ map: coverage.map, runs: { old: a.ran, new: b.ran } });
+    const cmp = parityApi.compare({ old: a.results, new: b.results, probes, db, differences: task.differences ?? [], baselineFailures: task.baseline?.failures ?? [], coverage: cov, frozenMatch: true, pending: task.pending ?? null });
+    const report = parityFile(task, stepId);
+    writeJson(report, { version: 1, task: task.id, at: new Date().toISOString(), frozenHash: task.frozen.hash, inventoryHash: task.frozen.inventoryHash, blocksHash: task.frozen.blocksHash, old: { results: a.results, db: a.db ?? null }, new: { results: b.results, db: b.db ?? null }, compare: { probes, db }, different: cmp.different, expected: cmp.expected, proof: cmp.proof, coverage: cmp.coverage, verdict: cmp.verdict, mismatches: cmp.mismatches });
+    const r = engine.parityResult(task, stepId, { verdict: cmp.verdict, coverage: cmp.coverage, report, mismatches: cmp.mismatches });
+    save(task);
+    if (r.ok) await run(task, r.effects);
+  };
+
   async function run(task, effects) {
     for (const e of effects) {
       if (e.type === "commit") {
@@ -366,6 +486,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } else if (e.type === "visual") {
         save(task);
         await visualStep(task, e.step);
+      } else if (e.type === "inventory") {
+        save(task);
+        await inventoryStep(task, e.step);
+      } else if (e.type === "stability") {
+        save(task);
+        await stabilityStep(task, e.step);
+      } else if (e.type === "parity") {
+        save(task);
+        await parityStep(task, e.step);
+      } else if (e.type === "freeze") {
+        save(task);
       } else if (e.type === "scan-ignore") {
         // Le eccezioni le scrive solo yano, e solo dopo l'ok dell'utente: mai nel worktree.
         const r = addScanIgnores(task, e.entries, e.by);
@@ -1522,7 +1653,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     },
     async submit({ taskId, role, result }) {
       const task = need(taskId);
-      const r = engine.submit(task, role, result);
+      const payload = result?.oldBugs && !task.frozen
+        ? { ...result, suite: (readOr(path.join(task.worktree ?? task.root, "refactor", "suite.json"), { tests: [] }).tests ?? []).map((t) => t.id) }
+        : result;
+      const r = engine.submit(task, role, payload);
       if (!r.ok) throw new Error(r.error);
       await run(task, r.effects);
       return { accepted: true };
@@ -1584,7 +1718,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const srv = name(server, "server") || undefined;
       // C'è già una decisione in attesa: la stessa richiesta è idempotente, una diversa è un errore.
       // Un pending senza niente da autorizzare (quello che creava il bug di t53) non conta: si sostituisce.
-      const open = task.pending?.command || task.pending?.names?.length || task.pending?.entries?.length ? task.pending : undefined;
+      const open = task.pending?.label || task.pending?.command || task.pending?.names?.length || task.pending?.entries?.length ? task.pending : undefined;
       const busy = () => new Error(`c'è già una richiesta in attesa (${open.label ?? open.kind ?? "richiesta"}): va risolta prima di chiederne un'altra`);
       // Credenziale mancante: non c'è niente da autorizzare, il task va in pausa e riprende da solo.
       if (missing != null && (Array.isArray(missing) ? missing.length : String(missing).trim() !== "")) {
@@ -1623,8 +1757,24 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       save(task);
       return { allowed: false };
     },
-    async approve({ taskId, ok = true, by = "utente" }) {
+    async approve({ taskId, ok = true, by = "utente", decide, unfreeze: why } = {}) {
       const task = need(taskId);
+      // Decisione sui bug: solo l'utente, caso per caso, senza toccare la suite (H6, K13).
+      if (decide !== undefined) {
+        const r = engine.decisionBugs(task, { decisions: decide, by });
+        if (!r.ok) throw new Error(r.error);
+        save(task);
+        await run(task, r.effects);
+        return { decided: r.decided, pending: r.pending ?? null };
+      }
+      // Sblocco dei file congelati: solo l'utente, con un motivo (E6, K8).
+      if (why !== undefined) {
+        const r = engine.unfreeze(task, { by, why });
+        if (!r.ok) throw new Error(r.error);
+        save(task);
+        await run(task, r.effects);
+        return { unfrozen: r.unfrozen, baseline: "queued" };
+      }
       if (!task.pending) throw new Error(`il task ${taskId} non ha nulla da autorizzare`);
       // Un pending di credenziali non si approva: si lancia il comando nel terminale.
       if (task.pending.kind === "credentials") {
@@ -1639,6 +1789,27 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         await run(task, r.effects);
         return { suppressions: entries, approved: !!ok };
       }
+      // Proposta di rifacimento, staging, produzione: ok umano obbligatorio (D4, I1, K16).
+      if (["proposal", "staging", "production"].includes(task.pending.kind)) {
+        const kind = task.pending.kind;
+        if (kind === "production") {
+          if (task.parity?.verdict !== "equal") throw new Error("produzione: la parità non è equal");
+          if ((task.parity?.coverage?.missing ?? []).length) throw new Error("produzione: la copertura non è completa");
+          const needed = ["consegne/refactoring/migrazione.md", "consegne/refactoring/rollback.md"];
+          const missing = needed.filter((f) => !(task.steps.migration?.files ?? []).includes(f));
+          if (missing.length) throw new Error(`produzione: manca ${missing.join(", ")}`);
+        }
+        let blocks;
+        if (kind === "proposal") {
+          const file = path.join(task.worktree ?? task.root, "consegne", "refactoring", "blocchi.json");
+          blocks = readOr(file, null)?.blocks;
+        }
+        const r = engine.decisionAwait(task, { kind, ok, by, blocks });
+        if (!r.ok) throw new Error(r.error);
+        save(task);
+        await run(task, r.effects);
+        return { kind, decided: !!ok };
+      }
       const { label, server, command } = task.pending;
       (task.approvals ??= []).push({ command: label, server, raw: command, ok: !!ok, by, at: new Date().toISOString() });
       try { remember(task, memory.entries.decision(task, { what: ok ? "autorizzato" : "negato", text: label })); } catch { /* la memoria non ferma la decisione */ }
@@ -1651,6 +1822,25 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (r.ok) await run(task, r.effects);
       else save(task);
       return { command, approved: !!ok };
+    },
+    // Inventario da terminale: puro, nessun token (J).
+    async inventory({ target }) {
+      const dir = /^t\d+$/.test(String(target))
+        ? (() => {
+            const f = path.join(HOME, "tasks", `${target}.json`);
+            if (!fs.existsSync(f)) throw new Error(`task sconosciuto: ${target}`);
+            const t = readJson(f);
+            return t.worktree ?? t.root;
+          })()
+        : path.resolve(String(target));
+      return inventory(dir);
+    },
+    // Referto di parità già calcolato dal gate (J).
+    async parity({ taskId }) {
+      const task = need(taskId);
+      if (!task.frozen) throw new Error("parità: baseline non congelata");
+      if (!task.parity) throw new Error("parità: non ancora calcolata");
+      return task.parity;
     },
     // Il giro delle credenziali: appena tutte passano, il task riparte da solo.
     async recheck() {
@@ -2058,6 +2248,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     cancel: (taskId) => queued(() => ops.close({ taskId })),
     create: (args) => queued(() => ops.create(args)),
     approve: (args) => queued(() => ops.approve(args)),
+    inventory: (args) => queued(() => ops.inventory(args)),
+    parity: (args) => queued(() => ops.parity(args)),
     async request(from, text) {
       if (!text.trim()) throw new Error("messaggio vuoto");
       if (!online.has(ORCH)) throw new Error("l'orchestratore non è collegato, riprova tra poco");
