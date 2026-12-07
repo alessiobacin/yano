@@ -1,6 +1,6 @@
 // Preparazione comune dei test di scansione col motore (usata da daemon-scan*.test.mjs).
 // Motore vero + MQTT vero + scansione vera (strumenti finti, come in test/scan-cli).
-// Il broker finto ascolta su 127.0.0.1:3320, la porta riservata a questo task: nessun host esterno.
+// Il broker finto ascolta su una porta effimera scelta dal sistema: nessun host esterno.
 // I test di questo file condividono un motore solo (YANO_HOME e YANO_BROKER si leggono all'import).
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -20,7 +20,6 @@ const SUPPRESSIONS = [
   { tool: "gitleaks", rule: "generic-api-key", file: "src/config.js", line: 3, commit: "abc1234", reason: "chiave finta del fixture" },
   { tool: "npm", rule: "lodash", file: "package-lock.json", line: null, commit: null, reason: "advisory su una dipendenza di prova" },
 ];
-const PORT = 3320;
 const gitIn = (dir, ...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" }).trim();
 const VERDICT = { work: "done", review: "approved", gate: "passed", cleanup: "done", conflict: "done", judgment: "done" };
 
@@ -32,7 +31,7 @@ process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "grave");
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
 process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");

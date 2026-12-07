@@ -1,6 +1,6 @@
 // Motore vero + MQTT vero + suite vera (progetto finto con un contatore):
 // la suite parte una volta per commit, prima dei controlli, e il revisore riceve il pacchetto.
-// Il broker finto ascolta su 127.0.0.1:3330, la porta riservata a questo task.
+// Il broker finto ascolta su una porta effimera scelta dal sistema.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -12,7 +12,6 @@ import { fileURLToPath } from "node:url";
 
 const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
 const LOCK = JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/lodash": { version: "4.17.11" } } }) + "\n";
-const PORT = 3330;
 const VERDICT = { work: "done", review: "approved", gate: "passed", cleanup: "done", conflict: "done", judgment: "done" };
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-tests-daemon-"));
@@ -26,7 +25,7 @@ const COUNTER = path.join(tmp, "suite-runs");
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
 process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");

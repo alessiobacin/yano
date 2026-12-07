@@ -1200,7 +1200,17 @@ npm test            # motore, MQTT e git veri; agenti e Herdr simulati
 ```
 
 `npm test` azzera le variabili `YANO_*` dell'ambiente in cui gira (`test/scrub-env.mjs`): dentro un
-container di yano i test userebbero altrimenti i topic e le credenziali dell'agente.
+container di yano i test userebbero altrimenti i topic e le credenziali dell'agente. Lo stesso
+preload, che gira per ogni file, dà a ciascuno **HOME, TMPDIR e `YANO_HOME`/`YANO_WORK` propri**, sotto
+il TMPDIR della suite: mai la `~/.yano` o la `~/.ssh` vera. I file girano quindi **in parallelo**
+(`--test-concurrency=6`) e ognuno ascolta su **porte effimere** (il servizio binda `0` e la porta si
+legge dal socket; `test/ports.mjs` serve a chi deve saperla prima dell'avvio). Per il debug:
+`npm test -- --test-concurrency=1` (un file alla volta) e
+`node --import ./test/scrub-env.mjs --test test/<file>.test.mjs` per un solo file.
+
+`test/suite-isolation.test.mjs` è la guardia dell'isolamento: fa fallire la suite se ricompare una
+porta fissa, se un file non ha HOME/TMPDIR propri sotto il TMPDIR della suite o se `npm test` torna
+seriale.
 
 L'analisi degli argomenti dei comandi sta in `src/cliargs.mjs` con `test/cli-args.test.mjs`: un caso per
 ogni comando dispatchato in `bin/yano.mjs` e una guardia che confronta i comandi del dispatch e i flag

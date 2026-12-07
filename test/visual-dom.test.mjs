@@ -1,4 +1,4 @@
-// Controlli DOM su una pagina vera servita da un processo figlio su 127.0.0.1:3300.
+// Controlli DOM su una pagina vera servita da un processo figlio su una porta effimera.
 // Il server deve stare in un altro processo: execFileSync di playwright-cli blocca l'event loop.
 // Se playwright-cli non c'è, i test si saltano.
 import test from "node:test";
@@ -10,15 +10,18 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { newSession, axeFile } from "../src/visual/checks.mjs";
 
-const PORT = 3300;
 const hasPw = spawnSync("playwright-cli", ["--version"], { encoding: "utf8" }).status === 0;
 const SERVER = fileURLToPath(new URL("fixtures/visual/page-server.mjs", import.meta.url));
 
 function serve() {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [SERVER, String(PORT)], { stdio: ["ignore", "pipe", "inherit"] });
-    child.stdout.on("data", (b) => { if (String(b).includes("READY")) resolve(child); });
-    child.on("error", reject);
+    const child = spawn(process.execPath, [SERVER], { stdio: ["ignore", "pipe", "inherit"] });
+    child.once("error", reject);
+    child.once("exit", (code) => reject(new Error(`page-server uscito senza porta (codice ${code})`)));
+    child.stdout.on("data", (b) => {
+      const m = /READY (\d+)/.exec(String(b));
+      if (m) resolve({ child, port: Number(m[1]) });
+    });
   });
 }
 
@@ -26,7 +29,7 @@ test("i controlli leggono overflow, errore console, axe, rettangolo e hit-test",
   const server = await serve();
   let session;
   try {
-    session = newSession(`http://127.0.0.1:${PORT}/`, { cwd: os.tmpdir() });
+    session = newSession(`http://127.0.0.1:${server.port}/`, { cwd: os.tmpdir() });
     const page = session.page;
     assert.ok((await page.consoleErrors()) >= 1);
     const overflow = await page.overflow();
@@ -46,6 +49,6 @@ test("i controlli leggono overflow, errore console, axe, rettangolo e hit-test",
     else assert.equal(axe.status, "missing");
   } finally {
     session?.close();
-    server.kill();
+    server.child.kill();
   }
 });

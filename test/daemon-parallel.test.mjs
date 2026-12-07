@@ -1,5 +1,5 @@
 // Task in parallelo quando i file non si sovrappongono (contratto v17), motore e MQTT veri su
-// 127.0.0.1:3410 (porta riservata a questo file). Progetti git finti; gli incarichi si consegnano
+// una porta effimera. Progetti git finti; gli incarichi si consegnano
 // direttamente via `submit`, senza agenti, così il gate è quello vero del motore.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -9,7 +9,6 @@ import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
 
-const PORT = 3410;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-parallel-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 // La suite dei progetti finti non è quella di yano: un comando minimo, nessun tempo perso.
@@ -18,8 +17,8 @@ process.env.YANO_TESTS_CMD = "node suite.mjs";
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
 const { connect, request, T } = await import("../src/bus.mjs");

@@ -6,10 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { freePort } from './ports.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yano-vault-secrets-'));
 process.env.YANO_HOME = path.join(tmp, 'home');
-process.env.YANO_VAULT_PORT = '3380'; // porta riservata al task t28 (qui nessun broker parte)
+const port = await freePort();
+process.env.YANO_VAULT_PORT = String(port); // porta effimera: qui nessun broker parte
 const HOME = process.env.YANO_HOME;
 const bin = fileURLToPath(new URL('../bin/yano.mjs', import.meta.url));
 
@@ -177,7 +179,7 @@ test('percorsi: ogni comando legge e scrive solo sotto YANO_HOME, mai nel HOME d
   const sandbox = path.join(tmp, 'yano-sandbox');
   // HOME dell'utente finto: se qualcosa scrive "a casa", lo si vede qui
   const env = () => {
-    const e = { ...process.env, HOME: sentinel, YANO_HOME: sandbox, YANO_VAULT_PORT: '3380' };
+    const e = { ...process.env, HOME: sentinel, YANO_HOME: sandbox, YANO_VAULT_PORT: String(port) };
     delete e.YSECRET_HOME;
     return e;
   };

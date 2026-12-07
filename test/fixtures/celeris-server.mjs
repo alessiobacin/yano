@@ -1,4 +1,4 @@
-// Servizio Celeris finto: parla il protocollo vero (POST /v1/systemone) su 127.0.0.1:3100.
+// Servizio Celeris finto: parla il protocollo vero (POST /v1/systemone) su una porta effimera.
 // Nessuna chiamata di rete vera nella suite (contratto t34, I).
 import http from "node:http";
 
@@ -21,7 +21,7 @@ export const respond = (fn) => {
   state.handler = fn;
 };
 
-export async function start(port = 3100) {
+export async function start(port = 0) {
   state.server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => { raw += c; });

@@ -1,4 +1,4 @@
-// Coda automatica con motore e MQTT veri, su 127.0.0.1:3340 (porta riservata a questo task).
+// Coda automatica con motore e MQTT veri, su una porta effimera scelta dal sistema.
 // Progetti git finti e agenti finti: gli incarichi non partono, conta solo la coda.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -9,7 +9,6 @@ import { createServer } from "node:net";
 import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const PORT = 3340;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-queue-daemon-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 // La suite dei progetti finti non è quella di yano: un comando minimo, nessun tempo perso.
@@ -18,8 +17,8 @@ process.env.YANO_TESTS_CMD = "node suite.mjs";
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
 const { connect, request, T } = await import("../src/bus.mjs");

@@ -169,6 +169,8 @@ export async function openSession({ secret, home: h, timeoutMs = 30000, as = 'de
       reject(mapSshError(e));
     });
     conn.connect(connectConfig(secret, identity, keys, timeoutMs));
+    // TCP_NODELAY come OpenSSH: senza, ogni comando sul loopback aspetta l'ACK ritardato (~80 ms).
+    conn.setNoDelay(true);
   });
   let chain = Promise.resolve();
   return {
@@ -274,5 +276,6 @@ export async function runSsh({ secret, argv, command: raw, home: h, timeoutMs, a
       if (identity.auth.passphrase) cfg.passphrase = identity.auth.passphrase;
     }
     conn.connect(cfg);
+    conn.setNoDelay(true);
   });
 }

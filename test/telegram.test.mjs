@@ -10,7 +10,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-tg-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 const home = process.env.YANO_HOME;
 const token = ["123", "finto", "t65"].join(":");
-const base = "http://127.0.0.1:3100";
+let base;
 const offsetFile = path.join(home, "telegram-offset.json");
 
 // Server Telegram finto: ogni test decide le risposte con `handler`.
@@ -26,7 +26,8 @@ const server = createServer((req, res) => {
     res.end(typeof out.body === "string" ? out.body : JSON.stringify(out.body));
   });
 });
-await new Promise((r) => server.listen(3100, "127.0.0.1", r));
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+base = `http://127.0.0.1:${server.address().port}`;
 test.after(() => {
   server.closeAllConnections();
   server.close();

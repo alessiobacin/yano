@@ -1,5 +1,5 @@
 // Il task resta aperto fino all'ok dell'utente: motore + MQTT + git veri, agenti/Herdr/Telegram finti.
-// Broker su 127.0.0.1:3390 (porta riservata a questo file). Nessuna ~/.yano vera.
+// Broker su una porta effimera scelta dal sistema. Nessuna ~/.yano vera.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,7 +9,6 @@ import { createServer } from "node:net";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const PORT = 3390;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-review-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 process.env.YANO_WORK = path.join(tmp, "work");
@@ -20,8 +19,8 @@ process.env.YANO_SCAN_FAKE = fileURLToPath(new URL("fixtures/scan/cases/clean", 
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
 const { connect, request, T } = await import("../src/bus.mjs");
