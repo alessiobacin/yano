@@ -8961,6 +8961,8 @@ motore **non** sta eseguendo test/scansione/QA visuale per quel task (`task.engi
 **Pausa = cronometro azzerato.** `assignment.since` è l'inizio dell'attuale tratto di lavoro:
 - al primo tick non-lavorativo (`idle`, `blocked`, `missing`, `unknown`, motore occupato, attesa
   utente) `assignment.working` torna `false` («pausa»);
+- l'agente **non collegato** non arriva al tick: la presenza `online: false` lo mette in pausa subito
+  (stessa pausa, `since` azzerato), così un agente caduto o riavviato non accumula tempo;
 - alla ripresa (`working` dopo una pausa) `assignment.since = now` e il task si salva: il tempo della
   pausa non entra mai nel conteggio;
 - `dispatch` imposta `since = now` e `working = true` quando manda un nuovo incarico (dopo
@@ -9040,7 +9042,8 @@ analista, CLI: leggono `step`, `role`, `reason`, `ok`, `advice`).
 ## F. File toccati (implementazione)
 
 `src/daemon.mjs` (`deadlines`, `advise`, `exhausted` invariato, `dispatch`, `testsStep`,
-`scanStep`, `visualStep`, caricamento dei task, `consult` per `origin`, `consulted`),
+`scanStep`, `visualStep`, `engineBusy`, caricamento dei task all'avvio, presenza `online: false`,
+`consult` per `origin`, `consulted` per `advisorDown` e il reset selettivo),
 `playbooks/feature.json`, `test/stall.test.mjs` (aggiornato, nessun test rimosso o saltato),
 `docs/api-contract.md`, `README.md`.
 
