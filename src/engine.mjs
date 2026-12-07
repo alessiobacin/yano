@@ -771,6 +771,12 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
           task.admitted = false;
           log(task, `percorsi dichiarati: ${step.paths.length}`);
         }
+        // Il salto dichiarato vale come nel ramo senza attesa: chi salta lo decide ora, non dopo l'ok.
+        if (d.allowSkip) memo.push(...memoryEntries.plan(task, { id, paths: step.paths }));
+        for (const s of step.skip ?? []) {
+          Object.assign(task.steps[s], { status: "done", skipped: true, summary: `Passo saltato: non serve per questo task (vedi il piano).` });
+          log(task, `saltato: ${s}`);
+        }
         step.status = "approval";
         task.pending = { kind: d.approveAfter, step: id, label: "proposta di rifacimento: serve l'ok umano", at: new Date().toISOString() };
         record(task, { type: "approval", step: id, text: "proposta in attesa dell'ok umano" });
@@ -1108,6 +1114,18 @@ export function merged(task, stepId, { ok, kind, detail = "", commit = null }) {
     record(task, { type: "merge", step: stepId, text: `Lavoro unito al branch ${task.base ?? ""} del progetto.` });
     // In modalità rilascio il merge è intermedio: la versione va in staging, non "da verificare".
     if (task.app) {
+      // Il piano di migrazione e rollback precede lo staging: senza, la versione non parte (t68, I2).
+      if (def(task, "migration")) {
+        const missing = ["consegne/refactoring/migrazione.md", "consegne/refactoring/rollback.md"].filter((f) => !(task.steps.migration?.files ?? []).includes(f));
+        if (missing.length || !satisfied(task, "migration")) {
+        step.status = "blocked";
+        const reason = `staging fermo: manca ${missing.length ? missing.join(", ") : "il passo migration"}`;
+        step.blockReason = reason;
+        log(task, reason);
+        record(task, { type: "merge_problem", step: stepId, text: reason });
+        return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason }] };
+        }
+      }
       task.release = { app: task.app, project: task.project ?? task.root, commit: commit ?? null, since: new Date().toISOString() };
       record(task, { type: "merge", step: stepId, text: "Merge intermedio: parte la versione di staging." });
       return { ok: true, effects: schedule(task) };

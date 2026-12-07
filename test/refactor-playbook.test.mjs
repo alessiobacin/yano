@@ -36,13 +36,12 @@ test("playbook refactoring: struttura e validateTeam verde", () => {
   const { errors } = validateTeam(source);
   assert.deepEqual(errors, []);
   const ids = playbook.steps.map((s) => s.id);
-  assert.deepEqual(ids, ["inventory", "proposal", "baseline", "stability", "rewrite", "blockqa", "parity", "scan", "security", "migration", "staging", "production", "merge"]);
+  assert.deepEqual(ids, ["inventory", "proposal", "baseline", "stability", "rewrite", "blockqa", "parity", "scan", "security", "migration", "merge"]);
+  assert.equal(playbook.app, true, "il refactoring rilascia con il broker: staging e produzione li aggiunge il motore");
   assert.deepEqual(playbook.blocks, ["rewrite", "blockqa"]);
   const proposal = playbook.steps.find((s) => s.id === "proposal");
   assert.equal(proposal.approveAfter, "proposal");
   assert.equal(proposal.allowSkip, true);
-  assert.equal(playbook.steps.find((s) => s.id === "staging").pauseBefore, "staging");
-  assert.equal(playbook.steps.find((s) => s.id === "production").pauseBefore, "production");
 });
 
 test("playbook refactoring: ruolo mancante, needs e blocks inesistenti bocciano il team", () => {

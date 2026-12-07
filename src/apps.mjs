@@ -89,6 +89,8 @@ export function withRelease(playbook) {
   if (!playbook?.app) return playbook;
   if (!playbook.steps.some((s) => s.type === "merge")) throw new Error("playbook app senza merge");
   if (!releaseFixes(playbook).length) throw new Error("playbook app senza passi correggibili: nessun gate dice a chi tornare");
+  const ids = new Set(playbook.steps.map((s) => s.id));
+  for (const s of releaseSteps(playbook)) if (ids.has(s.id)) throw new Error(`playbook app con passo "${s.id}": il rilascio lo aggiunge il motore`);
   return { ...playbook, steps: [...playbook.steps, ...releaseSteps(playbook)] };
 }
 

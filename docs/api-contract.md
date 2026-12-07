@@ -9570,7 +9570,7 @@ diario o nei file di questo contratto; nessun task tocca `~/.yano` reale né `~/
 
 File nuovo `playbooks/refactoring.json` (radice del repo, come `feature.json`). Un team creato dopo
 lo dichiara in `team.json` (`"playbooks": ["refactoring"]`) e deve avere i ruoli elencati in A2.
-`escalateTo: "cto"`, `maxRounds: 3`, `taskLimitMin: 120`.
+`escalateTo: "cto"`, `maxRounds: 3`, `taskLimitMin: 120`, `"app": true` (il rilascio lo fa il broker, t67: i passi `staging`/`approve`/`release` li aggiunge `withRelease`, non stanno nel file).
 
 ### A1. Passi
 
@@ -9585,10 +9585,11 @@ lo dichiara in `team.json` (`"playbooks": ["refactoring"]`) e deve avere i ruoli
 | 7 | `parity` | `type: "parity"`, `kind: "gate"`, `fixes: ["rewrite", "blockqa"]` | — | blockqa | gate di parità deterministico vecchia ↔ nuova |
 | 8 | `scan` | `type: "scan"`, `fixes: ["rewrite"]` | — | blockqa | scansione deterministica (v6), invariata |
 | 9 | `security` | `kind: "gate"`, `fixes: ["rewrite"]` | security | scan | revisione di sicurezza, invariata |
-| 10 | `migration` | work, `review: "cto"` | deployer | parity | piano di migrazione dati e di rollback (`consegne/refactoring/migrazione.md`, `rollback.md`) |
-| 11 | `staging` | work, `review: "cto"`, `pauseBefore: "staging"` | deployer | parity, migration | deploy in staging, solo dopo l'ok umano; referto in `consegne/refactoring/staging.md` |
-| 12 | `production` | work, `review: "cto"`, `pauseBefore: "production"` | deployer | staging | deploy in produzione, solo dopo l'ok umano; referto in `consegne/refactoring/produzione.md` |
-| 13 | `merge` | `type: "merge"`, `review: "refactorer"` | — | production | invariato (v1/v29): merge e verifica umana con `yano ok` |
+| 10 | `migration` | work, `review: "cto"` | deployer | parity | piano di migrazione dati e di rollback (`consegne/refactoring/migrazione.md`, `rollback.md`); senza questi file lo staging non parte (I2) |
+| 11 | `merge` | `type: "merge"`, `review: "refactorer"` | — | security, migration | invariato (v1/v29), ma con `app: true` è intermedio: apre la versione in staging, non la verifica umana |
+| 12 | `staging` | `type: "release"`, `phase: "staging"` | — (broker) | merge | deploy in staging via broker, poi `approve` in attesa umana (t67, E2) |
+| 13 | `approve` | `type: "approval"`, `fixes: ["rewrite", "blockqa"]` | — | staging | staging pronto: il task si sospende, la produzione aspetta `yano release approve` |
+| 14 | `release` | `type: "release"`, `phase: "production"` | — (broker) | approve | deploy in produzione via broker; il task si chiude |
 
 `playbook.blocks = ["rewrite", "blockqa"]` è l'ordine dei passi per blocco (meccanica in F). Il passo
 `inventory` è il primo della catena: la proposta non può partire prima che l'inventario sia
@@ -9617,17 +9618,17 @@ Le regole v30 restano, con due eccezioni necessarie e una nuova:
       quando `task.design?.types` esiste, `frontend: "nessuna"`; per `migration` passa i due `files`
       finti (c). Senza questo `reachesMerge` si ferma **prima** di ogni approvazione e K1 resta
       irraggiungibile;
-   a-bis. se `task.pending` esiste (`proposal`, `staging`, `production`) →
-      `engine.decisionAwait(task, {kind: task.pending.kind, ok: true, by: "sim"})`, controllando
+   a-bis. se `task.pending` esiste (`proposal`) →
+      `engine.decisionAwait(task, {kind: "proposal", ok: true, by: "sim", blocks})`, controllando
       `r.ok` (un prerequisito non soddisfatto deve far fallire la simulazione, non essere ignorato);
-      alla proposta la simulazione passa un elenco di blocchi già valido per l'inventario simulato
+      la simulazione passa un elenco di blocchi già valido per l'inventario simulato
       (`proposalBlocks`, D2): un blocco solo che copre tutti gli id;
    b. se un passo è in `scanning`/`visual_qa`/`inventory`/`stability`/`parity` → l'esito
       corrispondente con esito positivo (`scanResult`, `visualResult`, `inventoryResult`,
       `stabilityResult`, `parityResult`);
    c. alla consegna di `migration` la simulazione passa `files: ["consegne/refactoring/migrazione.md",
-      "consegne/refactoring/rollback.md"]`, perché l'ok di produzione (I2) li pretende; i prerequisiti
-      di produzione sono calcolati sui dati del task (hash e `files`), non su file su disco;
+      "consegne/refactoring/rollback.md"]`, perché il `merge` li pretende prima di aprire lo staging
+      (I1); i prerequisiti sono calcolati sui dati del task (hash e `files`), non su file su disco;
    d. se un passo `work`/`perBlock` è in `queued` la simulazione consegna `done` come oggi, ma per i
       passi con `perBlock` il ciclo dei blocchi va percorso fino all'ultimo (`task.cursor`), altrimenti
       il passo non arriva mai a `done` e il merge non è raggiunto.
@@ -9650,8 +9651,8 @@ hanno e il motore li tratta come assenti.
 | `baseline` | `{at, runs: 2, resultsHash, ok}` | motore |
 | `frozen` | `{at, by, dir, files: [path], repoFiles: [path], hash, inventoryHash, blocksHash}` (`files` = dentro lo snapshot, `repoFiles` = copia nel worktree; `hash` = snapshot intero) | motore |
 | `differences` | `[{id, kind: "bug", decision: "copy"|"fix", by, at, test, note, user: true}]` (`user: true` = decisa dall'utente per provenienza; `by` resta chi ha approvato) | solo `approve` (utente) |
-| `decisions` | `{proposal?, staging?, production?}` ciascuno `{ok, by, at}` | solo `approve` (utente) |
-| `pending` | `{kind: "proposal"|"bugs"|"staging"|"production", ...}` — **uno solo per volta**, come v13 | motore |
+| `decisions` | `{proposal?}` (`{ok, by, at}`) più, con `app: true`, il rilascio t67 | solo `approve` (utente) |
+| `pending` | `{kind: "proposal"|"bugs", ...}` — **uno solo per volta**, come v13 | motore |
 | `cursor` | `{block, at}` per i passi `perBlock` | motore |
 | `parity` | `{at, verdict, coverage: {entries, covered, missing}, report}` (referto intero su file) | motore |
 | `unfrozen` | `[{at, by, why, files}]` | solo `approve --unfreeze` |
@@ -9726,8 +9727,7 @@ solo quando ogni costrutto visto è classificato.
    `queued` in correzione con la nota dell'utente nei `feedback` (come una review bocciata), nessun
    blocco del task.
 5. Chi riscrive non può aggirare l'ok per un'altra via: `submit` di un passo con `needs` a monte non
-   soddisfatti è già rifiutato (`incarico non attivo`), e `stage`/`production` hanno lo stesso
-   meccanismo (`pauseBefore`).
+   soddisfatti è già rifiutato (`incarico non attivo`).
 
 ## E. Baseline e2e, doppia esecuzione, congelamento
 
@@ -9982,22 +9982,25 @@ davvero sulla vecchia app.
 
 ## I. Staging, produzione, migrazione, rollback
 
-1. `pauseBefore` su `staging`/`production`: quando i `needs` sono soddisfatti il passo **non** parte,
-   va in `approval` con `pending {kind: "staging"|"production"}` e `{type: "notify", event: "approval"}`.
-   `yano approve <task>` → `decisions.staging`/`production` e il passo parte. `--no` → passo `blocked`
-   con `blockReason` (il task resta apribile con `yano retry`/`yano resume`).
-2. Il motore verifica prima di accettare l'ok di produzione: `task.parity.verdict === "equal"`,
-   `coverage.missing` vuoto, `frozen` invariato dall'ultimo freeze, e i file `migrazione.md` e
-   `rollback.md` elencati da `migration` esistono (hash registrato). Se manca qualcosa, risponde
-   `produzione: <motivo>` e **non** registra la decisione.
+Il playbook dichiara `"app": true`: staging e produzione non sono passi work del `deployer`
+ma la catena `staging`/`approve`/`release` che `withRelease` accoda dopo il `merge` (t67, E2).
+Il deploy lo esegue il broker, mai un agente.
+
+1. Il `merge` è intermedio: un merge riuscito con `task.app` apre la versione in staging
+   (`task.release`) e schedula il passo `release` di staging, senza verifica umana con `yano ok`
+   (quella vale solo senza `app`). Prima di aprire lo staging il motore verifica il piano di
+   migrazione: se il playbook ha un passo `migration`, i file
+   `consegne/refactoring/migrazione.md` e `rollback.md` devono essere nei `files` del passo,
+   altrimenti il `merge` va in `blocked` (`staging fermo: manca …`) e nessuna versione parte.
+2. Staging pronto e produzione restano come in t67: il passo `approve` sospende il task
+   (`release_pending`) e solo `yano release approve|reject` (decisione umana) fa partire
+   la produzione o rimanda i passi correggibili a `rewrite`/`blockqa`. La parità `equal` con
+   copertura completa è già garantita dal gate prima del `merge`: senza, il task non ci arriva.
 3. `migration` scrive piano dati e piano di rollback; la review `cto` li controlla. Il motore non
    esegue migrazioni né deploy: non ne ha i mezzi e non deve fingere di averli (**limite dichiarato**).
-4. Rollback: se un deploy fallisce, `deployer` esegue il rollback dichiarato in `rollback.md` e lo
-   riporta in `staging.md`/`produzione.md`; il motore registra `record({type: "deploy", verdict})` e,
-   in caso di rollback, riporta `staging`/`production` a `queued` con il motivo nei `feedback`.
-   Un rollback non eseguito è un difetto del passo, non un successo.
-5. Dopo `merge` vale v29: task `review_pending`, `yano ok <task>` chiude, `yano resume <task> "…"`
-   riapre i passi di lavoro (i `perBlock` ripartono dal primo blocco non `done`).
+4. Rollback: se il broker non riesce a preparare staging o produzione, il passo va in `blocked`
+   (`releaseFailed`) e si chiede all'umano; un rollback non eseguito è un difetto del passo,
+   non un successo.
 
 ## J. Superfici operative (metodo, percorso, input, output, errori)
 
@@ -10008,7 +10011,7 @@ motore, elencati perché il daemon deve eseguirli.
 | metodo / comando | percorso / attore | input | output | errori |
 |---|---|---|---|---|
 | `POST` tool MCP `approve` | MCP, chiave del richiedente | `{taskId, ok}` | `{suppressions?, approved}` oggi; con v35 `{kind, decided, differences?}` | `task sconosciuto`, `il task non ha nulla da autorizzare`, `produzione: <motivo>`, `bug sconosciuto: <id>` |
-| CLI `yano approve <task> [--no]` | terminale, `by = <owner> da terminale` | `taskId`, `ok` | come MCP | come sopra |
+| CLI `yano approve <task> [--no]` | terminale, `by = <owner> da terminale` | `taskId`, `ok` | come MCP | come sopra (solo proposta: staging/produzione passano da `yano release approve`, t67) |
 | CLI `yano approve <task> --decide <bug>=copy\|fix [--decide …]` | terminale, solo utente | `taskId`, elenco decisioni | `{decided: [id], pending: null\|…}`; **nessuno sblocco di file e nessun ritorno a `baseline`** (H6) | `nessun bug in attesa`, `bug sconosciuto: <id>`, `decisione non valida: <x> (copy, fix)`, `bug <id>: <t> non fa parte della suite congelata`, `bug <id>: il test <t> passa sulla vecchia app, non è un bug` |
 | CLI `yano approve <task> --unfreeze "<motivo>"` | terminale, solo utente | `taskId`, `why` | `{unfrozen: [file], baseline: "queued"}` | `manca il motivo`, `nessun file congelato`, `motivo troppo lungo (max 120)` |
 | CLI `yano inventory <progetto\|task> [--json]` | terminale | percorso o `t<id>` | elenco leggibile o JSON, con `complete`, `hash`, `unrecognized` | `inventario: <p> non è un progetto (manca package.json)` (exit 1); **`inventario incompleto: <n> costrutti non riconosciuti`** (exit 2: nessun `hash`, nessun inventario autorevole, passo `blocked`) |
@@ -10103,9 +10106,11 @@ Due punti del daemon da non dimenticare in implementazione (verificati sul codic
 15. Canale dei bug: `extension/yano.ts` espone `oldBugs` nello schema di `yano_submit` e lo inoltra
     immutato; `test/orchestrator-tools.test.mjs` verifica il campo sul tool vero (non solo
     sull'engine).
-16. Staging/produzione: senza ok il deploy non parte (`approval`/`blocked`); l'ok di produzione è
-    rifiutato se mancano `migrazione.md`/`rollback.md`, se `parity.verdict !== "equal"` o se il
-    congelato è cambiato dopo il freeze; con tutto a posto il passo parte e il referto è registrato.
+16. Staging/produzione (catena broker, t67): il playbook non ha passi work di deploy; con
+    `app: true` il `merge` apre lo staging solo se `migration` ha consegnato `migrazione.md` e
+    `rollback.md`, altrimenti va in `blocked` (`staging fermo: manca …`) e nessuna versione parte;
+    la produzione parte solo con `yano release approve` dopo lo staging provato. La parità `equal`
+    con copertura completa è prerequisito del `merge` (criterio 17).
 17. Un task refactoring non arriva a `merge`/`done` con `parity` non `equal`: prova con `summarize()`
     e col rifiuto di `merged` (passi non finiti).
 18. Isolamento: nessun test scrive in `~/.yano` reale né in `~/.ssh` (`YANO_HOME` con `mkdtemp` sotto
@@ -10121,14 +10126,14 @@ Due punti del daemon da non dimenticare in implementazione (verificati sul codic
 | file | cosa prova |
 |---|---|
 | `test/inventory.test.mjs` | estrazione per tipo, id stabili, ordine, hash stabile/diverso, progetto non valido, **costrutto non riconosciuto ⇒ `complete:false`, exit 2, nessun hash**, esclusioni dichiarate contate e nell'hash, nessun valore di env |
-| `test/refactor-playbook.test.mjs` | JSON del playbook: passi, `blocks`, ruoli; `validateTeam` verde con la simulazione che consegna `paths`/`frontend`/blocchi/`files` finti, percorre i blocchi fino all'ultimo e approva i tre pending; rossa per ruolo mancante, `needs` verso passo inesistente, blocco verso passo inesistente, `decisionAwait` rifiutato |
-| `test/engine-refactor.test.mjs` | macchina a stati: `inventory` incompleto blocca `proposal`; `proposal` → `approval`; `decisionAwait` ok/no; `pauseBefore`; `blocks`/`cursor`; `summarize()` |
+| `test/refactor-playbook.test.mjs` | JSON del playbook: passi, `blocks`, ruoli, `app: true` senza passi di rilascio nel file; `validateTeam` verde con la simulazione che consegna `paths`/`frontend`/blocchi/`files` finti, percorre i blocchi fino all'ultimo e approva il pending; rossa per ruolo mancante, `needs` verso passo inesistente, blocco verso passo inesistente, `decisionAwait` rifiutato |
+| `test/engine-refactor.test.mjs` | macchina a stati: `inventory` incompleto blocca `proposal`; `proposal` → `approval`; `decisionAwait` ok/no; catena broker su `app` (`staging`/`approve`/`release` accodati, `fixes` derivati); `merge` bloccato senza `migrazione.md`/`rollback.md`; `blocks`/`cursor`; `summarize()` |
 | `test/engine-freeze.test.mjs` | `freeze`/`unfreeze`, rifiuto di consegne su file congelati, hash dello snapshot che cambia per mano di chiunque, freeze rifiutato con inventario incompleto |
 | `test/engine-stability.test.mjs` | snapshot copiato prima dei due giri, stessi input per old e new, due giri uguali ⇒ freeze; diversi ⇒ `baseline` riparte via `resetDownstream`+`sendBack` con i passi a valle `pending` e **nessun** `gate_failed`; riverifica di `oldBugs[].test` nello snapshot; comando che non risponde ⇒ `failed` |
 | `test/engine-parity.test.mjs` | `verdict` da `mismatches`+`coverage`+hash; mismatch per test/probe http/tabella; `coverage.missing` da mappa e da prova non eseguita; `defects` a `rewrite`/`blockqa`; referto assente ⇒ `blocked` |
 | `test/parity-coverage.test.mjs` | `coverage.json` validato al congelamento (voce mancante/extra/probe inesistente), probe morte rifiutate, `covered` calcolato dai record di confronto |
 | `test/engine-differences.test.mjs` | `oldBugs` con `test` in `refactor/suite.json` accettato alla consegna, con test sconosciuto rifiutato; al freeze il test deve stare in `baseline.failures` (uno che passa sulla vecchia app ⇒ consegna rifiutata); `decisionBugs` per caso, solo utente; `copy` che diverge ⇒ `diff`; `fix` `failed→passed` ⇒ `expected` + `proof.ok` ⇒ `equal`; `fix` che resta `failed` ⇒ `diff`; **bug segnalato dopo il freeze senza toccare la suite** (caso del rilievo 5) gestito con la sola decisione, nessun `unfreeze`, nessun ritorno a `baseline` |
-| `test/daemon-refactor.test.mjs` | effetti `inventory`/`stability`/`parity`/`freeze` eseguiti dal daemon con `YANO_HOME` usa e getta; `approve` per proposta/bug/staging/produzione; filtro «pending aperto» esteso; deploy non parte senza ok; rifiuto produzione senza migrazione/rollback |
+| `test/daemon-refactor.test.mjs` | effetti `inventory`/`stability`/`parity`/`freeze` eseguiti dal daemon con `YANO_HOME` usa e getta; `approve` per proposta/bug; filtro «pending aperto» esteso |
 | `test/parity-config.test.mjs` | normalizzazione (`drop`, ordinamenti), hash dei corpi, nessun valore nel referto, `$TARGET_URL`/`$PORT` unici input dei comandi |
 | `test/orchestrator-tools.test.mjs` (aggiornato) | `yano_submit` dell'estensione dichiara `oldBugs` una volta sola e il campo arriva al motore |
 
@@ -10142,9 +10147,9 @@ Nuovi: `playbooks/refactoring.json`, `src/inventory.mjs`, `src/parity.mjs`,
 `test/parity-coverage.test.mjs`, `test/engine-differences.test.mjs`, `test/daemon-refactor.test.mjs`,
 `test/parity-config.test.mjs`.
 
-Modificati: `src/engine.mjs` (tipi `inventory`/`stability`/`parity`, `perBlock`, `decisionAwait`,
+Modificati: `src/engine.mjs` (tipi `inventory`/`stability`/`parity`, `perBlock`, `merged` con blocco senza piano di migrazione su `app`, `decisionAwait`,
 `decisionBugs`, `unfreeze`, `parityResult`, `stabilityResult`, `inventoryResult`, `submit`,
-`summarize`, `brief`), `src/daemon.mjs` (effetti, `approve`, filtro del pending aperto, guardia dei
+`summarize`, `brief`), `src/apps.mjs` (`withRelease` rifiuta passi con gli id del rilascio), `src/daemon.mjs` (effetti, `approve`, filtro del pending aperto, guardia dei
 congelati nel commit, `yano inventory`/`parity`), `src/pack.mjs` e `src/teams.mjs` (validazione A3,
 `reachesMerge` con le approvazioni simulate), `src/cliargs.mjs` (`approve --decide`, `--unfreeze`,
 `inventory`, `parity`), `bin/yano.mjs` (dispatch e USAGE), **`extension/yano.ts`** (campo `oldBugs`
@@ -10152,9 +10157,9 @@ in `yano_submit`), `test/orchestrator-tools.test.mjs`, `README.md`.
 
 ## N. Limiti dichiarati
 
-- **Il motore non esegue deploy né migrazioni**: verifica ordine, approvazioni e presenza dei piani;
-  un deploy reale e il suo rollback restano azioni dell'agente `deployer` su un ambiente che yano non
-  controlla. Per questo restano anche le approvazioni umane obbligatorie.
+- **Il motore non scrive piani né li esegue**: verifica ordine, approvazioni e presenza dei file;
+  con `"app": true` il deploy lo esegue il broker sui server (t67), il piano di migrazione resta
+  del `deployer` e lo staging non parte senza. Per questo restano le approvazioni umane obbligatorie.
 - **L'inventario è statico ma non tollera buchi**: i riconoscitori coprono convenzioni note e ogni
   costrutto visto e non classificato **blocca** il task (exit 2, nessun hash); la correzione è
   estendere i riconoscitori o dichiarare un'esclusione esplicita (approvata, visibile, congelata). Non

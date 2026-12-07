@@ -3,6 +3,7 @@
   "description": "Rifacimento completo di un'app esistente: inventario, proposta approvata, suite e2e sulla vecchia app, riscrittura a blocchi, gate di parità, migrazione, staging e produzione",
   "maxRounds": 3,
   "escalateTo": "cto",
+  "app": true,
   "taskLimitMin": 120,
   "blocks": ["rewrite", "blockqa"],
   "steps": [
@@ -16,8 +17,6 @@
     {"id": "scan", "type": "scan", "fixes": ["rewrite"], "needs": ["blockqa"], "limitMin": 5},
     {"id": "security", "role": "security", "kind": "gate", "fixes": ["rewrite"], "needs": ["scan"], "limitMin": 20, "goal": "Cerca falle di sicurezza in quello che il task consegna, seguendo la skill security-review. Segnala come difetto solo problemi sfruttabili e dimostrati, con file, riga e come riprodurli. Non correggere il codice."},
     {"id": "migration", "role": "deployer", "needs": ["parity"], "review": "cto", "limitMin": 20, "goal": "Scrivi il piano di migrazione dati in consegne/refactoring/migrazione.md e il piano di rollback in consegne/refactoring/rollback.md. Descrivi passi, verifica e come tornare indietro. Non eseguire migrazioni."},
-    {"id": "staging", "role": "deployer", "needs": ["parity", "migration"], "review": "cto", "pauseBefore": "staging", "limitMin": 20, "goal": "Esegui il deploy in staging solo dopo l'ok umano. Riporta il referto in consegne/refactoring/staging.md; se il deploy fallisce esegui il rollback dichiarato e riportalo."},
-    {"id": "production", "role": "deployer", "needs": ["staging"], "review": "cto", "pauseBefore": "production", "limitMin": 20, "goal": "Esegui il deploy in produzione solo dopo l'ok umano. Riporta il referto in consegne/refactoring/produzione.md; se il deploy fallisce esegui il rollback dichiarato e riportalo."},
-    {"id": "merge", "type": "merge", "review": "refactorer", "needs": ["production"]}
+    {"id": "merge", "type": "merge", "review": "refactorer", "needs": ["security", "migration"]}
   ]
 }

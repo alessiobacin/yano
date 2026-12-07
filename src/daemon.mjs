@@ -1863,7 +1863,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         await run(task, r.effects);
         return { suppressions: entries, approved: !!ok };
       }
-      // Proposta di rifacimento, staging, produzione: ok umano obbligatorio (D4, I1, K16).
+      // Proposta di rifacimento: ok umano obbligatorio (D4, K16). I kinds staging/production
+      // restano gestiti qui se un playbook li usa con pauseBefore; il refactoring usa il broker (I).
       if (["proposal", "staging", "production"].includes(task.pending.kind)) {
         const kind = task.pending.kind;
         if (kind === "production") {

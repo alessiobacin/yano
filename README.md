@@ -1239,7 +1239,7 @@ comportamento osservabile**. Il team si crea con `team-builder` e dichiara
 `reviewer`, `security`, `deployer`, `cto` (`escalateTo`). Un team senza quei ruoli viene rifiutato
 con l'elenco dei mancanti.
 
-### I tredici passi
+### Gli undici passi (più il rilascio del motore)
 
 1. **`inventory`** (motore) — inventario deterministico dell'intera repo: pagine, rotte, API, job,
    schema DB, integrazioni, variabili d'ambiente. `yano inventory <progetto|task> [--json]`.
@@ -1253,9 +1253,10 @@ con l'elenco dei mancanti.
    blocchi, un incarico per blocco, con review e QA a modelli diversi da chi scrive.
 6. **`parity`** (motore, gate) — stessa suite su vecchia e nuova, confronto di risultati, probe HTTP,
    stato DB e copertura del 100% dell'inventario. Il task **non** si chiude finché non coincidono.
-7. **`scan`**, **`security`**, **`migration`**, **`staging`**, **`production`**, **`merge`** — come il
-   flusso `feature`, con `staging`/`production` fermi su un ok umano e un piano di migrazione e
-   rollback obbligatorio prima della produzione.
+7. **`scan`**, **`security`**, **`migration`**, **`merge`** — come il flusso `feature`.
+   Il playbook dichiara `"app": true`: dopo il merge il motore apre la versione in staging
+   (broker) e chiede l'ok umano prima della produzione (`yano release approve|reject`).
+   Senza `consegne/refactoring/migrazione.md` e `rollback.md` lo staging non parte.
 
 ### Comandi
 
@@ -1263,7 +1264,7 @@ con l'elenco dei mancanti.
   riconosciuto (nessun inventario autorevole, il task si ferma). Le esclusioni si dichiarano in
   `.refactor/inventory.json` (`{"version":1,"exclude":["dist/"]}`) e sono congelate con la suite.
 - `yano parity <task> [--json]` — il referto dell'ultimo gate.
-- `yano approve <task>` — autorizza proposta, staging o produzione (o nega con `--no`).
+- `yano approve <task>` — autorizza la proposta (o nega con `--no`).
 - `yano approve <task> --decide <bug>=copy|fix` — un bug della vecchia app per volta: `copy` conserva
   il comportamento (il test resta fallito su entrambi i lati), `fix` lo corregge (il test passa da
   `failed` a `passed`). Solo l'utente può decidere e la scelta è registrata come differenza voluta.
@@ -1289,6 +1290,7 @@ verifica la **direzione** di una correzione `fix`, non la sua bontà (la giudica
 blocco); un bug che richiederebbe un **test nuovo** dopo il congelamento non si gestisce nel gate: è
 una nuova richiesta di lavoro. `normalize.drop` è potente e va approvato con la suite. La parità prova
 l'assenza di differenze osservabili su ciò che è dichiarato e provato, non l'equivalenza totale.
+
 ## Ambienti: sviluppo, staging, production
 
 Ogni app sviluppata con yano ha tre ambienti, **imposti dal motore**: nessun agente li sceglie, nessun

@@ -83,14 +83,23 @@ test("refactoring: blocchi che non coprono l'inventario sono rifiutati", () => {
   assert.match(r.error, /non coperte: e2/);
 });
 
-test("refactoring: pauseBefore mette staging in approvazione, non lo fa partire", () => {
-  const task = mk();
-  for (const s of ["inventory", "proposal", "baseline", "stability", "rewrite", "blockqa", "parity", "scan", "security", "migration"]) task.steps[s].status = "done";
-  task.decisions = { proposal: { ok: true } };
-  engine.admit(task);
-  assert.equal(task.steps.staging.status, "approval");
-  assert.equal(task.pending.kind, "staging");
-  assert.equal(task.assignments.deployer, undefined);
+test("refactoring: su un'app il motore aggiunge staging/approve/release e il merge apre lo staging", () => {
+  const { task } = engine.createTask(playbook, { id: "t68", title: "rifacimento", description: "", team: "dev", worktree: "/w", port: 3100, app: "sito", project: "/p", enforceApp: true });
+  assert.deepEqual(task.playbook.steps.slice(-4).map((s) => s.id), ["merge", "staging", "approve", "release"]);
+  assert.deepEqual(task.playbook.steps.find((s) => s.id === "approve").fixes, ["rewrite", "blockqa"]);
+});
+
+test("refactoring: il merge senza piano di migrazione non apre lo staging", () => {
+  const { task } = engine.createTask(playbook, { id: "t68", title: "rifacimento", description: "", team: "dev", worktree: "/w", port: 3100, app: "sito", project: "/p", enforceApp: true });
+  for (const s of ["inventory", "proposal", "baseline", "stability", "rewrite", "blockqa", "parity", "scan", "security"]) task.steps[s].status = "done";
+  task.steps.migration.status = "done";
+  task.steps.migration.files = ["consegne/refactoring/migrazione.md"];
+  task.steps.merge.status = "merging";
+  const r = engine.merged(task, "merge", { ok: true, commit: "abc1234" });
+  assert.ok(r.ok);
+  assert.equal(task.steps.merge.status, "blocked");
+  assert.match(task.steps.merge.blockReason, /staging fermo: manca consegne\/refactoring\/rollback\.md/);
+  assert.equal(task.release, undefined, "nessuna versione in staging senza piano completo");
 });
 
 test("refactoring: i blocchi avanzano uno per volta, rewrite done solo dopo l'ultimo", () => {
