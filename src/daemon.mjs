@@ -25,7 +25,7 @@ import { scan, writeScan } from "./scan.mjs";
 import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
 import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
-import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks } from "./config.mjs";
+import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
 import { ensureReport, reportPath, readReport, writeReport, labelTriage } from "./tests.mjs";
@@ -290,6 +290,20 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const dispatch = async (task, role) => {
     const a = task.assignments[role];
     if (!a) return;
+    // Il cambio di modello per questo task (v38, §C.4): il marker si consuma al primo dispatch del
+    // passo, quindi una sola riapertura, con la sessione del passo e il modello nuovo.
+    const parked = task.pendingModels?.[role];
+    if (parked && a.step === parked.step) {
+      delete task.pendingModels[role];
+      if (!Object.keys(task.pendingModels).length) delete task.pendingModels;
+      try { await relaunch(agentId(task, role)); save(task); return; }
+      catch (err) {
+        task.pendingModels[role] = parked;
+        save(task);
+        log(`[${task.id}] ${role} non riavviato col modello nuovo: ${err.message}`);
+        return;
+      }
+    }
     const ref = task.tabs?.[role];
     // Passo diverso, tab aperta senza incarico, o nessuna tab (dopo `ok` o una sospensione): la tab si
     // riapre sul passo dell'incarico, quindi con la stessa sessione pi. L'incarico parte quando
@@ -991,6 +1005,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     task.manager ??= { role: task.playbook.escalateTo, model: resolveTeam(team, task.playbook, levels).manager };
     save(task);
     return task.models;
+  }
+
+  // La lista dei modelli serviti serve a risolvere un nome e ai candidati del rapporto (v38).
+  async function listServed() {
+    try {
+      return await health.listModels();
+    } catch (err) {
+      throw new Error(`lista dei modelli non leggibile: ${err.message}`);
+    }
   }
 
   async function spawnAgent(task, role) {
@@ -2128,6 +2151,25 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         try { remember(task, memory.entries.decision(task, { what: "ripresa", text: note })); } catch { /* idem */ }
       }
       return apply(task, engine.retry(task, note));
+    },
+    // I modelli di controllo di un task già esistente (v38): rapporto, o cambio del solo snapshot.
+    // Non è in TEAM_OPS: un agente di un team non la può eseguire.
+    async modelTask({ taskId, role, model, by = env.owner() }) {
+      const task = need(taskId);
+      // Un task legacy senza snapshot lo risolve e lo salva una volta, come fa lo spawn (v38, §A).
+      modelsOf(task);
+      const team = loadTeam(task.team);
+      const managers = [...new Set([task.playbook.escalateTo, ...Object.entries(team.agents ?? {}).filter(([, a]) => a.level === "manager").map(([r]) => r)])];
+      const served = await listServed();
+      if (!role && !model) return engine.modelTaskReport(task, { managers, served });
+      const resolved = pickModel(served, model);
+      const check = engine.modelTaskCheck(task, { role, model: resolved, managers });
+      if (!check.ok) throw new Error(check.error);
+      const probe = await health.probeModel(resolved);
+      if (!probe?.ok) throw new Error(`il modello non risponde come richiesto: ${probe?.detail ?? "nessuna risposta"}`);
+      const applied = engine.applyModelTask(task, { roles: check.roles, model: resolved, by });
+      save(task);
+      return { ...engine.modelTaskReport(task, { managers, served }), changed: applied.changed, restart: applied.restart };
     },
     async status({ taskId }) {
       if (!taskId) return [...tasks.values()].map(engine.summarize);

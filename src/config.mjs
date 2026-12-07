@@ -169,6 +169,13 @@ export function snapshotModels(team, playbook, levels = loadLevels()) {
   };
 }
 
+// Un nome servito per esteso, o il nome senza provider se è univoco: l'errore dice cosa manca.
+export function pickModel(served, wanted) {
+  const matches = validModelId(wanted) ? served.filter((m) => m === wanted || m.endsWith(`:${wanted}`)) : [];
+  if (matches.length !== 1) throw new Error(matches.length ? `nome ambiguo: ${matches.join(", ")}` : `modello non disponibile: ${wanted} (vedi yano model)`);
+  return matches[0];
+}
+
 // Le regole di tutti i team installati su una configurazione candidata: un solo errore e non si scrive.
 export function levelsRuleErrors(levels) {
   return listTeams().flatMap((t) => teamRuleErrors(t, levels).map((e) => `${t.name}: ${e}`));
@@ -190,11 +197,7 @@ export async function setModel(args, { listModels, probeModel, levels = loadLeve
     throw new Error(`lista dei modelli non leggibile: ${err.message}`);
   }
   // Basta il nome senza provider, se è univoco.
-  const model = (wanted) => {
-    const matches = validModelId(wanted) ? served.filter((m) => m === wanted || m.endsWith(`:${wanted}`)) : [];
-    if (matches.length !== 1) throw new Error(matches.length ? `nome ambiguo: ${matches.join(", ")}` : `modello non disponibile: ${wanted} (vedi yano model)`);
-    return matches[0];
-  };
+  const model = (wanted) => pickModel(served, wanted);
   const responds = async (m) => {
     const probe = await probeModel(m);
     if (!probe?.ok) throw new Error(`il modello non risponde come richiesto: ${probe?.detail ?? "nessuna risposta"}`);

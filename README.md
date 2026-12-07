@@ -1062,6 +1062,19 @@ vale per i task nuovi e non tocca quelli in corso. L'orchestratore è l'eccezion
 cambio chiede `yano down` + `yano up`. Un task scritto da una versione precedente (senza `task.models`) viene
 risolto e salvato una volta sola, prima del primo spawn.
 
+**Un task già bloccato dal controllo non indipendente si sblocca dal task, non dai livelli.** Se la storia
+degli autori contiene il modello che lo snapshot usa per un ruolo di controllo, ogni consegna di quel controllo
+è rifiutata e il retry gira a vuoto: `yano model set` non aiuta, perché vale per i task nuovi. Il percorso è
+`yano model task <task>` (autori storici, controllori dello snapshot, conflitto e modelli candidati),
+`yano model task <task> --control <modello>` (tutti e soli i controlli in conflitto) o
+`yano model task <task> <ruolo> <modello>` (un ruolo), poi `yano retry <task>`. Il cambio scrive **solo**
+`~/.yano/tasks/<id>.json` (snapshot, una voce di diario per ruolo, un marker di riavvio consumato al primo
+dispatch), non tocca `levels.json` né `team.json`, non riesegue il lavoro consegnato e non tocca file: il
+retry riparte dal controllo. Un modello che ha lavorato in un passo qualsiasi del task è rifiutato anche se
+quel passo non è fra i controlli del ruolo, un `:free` resta vietato sui ruoli manager, e se il cambio
+renderebbe uguale una coppia autore↔controllore viene rifiutato prima di scrivere. Se nessun modello servito
+è indipendente, il rapporto lo dice invece di proporre un candidato.
+
 **Quanto costa il capo.** Ogni task conta le voci *terminali* del manager (`deliver`, `question`, `blocked`;
 l'incarico che parte non conta) e i token spesi: `yano status <task>` ha il campo `manager` e il diario
 (`yano log <task>`) la sezione `## Manager` — `manager: cto (group:kimi-k3.1-pro) — 3 interventi, 41 200 token in, 3 100 out`. Serve a capire se un modello costoso è giustificato.

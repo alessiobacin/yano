@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { bareModel, ENGINE_TYPES } from "./config.mjs";
+import { bareModel, ENGINE_TYPES, isFreeModel, freeModelError } from "./config.mjs";
 import { DEV_STEPS } from "./development.mjs";
 import { withRelease } from "./apps.mjs";
 import { measuresFor } from "./visual/measures.mjs";
@@ -562,6 +562,184 @@ export function advisorEligible(task, a) {
   return true;
 }
 
+// Contratto v38: un modello della storia degli autori non può controllare. Si ricalcola dalla
+// storia, mai da un campo dichiarato (confine di sicurezza, §I).
+const INDEPENDENCE = "controllo non indipendente";
+
+// I ruoli di controllo del playbook, uno per ruolo: i `checks` di un gate sono i `fixes` non saltati.
+export function controlRoles(task) {
+  const out = new Map();
+  for (const d of task.playbook.steps) {
+    const role = d.kind === "gate" ? d.role : d.review;
+    if (!role) continue;
+    const cur = out.get(role) ?? { role, kind: d.kind === "gate" ? "gate" : "review", checks: [] };
+    if (d.kind === "gate") cur.checks.push(...(d.fixes ?? []).filter((id) => !task.steps[id]?.skipped));
+    else cur.checks.push(d.id);
+    out.set(role, cur);
+  }
+  return [...out.values()];
+}
+
+const snapshotModel = (task, role) => task.models?.agents?.[role];
+
+// Chi ha lavorato davvero, per modello: passi e ruoli. È la storia, non la configurazione.
+const historyOf = (task, list) => {
+  const map = new Map();
+  for (const d of task.playbook.steps) {
+    for (const m of task.steps[d.id]?.[list] ?? []) {
+      const cur = map.get(bareModel(m)) ?? { model: m, steps: [], roles: [] };
+      if (!cur.steps.includes(d.id)) cur.steps.push(d.id);
+      if (d.role && !cur.roles.includes(d.role)) cur.roles.push(d.role);
+      map.set(bareModel(m), cur);
+    }
+  }
+  return [...map.values()];
+};
+
+// I `checks` in conflitto per un ruolo: il suo modello nello snapshot è anche un autore.
+const checkerHits = (task, checks, list, role) => {
+  const model = snapshotModel(task, role);
+  if (!model) return [];
+  const want = bareModel(model);
+  return [...new Set(checks.flatMap((id) => task.steps[id]?.[list] ?? []).filter((m) => bareModel(m) === want))];
+};
+
+// Ambito #9 (requisito 2): l'unione di TUTTI gli authorModels del task, non i soli `checks`.
+const authorUnion = (task) => new Set(historyOf(task, "authorModels").map((a) => bareModel(a.model)));
+
+export function modelTaskReport(task, { managers = [], served } = {}) {
+  const controls = controlRoles(task);
+  const authors = historyOf(task, "authorModels");
+  const advisors = historyOf(task, "advisorModels");
+  const lead = task.playbook.escalateTo;
+  const rows = controls.map((c) => ({
+    role: c.role, kind: c.kind, manager: managers.includes(c.role), model: snapshotModel(task, c.role) ?? null,
+    checks: c.checks,
+    conflicts: checkerHits(task, c.checks, "authorModels", c.role),
+    // L'advisor conta per chi controlla, tranne il capo del team: lo fa già `independent()`.
+    advisorConflicts: c.role === lead ? [] : checkerHits(task, c.checks, "advisorModels", c.role),
+  }));
+  const independentOk = rows.every((c) => c.model && independent(task, c.checks, [c.model], { lead: c.role === lead }));
+  const used = authorUnion(task);
+  const candidates = (served ?? []).map((m) => ({ model: m, per: rows.filter((c) => candidateOk(task, c, m, managers, used)).map((c) => c.role) })).filter((c) => c.per.length);
+  if (served && rows.length && !candidates.length) throw new Error(`nessun modello indipendente fra quelli serviti: ${authors.length} modelli nella storia degli autori`);
+  return {
+    taskId: task.id, state: task.status, frozen: !!task.models, managers,
+    authors, advisors, controls: rows, independent: independentOk, candidates, changed: [], restart: [],
+  };
+}
+
+function candidateOk(task, control, model, managers, used) {
+  const bare = bareModel(model);
+  if (used.has(bare)) return false;
+  if (managers.includes(control.role) && isFreeModel(model)) return false;
+  if (control.role === task.playbook.escalateTo) return true;
+  return !control.checks.some((id) => (task.steps[id]?.advisorModels ?? []).some((m) => bareModel(m) === bare));
+}
+
+/**
+ * Le stesse coppie autore↔controllore di `modelRuleErrors`, ma sullo snapshot del task (v38, §C.2).
+ * Nessuna regola advisor in più: quelle restano in `modelRuleErrors`.
+ */
+export function snapshotRuleErrors(task, models = task.models) {
+  const model = (role) => models?.agents?.[role];
+  const out = [];
+  const pair = (author, checker, step) => {
+    if (author && checker && model(author) && bareModel(model(author)) === bareModel(model(checker))) out.push(`passo ${step}: ${author} e ${checker} usano lo stesso modello (${model(author)})`);
+  };
+  const gates = task.playbook.steps.filter((s) => s.kind === "gate");
+  for (const s of task.playbook.steps) {
+    if (s.type === "merge") pair(task.playbook.escalateTo, s.review, s.id);
+    else if (s.type === "scan" || s.type === "visual" || s.kind === "gate") continue;
+    else {
+      pair(s.role, s.review, s.id);
+      for (const g of gates) if (g.fixes?.includes(s.id)) pair(s.role, g.role, g.id);
+    }
+  }
+  return [...new Set(out)];
+}
+
+// Validazioni di §C.1 senza I/O: modello servito e sonda li controlla il daemon, che ha la lista.
+export function modelTaskCheck(task, { role, model, managers = [] } = {}) {
+  if (task.status !== "running") return { ok: false, error: `il task ${task.id} non è in corso (stato: ${task.status})` };
+  const controls = controlRoles(task);
+  const lead = task.playbook.escalateTo;
+  const inConflict = controls.filter((c) => checkerHits(task, c.checks, "authorModels", c.role).length);
+  let roles;
+  if (role) {
+    if (!controls.some((c) => c.role === role)) return { ok: false, error: `ruolo non di controllo: ${role} (controllori: ${controls.map((c) => c.role).join(", ")})` };
+    if (!inConflict.some((c) => c.role === role)) return { ok: false, error: `ruolo ${role} non è in conflitto su ${task.id}: niente da cambiare` };
+    roles = [role];
+  } else {
+    if (!inConflict.length) return { ok: false, error: `nessun controllo in conflitto su ${task.id}: niente da cambiare` };
+    roles = inConflict.map((c) => c.role);
+  }
+  if (roles.some((r) => managers.includes(r)) && isFreeModel(model)) return { ok: false, error: freeModelError(model) };
+  const bare = bareModel(model);
+  const used = task.playbook.steps.map((d) => d.id).filter((id) => (task.steps[id]?.authorModels ?? []).some((m) => bareModel(m) === bare));
+  if (used.length) return { ok: false, error: `il modello ${model} ha lavorato in questo task (${used.join(", ")}): serve un modello che non compaia nella storia degli autori` };
+  // Solo le coppie introdotte dal cambio: uno snapshot già coerente non si boccia per altro.
+  const before = new Set(snapshotRuleErrors(task));
+  const clone = { ...task.models, agents: { ...(task.models?.agents ?? {}), ...Object.fromEntries(roles.map((r) => [r, model])) } };
+  const introduced = snapshotRuleErrors(task, clone).filter((e) => !before.has(e));
+  if (introduced.length) return { ok: false, error: `il cambio romperebbe il controllo incrociato: ${introduced.join("; ")}` };
+  for (const r of roles) {
+    const c = controls.find((x) => x.role === r);
+    if (!independent(task, c.checks, [model], { lead: r === lead })) {
+      const authors = [...new Set(c.checks.flatMap((id) => task.steps[id]?.authorModels ?? []))];
+      return { ok: false, error: `controllo non indipendente: ${r} userebbe ${model} e ha lavorato [${authors.join(", ")}]` };
+    }
+  }
+  return { ok: true, roles };
+}
+
+// Il passo da dispatchare per quel ruolo: quello bloccato, o il primo che il ruolo controlla.
+function restartStep(task, role) {
+  for (const id of Object.keys(task.steps)) {
+    const b = independenceBlock(task, id);
+    if (b?.role === role) return id;
+  }
+  const c = controlRoles(task).find((x) => x.role === role);
+  return c?.kind === "gate" ? c.role : c?.checks[0] ?? role;
+}
+
+/**
+ * Scrive il nuovo modello nel solo snapshot del task, con una voce di diario e un marker di riavvio
+ * (`pendingModels`) che il dispatch consuma: qui non si rilancia nessun processo (v38, §C.3).
+ */
+export function applyModelTask(task, { roles, model, by = "coordinatore" }) {
+  task.models = { ...task.models, agents: { ...(task.models?.agents ?? {}) } };
+  const restart = [];
+  for (const role of roles) {
+    const from = task.models.agents[role];
+    task.models.agents[role] = model;
+    record(task, { type: "models", role, text: `${role}: ${from} -> ${model} (solo questo task, richiesto da ${by})` });
+    log(task, `modelli del task: ${role}: ${from} -> ${model} (richiesto da ${by})`);
+    const step = restartStep(task, role);
+    (task.pendingModels ??= {})[role] = { model, step, at: new Date().toISOString(), by };
+    restart.push({ role, step });
+  }
+  return { changed: roles, restart };
+}
+
+// Il blocco per non indipendenza, nuovo o legacy (solo `blockReason`/`history`, senza `blockedBy`).
+function independenceBlock(task, id) {
+  const s = task.steps[id];
+  if (s?.status !== "blocked") return null;
+  if (s.blockedBy?.kind === "independence") return s.blockedBy;
+  const reason = s.blockReason ?? (task.history ?? []).filter((h) => h.type === "blocked" && h.step === id).at(-1)?.text ?? "";
+  if (!String(reason).startsWith(INDEPENDENCE)) return null;
+  const d = def(task, id);
+  // Un passo di lavoro non è un controllo (es. blockqa, `independent: true` senza `review`):
+  // il retry lo rimette in coda come su main, `model task` non lo tocca.
+  if (d?.kind !== "gate" && !d?.review) return null;
+  const control = d?.kind === "gate" ? "gate" : "review";
+  return { kind: "independence", control, role: control === "gate" ? id : d?.review };
+}
+
+// Si consulta chi esegue, mai chi sta controllando una consegna; il QA solo se l'advisor non ha toccato ciò che prova.
+const checksOf = (task, id, control) => (control === "gate" ? (def(task, id)?.fixes ?? []) : [id]).filter((c) => !task.steps[c]?.skipped);
+
 // La QA visuale serve solo se c'è una pagina: frontend non saltato o almeno un file di interfaccia.
 const UI_FILE = [/^(app|pages|src)\/.+\.(tsx|jsx|vue|svelte|astro|html)$/, /\.(css|scss|sass|less)$/, /^public\//];
 export function visualApplicable(task) {
@@ -699,7 +877,8 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     if (!independent(task, checked, models, { lead: role === task.playbook.escalateTo })) {
       delete task.assignments[role];
       step.status = "blocked";
-      const reason = `controllo non indipendente: chi controlla ha usato [${models.join(", ")}], chi ha lavorato [${checked.flatMap((c) => task.steps[c].authorModels).join(", ")}]. Cambia modello con "yano model set" e poi riprendi il task.`;
+      step.blockedBy = { kind: "independence", control: a.kind, role, at: new Date().toISOString() };
+      const reason = `${INDEPENDENCE}: chi controlla ha usato [${models.join(", ")}], chi ha lavorato [${checked.flatMap((c) => task.steps[c].authorModels).join(", ")}]. Per questo task: "yano model task ${task.id}" mostra autori, controllori e candidati; "yano model task ${task.id} --control <modello>" cambia i controlli in conflitto di questo task. Un "yano model set" vale per i task nuovi, non sblocca questo.`;
       log(task, reason);
       record(task, { ...entry, type: "blocked", text: reason });
       return { ok: true, effects: [{ type: "notify", event: "blocked", step: id, reason }, ...schedule(task)] };
@@ -1365,12 +1544,29 @@ export function parseReviewAnswer(text) {
 }
 
 // Riprende i passi bloccati; note porta la decisione o l'indicazione a chi lavora.
+// Un passo fermato dal controllo non indipendente riparte dal controllo, non dal lavoro (v38, §D).
 export function retry(task, note) {
   const blocked = Object.entries(task.steps).filter(([, s]) => s.status === "blocked");
   if (!blocked.length) return { ok: false, error: "nessun passo bloccato", effects: [] };
+  // O tutti o niente: un conflitto ancora aperto non tocca nemmeno gli altri passi bloccati.
+  for (const [id] of blocked) {
+    const b = independenceBlock(task, id);
+    if (!b) continue;
+    const checks = checksOf(task, id, b.control);
+    const model = snapshotModel(task, b.role);
+    if (independent(task, checks, model ? [model] : [], { lead: b.role === task.playbook.escalateTo })) continue;
+    const authors = [...new Set(checks.flatMap((c) => task.steps[c]?.authorModels ?? []))];
+    return { ok: false, error: `${INDEPENDENCE} su ${task.id}, ${id}: chi controlla usa ${model ?? b.role} e ha lavorato [${authors.join(", ")}]; per questo task: yano model task ${task.id}`, effects: [] };
+  }
   for (const [id, s] of blocked) {
     const d = def(task, id);
-    Object.assign(s, { status: d.type === "merge" || ENGINE_TYPES.has(d.type) ? "pending" : "queued", round: 0, escalations: 0 });
+    const b = independenceBlock(task, id);
+    const status = b ? (b.control === "gate" ? "pending" : "review_queued") : d.type === "merge" || ENGINE_TYPES.has(d.type) ? "pending" : "queued";
+    Object.assign(s, { status, round: 0, escalations: 0 });
+    if (b) {
+      delete s.blockedBy;
+      delete s.blockReason;
+    }
     if (note) s.feedback.push(`Indicazioni dell'orchestratore: ${note}`);
     log(task, `ripreso: ${id}`);
     record(task, { type: "retry", step: id, text: `Ripreso${note ? ` con indicazioni: ${note}` : ""}` });

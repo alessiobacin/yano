@@ -29,7 +29,7 @@ import * as memory from "../src/memory.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
 import * as design from "../src/design.mjs";
-import { parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApprove, parseInventory, parseParity } from "../src/cliargs.mjs";
+import { parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseModelTask, parseApprove, parseInventory, parseParity } from "../src/cliargs.mjs";
 import { inventory } from "../src/inventory.mjs";
 import readline from "node:readline";
 
@@ -81,6 +81,9 @@ yano model set orchestrator|manager|advisor <modello>   il livello: vale per tut
 yano model set workers <controllori> [<autori> ...]     chi controlla parte dal primo
 yano model set <team> <ruolo> <modello>                 eccezione dichiarata per un ruolo
 yano model set <team> advisor <modello|off>             consulente per i task che non si chiudono
+yano model task <task>       autori, controllori e conflitti di un task già creato
+yano model task <task> --control <modello>   cambia i soli controlli in conflitto di quel task
+yano model task <task> <ruolo> <modello>     un solo ruolo di controllo di quel task
 yano cli add <team> <ruolo> <comando> "a cosa serve"
 yano cli list [team]
 yano shots <url> [cartella]  screenshot delle 9 misure (desktop, poi telefono e tablet in emulazione touch); chiaro per tutte, scuro per un campione per fase
@@ -638,6 +641,18 @@ async function modelCommand(sub, ...rest) {
     const message = await setModel(rest, { listModels: health.listModels, probeModel: health.probeModel });
     console.log(`${message}. Vale per i nuovi task.`);
     if (rest[0] === "orchestrator") console.log("l'orchestratore rilegge il livello all'avvio: yano down e up.");
+    return;
+  }
+  // I modelli dei controlli di un task già esistente (v38): il cambio globale non li tocca.
+  if (sub === "task") {
+    const { taskId, role, control, model } = parseModelTask(rest);
+    const r = await engine({ op: "modelTask", taskId, ...(control !== undefined ? { model: control } : role ? { role, model } : {}) });
+    if (r.changed?.length) console.log(`cambiati: ${r.changed.join(", ")} (solo questo task)`);
+    console.log(`task ${r.taskId} (${r.state}): chi ha lavorato ${r.authors.map((a) => `${a.model} [${a.steps.join(", ")}]`).join("; ") || "(nessuno)"}`);
+    for (const c of r.controls) console.log(`  ${c.role.padEnd(12)}${c.kind.padEnd(7)}${c.model ?? "(nessuno)"}  controlla ${c.checks.join(", ") || "(niente)"}${c.conflicts.length ? `  CONFLITTO: ${c.conflicts.join(", ")}` : ""}`);
+    console.log(`indipendente: ${r.independent ? "sì" : "no"}`);
+    console.log(`candidati: ${r.candidates.map((c) => `${c.model} (${c.per.join(", ")})`).join("; ") || "(nessuno)"}`);
+    if (r.restart?.length) console.log(`al prossimo dispatch: ${r.restart.map((x) => `${x.role} su ${x.step}`).join(", ")} — poi yano retry ${r.taskId}`);
     return;
   }
   const levels = loadLevels();

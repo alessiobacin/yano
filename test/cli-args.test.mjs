@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   splitArgs, SPECS, parseTask, parseQueueAdd, parseDesign, parseScan, parseContext,
-  parseResume, parseCeleris, parseAnalystStats, parseMemory,
+  parseResume, parseCeleris, parseAnalystStats, parseMemory, parseModelTask,
 } from "../src/cliargs.mjs";
 
 const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "yano.mjs");
@@ -62,7 +62,7 @@ const CASES = {
   logs: { argv: [], values: {}, positional: [] },
   demo: { argv: ["/tmp/app"], values: {}, positional: ["/tmp/app"] },
   cli: { argv: ["add", "dev", "backend", "node", "serve"], values: {}, positional: ["add", "dev", "backend", "node", "serve"] },
-  model: { argv: ["set", "dev", "backend", "x"], values: {}, positional: ["set", "dev", "backend", "x"] },
+  model: { argv: ["task", "t59", "--control", "group:kimi-k3.1-pro"], values: { "--control": "group:kimi-k3.1-pro" }, positional: ["task", "t59"] },
   shots: { argv: ["https://example.test"], values: {}, positional: ["https://example.test"] },
   status: { argv: ["t1"], values: {}, positional: ["t1"] },
   queue: { argv: ["add", "/tmp/p", "titolo", "brief", "dev", "feature", "--after", "q1,q2", "--needs-user", "--parallel"], values: { "--after": "q1,q2", "--needs-user": true, "--parallel": true }, positional: ["add", "/tmp/p", "titolo", "brief", "dev", "feature"] },
@@ -83,6 +83,14 @@ for (const [cmd, c] of Object.entries(CASES)) {
     assert.deepEqual(splitArgs(c.argv, SPECS[cmd]), { values: c.values, positional: c.positional });
   });
 }
+
+test("model task: rapporto, --control e forma per ruolo", () => {
+  assert.deepEqual(parseModelTask(["t59"]), { taskId: "t59", role: undefined, model: undefined });
+  assert.deepEqual(parseModelTask(["t59", "--control", "group:kimi-k3.1-pro"]), { taskId: "t59", control: "group:kimi-k3.1-pro" });
+  assert.deepEqual(parseModelTask(["t59", "reviewer", "group:kimi-k3.1-pro"]), { taskId: "t59", role: "reviewer", model: "group:kimi-k3.1-pro" });
+  assert.throws(() => parseModelTask([]), /uso: yano model task/);
+  assert.throws(() => parseModelTask(["t59", "--sconosciuto"]), /uso: flag sconosciuto/);
+});
 
 // Regressione: senza --design il nome del team spariva (dj = -1 rendeva "preso" l'indice 0).
 test("task senza --design: team e playbook restano al loro posto", () => {

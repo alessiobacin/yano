@@ -11033,3 +11033,363 @@ Test che saranno scritti (elenco vincolante):
 - Il tipo non si cambia a task in corso: per un altro tipo serve un task nuovo (la scelta è
   dell'utente e resta nel task).
 - Nessuna nuova rotta HTTP o comando MQTT: il campo viaggia nelle op esistenti.
+# Contratto v38 — sbloccare un task quando il controllo non è più indipendente (task t73)
+
+Vale per il motore e la CLI. **Nessuna rotta HTTP nuova, nessun argomento MQTT nuovo**: l'operazione
+`modelTask` sta nelle `ops` del daemon come `retry`/`resume`, quindi **solo il coordinatore** la può
+eseguire (`TEAM_OPS` non cambia: un container non la vede). Nessun frontend.
+
+## A. Il caso che si sblocca
+
+Un task congela alla creazione i modelli di ogni ruolo (`task.models`, contratto v32 §B-bis); spawn,
+retry, resume e riavvio leggono **quello snapshot**. Se la storia degli autori contiene un modello che
+lo snapshot usa per un ruolo di controllo, ogni consegna di quel controllo viene rifiutata da
+`independent()` e il passo resta `blocked` — per sempre, perché `yano model set` cambia solo i livelli
+globali dei task **futuri**.
+
+Caso reale t59: autori storici `muse-spark-1.3-contributor` e `deepseek-v4.1-flash`; snapshot con
+`reviewer`, `qa` e `security` = `muse-spark-1.3-contributor`. Ogni retry ripete lo stesso conflitto.
+
+**Vale anche per i task già bloccati da questa versione** (t59 compreso): hanno solo `blockReason` e la
+voce `blocked` in `history`, **senza** il marker nuovo `blockedBy` (§D). Il recupero deve funzionare su
+quelli, senza riscrivere la storia.
+
+## B. Rapporto: chi ha lavorato, chi controlla, dove si sovrappone
+
+Operazione (sola lettura):
+
+```json
+{ "op": "modelTask", "taskId": "t59" }
+```
+
+### B.1 Cosa sono `checks` (la definizione che conta)
+
+- **review** (passo di lavoro o `type: "merge"`): `checks = [<passo revisionato>]`, cioè l'id del passo
+  il cui `review` è quel ruolo.
+- **gate** (`kind: "gate"`): `checks = gate.fixes.filter((id) => !task.steps[id]?.skipped)`, **non** il
+  gate stesso. È esattamente ciò che fa `engine.submit` (`const checked = (a.kind === "gate" ? d.fixes : [id]).filter((c) => !task.steps[c].skipped)`).
+  In `feature` i gate sono `qa` e `security`, entrambi con `fixes: ["backend", "frontend"]`: i loro
+  conflitti si calcolano dagli autori di `backend` e `frontend`. Un `fixes` saltato non entra nei
+  `checks`; se sono saltati tutti, `checks` e `conflicts` sono vuoti e quel controllo non ha nulla da
+  confrontare.
+- `conflicts` = unione, sui `checks`, dei modelli (`bareModel`) presenti sia in
+  `task.steps[check].authorModels` sia nello snapshot del ruolo; `advisorConflicts` l'analogo con
+  `advisorModels` (che `independent()` confronta tranne per `escalateTo`). I `checks` servono **solo** a
+  questo, agli advisor e a `independent()`.
+- **Ambito diverso per il rifiuto del modello (requisito 2).** Il divieto di §C.1 #9 e il filtro dei
+  `candidates` usano l'**unione di `task.steps[*].authorModels` di tutto il task**, non i soli
+  `checks`: il modello scelto deve essere diverso da **tutti** gli autori storici. Un modello che ha
+  lavorato soltanto in un passo fuori dai `checks` di quel ruolo è comunque rifiutato, sia nella forma
+  per ruolo sia nel bulk, senza scrivere niente. I `checks` restano la base dei conflitti del ruolo.
+- Il marker di riavvio (§C.3) usa invece il **passo da dispatchare**: il passo revisionato per una
+  review, l'**id del gate** (`qa`, `security`) per un gate.
+
+### B.2 Fixture di riferimento t59 (brief, senza backend in conflitto)
+
+```json
+{
+  "taskId": "t59",
+  "state": "running",
+  "frozen": true,
+  "managers": ["cto"],
+  "authors": [
+    { "model": "muse-spark-1.3-contributor", "steps": ["backend", "merge"], "roles": ["backend"] },
+    { "model": "deepseek-v4.1-flash", "steps": ["backend", "frontend"], "roles": ["backend", "frontend"] }
+  ],
+  "advisors": [],
+  "controls": [
+    { "role": "cto", "kind": "review", "manager": true, "model": "group:kimi-k3.1-pro", "checks": ["plan"], "conflicts": [], "advisorConflicts": [] },
+    { "role": "reviewer", "kind": "review", "manager": false, "model": "muse-spark-1.3-contributor", "checks": ["backend", "frontend"], "conflicts": ["muse-spark-1.3-contributor"], "advisorConflicts": [] },
+    { "role": "qa", "kind": "gate", "manager": false, "model": "muse-spark-1.3-contributor", "checks": ["backend", "frontend"], "conflicts": ["muse-spark-1.3-contributor"], "advisorConflicts": [] },
+    { "role": "security", "kind": "gate", "manager": false, "model": "muse-spark-1.3-contributor", "checks": ["backend", "frontend"], "conflicts": ["muse-spark-1.3-contributor"], "advisorConflicts": [] },
+    { "role": "backend", "kind": "review", "manager": false, "model": "deepseek-v4.1-flash", "checks": ["merge"], "conflicts": [], "advisorConflicts": [] }
+  ],
+  "independent": false,
+  "candidates": [
+    { "model": "group:kimi-k3.1-pro", "per": ["cto", "reviewer", "qa", "security", "backend"] },
+    { "model": "group:altro-controllore", "per": ["cto", "reviewer", "qa", "security", "backend"] }
+  ],
+  "changed": [],
+  "restart": []
+}
+```
+
+- `backend` è **dual-use** (autore e controllore del merge) ma qui **non** è in conflitto: `merge` ha
+  `authorModels: ["muse-spark-1.3-contributor"]` e il suo modello è `deepseek-v4.1-flash`. Dual-use non
+  significa conflitto.
+- L'**advisor è assente** (`advisors: []`): con un advisor `kimi-k3.1-pro` quel candidato sarebbe
+  legittimamente rifiutato da `independent()` per `reviewer`/`qa`/`security`.
+- `candidates` è un array di **oggetti** `{ model, per }`: `per` elenca i ruoli di controllo per cui
+  quel modello passa i controlli individuali #8/#9/#12. #9 si misura sull'**unione di tutti gli
+  `authorModels` del task** (requisito 2), non sui soli `checks`: un modello usato una volta da un
+  autore qualsiasi non compare in `candidates` per nessun ruolo. Le collisioni fra coppie
+  autore↔controllore dipendono dall'insieme, e le giudica §C.2 al momento dell'applicazione.
+- `managers`: ruoli con livello `manager` del team più `playbook.escalateTo` (li calcola il daemon con
+  `loadTeam`, il motore resta puro). `manager: true` sulla voce corrispondente.
+- `state` diverso da `running` non impedisce il rapporto; impedisce solo la scrittura (§C.1).
+- `frozen` è `true` quando il task ha lo snapshot (`task.models`); un task legacy viene risolto e salvato
+  una volta dall'operazione, prima del rapporto, come fa lo spawn.
+
+### B.3 Fixture sintetica "merge" (solo per il dual-use)
+
+Stessa forma, con `merge.authorModels: ["muse-spark-1.3-contributor", "deepseek-v4.1-flash"]`: qui
+`backend` è **in conflitto** su `checks: ["merge"]` e il retry resta rifiutato finché non si cambia
+anche lui (§C.2, §G.5). Non è la fixture di t59: sono due casi distinti e i test non li mescolano.
+
+## C. Applicare: un solo snapshot, un solo file, nessun processo toccato
+
+```json
+{ "op": "modelTask", "taskId": "t59", "model": "<modello>", "by": "coordinatore" }
+{ "op": "modelTask", "taskId": "t59", "role": "reviewer", "model": "<modello>", "by": "coordinatore" }
+```
+
+- **Senza `role`**: si cambiano, in un colpo solo, **tutti e soli** i ruoli di controllo in conflitto.
+- **Con `role`**: si cambia solo quel ruolo, che deve essere un ruolo di controllo **e** in conflitto.
+
+### C.1 Validazione (niente scritto finché non passano tutte)
+
+| # | caso | errore (prefisso stabile, verificato dai test) |
+|---|---|---|
+| 1 | task non in corso | `il task <id> non è in corso (stato: <stato>)` |
+| 2 | ruolo non di controllo | `ruolo non di controllo: <r> (controllori: <elenco derivato dal playbook>)` |
+| 3 | ruolo di controllo ma senza conflitto | `ruolo <r> non è in conflitto su <id>: niente da cambiare` |
+| 4 | nessun controllo in conflitto (forma senza `role`) | `nessun controllo in conflitto su <id>: niente da cambiare` |
+| 5 | modello assente/ambiguo | `modello non disponibile: <x> (vedi yano model)` / `nome ambiguo: a, b` |
+| 6 | lista modelli illeggibile | `lista dei modelli non leggibile: …` |
+| 7 | il modello non risponde | `il modello non risponde come richiesto: <dettaglio>` |
+| 8 | modello gratuito per un ruolo manager | `il modello <m> è gratuito: orchestratore, manager e advisor vogliono un modello più capace` (stesso testo di `setModel`/`freeOversightErrors`) |
+| 9 | modello nella storia degli autori del task (unione di `task.steps[*].authorModels`, **non** solo i `checks`) | `il modello <m> ha lavorato in questo task (<passi>): serve un modello che non compaia nella storia degli autori` |
+| 10 | nessun candidato indipendente (rapporto) | `nessun modello indipendente fra quelli serviti: <n> modelli nella storia degli autori` |
+| 11 | il cambio romperebbe il controllo incrociato | `il cambio romperebbe il controllo incrociato: <autore> e <controllore> usano lo stesso modello (<modello>)` |
+| 12 | dopo il cambio un controllo resterebbe non indipendente | `controllo non indipendente: …` |
+
+I `:free` sono vietati **solo** per `escalateTo` e per ogni ruolo dichiarato `level: "manager"`, con lo
+stesso errore già usato da `yano model set` e da `freeOversightErrors`: un controllo `:free` su un
+lavoratore resta ammesso, come oggi.
+
+#9 vale **per entrambe le forme** (per ruolo e `--control`) e guarda l'intero task: se un autore ha
+usato quel modello in un passo che il ruolo non controlla, il cambio è rifiutato lo stesso e non
+scrive `task.json`, `levels.json` né `team.json`. Lo stesso insieme alimenta il filtro dei
+`candidates`.
+
+### C.2 Validazione dello snapshot risultante (non solo della storia)
+
+Prima di scrivere, il motore costruisce un **clone** di `task.models` con i ruoli nuovi e ci applica
+`snapshotRuleErrors(task, clone)` (nuova funzione pura in `src/engine.mjs`): le stesse coppie
+autore↔controllore di `modelRuleErrors` (`src/config.mjs:277-311`) — `s.role`/`s.review` di ogni passo
+di lavoro, `escalateTo`/`s.review` per il merge, `s.role`/`g.role` per ogni gate che elenca il passo in
+`fixes` — confrontate con `bareModel`. **Nessuna regola advisor in più** (`modelRuleErrors` resta
+l'unico posto di quelle). Si rifiutano solo le coppie **introdotte dal cambio** (uguali dopo, diverse
+prima), così uno snapshot già coerente non viene bocciato per coppie che non c'entrano.
+
+- Sulla **fixture t59** (§B.2) il bulk `--control group:kimi-k3.1-pro` **riesce**: cambia solo
+  `reviewer`, `qa`, `security` (gli unici in conflitto) e `backend` resta `deepseek-v4.1-flash`, quindi
+  nessuna coppia diventa uguale.
+- Sulla **fixture merge** (§B.3) lo stesso bulk è **rifiutato** (#11): porterebbe anche `backend` su
+  `group:kimi-k3.1-pro`, e `backend` (autore) ↔ `reviewer`/`qa`/`security` (controllori) diventerebbero
+  la stessa coppia; alla prima ripresa di `backend` il task si ri-bloccherebbe.
+
+### C.3 Scrittura: snapshot + audit + marker di riavvio
+
+1. `task.models.agents[role] = <modello risolto>` per i soli ruoli cambiati; `levels`, `manager`,
+   `advisor` dello snapshot restano identici;
+2. una voce di diario per ruolo cambiato: `record(task, { type: "models", role, text: "<role>: <da> -> <a> (solo questo task, richiesto da <by>)" })`
+   più una riga di `log()`;
+3. un **marker** per ruolo, che non tocca processi:
+   `task.pendingModels[role] = { model: <nuovo>, step: <passo da dispatchare>, at, by }`
+   (`step` = passo revisionato per una review, **id del gate** per un gate);
+4. `save(task)` (temp + rename) del **solo** `~/.yano/tasks/<id>.json`.
+
+**L'operazione non rilancia nessun agente.** Dopo un blocco per indipendenza l'incarico del
+controllore è già cancellato (`delete task.assignments[role]`), quindi una `relaunch` immediata
+arriverebbe a `spawnAgent` con `assignment.step` indefinito (`sessionId` `…-idle`) e la tab verrebbe
+riaperta due volte; e un ruolo in conflitto **può** avere un incarico attivo su un altro passo.
+La risposta riporta `restart: [{ role, step }]`, non un riavvio avvenuto.
+
+### C.4 Rilancio differito nel dispatch (una sola riapertura)
+
+In `dispatch(task, role)` (`src/daemon.mjs`), prima del ramo `!ref` e prima di ogni brief:
+
+```js
+const parked = task.pendingModels?.[role];
+if (parked && task.assignments[role]?.step === parked.step) {
+  delete task.pendingModels[role];              // niente doppie riaperture
+  try { await relaunch(agentId(task, role)); save(task); return; }
+  catch (err) { task.pendingModels[role] = parked; save(task); log(...); return; }
+}
+```
+
+- parte **solo** con un effetto `dispatch` reale e un incarico attivo su **quel** passo: `a.step`
+  esiste, quindi `relaunch` → `spawnAgent` usa `assignment.step` e `sessionId` resta quello del passo
+  (nessun `…-idle`);
+- se il ruolo è occupato su un **altro** passo, il marker resta pendente e il dispatch prosegue
+  normale: nessun incarico sano interrotto, nessun processo toccato;
+- il marker si cancella **prima** del rilancio: la presenza che rientra non lo trova e riceve il brief,
+  con **una sola** riapertura;
+- se `relaunch` fallisce, snapshot e marker restano su file e si riprova al dispatch successivo;
+- il nuovo `--model` arriva al processo perché `spawnAgent` legge `modelsOf(task).agents[role]`, cioè
+  lo snapshot appena scritto.
+
+`--session-id` è per agente **e passo** (`herdr.sessionId(id, step)`), quindi la conversazione continua.
+Nessun incarico nasce qui: il riavvio non riesegue lavoro.
+
+**Nessun altro file**: né `levels.json` né `team.json`, nessun effetto git, nessun file di progetto,
+nessun comando shell.
+
+## D. Retry: riprende dal controllo, non dal lavoro
+
+Blocco nuovo: la consegna rifiutata per non indipendenza registra sul passo controllato
+
+```json
+"blockedBy": { "kind": "independence", "control": "review", "role": "reviewer", "at": "<iso>" }
+```
+
+**Task già bloccati (t59 e i precedenti a questa versione) non hanno `blockedBy`.** Il motore li
+riconosce dallo stato persistito senza toccare la storia: passo `blocked` con `blockReason` che inizia
+per `controllo non indipendente`, oppure ultima voce `history` di tipo `blocked` con lo stesso
+prefisso. Il passo controllato si deduce dal playbook: `kind: "gate"` → gate, altrimenti review.
+
+`engine.retry` cambia solo per questi passi:
+
+- conflitto **ancora presente** con lo snapshot attuale → `{ ok: false }` con
+  `controllo non indipendente su <id>, <passo>: …; per questo task: yano model task <id>` e
+  **nessun passo viene toccato** (nemmeno gli altri bloccati: o tutti o niente);
+- conflitto **risolto** → il passo torna a `review_queued` (controllo `review`) o `pending`
+  (controllo `gate`), e `blockedBy`/`blockReason` si cancellano. Il lavoro consegnato resta (`summary`,
+  `files`, `authorModels` invariati): **non si riesegue il lavoro, non si tocca un file, nessun effetto
+  `commit`**. Gli altri passi bloccati si riprendono come oggi;
+- il dispatch di quel passo consuma `pendingModels` e rilancia il controllore (§C.4).
+
+`independent()` **non cambia**: qualunque modello presente nella storia degli autori continua a
+essere rifiutato, anche se è il manager o l'advisor; non esistono eccezioni implicite né un'eccezione
+"utente".
+
+## E. Il messaggio del blocco
+
+`engine.submit`, ramo non indipendente, sostituisce il testo attuale (che suggeriva solo
+`yano model set`) con uno che indichi il comando per **questo** task:
+
+```
+controllo non indipendente: chi controlla ha usato [<modelli>], chi ha lavorato [<autori>].
+Per questo task: "yano model task <id>" mostra autori, controllori e candidati;
+"yano model task <id> --control <modello>" cambia i controlli in conflitto di questo task.
+Un "yano model set" vale per i task nuovi, non sblocca questo.
+```
+
+## F. CLI `yano model task`
+
+```
+yano model task <task>                       rapporto (§B)
+yano model task <task> --control <modello>   tutti i ruoli di controllo in conflitto, o niente (§C.2)
+yano model task <task> <ruolo> <modello>     un solo ruolo di controllo
+```
+
+Percorso per t59 (funziona su tutta la fixture §B.2, senza toccare `backend`):
+
+```
+yano model task t59
+yano model task t59 --control group:kimi-k3.1-pro
+yano retry t59
+```
+
+Forma esplicita, equivalente e più stretta (solo i tre controllori):
+
+```
+yano model task t59 reviewer group:kimi-k3.1-pro
+yano model task t59 qa group:kimi-k3.1-pro
+yano model task t59 security group:kimi-k3.1-pro
+yano retry t59
+```
+
+Se il rapporto segnala anche `backend` (fixture merge §B.3, caso diverso da t59), il bulk è rifiutato:
+si sblocca con un modello diverso da quello dei controllori, per esempio
+`yano model task t59 backend group:altro-controllore`, e poi `yano retry t59`.
+
+`--control` è l'unico flag nuovo: va dichiarato nella riga di `USAGE` di `bin/yano.mjs` **e** in
+`SPECS.model.flags` di `src/cliargs.mjs` (la guardia di `test/cli-args.test.mjs` confronta i due e
+fallisce se divergono), con il caso corrispondente in `CASES.model`; il parsing resta in
+`modelCommand`. Il resto di `yano model` non cambia. `yano retry <task>` resta l'unico modo di
+riprendere; non esiste un `retry --force` che scavalchi l'indipendenza.
+
+## G. Criteri di accettazione (verificabili)
+
+1. Riprodotto il caso t59: snapshot con reviewer/qa/security = modello di un autore, livelli globali
+   cambiati dopo la creazione, `retry` rifiutato con il comando `yano model task <id>` nel testo.
+2. **Legacy**: fixture bloccata **senza** `blockedBy` (solo `blockReason` + voce `history`) dopo il
+   cambio di ruolo torna a `review_queued` (o `pending` per un gate) e conserva `summary`, `files` e
+   `authorModels`.
+3. **Checks dei gate**: `qa` e `security` riportano entrambi `checks: ["backend", "frontend"]` e il
+   conflitto `muse-spark-1.3-contributor`; un `fixes` saltato non compare nei `checks`; il marker di
+   riavvio per un gate usa l'id del gate (`qa`/`security`). `modelTask qa …` e `modelTask security …`
+   sono accettati (non rifiutati dal #3).
+4. **Applicazione**: cambio atomico, una voce di diario per ruolo, **solo**
+   `~/.yano/tasks/<id>.json`; `levels.json` e `team.json` byte per byte identici; nessun processo
+   toccato dall'operazione (`restart[]` riportato, `relaunched` assente).
+5. **Dual-use**: sulla fixture merge il retry dopo i soli reviewer/QA/security è rifiutato
+   atomicamente (nessun passo toccato) per il conflitto residuo di `backend`; dopo
+   `modelTask backend group:altro-controllore` riesce. Sulla fixture merge il bulk
+   `--control group:kimi-k3.1-pro` è rifiutato (#11) **senza scritture**; dopo la configurazione per
+   ruolo, resume o nuova consegna di `backend` non ri-blocca i controllori.
+6. **Riavvio differito**: nessun rilancio nella risposta; al primo dispatch del passo, **una sola**
+   riapertura con `--model <nuovo>` e lo **stesso** `--session-id` del passo, nessun processo `…-idle`;
+   un ruolo con incarico su un altro passo non viene interrotto e il marker resta pendente; dopo il
+   rilancio il marker sparisce; se fallisce, snapshot e marker restano.
+7. `candidates` è `[{ model, per }]`, con `per` coerente con i controlli individuali; modello non
+   servito, non rispondente, già autore, `:free` su ruolo manager, ruolo non di controllo, ruolo senza
+   conflitto, nessun conflitto e nessun candidato danno gli errori di §C **senza scrivere niente**.
+   **Test esplicito dell'ambito #9**: un autore presente **solo fuori** dai `checks` del ruolo (per
+   esempio `frontend` quando si cambia `reviewer` che controlla solo `backend`) rende quel modello
+   rifiutato sia con `modelTask <ruolo> <modello>` sia con `--control <modello>`, e lo esclude dai
+   `candidates`; in entrambi i casi nessuna scrittura (`task.json`, `levels.json`, `team.json`) e
+   nessun marker.
+8. Dopo l'aggiornamento `retry` riporta il passo bloccato al controllo (`review_queued`/`pending`),
+   senza dispatch di lavoro e senza effetti `commit`; `status` non mostra più `blocked`.
+9. **Resume**: task con snapshot creato prima del cambio dei livelli, aggiornato con `modelTask`,
+   riesumato: il nuovo spawn legge lo snapshot modificato (script con il modello nuovo) e
+   reviewer/QA/security restano indipendenti; la semantica normale di `resume` non cambia.
+10. Riavvio del daemon (task riletto da file): snapshot nuovo **e marker pendente** restano; il marker
+    è consumato dal primo dispatch utile.
+11. **End-to-end della documentazione**: sulla fixture §B.2 la sequenza di §F (rapporto, `--control`
+    `group:kimi-k3.1-pro`, `retry`) riesce **senza** cambiare `backend`; anche la forma per ruolo
+    riesce; `candidates` non contiene il modello di un advisor (advisor assente).
+12. Conflitto sul merge mostrato nel rapporto (fixture §B.3) e correggibile con la forma per ruolo, con
+    un modello diverso da quello dei controllori.
+13. `independent()` rifiuta ancora qualunque modello della storia degli autori, manager e advisor
+    compresi; nessuna eccezione nuova. I task senza conflitto e il congelamento dei task nuovi non
+    cambiano.
+
+## H. File toccati e test
+
+`src/engine.mjs` (rapporto con `checks` dei gate = `fixes` non saltati e ruoli derivati dal playbook,
+`candidates` `{model, per}`, `snapshotRuleErrors`, apply puro con divieto `:free` per i manager e
+marker `pendingModels`, `blockedBy` + recupero legacy, retry, messaggio), `src/config.mjs` (risoluzione
+del nome modello estratta da `setModel`, stessi testi), `src/daemon.mjs` (op `modelTask` con
+`health.listModels`/`probeModel` iniettabili, `loadTeam` per i manager, rilancio differito nel
+`dispatch`), `src/cliargs.mjs` (`--control` in `SPECS.model`), `bin/yano.mjs` (routing, `--control`,
+`USAGE`), `README.md`, `docs/CHEATSHEET.md`, `docs/api-contract.md`.
+
+Test nuovi:
+- `test/model-task.test.mjs` (puro): caso t59 (§B.2) con gate su `fixes`; legacy senza `blockedBy`;
+  errori di §C; `:free` manager; autore presente **solo fuori dai `checks`** rifiutato da entrambe le
+  forme e assente dai `candidates`, senza scritture; fixture merge (§B.3) con retry rifiutato poi
+  riuscito dopo `backend`;
+  bulk dual-use rifiutato atomicamente e nessuna ri-collisione dopo resume/nuova consegna; `candidates`
+  `{model, per}`; retry; persistenza; resume; messaggio; sequenza di §F sulla fixture §B.2.
+- `test/daemon-model-task.test.mjs` (op vera su broker locale, `health`/`herdr` finti): nessun rilancio
+  nella risposta; al dispatch una sola riapertura con `--model` nuovo e `--session-id` del passo;
+  nessun `…-idle`; ruolo occupato altrove non toccato; marker consumato/conservato; fallimento del
+  rilancio che conserva marker e snapshot; riavvio del daemon con marker pendente; nessun dispatch di
+  lavoro.
+- `test/cli-args.test.mjs`: flag `--control` in `SPECS.model`/`USAGE`/`CASES.model`.
+
+## I. Confine di sicurezza
+
+L'operazione è del coordinatore (non in `TEAM_OPS`): un agente di un team non può chiamarla, e anche
+se ci riuscisse il motore ricalcola l'indipendenza dalla storia, non da un campo dichiarato. Nessun
+modello si sceglie "fidandosi": serve nella lista servita, nella sonda, non nella storia degli autori
+del task (unione di tutti i passi, non solo i `checks`), per i ruoli manager non è `:free` (parità con
+v32 §E4) e non deve introdurre coppie
+autore↔controllore uguali nello snapshot (§C.2). Il rapporto e il diario contengono nomi di modello
+(configurazione, non segreti). L'operazione non esegue shell, non tocca git, non scrive fuori da
+`~/.yano/tasks/<id>.json`; il rilancio differito passa dalla `relaunch` esistente e solo per il ruolo e
+il passo interessati.
