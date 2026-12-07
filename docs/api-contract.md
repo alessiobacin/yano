@@ -2992,7 +2992,11 @@ avvio di voce:
    coda non parte mentre è in attesa del riavvio).
 3. Se ci sono **task attivi** — almeno un incarico aperto, `Object.keys(task.assignments).length > 0` —
    non si fa altro: si aspetta il giro dopo. **Un task attivo non viene mai interrotto**, e un task
-   bloccato o con una domanda aperta non è attivo e non trattiene l'aggiornamento.
+   bloccato o con una domanda aperta non è attivo e non trattiene l'aggiornamento. Fanno eccezione
+   gli incarichi il cui lancio è stato **rinviato** perché la configurazione su disco non è più quella
+   del processo (`pending`/`restarting`, o `HEAD(root)` diverso dal commit su cui gira il motore):
+   quegli agenti non stanno girando e non ripartono prima del riavvio, quindi non trattengono
+   l'aggiornamento. L'orchestratore rinviato non conta mai (da solo non sblocca l'update).
 4. Con `phase: "pending"` e nessun task attivo, si applica l'aggiornamento e si esce (le voci
    partono al giro successivo):
    - **suite su `main`**: `runSuite(root)` con il limite di tempo di `tests.mjs`
@@ -3122,9 +3126,10 @@ git -C <root> status --porcelain
 3. Un merge `ok` di un task su un altro progetto, o di un task sul repo del motore che tocca solo
    `README.md`, **non** marca nessun aggiornamento (`phase` resta `idle`, nessun
    `~/.yano/update.json` scritto).
-4. Con `phase: "pending"` e un incarico aperto: `promote()` non avvia voci e non esegue la suite; il
-   task attivo non viene toccato (nessuna tab chiusa, nessun incarico cancellato); quando l'incarico
-   si chiude parte l'aggiornamento.
+4. Con `phase: "pending"` e un incarico aperto il cui agente è vivo: `promote()` non avvia voci e non
+   esegue la suite; il task attivo non viene toccato (nessuna tab chiusa, nessun incarico cancellato);
+   quando l'incarico si chiude parte l'aggiornamento. Se invece quell'agente è stato **rinviato**
+   (configurazione non capita), l'aggiornamento parte lo stesso (C.3).
 5. Con `phase: "pending"` e nessun task attivo: `promote()` esegue la suite **prima** di qualunque
    avvio; una voce `pending` non parte in quel giro; con la suite `passed` si passa a `restarting` e
    poi (health `ok`) a `idle`, e la voce parte al giro successivo.
@@ -3149,6 +3154,11 @@ git -C <root> status --porcelain
 12. `npm test` resta verde; nessun passo dei playbook toccato; nessun test scrive in `~/.yano` o
     `~/.ssh` reali (segreti finti, chiavi finte costruite a pezzi); nessun valore di segreto in
     `update.json`, nel diario o negli avvisi.
+13. Nessun agente e nessun orchestratore parte senza un modello esplicito: `agentCommand` rifiuta
+    `spec.model` assente o `llmproxy`; durante `pending`/`restarting` (o con `HEAD(root)` diverso dal
+    commit in esecuzione) i lanci di agenti e orchestratore sono **rinviati** con un motivo nel log,
+    senza contare come riavvii; un ruolo senza modello nello snapshot del task chiude il passo in
+    `blocked` con il motivo nel diario e nessuno script scritto.
 
 ## I. Test che saranno scritti (prima rossi)
 
@@ -3157,6 +3167,7 @@ git -C <root> status --porcelain
 | `test/selfupdate.test.mjs` (nuovo) | 1, 2, 7, 9: `src/selfupdate.mjs` da solo su repository temporanei — `isOwnRepo`, `affectsEngine`, macchina delle fasi con le transizioni ammesse e quelle rifiutate, `blocks`, persistenza `0600` e rilettura identica, guardie del rollback (tree sporco, `from ≠ lastGood`, `attempts ≥ 1`), `YANO_UPDATE=off` |
 | `test/daemon-selfupdate.test.mjs` (nuovo, porta **3360**) | 3–6, 8, 9: motore + MQTT veri, repo finto come "radice del motore" e `suite`/`restart`/`health` iniettati — merge che marca `pending`, coda ferma con incarico aperto, suite eseguita prima di ogni avvio, nessuna voce nel giro dell'aggiornamento, `tests_failed` con evento `self_update`, `retry`, campo `update` nella lista, `selfUpdate` negata a un team |
 | `test/merge.test.mjs` (nuovo) | 11: `mergeTask` su repository temporanei — `main` sporca (modificato e non tracciato) rifiutata con elenco file e nessun commit/branch nuovo; `main` pulita unita come prima (regressione); branch sbagliato resta `user` |
+| `test/launch-guard.test.mjs` (nuovo) | 13: motore + MQTT veri, `herdr` con `agentCommand`/`launchScript` veri — rifiuto senza modello o con `llmproxy`, rinvio dei lanci in `pending` senza contare riavvii, orchestratore rifiutato, passo `blocked` per ruolo senza modello, update che parte con un agente rinviato e che aspetta con l'orchestratore rinviato |
 | `test/daemon-scan.test.mjs` (aggiornato) | 10: `.yano-scan-ignore.json` committato in `main` con un solo file e `status` pulito; file in `.gitignore` → `commit_failed` con le eccezioni ancora valide |
 
 La CLI `yano update` è uno strato sottile sulle operazioni D1 (come `yano queue`): non ha un test

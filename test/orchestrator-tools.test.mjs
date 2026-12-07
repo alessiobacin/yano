@@ -33,7 +33,7 @@ test("script di lancio: niente strumenti base, estensioni solo quelle scelte da 
   const promptSource = path.join(tmp, "prompt.md");
   fs.writeFileSync(promptSource, "sei l'orchestratore di {{owner}}");
   const plan = daemon.prepareOrchestrator({
-    runtime, promptSource, owner: "tizio", model: "llmproxy",
+    runtime, promptSource, owner: "tizio", model: "group:kimi-k3.1-pro",
     gatewayUrl: "http://127.0.0.1:7046/llm", gatewayKey: ["fake", "gateway"].join("-"),
   });
   const script = fs.readFileSync(plan.script, "utf8");
@@ -76,7 +76,7 @@ test("estensione: yano_team_import non promette parametri che il motore ignora",
 // --- prova in un pty vero, con un modello finto in locale ---
 // Ogni evento SSE si chiude con una riga vuota: senza, il client legge il corpo come errore.
 const SSE = (text) => [
-  `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "m1", type: "message", role: "assistant", model: "llmproxy", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } })}\n`,
+  `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "m1", type: "message", role: "assistant", model: "group:kimi-k3.1-pro", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } })}\n`,
   `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}\n`,
   `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } })}\n`,
   `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n`,
@@ -107,7 +107,7 @@ test("pty vero: parte, resta vivo, risponde, e il modello vede solo i 17 strumen
     const promptSource = path.join(tmp, "prompt-pty.md");
     fs.writeFileSync(promptSource, "sei l'orchestratore di {{owner}}");
     const plan = daemon.prepareOrchestrator({
-      runtime, promptSource, owner: "tizio", model: "llmproxy",
+      runtime, promptSource, owner: "tizio", model: "group:kimi-k3.1-pro",
       gatewayUrl: `http://127.0.0.1:${port}/llm`, gatewayKey: "fake-key",
       home: HOME,
     });
