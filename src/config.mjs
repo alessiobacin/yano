@@ -64,6 +64,8 @@ export const DEFAULT_LEVELS = {
 export const levelsFile = path.join(HOME, "levels.json");
 // Un id di modello è un dato, non un comando: niente spazi, niente percorsi, niente caratteri di controllo.
 const MODEL_ID = /^[A-Za-z0-9._:#/@-]{1,128}$/;
+// Passi che esegue il motore: nessun ruolo né goal (contratto v36, A3.1).
+export const ENGINE_TYPES = new Set(["scan", "visual", "inventory", "stability", "parity"]);
 export const validModelId = (id) => typeof id === "string" && MODEL_ID.test(id);
 // Gratuito = id che finisce con `:free` (la convenzione di src/visual/models.json). Si guarda il nome
 // senza provider né `@account`: `group:x:free@account` è lo stesso modello gratuito di `group:x:free`.
@@ -131,14 +133,14 @@ export function resolveTeam(team, playbook, levels = loadLevels()) {
   const gates = playbook.steps.filter((s) => s.kind === "gate");
   for (const s of playbook.steps) {
     if (s.type === "merge") link(playbook.escalateTo, s.review);
-    else if (s.type === "scan" || s.type === "visual" || s.kind === "gate") continue;
+    else if (ENGINE_TYPES.has(s.type) || s.kind === "gate") continue;
     else {
       link(s.role, s.review);
       for (const g of gates) if (g.fixes?.includes(s.id)) link(s.role, g.role);
     }
   }
   // Chi lavora parte da workers[1], i controllori da workers[0]: un ruolo misto prova prima il proprio posto.
-  const authors = new Set([playbook.escalateTo, ...playbook.steps.filter((s) => s.kind !== "gate" && s.type !== "merge").map((s) => s.role)]);
+  const authors = new Set([playbook.escalateTo, ...playbook.steps.filter((s) => s.kind !== "gate" && s.type !== "merge" && !ENGINE_TYPES.has(s.type)).map((s) => s.role)]);
   const left = [];
   for (const role of roles.filter((r) => !taken.has(r)).sort((a, b) => edges.get(b).size - edges.get(a).size)) {
     const start = authors.has(role) ? Math.min(1, workers.length - 1) : 0;
@@ -294,19 +296,20 @@ export function modelRuleErrors(team, playbook) {
   const gates = playbook.steps.filter((s) => s.kind === "gate");
   for (const s of playbook.steps) {
     if (s.type === "merge") pair(playbook.escalateTo, s.review, s.id);
-    else if (s.type === "scan" || s.type === "visual") {
-      // Scansione e QA visuale non le fa un agente: nessun modello da confrontare, e nessun gate le corregge.
+    else if (ENGINE_TYPES.has(s.type)) {
+      // Inventario, stabilità e parità li esegue il motore: nessun agente, nessun modello da confrontare.
       if (s.type === "scan" && !s.fixes?.length) errors.push(`passo ${s.id}: la scansione deve dire in fixes a chi torna un esito grave`);
       for (const g of gates) if (g.fixes?.includes(s.id)) errors.push(`passo ${g.id}: il passo ${s.id} non si corregge, va rieseguito`);
     } else if (s.kind !== "gate") {
-      pair(s.role, s.review, s.id);
-      for (const g of gates) if (g.fixes?.includes(s.id)) pair(s.role, g.role, g.id);
+      // La QA del blocco si controlla da sé (independent): nessun revisore in più.
+      if (!s.independent) pair(s.role, s.review, s.id);
+      for (const g of gates) if (g.fixes?.includes(s.id) && g.role) pair(s.role, g.role, g.id);
     }
   }
   const advisor = team.advisor?.model;
   if (advisor) {
     if (advisor === AUTO_MODEL) errors.push(`advisor: serve un modello esplicito`);
-    const checkers = playbook.steps.flatMap((s) => (s.kind === "gate" ? [s.role] : s.review ? [s.review] : []));
+    const checkers = playbook.steps.flatMap((s) => (s.kind === "gate" ? [s.role] : s.review ? [s.review] : [])).filter(Boolean);
     // Il capo del team (escalateTo) e l'advisor sono entrambi "i modelli più capaci": possono coincidere.
     for (const role of new Set(checkers)) if (role !== playbook.escalateTo && bareModel(model(role)) === bareModel(advisor)) errors.push(`advisor e ${role} (che controlla) usano lo stesso modello (${advisor})`);
   }

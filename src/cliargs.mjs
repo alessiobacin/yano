@@ -108,6 +108,44 @@ export function parseMemory(argv) {
 
 // Il contratto documentato degli argomenti: una riga per comando del dispatch di bin/yano.mjs.
 // I flag sono quelli della riga di USAGE (test/cli-args.test.mjs lo verifica).
+
+// approve: --no, --decide <bug>=copy|fix (ripetibile), --unfreeze "motivo" (contratto v36, J).
+export function parseApprove(argv) {
+  const [taskId, ...rest] = argv;
+  if (!taskId) throw uso('yano approve <task> [--no] [--decide <bug>=copy|fix ...] [--unfreeze "motivo"]');
+  let ok = true;
+  let why;
+  const decide = [];
+  for (let i = 0; i < rest.length; i++) {
+    const token = rest[i];
+    if (token === "--no") ok = false;
+    else if (token === "--decide") {
+      const value = rest[++i];
+      const [id, decision] = String(value ?? "").split("=");
+      if (!id || !decision) throw uso("--decide <bug>=copy|fix");
+      decide.push({ id, decision });
+    } else if (token === "--unfreeze") {
+      why = rest[++i];
+      if (why === undefined) throw uso('--unfreeze "motivo"');
+    } else throw uso(`flag sconosciuto: ${token}`);
+  }
+  return { taskId, ok, ...(decide.length ? { decide } : {}), ...(why !== undefined ? { unfreeze: why } : {}) };
+}
+
+export function parseInventory(argv) {
+  const { values, positional } = splitArgs(argv, { flags: { "--json": false } });
+  const [target] = positional;
+  if (!target) throw uso("yano inventory <progetto|task> [--json]");
+  return { target, json: values["--json"] === true };
+}
+
+export function parseParity(argv) {
+  const { values, positional } = splitArgs(argv, { flags: { "--json": false } });
+  const [taskId] = positional;
+  if (!taskId) throw uso("yano parity <task> [--json]");
+  return { taskId, json: values["--json"] === true };
+}
+
 const TEAM = { flags: { "--all": false, "--as": true, "--no-build": false, "--yes": false, "--into": true, "--check": false, "--outside": false } };
 const ENV = { flags: { "--team": true } };
 
@@ -132,7 +170,9 @@ export const SPECS = {
   log: { flags: {} },
   scan: SCAN,
   design: DESIGN,
-  approve: { flags: { "--no": false } },
+  approve: { flags: { "--no": false, "--decide": true, "--unfreeze": true } },
+  inventory: { flags: { "--json": false } },
+  parity: { flags: { "--json": false } },
   mcp: { flags: { "--team": true } },
   memory: MEMORY,
   down: { flags: {} },
@@ -150,6 +190,8 @@ export const SPECS = {
   analyst: { flags: { "--date": true } },
   update: { flags: {} },
   celeris: CELERIS,
+  app: { flags: { "--config": true, "--live": false, "--no-live": false, "--label": true } },
+  release: { flags: { "--note": true, "--to": true } },
   context: { flags: { "--probe": false } },
   task: TASK,
   retry: { flags: {} },
