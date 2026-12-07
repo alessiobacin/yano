@@ -124,6 +124,7 @@ test("passi di rilascio: fixes derivati dal playbook, mai fissi", () => {
   assert.deepEqual(apps.releaseFixes(incidentCode), ["repair"]);
   assert.throws(() => apps.withRelease({ app: true, steps: [{ id: "repair" }] }), /playbook app senza merge/);
   assert.throws(() => apps.withRelease({ app: true, steps: [{ id: "merge", type: "merge" }] }), /playbook app senza passi correggibili/);
+  assert.throws(() => apps.withRelease({ app: true, steps: [{ id: "merge", type: "merge", fixes: ["repair"] }, { id: "repair", fixes: ["repair"] }, { id: "staging", role: "deployer" }] }), /passo "staging": il rilascio lo aggiunge il motore/);
   assert.equal(apps.withRelease({ steps: [{ id: "x" }] }).steps.length, 1, "senza app:true resta com'era");
 });
 

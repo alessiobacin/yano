@@ -58,6 +58,9 @@ test("estensione: yano_submit dichiara ogni parametro una volta sola", () => {
   const keys = [...block.matchAll(/^ {6}(\w+): Type/gm)].map((m) => m[1]);
   assert.ok(keys.length >= 5, `schema non letto: ${keys.join(",")}`);
   assert.deepEqual(keys.filter((k, i) => keys.indexOf(k) !== i), [], "parametri duplicati in yano_submit");
+  // Il canale dei bug della vecchia app: dichiarato una volta e inoltrato immutato (K15).
+  assert.equal(keys.filter((k) => k === "oldBugs").length, 1, "oldBugs dichiarato una volta sola");
+  assert.match(src.slice(src.indexOf("async execute", start)), /result: \{ \.\.\.p/, "i parametri arrivano al motore immutati");
 });
 
 test("estensione: yano_team_import non promette parametri che il motore ignora", () => {

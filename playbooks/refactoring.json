@@ -1,0 +1,22 @@
+{
+  "name": "refactoring",
+  "description": "Rifacimento completo di un'app esistente: inventario, proposta approvata, suite e2e sulla vecchia app, riscrittura a blocchi, gate di parità, migrazione, staging e produzione",
+  "maxRounds": 3,
+  "escalateTo": "cto",
+  "app": true,
+  "taskLimitMin": 120,
+  "blocks": ["rewrite", "blockqa"],
+  "steps": [
+    {"id": "inventory", "type": "inventory", "limitMin": 5},
+    {"id": "proposal", "role": "architect", "allowSkip": true, "needs": ["inventory"], "review": "cto", "approveAfter": "proposal", "limitMin": 20, "goal": "Leggi l'inventario del progetto e proponi il rifacimento completo: strategia, ordine dei blocchi, rischi e criteri di parità. Scrivi in consegne/refactoring/proposta.md la proposta e in consegne/refactoring/blocchi.json i blocchi nel formato {version: 1, blocks: [{id, title, inventory: [entryId], paths: [path]}]}: ogni voce dell'inventario in esattamente un blocco, i percorsi dentro quelli dichiarati nel piano. Dichiara in paths i file e le cartelle che il task toccherà. Nessuna riscrittura prima dell'ok umano."},
+    {"id": "baseline", "role": "tester", "needs": ["proposal"], "review": "reviewer", "limitMin": 40, "goal": "Scrivi la suite e2e sulla VECCHIA app, prima di toccare il codice, più refactor/parity.config.json, refactor/coverage.json (mappa che copre il 100% delle voci dell'inventario) e refactor/suite.json (elenco {version: 1, tests: [{id, file}]}). I test girano con gli input TARGET_SIDE/TARGET_URL/PORT/DATABASE_URL/APP_ROOT/SUITE_DIR e non conoscono il lato. Elenca in oldBugs (yano_submit) i bug trovati nella vecchia app: [{id, title, test, observed, expected}], dove test è un id di refactor/suite.json."},
+    {"id": "stability", "type": "stability", "needs": ["baseline"], "limitMin": 15},
+    {"id": "rewrite", "role": "refactorer", "perBlock": true, "needs": ["stability"], "review": "reviewer", "limitMin": 40, "goal": "Riscrivi il blocco indicato nel brief, mantenendo il comportamento osservato dalla vecchia app. Non toccare la suite né i file congelati: sono del motore. Nuovi bug della vecchia app si segnalano in oldBugs con un test già nella suite congelata."},
+    {"id": "blockqa", "role": "qa", "perBlock": true, "independent": true, "needs": ["stability"], "limitMin": 20, "goal": "Verifica il blocco appena riscritto con prove reali (script, comandi, chiamate API), usando modelli diversi da chi scrive. Non correggere il codice. Elenca in oldBugs eventuali bug della vecchia app trovati durante la prova, con un test già nella suite congelata."},
+    {"id": "parity", "type": "parity", "kind": "gate", "fixes": ["rewrite", "blockqa"], "needs": ["blockqa"], "limitMin": 15},
+    {"id": "scan", "type": "scan", "fixes": ["rewrite"], "needs": ["blockqa"], "limitMin": 5},
+    {"id": "security", "role": "security", "kind": "gate", "fixes": ["rewrite"], "needs": ["scan"], "limitMin": 20, "goal": "Cerca falle di sicurezza in quello che il task consegna, seguendo la skill security-review. Segnala come difetto solo problemi sfruttabili e dimostrati, con file, riga e come riprodurli. Non correggere il codice."},
+    {"id": "migration", "role": "deployer", "needs": ["parity"], "review": "cto", "limitMin": 20, "goal": "Scrivi il piano di migrazione dati in consegne/refactoring/migrazione.md e il piano di rollback in consegne/refactoring/rollback.md. Descrivi passi, verifica e come tornare indietro. Non eseguire migrazioni."},
+    {"id": "merge", "type": "merge", "review": "refactorer", "needs": ["security", "migration"]}
+  ]
+}

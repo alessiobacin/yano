@@ -1252,6 +1252,66 @@ supera 60 s, alza il suo `timeout` nel test, non il globale.
 
 Stato e configurazione stanno in `~/.yano` (`YANO_HOME` per cambiarlo). Componenti di terzi: [NOTICE.md](NOTICE.md).
 
+## Refactoring di una app
+
+Il playbook `refactoring` serve a rifare da capo un'app che già funziona **senza cambiarne il
+comportamento osservabile**. Il team si crea con `team-builder` e dichiara
+`"playbooks": ["refactoring"]`; i ruoli richiesti sono `architect`, `tester`, `refactorer`, `qa`,
+`reviewer`, `security`, `deployer`, `cto` (`escalateTo`). Un team senza quei ruoli viene rifiutato
+con l'elenco dei mancanti.
+
+### Gli undici passi (più il rilascio del motore)
+
+1. **`inventory`** (motore) — inventario deterministico dell'intera repo: pagine, rotte, API, job,
+   schema DB, integrazioni, variabili d'ambiente. `yano inventory <progetto|task> [--json]`.
+2. **`proposal`** (architect, review cto) — proposta completa e `consegne/refactoring/blocchi.json`;
+   la proposta **non** si chiude da sola: serve `yano approve <task>` (ok umano obbligatorio).
+3. **`baseline`** (tester) — suite e2e scritta **sulla vecchia app**, `refactor/parity.config.json`,
+   `refactor/coverage.json`, `refactor/suite.json`; i bug trovati in `oldBugs`.
+4. **`stability`** (motore) — copia la suite in uno snapshot neutro `.yano/refactor/<task>/suite/`,
+   la esegue **due volte** sulla vecchia app e congela (hash di snapshot e blocchi).
+5. **`rewrite`** (refactorer, review reviewer) e **`blockqa`** (qa, `independent`) — riscrittura a
+   blocchi, un incarico per blocco, con review e QA a modelli diversi da chi scrive.
+6. **`parity`** (motore, gate) — stessa suite su vecchia e nuova, confronto di risultati, probe HTTP,
+   stato DB e copertura del 100% dell'inventario. Il task **non** si chiude finché non coincidono.
+7. **`scan`**, **`security`**, **`migration`**, **`merge`** — come il flusso `feature`.
+   Il playbook dichiara `"app": true`: dopo il merge il motore apre la versione in staging
+   (broker) e chiede l'ok umano prima della produzione (`yano release approve|reject`).
+   Senza `consegne/refactoring/migrazione.md` e `rollback.md` lo staging non parte.
+
+### Comandi
+
+- `yano inventory <progetto|task> [--json]` — esce `0` se completo, `2` se un costrutto non è
+  riconosciuto (nessun inventario autorevole, il task si ferma). Le esclusioni si dichiarano in
+  `.refactor/inventory.json` (`{"version":1,"exclude":["dist/"]}`) e sono congelate con la suite.
+- `yano parity <task> [--json]` — il referto dell'ultimo gate.
+- `yano approve <task>` — autorizza la proposta (o nega con `--no`).
+- `yano approve <task> --decide <bug>=copy|fix` — un bug della vecchia app per volta: `copy` conserva
+  il comportamento (il test resta fallito su entrambi i lati), `fix` lo corregge (il test passa da
+  `failed` a `passed`). Solo l'utente può decidere e la scelta è registrata come differenza voluta.
+- `yano approve <task> --unfreeze "<motivo>"` — sblocca i file congelati; la suite va rifatta.
+
+### Cosa il motore garantisce
+
+- **Inventario o blocco**: nessuna proposta su un inventario incompleto.
+- **Ok umano**: senza `yano approve` sulla proposta non si riscrive nulla; senza ok niente deploy.
+- **Suite congelata**: la suite vive nello snapshot, il motore ne ricalcola l'hash a ogni consegna e a
+  ogni run; ogni modifica (anche di chi l'ha scritta) blocca il passo. `submit` rifiuta i file
+  congelati dai ruoli diversi da chi ha scritto la baseline.
+- **Parità deterministica**: il gate confronta esiti, probe e DB dello stesso scenario. Una voce
+  dell'inventario è coperta solo se la sua prova gira su **entrambi** i lati.
+- **Differenze solo dall'utente**: `expected` nasce solo da decisioni `fix` dell'utente su test che
+  fallivano davvero sulla vecchia app; un agente non può aggiungere `differences` né sbloccare file.
+
+### Limiti dichiarati
+
+Il motore non esegue deploy né migrazioni: verifica ordine, approvazioni e presenza dei piani (un
+deploy reale resta un'azione dell'agente `deployer` in un ambiente che yano non controlla). Il gate
+verifica la **direzione** di una correzione `fix`, non la sua bontà (la giudicano review e QA del
+blocco); un bug che richiederebbe un **test nuovo** dopo il congelamento non si gestisce nel gate: è
+una nuova richiesta di lavoro. `normalize.drop` è potente e va approvato con la suite. La parità prova
+l'assenza di differenze osservabili su ciò che è dichiarato e provato, non l'equivalenza totale.
+
 ## Ambienti: sviluppo, staging, production
 
 Ogni app sviluppata con yano ha tre ambienti, **imposti dal motore**: nessun agente li sceglie, nessun

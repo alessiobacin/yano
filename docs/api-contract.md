@@ -8932,6 +8932,7 @@ file toccati (solo `await`), `docs/api-contract.md`, `README.md`.
   lo logga. Servirebbe una cancellazione cooperativa, che non c'è.
 - La coda ha una corsia propria: è un cambio rispetto alla catena unica della v12. Non apre nuove
   rotte HTTP, nuovi messaggi MQTT o nuovi comandi `yano`.
+
 # Contratto — ambienti obbligatori e rilascio (task t67, fase piano)
 
 Versione: **34** (task t67, terza correzione dopo la revisione). Le v1–v33 restano **vincolanti e
@@ -9551,6 +9552,7 @@ Aggiunte dichiarate, nessun cambio di comportamento del contratto:
   da rivedere quando i binari sono garantiti.
 - §E1 punto 1 è imposto quando almeno un'app è configurata (`enforceApp`): senza nessuna app in
   `apps.json` yano non può sapere che un progetto è un'app. Il primo `yano app add` attiva il rifiuto.
+
 # Contratto v35 — meno consulenze, solo dove serve (task t75)
 
 Versione: **35** (task t75, fase piano). Le v1–v34 restano **vincolanti e invariate** dove non
@@ -9677,3 +9679,646 @@ analista, CLI: leggono `step`, `role`, `reason`, `ok`, `advice`).
   riabilita la temporale), quindi sbaglia per difetto, non per eccesso.
 - `taskLimitMin` resta nei playbook e nel piano dell'analista, ma da v35 non produce più consulenze:
   un task che dura troppo si vede solo nel diario e nel rapporto dell'analista.
+
+
+# Contratto v36 — supporto al refactoring: inventario, congelamento, parità (task t68)
+
+Supporto nel motore a un team di refactoring (il team nasce dopo con `team-builder`, questo task
+consegna solo il motore e il playbook). **Nessuna rotta HTTP nuova, nessun comando che parli con
+l'esterno, nessuna interfaccia.** Le superfici toccate sono quattro: il playbook, gli effetti
+interni del motore, i file JSON di stato sotto `~/.yano` (sola scrittura del motore), la CLI `yano`.
+Frontend: **nessuna** (progetto senza UI: il playbook non ha passi di interfaccia e il tipo
+dichiarato nel piano è `nessuna`).
+
+Le regole di sicurezza della v1 valgono invariate: nessun valore di segreto entra nel motore, nel
+diario o nei file di questo contratto; nessun task tocca `~/.yano` reale né `~/.ssh` reali (nei test
+`HOME` è una cartella usa e getta sotto `TMPDIR`).
+
+## A. Playbook `refactoring`
+
+File nuovo `playbooks/refactoring.json` (radice del repo, come `feature.json`). Un team creato dopo
+lo dichiara in `team.json` (`"playbooks": ["refactoring"]`) e deve avere i ruoli elencati in A2.
+`escalateTo: "cto"`, `maxRounds: 3`, `taskLimitMin: 120`, `"app": true` (il rilascio lo fa il broker, t67: i passi `staging`/`approve`/`release` li aggiunge `withRelease`, non stanno nel file).
+
+### A1. Passi
+
+| # | `id` | tipo / campo | ruolo | `needs` | cosa fa |
+|---|---|---|---|---|---|
+| 1 | `inventory` | `type: "inventory"` (motore) | — | — | inventario completo del progetto; se è incompleto il task si ferma qui (C) |
+| 2 | `proposal` | work, `allowSkip: true`, `review: "cto"`, `approveAfter: "proposal"` | architect | inventory | scrive `consegne/refactoring/proposta.md` e `consegne/refactoring/blocchi.json`; dichiara `paths` |
+| 3 | `baseline` | work, `review: "reviewer"` | tester | proposal | scrive la suite e2e sulla **vecchia** app, `refactor/parity.config.json` e `refactor/coverage.json`; elenca in `oldBugs` i bug trovati nella vecchia app |
+| 4 | `stability` | `type: "stability"` (motore) | — | baseline | copia la suite in uno snapshot neutro, la esegue **due volte** sulla vecchia app, confronta, congela |
+| 5 | `rewrite` | work, `perBlock: true`, `review: "reviewer"` | refactorer | stability | riscrive **un blocco per incarico** |
+| 6 | `blockqa` | work, `perBlock: true`, `independent: true` | qa | stability | QA del blocco appena riscritto, con modelli diversi da chi scrive |
+| 7 | `parity` | `type: "parity"`, `kind: "gate"`, `fixes: ["rewrite", "blockqa"]` | — | blockqa | gate di parità deterministico vecchia ↔ nuova |
+| 8 | `scan` | `type: "scan"`, `fixes: ["rewrite"]` | — | blockqa | scansione deterministica (v6), invariata |
+| 9 | `security` | `kind: "gate"`, `fixes: ["rewrite"]` | security | scan | revisione di sicurezza, invariata |
+| 10 | `migration` | work, `review: "cto"` | deployer | parity | piano di migrazione dati e di rollback (`consegne/refactoring/migrazione.md`, `rollback.md`); senza questi file lo staging non parte (I2) |
+| 11 | `merge` | `type: "merge"`, `review: "refactorer"` | — | security, migration | invariato (v1/v29), ma con `app: true` è intermedio: apre la versione in staging, non la verifica umana |
+| 12 | `staging` | `type: "release"`, `phase: "staging"` | — (broker) | merge | deploy in staging via broker, poi `approve` in attesa umana (t67, E2) |
+| 13 | `approve` | `type: "approval"`, `fixes: ["rewrite", "blockqa"]` | — | staging | staging pronto: il task si sospende, la produzione aspetta `yano release approve` |
+| 14 | `release` | `type: "release"`, `phase: "production"` | — (broker) | approve | deploy in produzione via broker; il task si chiude |
+
+`playbook.blocks = ["rewrite", "blockqa"]` è l'ordine dei passi per blocco (meccanica in F). Il passo
+`inventory` è il primo della catena: la proposta non può partire prima che l'inventario sia
+**completo** (C), e `stability` non congela un inventario incompleto o diverso da quello congelato.
+
+### A2. Ruoli richiesti al team
+
+`architect`, `tester`, `refactorer`, `qa`, `reviewer`, `security`, `deployer`, `cto` (`escalateTo`).
+Un team che non li ha tutti non può usare il playbook: `validateTeam` lo rifiuta con l'elenco dei
+ruoli mancanti (A3).
+
+### A3. Validazione del playbook (`src/pack.mjs`, `src/teams.mjs`)
+
+Le regole v30 restano, con due eccezioni necessarie e una nuova:
+
+1. i passi con `type` fra `scan`, `visual`, `inventory`, `stability`, `parity` **non** richiedono
+   `role` né `goal` (li esegue il motore) e non hanno `review`; oggi `pack.mjs` li rifiuterebbe;
+2. `reachesMerge` (simulazione di `pack.mjs`, riga ~30-43) oggi simula solo incarichi e merge: con i
+   nuovi passi si ferma su `if (!role) return false`, perché `scan`/`visual`/`inventory`/`stability`/
+   `parity` non producono incarichi e `approveAfter`/`pauseBefore` fermano il task in `approval` senza
+   assegnatario. Va esteso, nell'ordine:
+   a. **consegne valide** (rilievo 4-bis): `submit` di un passo `work` con `allowSkip` **esige**
+      `paths` (`src/engine.mjs` ~313-323: `normalizeMany(undefined)` risponde «il piano deve
+      dichiarare in paths i file e le cartelle che il task toccherà», verificato sul motore). La
+      simulazione passa quindi `paths: ["src/"]` (validi per `paths.mjs`: relativi, senza `..`) e,
+      quando `task.design?.types` esiste, `frontend: "nessuna"`; per `migration` passa i due `files`
+      finti (c). Senza questo `reachesMerge` si ferma **prima** di ogni approvazione e K1 resta
+      irraggiungibile;
+   a-bis. se `task.pending` esiste (`proposal`) →
+      `engine.decisionAwait(task, {kind: "proposal", ok: true, by: "sim", blocks})`, controllando
+      `r.ok` (un prerequisito non soddisfatto deve far fallire la simulazione, non essere ignorato);
+      la simulazione passa un elenco di blocchi già valido per l'inventario simulato
+      (`proposalBlocks`, D2): un blocco solo che copre tutti gli id;
+   b. se un passo è in `scanning`/`visual_qa`/`inventory`/`stability`/`parity` → l'esito
+      corrispondente con esito positivo (`scanResult`, `visualResult`, `inventoryResult`,
+      `stabilityResult`, `parityResult`);
+   c. alla consegna di `migration` la simulazione passa `files: ["consegne/refactoring/migrazione.md",
+      "consegne/refactoring/rollback.md"]`, perché il `merge` li pretende prima di aprire lo staging
+      (I1); i prerequisiti sono calcolati sui dati del task (hash e `files`), non su file su disco;
+   d. se un passo `work`/`perBlock` è in `queued` la simulazione consegna `done` come oggi, ma per i
+      passi con `perBlock` il ciclo dei blocchi va percorso fino all'ultimo (`task.cursor`), altrimenti
+      il passo non arriva mai a `done` e il merge non è raggiunto.
+   `resolveTeam` (collegamento autore↔controllore) salta già `scan`/`visual`/`kind: gate`: aggiungere
+   `inventory`, `stability`, `parity` alla stessa lista, altrimenti collega `undefined`;
+3. nuovo errore: un playbook con `blocks` deve avere ogni id in `blocks` presente in `steps`, con
+   `perBlock: true`, ruoli distinti, e `needs` che non puntino a un altro passo di `blocks`
+   (l'ordine lo dà `blocks`). `escalateTo` deve esistere, e ogni ruolo usato deve esistere.
+
+## B. Dati persistenti sul task (`task.json`)
+
+Campi nuovi, tutti opzionali finché il playbook non li usa. Nessuna migrazione: i task vecchi non li
+hanno e il motore li tratta come assenti.
+
+| campo | forma | chi scrive |
+|---|---|---|
+| `inventory` | `{at, hash, count, file, complete}` — scritto **solo** con `complete: true` | motore |
+| `proposal` | `{ok, by, at}` dentro `decisions` | solo `approve` (utente) |
+| `blocks` | `{at, hash, list: [{id, title, inventory: [entryId], paths: [path]}]}` | motore, leggendo `consegne/refactoring/blocchi.json` |
+| `baseline` | `{at, runs: 2, resultsHash, ok}` | motore |
+| `frozen` | `{at, by, dir, files: [path], repoFiles: [path], hash, inventoryHash, blocksHash}` (`files` = dentro lo snapshot, `repoFiles` = copia nel worktree; `hash` = snapshot intero) | motore |
+| `differences` | `[{id, kind: "bug", decision: "copy"|"fix", by, at, test, note, user: true}]` (`user: true` = decisa dall'utente per provenienza; `by` resta chi ha approvato) | solo `approve` (utente) |
+| `decisions` | `{proposal?}` (`{ok, by, at}`) più, con `app: true`, il rilascio t67 | solo `approve` (utente) |
+| `pending` | `{kind: "proposal"|"bugs", ...}` — **uno solo per volta**, come v13 | motore |
+| `cursor` | `{block, at}` per i passi `perBlock` | motore |
+| `parity` | `{at, verdict, coverage: {entries, covered, missing}, report}` (referto intero su file) | motore |
+| `unfrozen` | `[{at, by, why, files}]` | solo `approve --unfreeze` |
+
+Tipi nuovi nel diario (`record`): `inventory`, `proposal`, `approval`, `freeze`, `unfreeze`, `block`,
+`bug`, `difference`, `parity`, `deploy`.
+
+## C. Inventario deterministico — `src/inventory.mjs` (nuovo)
+
+Nessun LLM, nessun token. **O è completo, o il task non prosegue** (rilievo 1 della review t68-6):
+non esiste successo parziale con «note», e non esiste una deroga: l'inventario autorevole si produce
+solo quando ogni costrutto visto è classificato.
+
+- **Ingresso**: `inventory(projectRoot) → {version: 1, project, at, complete, hash, entries, unrecognized}`.
+- **Voci** (`entries[]`), ognuna `{id, kind, name, source, meta}` con `id` **stabile**:
+  `<kind>:<percorso o nome>[:<nome interno>]`, es. `page:/app/(marketing)/prezzi/page.tsx`,
+  `api:POST /api/ordini`, `job:expire-sessions`, `db:table:orders`, `env:STRIPE_KEY`,
+  `integration:stripe`, `route:/dashboard`.
+  `kind ∈ {page, route, api, job, db-table, db-column, integration, env}`.
+- **Estrazione**: pagine e rotte dai file del router (Next `app/`/`pages/`, express/fastify
+  `router.get|post|…`, `app.route`), API = rotte HTTP + metodo; job dai cron e dalle code
+  (croner/node-cron/bull/`setInterval` in `jobs/`); schema DB da `prisma/schema.prisma`, `*.sql`,
+  knex/sequelize/drizzle; integrazioni da `package.json` + `import` di SDK noti e dai client HTTP;
+  variabili da `process.env.X`, `.env.example`, README del progetto. Nessun valore di variabile:
+  **solo nomi**.
+- **Completezza (regola dura, fail-closed)**: ogni costrutto che appartiene a una delle sette famiglie
+  e che il motore **vede** (file del perimetro) ma non sa classificare finisce in
+  `unrecognized: [{source, reason}]` (`source` = `file:riga`, `reason` = cosa non è stato capito).
+  `complete = unrecognized.length === 0`. Se `complete` è falso l'esito **non è un inventario**: `hash:
+  null`, nessun `task.inventory` scritto, nessuna voce autorevole. La correzione è una sola: estendere
+  i riconoscitori, oppure dichiarare un'esclusione esplicita (sotto) e farla approvare.
+  Le «estensioni non riconosciute» non sono più una nota: sono un errore.
+- **Perimetro dichiarato**: `.refactor/inventory.json` nella radice del progetto,
+  `{version: 1, exclude: ["dist/", "vendor/", "coverage/"]}`. Le esclusioni si applicano **prima**
+  dell'analisi, sono elencate nel referto con il conteggio dei file esclusi per glob, e sono congelate
+  con la suite: cambiarle richiede un nuovo giro e un nuovo ok. Nessuna esclusione implicita
+  (`node_modules/`, `.git/`, `.yano/` sono sempre fuori, non si dichiarano).
+- **`hash`**: `sha256` del JSON canonico (`entries` ordinate per `id`, `excluded` ordinate), `null` se
+  `complete` è falso. È il valore che `stability`/`freeze` confrontano con quello congelato.
+- **CLI** `yano inventory <progetto|task> [--json]`: elenco leggibile o JSON su stdout.
+  Uscite: `0` completo; `1` percorso inesistente o non è un progetto (`inventario: <p> non è un
+  progetto (manca package.json)`); **`2` incompleto**, con diagnostica su stderr
+  (`inventario incompleto: <n> costrutti non riconosciuti` + prime 10 righe `file:riga: motivo`) e
+  nessun `hash`.
+- **Nel motore** (`inventoryResult`): `complete === true` ⇒ `task.inventory = {at, hash, count, file}`
+  e passo `done`; altrimenti `step.status = "blocked"`, `blockReason` con l'elenco dei costrutti non
+  riconosciuti e `record({type: "inventory", verdict: "incomplete"})`. Poiché `proposal` ha
+  `needs: ["inventory"]`, **la proposta non parte**: inventario incompleto ⇒ niente proposta, niente
+  congelamento, niente parità.
+
+## D. Proposta e approvazione umana obbligatoria
+
+1. `proposal` lavora come un passo normale (review `cto`, giri di correzione invariati).
+2. Alla consegna del lavoro scritto, `src/engine.mjs` valida `consegne/refactoring/blocchi.json`:
+   `{version: 1, blocks: [{id, title, inventory: [entryId], paths: [path]}]}`; regole: `id` unici e
+   non vuoti; `paths` relativi, non vuoti, normalizzati con `paths.normalizeMany`; ogni voce
+   dell'inventario compare in **esattamente un** blocco (`100%` di copertura, `missing`/`extra`
+   elencati nell'errore), contro `task.inventory` (che deve essere `complete: true`, con il suo `hash`);
+   l'unione dei `paths` dei blocchi non esce da `task.paths`. Un errore qui è un difetto del passo
+   (torna indietro come una review bocciata), non un blocco. Per restare senza I/O il motore non
+   legge il file: lo legge `src/daemon.mjs` e lo passa a `engine.proposalBlocks(task, {list})`, che
+   valida e restituisce `task.blocks`. È questa funzione pura che la simulazione di `pack.mjs` chiama
+   con un elenco valido (A3.2 a-bis).
+3. Review `cto` approvata → il motore **non** chiude il passo: `step.status = "approval"`,
+   `task.pending = {kind: "proposal", step: "proposal", label, at}`, effetto
+   `{type: "notify", event: "approval", step: "proposal"}`. Nessun passo a valle è schedulato finché
+   il passo non è `done`, quindi **senza ok non si riscrive nulla**: non è una convenzione, è
+   l'ordine delle dipendenze.
+4. `yano approve <task>` (o MCP `approve`) → `engine.decisionAwait(task, {kind: "proposal", ok: true, by})`:
+   `task.decisions.proposal = {ok: true, by, at}`, `task.blocks = {at, hash, list}` dal file validato,
+   `step.status = "pending"` → la schedulazione riparte da `baseline`. Con `--no`: il passo torna
+   `queued` in correzione con la nota dell'utente nei `feedback` (come una review bocciata), nessun
+   blocco del task.
+5. Chi riscrive non può aggirare l'ok per un'altra via: `submit` di un passo con `needs` a monte non
+   soddisfatti è già rifiutato (`incarico non attivo`).
+
+## E. Baseline e2e, doppia esecuzione, congelamento
+
+1. `baseline` (tester) scrive **nel worktree del task**, come qualunque file consegnato (quindi
+   visibile in `git diff` e nella review): `e2e/…`, `refactor/parity.config.json`,
+   `refactor/coverage.json`, `refactor/suite.json` (elenco dei test, H1), e li elenca in `files`. La review `reviewer` controlla che la mappa di
+   copertura sia completa (G2). In questo momento la vecchia app è quella viva nel worktree: i test
+   sono scritti **sulla vecchia app**, come chiede il punto 3 del brief.
+2. `stability` (motore, nessun agente) **copre il difetto della vecchia app** (rilievo 2): la vecchia
+   app gira su `task.base` in un worktree separato e non contiene né può contenere la suite. Quindi,
+   prima di eseguire, il motore **copia** suite, config e mappa in uno snapshot neutro
+   `<radice>/.yano/refactor/<task>/suite/` (fuori da entrambi i worktree, `.yano/` già escluso dai
+   commit) e da lì in poi **la suite è lo snapshot**: lo stesso file per old e new, non due copie da
+   I `file` elencati in `refactor/suite.json` sono percorsi **relativi dentro il progetto**: un percorso
+   assoluto, con `..` o che (anche via symlink) esce dal worktree è un difetto e `stability` si blocca
+   con il motivo, senza copiare nulla.
+   La copia è fedele (hash del contenuto) e lo snapshot è quello che si congela: modificare
+   la copia nel worktree dopo il freeze non cambia niente.
+3. **Input di ogni esecuzione** (rilievo 2): i comandi non indovinano il lato. Il motore esporta
+   sempre `TARGET_SIDE` (`old`|`new`), `TARGET_URL` (`http://127.0.0.1:<porta>`), `PORT`,
+   `DATABASE_URL` (`yano_<task>_old` | `yano_<task>`), `APP_ROOT` (worktree del lato) e `SUITE_DIR`
+   (lo snapshot). `start` gira con `cwd = APP_ROOT`; `suite` e `db` girano con `cwd = SUITE_DIR` e
+   vedono le stesse variabili. Lati: `old` = worktree su `task.base`, porta `task.port + 20` (3120),
+   DB `yano_<task>_old`; `new` = `task.worktree`, porta 3121, DB `yano_<task>`. Un comando che esce
+   senza che `TARGET_URL` risponda è `failed`: non è mai «superato».
+4. Due esecuzioni **sulla vecchia app** con gli stessi input, confronto degli esiti normalizzati:
+   - uguali → `task.baseline = {at, runs: 2, resultsHash, ok: true, failures: [testId]}` (i test
+     falliti in **entrambe** le esecuzioni: è l'elenco su cui H1 valida i bug e su cui G4 calcola
+     `wanted`),
+     `task.frozen = {at, by: "motore", dir, files, repoFiles, hash, inventoryHash, blocksHash}` (dove
+     `files` sono i percorsi dentro lo snapshot, `repoFiles` la copia nel worktree, e `hash` copre
+     **l'intero snapshot**: percorsi e contenuti, ordinati); effetto `{type: "freeze"}`;
+     `record({type: "freeze"})`; passo `done`.
+   - diversi → **ramo dedicato, non `gateRelease`** (rilievo 4-bis): `stability` non ha
+     `kind: "gate"`, e `gateRelease` considera solo i passi gate (`src/engine.mjs` ~196-210): metterlo
+     in `gate_failed` lascerebbe il task fermo, perché nessun gate fallito viene trovato e i difetti
+     non tornano a nessuno. `stabilityResult` usa quindi la stessa meccanica interna di `sendBack`:
+     `step.status = "pending"` e `sendBack(task, "baseline", "test instabile: <id> (esito A ≠ B)")`
+     dopo `resetDownstream(task, ["baseline"])`, così `baseline` riparte con il difetto nei `feedback`
+     e tutti i passi a valle tornano `pending`. Nessun `defects`, nessuna barriera: non c'è un fratello
+     da aspettare.
+   - `task.inventory.complete !== true`, `hash` mancante/diverso o snapshot illeggibile ⇒ il motore
+     **non** congela: `blocked` con motivo. Il congelamento è rifiutato anche se `coverage.json` non
+     copre il 100% delle voci (G2).
+5. **Il congelamento è un fatto del motore** e vale su due piani:
+   - *snapshot* (suite, config, mappa, blocchi): il motore ricalcola `hash` a ogni consegna di un passo
+     `perBlock`, prima di `stability` e prima di ogni run di parità. Se differisce: `step.status =
+     "blocked"`, `blockReason: "file congelati modificati: <elenco>"`, nessun commit, nessun referto.
+     Vale per chiunque, anche per chi ha scritto la suite.
+   - *repository*: la copia nel worktree (`frozen.repoFiles`) è congelata come lo snapshot.
+     `submit` rifiuta `overlap(files, task.frozen.repoFiles)` dai ruoli diversi da chi ha scritto la
+     baseline (`error: "file congelati: …"`) e il daemon confronta il `git diff --name-status` del
+     worktree con la stessa lista: un file toccato ma non elencato porta il passo in `blocked` e il
+     commit è rifiutato. Autoritativa resta comunque la copia nello snapshot: modificare quella del
+     worktree non cambia ciò che la parità esegue.
+6. **Sblocco solo umano**: `yano approve <task> --unfreeze "<motivo>"` →
+   `engine.unfreeze(task, {by, why})`: aggiunge `{at, by, why, files}` a `task.unfrozen`, toglie i file
+   indicati, azzera `baseline`/`parity`/`frozen` e riporta `baseline` a `queued` (la suite va rifatta,
+   ricopiata e ricongelata). `why` è obbligatorio; nessun agente ha un campo per farlo.
+
+## F. Riscrittura a blocchi: review e QA per blocco, modelli diversi
+
+1. Un passo con `perBlock: true` riceve **un blocco per incarico**: il brief contiene
+   `Blocco i/N: <title> (voci dell'inventario: …; percorsi: …)`. Lo stato del blocco sta in
+   `step.blocks[i] = {id, status, round, at}`; il passo è `done` **solo dopo l'ultimo blocco**.
+2. Ordine dato da `playbook.blocks = ["rewrite", "blockqa"]` e da `task.cursor`: `rewrite` (blocco i) →
+   review `reviewer` → `blockqa` (blocco i) → `rewrite` (blocco i+1) … Il `needs` dei passi `perBlock`
+   non può puntare a un altro passo `perBlock` (A3).
+3. Review e QA **con modelli diversi da chi scrive**: per la review vale `independent()` di v29 (già
+   attivo: chi controlla non può essere l'autore né il suo advisor), per `blockqa` il campo
+   `independent: true` estende la stessa funzione ai passi di lavoro: se i modelli di `blockqa`
+   coincidono con gli `authorModels` di `rewrite` per quel blocco, l'incarico è rifiutato e il task
+   si ferma con il messaggio di v29 (cambiare modello con `yano model set` e riprendere).
+4. Un blocco bocciato consuma un giro **del blocco** (`blockRounds`), non dell'intero passo: gli altri
+   blocchi non ripartono da zero. Esauriti i giri, `escalateTo`/`blocked` come oggi.
+
+## G. Gate di parità deterministico
+
+### G1. `refactor/parity.config.json` — comandi, lati, normalizzazione
+
+```json
+{
+  "version": 1,
+  "start": "npm ci && npm run start -- --port $PORT",
+  "ready": "$TARGET_URL/",
+  "suite": "npm run test:e2e -- --reporter=json",
+  "db": { "reset": "node scripts/db-reset.mjs", "dump": "pg_dump --data-only --inserts $DATABASE_URL" },
+  "normalize": { "drop": ["^id$", "^createdAt$", "^updatedAt$", "^etag$"], "sortBy": "id" },
+  "api": { "timeoutMs": 10000 },
+  "probes": [
+    { "id": "test:prezzi", "kind": "test", "ref": "prezzi: mostra i tre piani" },
+    { "id": "http:ordini", "kind": "http", "method": "POST", "path": "/api/ordini", "body": {} },
+    { "id": "db:orders",  "kind": "db", "ref": "orders" }
+  ]
+}
+```
+
+`start` con `cwd = APP_ROOT`; `suite`, `db` e le `probes` con `cwd = SUITE_DIR`. Nessun comando ha la
+porta o l'URL scritti fissi: solo `$PORT`/`$TARGET_URL`, così lo stesso comando prova i due lati.
+Nessun `mirror`.
+
+**Ambiente dei comandi**: i comandi di `start`/`suite`/`db` sono scritti dall'agente tester, quindi
+partono con un'**allowlist** (`PATH`, `HOME`, `TMPDIR`/`TMP`/`TEMP`, `LANG`/`LC_*`, `TZ`, `CI`,
+`NO_COLOR`, `FORCE_COLOR`) più gli input del gate (`TARGET_SIDE`, `TARGET_URL`, `PORT`,
+`DATABASE_URL`, `APP_ROOT`, `SUITE_DIR`). Mai `process.env` intero: un comando non vede
+`YANO_MQTT_*`, la passphrase della cassaforte né altre variabili del daemon. Anche `normalize.drop` è
+un dato dell'agente: le regex sono validate al congelamento e a ogni lato; un pattern invalido è un
+errore (`normalize.drop non valida: <pattern>`), mai un'eccezione che ferma il motore.
+
+### G2. `refactor/coverage.json` — la mappa che rende calcolabile il 100% (rilievo 3)
+
+```json
+{ "version": 1,
+  "map": {
+    "api:POST /api/ordini": "http:ordini",
+    "page:/app/prezzi/page.tsx": "test:prezzi",
+    "db:table:orders": "db:orders",
+    "job:expire-sessions": "test:job-sessioni",
+    "env:STRIPE_KEY": "test:senza-stripe",
+    "integration:stripe": "test:stripe-finto"
+  } }
+```
+
+Validazione **al congelamento** (un errore è un difetto di `baseline`, non un avviso):
+- le chiavi di `map` sono **esattamente** gli id dell'inventario: nessuna mancante, nessuna in più
+  (`missing`/`extra` elencate nell'errore);
+- ogni valore esiste in `config.probes`; ogni probe è riferita almeno una volta (niente probe morte);
+- la forma della prova è coerente con il tipo di voce: `api`→`http`; `db-table`/`db-column`→`db`;
+  `page`/`route`/`job`/`integration`/`env`→`test`;
+- per `kind: "test"` il `ref` è l'id di un test che la suite contiene davvero.
+
+**Copertura calcolata, mai dichiarata**: `covered` = voci la cui prova ha prodotto un record di
+confronto **su entrambi i lati** (test presente nei risultati con esito non `skip`; richiesta `http`
+eseguita; tabella/colonna presente nel dump). `missing` = voci senza riga, con probe inesistente, o
+con prova non eseguita su un lato. `coverage.entries` = numero di voci dell'inventario,
+`coverage.covered` e `coverage.missing` derivati dal referto. Una voce elencata ma non provata resta
+`missing`: non c'è modo di dichiararla coperta.
+
+### G3. Esecuzione (`src/parity.mjs`, nuovo; nessun LLM)
+
+Lato per lato, in ordine fisso (`old` poi `new`), con gli input di E3:
+1. `db.reset`, `db.dump` iniziale (impronta dello stato di partenza);
+2. avvio app, attesa di `ready` (timeout 60 s di default);
+3. `suite` → risultati normalizzati `[{test, status, outputHash}]` ordinati per `test`;
+4. **probe** di `config.probes`: `http` → richiesta (status + hash del corpo normalizzato); `db` →
+   presenza di tabella/colonna e hash dei dati dopo lo scenario; `test` → riga nei risultati;
+4-bis. **differenza voluta `fix`: nessun test nuovo.** Un bug della vecchia app è, per costruzione, un
+   test della suite che **fallisce** sulla vecchia app (E4 registra gli esiti in
+   `baseline.failures`). La decisione `fix` autorizza una sola divergenza per quel test: da `failed`
+   (old) a `passed` (new). Il controllo è di **direzione** e usa il test originale già nella suite:
+   quindi dopo il congelamento non serve aggiungere niente, e non c'è nessun file da sbloccare (H6);
+5. `db.dump` finale: righe normalizzate (tabelle ordinate, righe per chiave primaria) e `sha256` per
+   tabella e complessivo;
+6. stop dell'app e reset del database.
+
+### G4. Referto `.yano/parity/<task>-<step>.json` (scritto dal motore)
+
+```json
+{
+  "version": 1, "task": "t68", "at": "…",
+  "frozenHash": "…", "inventoryHash": "…", "blocksHash": "…",
+  "old": { "results": [], "probes": [], "db": {} },
+  "new": { "results": [], "probes": [], "db": {} },
+  "compare": { "results": [], "probes": [], "db": [] },
+  "different": ["test:checkout", "probe:http:ordini"],
+  "expected": [{ "test": "bug-12", "from": "failed", "to": "passed", "decision": "fix" }],
+  "proof": [{ "test": "bug-12", "old": "failed", "new": "passed", "ok": true }],
+  "coverage": { "entries": 42, "covered": 42, "missing": [] },
+  "verdict": "equal",
+  "mismatches": []
+}
+```
+
+Formula, unica e verificabile (rilievo 4-bis):
+
+```
+wanted     = { test : ∃ differences[id] con decision "fix", user = true, test ∈ baseline.failures }
+             (per i task vecchi senza `user`, vale `by = "utente"`)
+expected   = { t ∈ wanted : esito(old) = "failed" ∧ esito(new) = "passed" }
+different  = { test ∈ suite : esito(old) ≠ esito(new) } ∪ { probe, db }
+mismatches = different − expected
+copies     = { differences[id].test : decision = "copy" }
+proof      = [ {test, old, new, ok: old = "failed" ∧ new = "passed"} per ogni t ∈ wanted ]
+ok = mismatches = ∅ ∧ coverage.missing = ∅ ∧ coverage.covered = coverage.entries
+     ∧ frozenHash/inventoryHash/blocksHash = quelli di task.frozen
+     ∧ pending.kind ≠ "bugs" ∧ ∀ copies: esito(old) = esito(new) ∧ ∀ p ∈ proof: p.ok
+```
+
+`verdict = "equal"` se e solo se `ok`. Qualsiasi altra combinazione è `"diff"`; il referto mostra
+`mismatches` (le differenze vere), `expected` (solo le direzioni `fix` volute dall'utente) e `proof`
+(la direzione osservata per ogni bug deciso `fix`, con `ok`). Tre casi, tutti verificabili:
+`copy` che diverge ⇒ `mismatches` (la correzione non richiesta è un difetto); `fix` che diverge nella
+direzione voluta ⇒ `expected`, e `proof.ok` vero; `fix` che **non** diverge (il test continua a
+fallire sulla nuova app) ⇒ nessun mismatch ma `proof.ok` falso ⇒ `diff` con il motivo. Nessuna
+esclusione generica: `expected` nasce solo da decisioni `fix` dell'utente su test che fallivano
+davvero sulla vecchia app.
+
+### G5. Esito nel motore (`engine.parityResult`)
+
+- uguale → `step.status = "done"`, `task.parity = {at, verdict: "equal", coverage, report}`,
+  `record({type: "parity"})`, effetto `{type: "commit", step: "parity", files: [referto]}`.
+- diverso → `step.status = "gate_failed"`, un difetto per mismatch a `rewrite`/`blockqa`, distribuiti
+  in **un solo giro** da `gateRelease` (v30). Il task non arriva a `migration`/`staging`/`production`/
+  `merge`: **non si chiude finché non coincidono**.
+- referto assente/illeggibile o hash del congelato diversi → `blocked` con motivo (mai «superato»).
+
+## H. Differenze volute: `copy` conserva, `fix` corregge (rilievi 4 e 5)
+
+1. **Chi segnala**: `baseline`/`stability`/`rewrite`/`blockqa` consegnano
+   `oldBugs: [{id, title, test, observed, expected}]`. Il campo va aggiunto **anche**
+   all'estensione (`extension/yano.ts`, `yano_submit`, righe ~630-642): senza, il canale ufficiale non
+   può trasportarlo (rilievo 5). **Ordine dei controlli** (rilievo 4-bis): al momento della consegna
+   di `baseline` lo snapshot non esiste ancora — lo crea `stability` — quindi il motore valida contro
+   la **suite candidata**: `baseline` scrive `refactor/suite.json` (`{version: 1, tests: [{id, file}]}`,
+   l'elenco dei test che la suite contiene) e il motore verifica che `oldBugs[].test` sia uno di quegli
+   id. Al congelamento (E4) il motore **riverifica** ogni bug deciso o aperto contro lo snapshot
+   (`frozen.files` + suite manifest copiato): un test sparito o rinominato è un difetto di `stability`,
+   non un bug ignorato. Regole di consegna: `id` unici e non già decisi, `observed`/`expected` non
+   vuoti, `test` presente in `suite.json`. Al congelamento il motore registra in `baseline.failures` i
+   test **falliti** nelle due esecuzioni sulla vecchia app e verifica che ogni `oldBugs[].test`
+   appartenga a quell'elenco: un test che passa sulla vecchia app non è un bug e la consegna è
+   rifiutata con `bug <id>: il test <t> passa sulla vecchia app, non è un bug`.
+2. Bug nuovi si **accodano** in `task.pending = {kind: "bugs", bugs: [...]}` (`record({type: "bug"})`).
+   Il pending **non ferma** i blocchi non coinvolti: il cursore continua; è solo il calcolo della
+   parità a essere trattenuto.
+3. Decisione caso per caso, solo dall'utente: `yano approve <task> --decide <bug>=copy|fix`. Ogni
+   decisione scrive **una** voce in `task.differences`
+   `{id, kind: "bug", decision, by, at, test, note, user: true}` + `record({type: "difference"})`; quando tutti i
+   bug del pending sono decisi, `task.pending` sparisce. `differences` non esiste in `yano_submit`
+   (rifiutato: «solo l'utente può aggiungere differenze volute»).
+4. **Le due scelte non sono la stessa cosa**:
+   - **`copy`** — la vecchia app si copia: il comportamento buggy **resta**. Il test del bug (`test`)
+     non entra in `expected`: resta nel confronto e deve dare esito **uguale** su old e new. Una nuova
+     app che lo corregge produce `diff` (la correzione non richiesta è un difetto), e il difetto dice
+     quale test e con quali esiti.
+   - **`fix`** — si corregge, e basta il test che c'è: quel test passa da `failed` (old) a `passed`
+     (new). La divergenza va in `expected` con `{from: "failed", to: "passed"}` e `proof` riporta la
+     direzione osservata (`ok` vero solo in quella direzione). Nessun test da aggiungere, nessun file
+     da sbloccare, anche se il bug è stato scoperto **dopo** il congelamento (H6).
+   - `expected` si costruisce **solo** da `differences` con `decision: "fix"` e `by` = utente: nessun
+     campo dell'agente può aggiungerlo, nessuna esclusione generica.
+5. Annullare una differenza: una nuova decisione dell'utente sullo stesso `id` (resta nel diario).
+   Senza decisione (bug ancora in `pending`) la parità non è calcolabile: `diff`, non «equal».
+6. **Bug scoperto dopo il congelamento** (rilievo 5): `rewrite`/`blockqa` non toccano la suite e non
+   devono. Possono segnalare solo un test **già nella suite congelata e già fallito sulla vecchia app**
+   (`baseline.failures`): il motore rifiuta ogni altro riferimento (`bug <id>: <t> non fa parte della
+   suite congelata` / `passa sulla vecchia app, non è un bug`). La decisione `copy|fix` non modifica
+   né sblocca alcun file: cambia solo il modo in cui il gate legge quel test (G3 4-bis, G4), quindi
+   `--decide` non riporta il task a `baseline` e non serve `--unfreeze`. Un bug che richiederebbe un
+   test nuovo è fuori perimetro: si gestisce come una nuova richiesta di lavoro, non dentro questo
+   gate (limite dichiarato in N).
+
+## I. Staging, produzione, migrazione, rollback
+
+Il playbook dichiara `"app": true`: staging e produzione non sono passi work del `deployer`
+ma la catena `staging`/`approve`/`release` che `withRelease` accoda dopo il `merge` (t67, E2).
+Il deploy lo esegue il broker, mai un agente.
+
+1. Il `merge` è intermedio: un merge riuscito con `task.app` apre la versione in staging
+   (`task.release`) e schedula il passo `release` di staging, senza verifica umana con `yano ok`
+   (quella vale solo senza `app`). Prima di aprire lo staging il motore verifica il piano di
+   migrazione: se il playbook ha un passo `migration`, i file
+   `consegne/refactoring/migrazione.md` e `rollback.md` devono essere nei `files` del passo,
+   altrimenti il `merge` va in `blocked` (`staging fermo: manca …`) e nessuna versione parte.
+2. Staging pronto e produzione restano come in t67: il passo `approve` sospende il task
+   (`release_pending`) e solo `yano release approve|reject` (decisione umana) fa partire
+   la produzione o rimanda i passi correggibili a `rewrite`/`blockqa`. La parità `equal` con
+   copertura completa è già garantita dal gate prima del `merge`: senza, il task non ci arriva.
+3. `migration` scrive piano dati e piano di rollback; la review `cto` li controlla. Il motore non
+   esegue migrazioni né deploy: non ne ha i mezzi e non deve fingere di averli (**limite dichiarato**).
+4. Rollback: se il broker non riesce a preparare staging o produzione, il passo va in `blocked`
+   (`releaseFailed`) e si chiede all'umano; un rollback non eseguito è un difetto del passo,
+   non un successo.
+
+## J. Superfici operative (metodo, percorso, input, output, errori)
+
+Nessuna rotta HTTP nuova. Le superfici esterne sono la CLI (locale, `127.0.0.1` — l'unico trasporto
+esistente) e il server MCP (`yano mcp`, Tailscale). Gli "endpoint" interni sono gli effetti del
+motore, elencati perché il daemon deve eseguirli.
+
+| metodo / comando | percorso / attore | input | output | errori |
+|---|---|---|---|---|
+| `POST` tool MCP `approve` | MCP, chiave del richiedente | `{taskId, ok}` | `{suppressions?, approved}` oggi; con v36 `{kind, decided, differences?}` | `task sconosciuto`, `il task non ha nulla da autorizzare`, `produzione: <motivo>`, `bug sconosciuto: <id>` |
+| CLI `yano approve <task> [--no]` | terminale, `by = <owner> da terminale` | `taskId`, `ok` | come MCP | come sopra (solo proposta: staging/produzione passano da `yano release approve`, t67) |
+| CLI `yano approve <task> --decide <bug>=copy\|fix [--decide …]` | terminale, solo utente | `taskId`, elenco decisioni | `{decided: [id], pending: null\|…}`; **nessuno sblocco di file e nessun ritorno a `baseline`** (H6) | `nessun bug in attesa`, `bug sconosciuto: <id>`, `decisione non valida: <x> (copy, fix)`, `bug <id>: <t> non fa parte della suite congelata`, `bug <id>: il test <t> passa sulla vecchia app, non è un bug` |
+| CLI `yano approve <task> --unfreeze "<motivo>"` | terminale, solo utente | `taskId`, `why` | `{unfrozen: [file], baseline: "queued"}` | `manca il motivo`, `nessun file congelato`, `motivo troppo lungo (max 120)` |
+| CLI `yano inventory <progetto\|task> [--json]` | terminale | percorso o `t<id>` | elenco leggibile o JSON, con `complete`, `hash`, `unrecognized` | `inventario: <p> non è un progetto (manca package.json)` (exit 1); **`inventario incompleto: <n> costrutti non riconosciuti`** (exit 2: nessun `hash`, nessun inventario autorevole, passo `blocked`) |
+| CLI `yano parity <task> [--json]` | terminale | `taskId` | referto G4 (riassunto, o JSON) | `parità: baseline non congelata`, `parità: inventario incompleto`, `parità: coverage.json non copre <n> voci (<primi id>)`, `parità: snapshot congelato modificato` (exit 1) |
+| `yano status <task>` | terminale/MCP | `taskId` | `summarize()` + `inventory{hash,count}`, `frozen{files,at}`, `parity{verdict,coverage}`, `decisions`, `differences`, `pending{kind,label}` | invariati |
+| effetto motore `inventory` | daemon | `task` | scrive `.yano/refactor/<task>/inventory.json` e `task.inventory`, **solo se `complete`** | `unrecognized` non vuoto → passo `blocked`, nessun file autorevole (C) |
+| effetto motore `stability` | daemon | `task`, `step` | copia lo snapshot (E2), `baseline`+`frozen`, `step.done` | suite assente, inventario incompleto, matching incompleto (G2) o esiti diversi → difetti/blocco |
+| effetto motore `parity` | daemon | `task`, `step` | referto + `parityResult` | referto assente → `blocked` |
+| effetto motore `freeze` / `unfreeze` | daemon | `files`, `hashes` | `task.frozen` / `task.unfrozen` | hash diversi → rifiuto |
+| `POST` tool `yano_submit` (estensione `extension/yano.ts`) | agente, incarico attivo | campo nuovo `oldBugs: [{id,title,test,observed,expected}]` | inoltrato immutato in `result` a `engine.submit`, che valida (H1) | `oldBugs` malformato o test inesistente → consegna rifiutata con il motivo |
+| effetto motore `commit` | daemon | `step`, `files` | commit con identità della repo (v33) | invariati, più il controllo dei congelati |
+
+File di stato (scrittura **solo motore**, lettura da CLI/script): `~/.yano/tasks/<id>.json` (stato,
+file piatto come i task di oggi) e, nella **radice del progetto**, `.yano/refactor/<task>/`
+(`inventory.json`, `suite/` = snapshot congelato, `coverage.json`, `blocks.json`, `bugs.json`) e
+`.yano/parity/<task>-<step>.json`. Il perimetro dell'inventario è invece **versionato nel progetto**:
+`.refactor/inventory.json` (`exclude`), scritto a mano dall'utente o dall'architect e congelato con la
+suite. Stessa cartella e stesso trattamento dei rapporti di scansione
+(`<root>/.yano/scan/<step>.json`, v6): `.yano/` è già escluso dai commit (`git.mjs` lo scrive in
+`.git/info/exclude`, `.gitignore` del progetto), quindi questi file non entrano nelle consegne.
+Nessuno di questi file è raggiungibile da un container di agente: la regola v1 resta.
+
+Due punti del daemon da non dimenticare in implementazione (verificati sul codice):
+
+1. `startDaemon` considera «pending aperto» solo `task.pending.command`, `.names` o `.entries`
+   (`src/daemon.mjs`, ~riga 1587): senza aggiungere `proposal`/`bugs`/`staging`/`production` a quella
+   condizione, una richiesta di autorizzazione di comando sostituirebbe in silenzio l'approvazione in
+   attesa. Il `pending` nuovo è un oggetto con `label`, quindi va aggiunto allo stesso filtro.
+2. `bin/yano.mjs` dispatcha `approve` confrontando l'argomento con `"--no"`: `--decide` e `--unfreeze`
+   vanno letti in `src/cliargs.mjs` (dove `approve` ha oggi solo il flag `--no`) e passati all'operazione
+   `approve` del daemon, altrimenti sono ignorati in silenzio.
+
+## K. Criteri di accettazione verificabili
+
+1. `playbooks/refactoring.json` esiste e passa `validateTeam` su un team di prova con i ruoli di A2:
+   la simulazione di `reachesMerge` consegna `paths` validi al passo `allowSkip`, `frontend: "nessuna"`
+   se c'è `design.types`, i blocchi simulati (`proposalBlocks`), i `files` finti di `migration` e
+   percorre il ciclo dei blocchi fino all'ultimo; con un ruolo mancante il controllo fallisce
+   citandolo, con `blocks` verso un passo inesistente pure, e un `decisionAwait` rifiutato fa fallire
+   la simulazione (non passa in silenzio).
+2. Inventario completo o blocco: `yano inventory` su una fixture con un costrutto non riconosciuto
+   esce **2**, `complete: false`, `hash: null`, `unrecognized` con `file:riga` e motivo; il task ha
+   `inventory` in `blocked` e **`proposal` non è mai schedulato** (nessun incarico). Sulla fixture
+   completa: exit 0, `entries` ordinate per `id`, `hash` stabile fra due esecuzioni, voci `page`,
+   `api`, `route`, `db-table`, `job`, `env`, `integration` attese; cambiare una rotta cambia `hash`.
+3. Esclusioni esplicite: un costrutto non riconosciuto coperto da `.refactor/inventory.json` esce dal
+   perimetro solo se la glob è dichiarata, conta in `excluded` con il numero di file e entra
+   nell'hash congelato; nessuna esclusione implicita è accettata.
+4. Congelamento rifiutato con inventario incompleto o `hash` diverso: `stability` non produce
+   `frozen` e il passo resta bloccato con motivo (fail-closed, non «nota»).
+5. La vecchia app non contiene la suite: `stability` copia `e2e/`, `parity.config.json`,
+   `coverage.json` nello snapshot `.yano/refactor/<task>/suite/` e **entrambe** le esecuzioni girano
+   da lì con `TARGET_SIDE`, `TARGET_URL`, `PORT`, `DATABASE_URL`, `APP_ROOT`, `SUITE_DIR`; sulla
+   vecchia app il worktree su `task.base` non contiene nessun file della suite e i test passano
+   comunque (prova sul campo con `fixtures`, non solo unit test).
+6. Due giri uguali ⇒ freeze con `runs: 2` e `record`; diversi ⇒ **nessun freeze** e `baseline`
+   riparte con il difetto nei `feedback` tramite `resetDownstream`+`sendBack` (non `gate_failed`, non
+   `gateRelease`: `stability` non è un gate e la barriera lo lascerebbe fermo — prova con
+   `{pendingEffects:0, settledEffects:0}`), stato atteso `baseline: queued`, `stability: pending`;
+   un comando che non risponde su `TARGET_URL` dà `failed`, mai «superato».
+7. Congelamento efficace: modifica allo snapshot (anche da chi ha scritto la suite) ⇒ hash diverso ⇒
+   `blocked` e nessun commit; `submit` di un ruolo diverso da `baseline` che elenca un file congelato
+   è rifiutato; un diff git che lo tocca senza elencarlo porta il passo in `blocked`.
+8. `yano approve --unfreeze "<motivo>"` sblocca, azzera `baseline`/`parity`/`frozen` e rimette
+   `baseline` in `queued`; senza motivo è un errore; senza `--unfreeze` nessun agente può sbloccare
+   (`differences`/`unfreeze` rifiutati in `yano_submit`).
+9. Copertura calcolabile: `coverage.json` con una voce mancante, una in più o un `probe` inesistente è
+   un difetto di `baseline` al congelamento (id mancanti/extra elencati); a runtime, una voce la cui
+   prova non gira su **entrambi** i lati finisce in `coverage.missing` e il verdetto è `diff`, anche
+   se il file di mappa la elenca.
+10. Blocchi: con 3 blocchi la sequenza degli incarichi è `rewrite(1)`, review, `blockqa(1)`,
+    `rewrite(2)` … `blockqa(3)`; `rewrite` è `done` solo dopo il terzo; una review bocciata su un
+    blocco non azzera gli altri.
+11. Modelli: `blockqa` con modelli uguali a `rewrite` è rifiutato e il task si ferma col messaggio
+    v29 (modelli finti nel test).
+12. Parità: referto uguale ⇒ `parity` `done`; un mismatch su un test, su una probe `http` e su una
+    tabella DB produce tre difetti a `rewrite` in un solo giro e il task **non** arriva a `merge`;
+    copertura 39/42 ⇒ `diff` con `coverage.missing` di 3 voci; referto mancante o hash diverso ⇒
+    `blocked`.
+13. `copy` e `fix` sono diversi, e la formula di §G4 è rispettata sui tre casi:
+    `copy` che diverge ⇒ test in `mismatches` e `diff` (correzione non richiesta);
+    `fix` con direzione `failed→passed` ⇒ test in `expected`, `proof.ok` vero e `verdict` `equal` se
+    il resto passa; `fix` che **non** diverge (resta `failed` su new) ⇒ fuori da `mismatches` ma
+    `proof.ok` falso ⇒ `diff`. Nessun test nuovo richiesto in nessun caso: un `fix:<id>` citato dal
+    piano o dal codice è un difetto dell'implementazione (il ramo `fix` non aggiunge test).
+14. Bug: un `oldBugs` con `test` presente in `refactor/suite.json` è accettato **alla consegna di
+    `baseline`** (nessuno snapshot ancora), uno con `test` sconosciuto è rifiutato con il motivo; al
+    freeze il test viene riverificato nello snapshot e un test sparito è un difetto di `stability`. Il
+    bug apre `pending.kind = "bugs"` senza fermare i blocchi non coinvolti; `--decide` per ogni bug
+    riempie `differences` con `by` = utente; con un bug ancora indeciso la parità è `diff`, non
+    `equal`.
+15. Canale dei bug: `extension/yano.ts` espone `oldBugs` nello schema di `yano_submit` e lo inoltra
+    immutato; `test/orchestrator-tools.test.mjs` verifica il campo sul tool vero (non solo
+    sull'engine).
+16. Staging/produzione (catena broker, t67): il playbook non ha passi work di deploy; con
+    `app: true` il `merge` apre lo staging solo se `migration` ha consegnato `migrazione.md` e
+    `rollback.md`, altrimenti va in `blocked` (`staging fermo: manca …`) e nessuna versione parte;
+    la produzione parte solo con `yano release approve` dopo lo staging provato. La parità `equal`
+    con copertura completa è prerequisito del `merge` (criterio 17).
+17. Un task refactoring non arriva a `merge`/`done` con `parity` non `equal`: prova con `summarize()`
+    e col rifiuto di `merged` (passi non finiti).
+18. Isolamento: nessun test scrive in `~/.yano` reale né in `~/.ssh` (`YANO_HOME` con `mkdtemp` sotto
+    `os.tmpdir()`, che con `TMPDIR=/work/tmp/t68` cade lì); porta 3100 per il task, 3120/3121 per i
+    lati della parità; database `yano_t68`; chiavi finte costruite a pezzi (v33 D).
+19. README: sezione «Refactoring di una app» con playbook, ruoli, comandi (`inventory`, `parity`,
+    `approve --decide/--unfreeze`), cosa il motore garantisce e i limiti di N.
+20. QA visuale: solo desktop. Non c'è interfaccia: la QA del task prova i criteri con script, comandi
+    e chiamate API (come v8 prevede per i task senza UI), portando i casi qui elencati.
+
+## L. Test che saranno scritti (passo backend)
+
+| file | cosa prova |
+|---|---|
+| `test/inventory.test.mjs` | estrazione per tipo, id stabili, ordine, hash stabile/diverso, progetto non valido, **costrutto non riconosciuto ⇒ `complete:false`, exit 2, nessun hash**, esclusioni dichiarate contate e nell'hash, nessun valore di env |
+| `test/refactor-playbook.test.mjs` | JSON del playbook: passi, `blocks`, ruoli, `app: true` senza passi di rilascio nel file; `validateTeam` verde con la simulazione che consegna `paths`/`frontend`/blocchi/`files` finti, percorre i blocchi fino all'ultimo e approva il pending; rossa per ruolo mancante, `needs` verso passo inesistente, blocco verso passo inesistente, `decisionAwait` rifiutato |
+| `test/engine-refactor.test.mjs` | macchina a stati: `inventory` incompleto blocca `proposal`; `proposal` → `approval`; `decisionAwait` ok/no; catena broker su `app` (`staging`/`approve`/`release` accodati, `fixes` derivati); `merge` bloccato senza `migrazione.md`/`rollback.md`; `blocks`/`cursor`; `summarize()` |
+| `test/engine-freeze.test.mjs` | `freeze`/`unfreeze`, rifiuto di consegne su file congelati, hash dello snapshot che cambia per mano di chiunque, freeze rifiutato con inventario incompleto |
+| `test/engine-stability.test.mjs` | snapshot copiato prima dei due giri, stessi input per old e new, due giri uguali ⇒ freeze; diversi ⇒ `baseline` riparte via `resetDownstream`+`sendBack` con i passi a valle `pending` e **nessun** `gate_failed`; riverifica di `oldBugs[].test` nello snapshot; comando che non risponde ⇒ `failed` |
+| `test/engine-parity.test.mjs` | `verdict` da `mismatches`+`coverage`+hash; mismatch per test/probe http/tabella; `coverage.missing` da mappa e da prova non eseguita; `defects` a `rewrite`/`blockqa`; referto assente ⇒ `blocked` |
+| `test/parity-coverage.test.mjs` | `coverage.json` validato al congelamento (voce mancante/extra/probe inesistente), probe morte rifiutate, `covered` calcolato dai record di confronto |
+| `test/engine-differences.test.mjs` | `oldBugs` con `test` in `refactor/suite.json` accettato alla consegna, con test sconosciuto rifiutato; al freeze il test deve stare in `baseline.failures` (uno che passa sulla vecchia app ⇒ consegna rifiutata); `decisionBugs` per caso, solo utente; `copy` che diverge ⇒ `diff`; `fix` `failed→passed` ⇒ `expected` + `proof.ok` ⇒ `equal`; `fix` che resta `failed` ⇒ `diff`; **bug segnalato dopo il freeze senza toccare la suite** (caso del rilievo 5) gestito con la sola decisione, nessun `unfreeze`, nessun ritorno a `baseline` |
+| `test/daemon-refactor.test.mjs` | effetti `inventory`/`stability`/`parity`/`freeze` eseguiti dal daemon con `YANO_HOME` usa e getta; `approve` per proposta/bug; filtro «pending aperto» esteso |
+| `test/parity-config.test.mjs` | normalizzazione (`drop`, ordinamenti), hash dei corpi, nessun valore nel referto, `$TARGET_URL`/`$PORT` unici input dei comandi |
+| `test/orchestrator-tools.test.mjs` (aggiornato) | `yano_submit` dell'estensione dichiara `oldBugs` una volta sola e il campo arriva al motore |
+
+I test dei file toccati si eseguono nel passo (regola v33 E8); la suite intera la esegue il motore.
+
+## M. File toccati (passo backend)
+
+Nuovi: `playbooks/refactoring.json`, `src/inventory.mjs`, `src/parity.mjs`,
+`test/inventory.test.mjs`, `test/refactor-playbook.test.mjs`, `test/engine-refactor.test.mjs`,
+`test/engine-freeze.test.mjs`, `test/engine-stability.test.mjs`, `test/engine-parity.test.mjs`,
+`test/parity-coverage.test.mjs`, `test/engine-differences.test.mjs`, `test/daemon-refactor.test.mjs`,
+`test/parity-config.test.mjs`.
+
+Modificati: `src/engine.mjs` (tipi `inventory`/`stability`/`parity`, `perBlock`, `merged` con blocco senza piano di migrazione su `app`, `decisionAwait`,
+`decisionBugs`, `unfreeze`, `parityResult`, `stabilityResult`, `inventoryResult`, `submit`,
+`summarize`, `brief`), `src/apps.mjs` (`withRelease` rifiuta passi con gli id del rilascio), `src/daemon.mjs` (effetti, `approve`, filtro del pending aperto, guardia dei
+congelati nel commit, `yano inventory`/`parity`), `src/pack.mjs` e `src/teams.mjs` (validazione A3,
+`reachesMerge` con le approvazioni simulate), `src/cliargs.mjs` (`approve --decide`, `--unfreeze`,
+`inventory`, `parity`), `bin/yano.mjs` (dispatch e USAGE), **`extension/yano.ts`** (campo `oldBugs`
+in `yano_submit`), `test/orchestrator-tools.test.mjs`, `README.md`.
+
+## N. Limiti dichiarati
+
+- **Il motore non scrive piani né li esegue**: verifica ordine, approvazioni e presenza dei file;
+  con `"app": true` il deploy lo esegue il broker sui server (t67), il piano di migrazione resta
+  del `deployer` e lo staging non parte senza. Per questo restano le approvazioni umane obbligatorie.
+- **L'inventario è statico ma non tollera buchi**: i riconoscitori coprono convenzioni note e ogni
+  costrutto visto e non classificato **blocca** il task (exit 2, nessun hash); la correzione è
+  estendere i riconoscitori o dichiarare un'esclusione esplicita (approvata, visibile, congelata). Non
+  esiste l'inventario parziale «con note»: la copertura del 100% è il 100% del perimetro dichiarato,
+  non di un sottoinsieme silenzioso.
+- **La parità è forte sui casi provati, non totale**: confronta test, probe (`http`, `db`) e stato DB
+  dello stesso scenario. Una voce dell'inventario è coperta solo se la sua probe gira su entrambi i
+  lati e produce un record di confronto; una voce non mappata o non eseguita è `missing` e il verdetto
+  è `diff`. Resta fuori la semantica non riducibile a una prova: il gate dimostra l'assenza di
+  differenze osservabili su ciò che è dichiarato e provato, non l'equivalenza.
+- **La suite è un artefatto di yano, non del repository**: vive in `.yano/refactor/<task>/suite/`
+  (snapshot) perché la vecchia app non può contenerla; quindi non passa dalla review come codice del
+  progetto. In compenso non è modificabile dagli agenti: l'hash la controlla a ogni consegna e a ogni
+  run, e cambiarla richiede `--unfreeze` dell'utente.
+- **`normalize.drop` è potente**: un `drop` troppo largo può nascondere una differenza vera. È
+  congelato insieme alla suite e ne risponde l'utente che lo approva; il referto mostra gli id esclusi.
+- **Un solo `pending` per task** (v13): due bug in contemporanea si accodano, e un `approve` decide un
+  gruppo per volta.
+- **Il gate verifica la direzione, non la bontà della correzione**: con `fix` controlla che il test del
+  bug passi da `failed` a `passed`; *come* la nuova app si comporti è materia della review e della QA
+  del blocco, non del gate. Un bug che richiederebbe un test nuovo dopo il congelamento non si gestisce
+  qui: la suite è congelata e il gate rifiuta il riferimento (H6).
+- **Blocchi sequenziali**: `blocks` non parallelizza i blocchi (il worktree è uno). Il parallelismo
+  resta quello dei task (v17), non dei blocchi.
+- Porta 3100 riservata al task: la parità usa 3120 e 3121 (e `portFor` per i gate), quindi due task
+  refactoring sullo stesso progetto non possono girare insieme (il gate dei percorsi lo impedisce già).
+
+## O. Cosa NON cambia
+
+- Trasporto, broker, cassaforte, `approvals.json`: nessuna rotta, nessun campo, nessun permesso nuovo.
+- Il flusso `feature` e i suoi passi; la barriera dei gate, i giri di correzione, l'indipendenza dei
+  modelli, i ritocchi (v29), il merge con verifica umana (v29).
+- La regola delle chiavi finte nei test (v33 D), l'assenza di valori nei diari e nei referti, i limiti
+  di `~/.yano` e `~/.ssh`.

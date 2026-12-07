@@ -29,7 +29,8 @@ import * as memory from "../src/memory.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
 import * as design from "../src/design.mjs";
-import { parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory } from "../src/cliargs.mjs";
+import { parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApprove, parseInventory, parseParity } from "../src/cliargs.mjs";
+import { inventory } from "../src/inventory.mjs";
 import readline from "node:readline";
 
 const [cmd, ...args] = process.argv.slice(2);
@@ -128,7 +129,9 @@ yano server add <nome> [--host …] [--user …] [--auth key|password] [--key-fi
 yano server check <nome>     riparazione e controllo ripetibili (mostra le differenze, chiede conferma)
 yano import paperclip --source <segreto-ssh> [--team <team>] [--apply] [--apply-permissions]   segreti, MCP e permessi da Paperclip nella cassaforte (solo host)
 yano vault audit [n]         ultime righe del registro del broker
-yano approve <task> [--no]   autorizza o nega un comando che può perdere dati
+yano approve <task> [--no] [--decide <bug>=copy|fix] [--unfreeze "motivo"]  autorizza, decide un bug, sblocca i file congelati
+yano inventory <progetto|task> [--json]  inventario deterministico (exit 2 se incompleto)
+yano parity <task> [--json] referto del gate di parità
 yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
 yano mcp key add <nome> [--team <team>] | yano mcp key rm <nome>
 yano memory                  memoria degli agenti: stato, indirizzo, ricordi per namespace
@@ -1491,6 +1494,49 @@ function designCommand(action, ...rest) {
   );
 }
 
+// yano inventory: inventario deterministico, exit 2 se incompleto (contratto v36, C).
+function inventoryCommand(...rest) {
+  const { target, json } = parseInventory(rest);
+  const dir = /^t\d+$/.test(target)
+    ? (() => {
+        const file = path.join(HOME, "tasks", `${target}.json`);
+        if (!fs.existsSync(file)) throw new Error(`task sconosciuto: ${target}`);
+        const t = readJson(file);
+        return t.worktree ?? t.root;
+      })()
+    : path.resolve(target);
+  if (!fs.existsSync(dir)) {
+    console.error(`yano: percorso inesistente: ${dir}`);
+    process.exitCode = 1;
+    return;
+  }
+  let res;
+  try {
+    res = inventory(dir);
+  } catch (err) {
+    console.error(`yano: ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  if (json) process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  else {
+    for (const e of res.entries) console.log(`${e.kind.padEnd(12)} ${e.id}`);
+    console.log(`\n${res.entries.length} voci, ${res.excluded.length} esclusioni${res.hash ? `, hash ${res.hash.slice(0, 12)}` : ""}`);
+  }
+  if (!res.complete) {
+    console.error(`inventario incompleto: ${res.unrecognized.length} costrutti non riconosciuti`);
+    for (const u of res.unrecognized.slice(0, 10)) console.error(`${u.source}: ${u.reason}`);
+    process.exitCode = 2;
+  } else process.exitCode = 0;
+}
+
+async function parityCommand(...rest) {
+  const { taskId, json } = parseParity(rest);
+  const data = await engine({ op: "parity", taskId }, { print: false });
+  if (json) process.stdout.write(JSON.stringify(data, null, 2) + "\n");
+  else console.log(`parità: ${data.verdict} — copertura ${data.coverage?.covered ?? 0}/${data.coverage?.entries ?? 0}${(data.coverage?.missing ?? []).length ? ` (mancanti: ${data.coverage.missing.join(", ")})` : ""}`);
+}
+
 function scanCommand(...rest) {
   const { target, json, tools: toolsFile } = parseScan(rest);
   const dir = path.resolve(target);
@@ -1544,7 +1590,12 @@ try {
   else if (cmd === "log") logCommand(a, b);
   else if (cmd === "scan") scanCommand(...args);
   else if (cmd === "design") await designCommand(a, ...args.slice(1));
-  else if (cmd === "approve") await engine({ op: "approve", taskId: a, ok: b !== "--no", by: `${env.owner()} da terminale` });
+  else if (cmd === "approve") {
+    const p = parseApprove(args);
+    await engine({ op: "approve", ...p, by: `${env.owner()} da terminale` });
+  }
+  else if (cmd === "inventory") inventoryCommand(...args);
+  else if (cmd === "parity") await parityCommand(...args);
   else if (cmd === "mcp") mcpCommand(...args);
   else if (cmd === "memory") await memoryCommand(...args);
   else if (cmd === "down") await down();
