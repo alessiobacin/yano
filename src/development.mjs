@@ -1,4 +1,4 @@
-// Tipi di sviluppo (contratto v34): veloce, medio, approfondito. Modulo puro, nessun I/O e nessun
+// Tipi di sviluppo (contratto v37): veloce, medio, approfondito. Modulo puro, nessun I/O e nessun
 // LLM: la ricetta, la forma «solo backend» e il diff sensibile si decidono qui, uguale per tutti.
 
 export const TYPES = ["veloce", "medio", "approfondito"];
@@ -117,7 +117,7 @@ export function sensitiveDiff(diff = "") {
   return out;
 }
 
-// --- ricette: chi lavora, chi controlla (contratto v34, C) ---
+// --- ricette: chi lavora, chi controlla (contratto v37, C) ---
 const isDev = (playbook) => !!playbook?.steps?.some((s) => s.id === "backend" || s.id === "frontend");
 // Un playbook a ricette ha i passi che il motore sa comporre: piano, un passo di sviluppo, scansione e
 // merge. Un playbook di un altro team che ne tocca solo uno non è una ricetta.
@@ -158,7 +158,7 @@ export function recipe(playbook, { type = DEFAULT_TYPE, backendOnly = false, lat
   const security = b.security ? { ...b.security, needs: ["scan"], fixes: fixesOf(b.security, dev) } : null;
   if (type === "approfondito" && security) steps.push(security);
   const gates = steps.filter((s) => s.kind === "gate").map((s) => s.id);
-  // Il merge non parte mai senza la scansione (contratto v34, I.7).
+  // Il merge non parte mai senza la scansione (contratto v37, I.7).
   steps.push({ ...b.merge, needs: ["scan", ...gates], review: type === "veloce" ? "backend" : checker });
   const unavailable = type === "approfondito" ? [] : [REVIEWER_GATE, security].filter(Boolean);
   const latents = unavailable.filter((s) => !steps.some((d) => d.id === s.id)).map((s) => ({ ...s, fixes: s.fixes ? fixesOf(s, dev) : [...dev] }));
@@ -196,7 +196,7 @@ const keyOf = (found) => found.map((f) => `${f.file}|${f.line ?? ""}|${f.categor
 
 /**
  * Valuta percorsi e diff. Deterministico e idempotente: la stessa valutazione non aggiunge niente.
- * Con un diff sensibile nuovo rispetto all'ultima scansione, la scansione si rifà (contratto v34, D).
+ * Con un diff sensibile nuovo rispetto all'ultima scansione, la scansione si rifà (contratto v37, D).
  */
 export function escalate(task, { paths = [], diff = "" } = {}) {
   const dev = developmentOf(task);

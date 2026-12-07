@@ -1,4 +1,4 @@
-// Tipi di sviluppo nel motore vero (contratto v34): tipo validato prima del worktree, forma decisa
+// Tipi di sviluppo nel motore vero (contratto v37): tipo validato prima del worktree, forma decisa
 // dai file del progetto, coda che conserva il tipo, escalation sul diff prima della scansione.
 // Broker vero, rete finta: nessun agente parla.
 import test, { after } from "node:test";

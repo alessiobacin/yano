@@ -1,4 +1,4 @@
-// Ricette del motore (contratto v34): passi attivi per tipo e forma, guardia degli skip, escalation.
+// Ricette del motore (contratto v37): passi attivi per tipo e forma, guardia degli skip, escalation.
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as engine from "../src/engine.mjs";

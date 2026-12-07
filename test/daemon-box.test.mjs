@@ -61,7 +61,7 @@ const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], check
 
 const mkProject = (name) => {
   const project = fs.mkdtempSync(path.join(tmp, `${name}-`));
-  // Un repository vero: il motore legge l'elenco dei file del progetto dal Mac (contratto v34, B).
+  // Un repository vero: il motore legge l'elenco dei file del progetto dal Mac (contratto v37, B).
   const git = (...a) => execFileSync("git", a, { cwd: project, encoding: "utf8" });
   git("init", "-b", "main");
   git("config", "user.email", "t@t");

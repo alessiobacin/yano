@@ -82,7 +82,7 @@ export function changedPaths(repo, base, run = (...a) => git(repo, ...a)) {
 }
 
 // I file del progetto, tracciati e non: il motore li guarda per decidere se c'è un'interfaccia
-// (contratto v34, B). Errore di git = errore, mai un ripiego.
+// (contratto v37, B). Errore di git = errore, mai un ripiego.
 export const projectFiles = (repo) => rawGit(repo, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
 
 export const diffRange = (repo, from) => {

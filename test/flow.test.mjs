@@ -78,7 +78,7 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
   assert.deepEqual([...new Set(workspaces)], ["sviluppo"]);
   // Supervisore: senza orchestratore e CTO collegati, li (ri)avvia.
   await daemon.supervise();
-  // In medio il piano lo fa il CTO (contratto v34, C): è lui il primo incarico.
+  // In medio il piano lo fa il CTO (contratto v37, C): è lui il primo incarico.
   assert.deepEqual(tabs.slice(6), ["orchestrator", "cto"]);
   // La tab riaperta è quella del ruolo che esegue il piano (il CTO in medio).
   assert.deepEqual(closed, ["w:1"]);

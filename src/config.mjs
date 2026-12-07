@@ -285,7 +285,7 @@ export function freeOversightErrors(view, playbook) {
 }
 
 // Regola: ogni lavoro è controllato da un agente con un altro modello. Con un playbook a ricette
-// (contratto v34, F) la regola vale per tutte: 3 tipi × 2 forme, escalation compresa.
+// (contratto v37, F) la regola vale per tutte: 3 tipi × 2 forme, escalation compresa.
 export function modelRuleErrors(team, playbook) {
   return [...new Set(variantsOf(playbook).flatMap((p) => ruleErrors(team, p)))];
 }

@@ -371,7 +371,7 @@ test("un team in container non può confermare", async () => {
 });
 
 test("team in container: la ripresa rifà il worktree dal branch, non lo ricrea", { timeout: 60_000 }, async () => {
-  // Un repository vero: la forma del progetto la legge il motore sul Mac (contratto v34, B).
+  // Un repository vero: la forma del progetto la legge il motore sul Mac (contratto v37, B).
   const project = mkProject("box-proj");
   inBox = true;
   try {
