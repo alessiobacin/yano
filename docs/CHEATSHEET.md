@@ -120,6 +120,8 @@ yano model set dev backend <modello>
 yano model set orchestrator <modello>
 yano model set dev advisor <modello>
 yano model set dev advisor off
+yano model task t59                          # autori, controllori e conflitto di un task già creato
+yano model task t59 --control <modello>      # i soli controlli in conflitto di quel task, poi yano retry t59
 
 yano cli list dev                            # CLI assegnate
 yano cli add dev backend jq "leggere JSON"

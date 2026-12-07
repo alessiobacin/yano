@@ -3,7 +3,7 @@
     "bin": "gitleaks",
     "version": "8.28.0",
     "sha256": { "linux-arm64": "3770c7ebeb625e3e96c183525ca18285a01aedef2d75a2c41ceb3e141af2e8b7" },
-    "args": ["detect", "--no-banner", "--redact", "--report-format", "json", "--report-path", "{report}"]
+    "args": ["detect", "--no-banner", "--redact", "--config", "{config}", "--report-format", "json", "--report-path", "{report}"]
   },
   "npm": {
     "bin": "npm",

@@ -121,6 +121,7 @@ export function render(task) {
     "",
     `- Esito: **${status}**`,
     `- Team: ${task.team} · flusso: ${task.playbook.title ?? task.playbook.name}`,
+    ...(task.development ? [`- Tipo di sviluppo: ${task.development.type} (${task.development.backendOnly ? "solo backend" : "con interfaccia"})${task.development.sensitive ? ` · diff sensibile: escalation a reviewer e security` : ""}`] : []),
     `- Richiesto da: ${task.requestedBy ?? "sconosciuto"}`,
     `- Inizio: ${time(started(task))} · ultimo evento: ${time(end)} (${minutes(started(task), end)})`,
     `- Branch: ${task.branch ?? "-"} · ${task.box ? `eseguito nel container yano-${task.team}` : "eseguito sul Mac"}`,

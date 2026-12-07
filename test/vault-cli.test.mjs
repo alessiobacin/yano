@@ -159,3 +159,52 @@ test('token del Mac: si legge, si ruota, e ruota anche quello di un team', () =>
   // un interruttore sconosciuto non passa
   assert.notEqual(yano(['token', '--host-token']).status, 0);
 });
+
+// --- v34: seed TOTP e metodo del secondo fattore, sempre senza valori in output ---
+
+const TOTP_SEED = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'; // 20 byte ASCII, seed finto
+
+test('totp: seed da stdin, cifrato nel vault, mai in output', () => {
+  const added = yano(['add', 'TOTP_TEST', '--kind', 'totp', '--seed-stdin', '--issuer', 'Test', '--account', 'me@test'], { input: `${TOTP_SEED}\n` });
+  assert.equal(added.status, 0, added.stderr);
+  assert.ok(!added.stdout.includes(TOTP_SEED), 'il seed non deve comparire in output');
+  const list = yano(['list']);
+  assert.match(list.stdout, /TOTP_TEST\s+totp/);
+  assert.ok(!list.stdout.includes(TOTP_SEED));
+  // il file della cassaforte è cifrato: il seed non è in chiaro su disco
+  const raw = fs.readFileSync(path.join(process.env.YANO_HOME, 'secrets', 'vault.enc'), 'utf8');
+  assert.ok(!raw.includes(TOTP_SEED));
+});
+
+test('totp: base32 non valido rifiutato', () => {
+  const r = yano(['add', 'TOTP_ROTTO', '--kind', 'totp', '--seed-stdin'], { input: 'non-base32!\n' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /base32/);
+});
+
+test('mfa: il metodo si dichiara solo con yano vault mfa, e si può togliere', () => {
+  yano(['add', 'mfa-banca', '--kind', 'web', '--origin', 'https://app.example.com', '--login-url', 'https://app.example.com/login', '--user-selector', '#u', '--pass-selector', '#p', '--submit-selector', '#s', '--username', 'me@test', '--password-stdin'], { input: `${WEB_PW}\n` });
+  const totp = yano(['mfa', 'mfa-banca', 'totp', '--secret', 'TOTP_TEST']);
+  assert.equal(totp.status, 0, totp.stderr);
+  assert.match(totp.stdout, /secondo fattore totp/);
+  // senza --secret il riferimento al seed non si inventa
+  assert.notEqual(yano(['mfa', 'mfa-banca', 'totp']).status, 0);
+  // metodo sconosciuto rifiutato
+  assert.notEqual(yano(['mfa', 'mfa-banca', 'magia']).status, 0);
+  // servizio non registrato
+  assert.notEqual(yano(['mfa', 'non-esiste', 'totp', '--secret', 'TOTP_TEST']).status, 0);
+  const push = yano(['mfa', 'mfa-banca', 'push', '--mcp', 'ANDROID_MCP', '--app', 'com.banca.app', '--text', 'Conferma accesso']);
+  assert.equal(push.status, 0, push.stderr);
+  const cleared = yano(['mfa', 'mfa-banca', '--clear']);
+  assert.equal(cleared.status, 0, cleared.stderr);
+  assert.match(cleared.stdout, /rimosso/);
+});
+
+test('sms: la chiave di firma del gateway arriva da stdin, mai in output', () => {
+  const key = ['k', 'firma', 'cli', '0001'].join('-');
+  yano(['add', 'mfa-sms', '--kind', 'web', '--origin', 'https://app.example.com', '--login-url', 'https://app.example.com/login', '--user-selector', '#u', '--pass-selector', '#p', '--submit-selector', '#s', '--username', 'me@test', '--password-stdin'], { input: `${WEB_PW}\n` });
+  const r = yano(['mfa', 'mfa-sms', 'sms', '--sender', '+390000000000', '--code-pattern', '\\d{6}', '--key-stdin'], { input: `${key}\n` });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes(key));
+  assert.ok(!yano(['list']).stdout.includes(key));
+});

@@ -37,7 +37,7 @@ test("container: nessuna cartella del Mac, niente socket docker, niente privileg
   assert.ok(!args.join(" ").includes(env.YANO_MQTT_PASSWORD + " "));
 
   const herdr = await import("../src/herdr.mjs");
-  const cmd = herdr.agentCommand({ id: "t1.qa", role: "qa", cwd: "/work/tasks/t1", team: "dev", spec: { skills: ["qa-and-release"] }, promptFile: "/home/node/yano-run/t1.qa.md", extensions: ["caveman"], box: { name: "yano-dev", root: APP, agentDir: AGENT_DIR } });
+  const cmd = herdr.agentCommand({ id: "t1.qa", role: "qa", cwd: "/work/tasks/t1", team: "dev", spec: { model: "group:kimi-k3.1-pro", skills: ["qa-and-release"] }, promptFile: "/home/node/yano-run/t1.qa.md", extensions: ["caveman"], box: { name: "yano-dev", root: APP, agentDir: AGENT_DIR } });
   const text = fs.readFileSync(herdr.launchScript(cmd), "utf8");
   assert.match(text, /exec docker exec -it .*-w '\/work\/tasks\/t1' 'yano-dev' pi-bolt/);
   assert.ok(text.includes("'/opt/yano/teams/dev/skills/qa-and-release'"));

@@ -125,12 +125,13 @@ export function grant(team, name) {
 }
 
 // Ciò che riceve un agente: l'orchestratore tutto tranne i segreti del motore, un team solo il suo.
-export function envFor(scope, team) {
+export function envFor(scope, team, protectedNames = []) {
   const values = Object.fromEntries(Object.entries(read()).filter(([k, v]) => v && !ENGINE_ONLY.has(k) && !k.startsWith("YANO_")));
   if (scope === "orchestrator") return {}; // nessun valore di .env: le credenziali passano dal broker
   const spec = team ?? listTeams().find((t) => t.name === scope);
   const names = [...(spec ? teamVariables(spec).map((v) => v.name) : []), ...(grants()[scope] ?? [])];
-  return Object.fromEntries(names.filter((n) => values[n]).map((n) => [n, values[n]]));
+  // Fail-closed al punto d'uso (contratto t67, G1): un nome di production non entra mai.
+  return Object.fromEntries(names.filter((n) => values[n] && !protectedNames.includes(n)).map((n) => [n, values[n]]));
 }
 
 // Segreti salvati con la versione precedente (vault.json): passano nel .env una volta sola.

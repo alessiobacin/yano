@@ -100,7 +100,8 @@ const newProject = () => {
 const stop = { value: false };
 const newTask = async (hook) => {
   const project = newProject();
-  const task = await call({ op: "create", project, title: "prova scan", team: "dev" });
+  // Approfondito: la revisione di sicurezza c'e sempre e giudica le segnalazioni gravi.
+  const task = await call({ op: "create", project, title: "prova scan", team: "dev", development: "approfondito" });
   const live0 = daemon.tasks.get(task.id);
   live0.advisor = null;
   await hook?.(task, live0);
