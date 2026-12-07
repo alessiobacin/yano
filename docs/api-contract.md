@@ -945,7 +945,7 @@ File `src/scan/tools.json`, uno per strumento:
 {
   "gitleaks": { "bin": "gitleaks", "version": "8.28.0",
                 "sha256": { "linux-arm64": "3770c7eb…" },
-                "args": ["detect", "--no-banner", "--redact", "--report-format", "json", "--report-path", "{report}"] },
+                "args": ["detect", "--no-banner", "--redact", "--config", "{config}", "--report-format", "json", "--report-path", "{report}"] },
   "osv-scanner": { "bin": "osv-scanner", "version": "2.2.2", "sha256": { "linux-arm64": "62004a8b…" } },
   "semgrep":  { "bin": "semgrep", "version": "1.100.0", "verify": "version" },
   "npm":      { "bin": "npm", "version": "10.9.0", "verify": "version" }
@@ -965,8 +965,12 @@ File `src/scan/tools.json`, uno per strumento:
   container gli stessi strumenti vanno installati sul Mac.
 - Nei test `tools.json` può avere `"verify": false` (solo fixture): salta l'impronta, non la
   versione. È l'unico modo per provare lo scanner senza la rete.
-- `args` può contenere `{rules}` (regole semgrep locali), `{dir}`, `{lockfile}` e `{report}` (file
-  temporaneo dentro `.yano/scan`, cancellato subito dopo la lettura).
+- `args` può contenere `{rules}` (regole semgrep locali), `{config}` (config di gitleaks),
+  `{dir}`, `{lockfile}` e `{report}` (file temporaneo dentro `.yano/scan`, cancellato subito dopo
+  la lettura).
+- La config di gitleaks (`src/scan/gitleaks.toml`) estende le regole di default e **esclude
+  `.yano/`**: gli artefatti di yano (output degli strumenti, rapporti) non sono progetto, e una
+  pagina scaricata può contenere un token pubblico che non è un segreto del codice.
 - Determinismo: l'esito degli strumenti dipende dal loro database (OSV, advisory npm). Due giri
   vicini danno lo stesso rapporto; un advisory pubblicato nel frattempo può cambiarlo.
 
