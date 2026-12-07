@@ -248,3 +248,28 @@ test("controllo del proprietario (owner/ownerId): il diff non sfugge all'escalat
   assert.deepEqual(dev.sensitivePaths(["src/author.ts", "authors.md", "docs/authorization.md"]), []);
   assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const name = author.name;")), []);
 });
+
+test("verifica token generica: la rimozione di un controllo non sfugge al gate", () => {
+  // PoC della revisione: nessun segnale specifico (verifyToken, non verifyJwt) in un percorso neutro.
+  const removed = [
+    "diff --git a/src/api/handler.ts b/src/api/handler.ts",
+    "--- a/src/api/handler.ts",
+    "+++ b/src/api/handler.ts",
+    "@@ -11 +10,0 @@",
+    "-  const u = await verifyToken(req);",
+  ].join("\n");
+  assert.deepEqual(dev.sensitiveDiff(removed), [{ file: "src/api/handler.ts", line: 11, category: "autenticazione" }]);
+  // Percorso e riga con `token`/`account`: autenticazione, così l'escalation aggiunge reviewer e security.
+  assert.deepEqual(dev.sensitivePaths(["src/token.ts"]), [{ file: "src/token.ts", category: "autenticazione" }]);
+  assert.deepEqual(dev.sensitivePaths(["src/account/account.ts"]), [{ file: "src/account/account.ts", category: "autenticazione" }]);
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const acct = await loadAccount(user);")), [
+    { file: "src/api/handler.ts", line: 1, category: "autenticazione" },
+  ]);
+  // L'autore resta innocuo e la documentazione non conta: nessun falso positivo nuovo.
+  assert.deepEqual(dev.sensitivePaths(["src/author.ts", "docs/authorization.md"]), []);
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const name = author.name;")), []);
+  // La decisione di accesso sul proprietario continua a scattare (nessuna regressione).
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "if (doc.ownerId !== user.id) throw new Error('403');")), [
+    { file: "src/api/handler.ts", line: 1, category: "permessi" },
+  ]);
+});
