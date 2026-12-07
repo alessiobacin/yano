@@ -131,7 +131,11 @@ test("diff sensibile prima della scansione: reviewer e security una volta sola",
   assert.ok(task.steps.reviewer && task.playbook.steps.find((s) => s.id === "reviewer").kind === "gate", "gate reviewer aggiunto");
   assert.equal(task.development.sensitive, true);
   assert.ok(task.playbook.steps.find((s) => s.id === "merge").needs.includes("security"));
-  assert.deepEqual(task.development.locations, [{ file: "src/auth/session.ts", category: "autenticazione" }]);
+  // Il percorso E la riga aggiunta: entrambi autenticazione, nessun altro file.
+  assert.deepEqual(task.development.locations, [
+    { file: "src/auth/session.ts", category: "autenticazione" },
+    { file: "src/auth/session.ts", line: 1, category: "autenticazione" },
+  ]);
   // Idempotente: una seconda valutazione non duplica niente.
   const steps = task.playbook.steps.length;
   const { escalate } = await import("../src/development.mjs");

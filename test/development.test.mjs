@@ -273,3 +273,30 @@ test("verifica token generica: la rimozione di un controllo non sfugge al gate",
     { file: "src/api/handler.ts", line: 1, category: "permessi" },
   ]);
 });
+
+test("autenticazione generica (getAuth/getSession): il diff non passa il gate", () => {
+  // PoC della revisione: hunk coerente di due righe rimosse (10 e 11 del file vecchio).
+  const removed = [
+    "diff --git a/src/api/handler.ts b/src/api/handler.ts",
+    "--- a/src/api/handler.ts",
+    "+++ b/src/api/handler.ts",
+    "@@ -10,2 +11,0 @@",
+    "-  const u = await getAuth(req);",
+    "-  if (!u) throw new Unauthorized();",
+  ].join("\n");
+  assert.deepEqual(dev.sensitiveDiff(removed), [
+    { file: "src/api/handler.ts", line: 10, category: "autenticazione" },
+    { file: "src/api/handler.ts", line: 11, category: "autenticazione" },
+  ]);
+  // Anche le forme vicine: sessione e verifica.
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const s = await getSession(req);")), [
+    { file: "src/api/handler.ts", line: 1, category: "autenticazione" },
+  ]);
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const ok = await verifyAuth(t);")), [
+    { file: "src/api/handler.ts", line: 1, category: "autenticazione" },
+  ]);
+  // Nomi innocui restano fuori: niente caccia alle streghe su author/getUser della cache.
+  assert.deepEqual(dev.sensitivePaths(["src/author.ts", "docs/authorization.md"]), []);
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const name = author.name;")), []);
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const cache = get(key);")), []);
+});

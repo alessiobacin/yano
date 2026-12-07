@@ -40,10 +40,10 @@ const PATH_TOKENS = {
 };
 const LINE_TOKENS = {
   token: "autenticazione", account: "autenticazione", password: "segreti", passwd: "segreti", bcrypt: "segreti", argon2: "segreti", private_key: "segreti", api_key: "segreti", access_token: "segreti", refresh_token: "segreti", secret: "segreti",
-  jwt: "autenticazione", jose: "autenticazione", oauth: "autenticazione", oidc: "autenticazione", saml: "autenticazione", csrf: "autenticazione", authenticate: "autenticazione", authentication: "autenticazione", authenticated: "autenticazione", authn: "autenticazione", signin: "autenticazione", signup: "autenticazione", login: "autenticazione",
+  auth: "autenticazione", session: "autenticazione", unauthorized: "autenticazione", jwt: "autenticazione", jose: "autenticazione", oauth: "autenticazione", oidc: "autenticazione", saml: "autenticazione", csrf: "autenticazione", authenticate: "autenticazione", authentication: "autenticazione", authenticated: "autenticazione", authn: "autenticazione", signin: "autenticazione", signup: "autenticazione", login: "autenticazione",
   payment: "pagamenti", charge: "pagamenti", refund: "pagamenti", invoice: "pagamenti", checkout: "pagamenti", stripe: "pagamenti", paypal: "pagamenti", paddle: "pagamenti",
   email: "dati_personali", phone: "dati_personali", tax_id: "dati_personali", iban: "dati_personali", ssn: "dati_personali", birth: "dati_personali", gdpr: "dati_personali", consent: "dati_personali",
-  authorization: "permessi", authorize: "permessi", authorized: "permessi", authz: "permessi", owner: "permessi", role: "permessi", permission: "permessi", rbac: "permessi", acl: "permessi", is_admin: "permessi", tenant: "permessi",
+  authorization: "permessi", authorize: "permessi", authorized: "permessi", authz: "permessi", forbidden: "permessi", owner: "permessi", role: "permessi", permission: "permessi", rbac: "permessi", acl: "permessi", is_admin: "permessi", tenant: "permessi",
 };
 const DOC = /\.(md|mdx|rst|txt|adoc)$/i;
 const SECRET_FILE = /^(\.env(\..*)?|secrets\..*|credentials\..*|id_rsa.*|.*\.(pem|key))$/i;
