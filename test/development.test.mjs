@@ -226,3 +226,25 @@ test("varianti di authn/authz: percorsi e righe non sfuggono all'escalation", ()
   // Una riga innocua resta innocua: il dizionario si allarga, non diventa cieco.
   assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const ok = (author) => author.name;")), []);
 });
+
+test("controllo del proprietario (owner/ownerId): il diff non sfugge all'escalation", () => {
+  // Riga rimossa in un file dal nome neutro: la decisione di accesso sul proprietario è un permesso.
+  const removed = [
+    "diff --git a/src/api/handler.ts b/src/api/handler.ts",
+    "--- a/src/api/handler.ts",
+    "+++ b/src/api/handler.ts",
+    // Hunk di sola rimozione, come lo scrive git: la riga tolta è la 11 del file vecchio.
+    "@@ -11 +10,0 @@",
+    "-  if (req.user.id !== doc.ownerId) throw new Forbidden();",
+  ].join("\n");
+  assert.deepEqual(dev.sensitiveDiff(removed), [{ file: "src/api/handler.ts", line: 11, category: "permessi" }]);
+  // Anche aggiunta (letto dal proprietario) e percorso dedicato.
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/items.ts", "const mine = item.owner === user.id;")), [
+    { file: "src/api/items.ts", line: 1, category: "permessi" },
+  ]);
+  assert.deepEqual(dev.sensitivePaths(["src/owner.ts"]), [{ file: "src/owner.ts", category: "permessi" }]);
+  assert.deepEqual(dev.sensitivePaths(["src/owners.ts"]), [{ file: "src/owners.ts", category: "permessi" }]);
+  // L'autore non è il proprietario, e la documentazione non conta.
+  assert.deepEqual(dev.sensitivePaths(["src/author.ts", "authors.md", "docs/authorization.md"]), []);
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const name = author.name;")), []);
+});
