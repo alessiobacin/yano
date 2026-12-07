@@ -1,0 +1,205 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as dev from "../src/development.mjs";
+import { loadPlaybook } from "../src/config.mjs";
+import * as engine from "../src/engine.mjs";
+
+const pb = () => loadPlaybook("feature");
+
+test("normalizeType: default medio, tipi validi, valore ignoto rifiutato", () => {
+  assert.deepEqual(dev.TYPES, ["veloce", "medio", "approfondito"]);
+  assert.equal(dev.normalizeType(undefined), "medio");
+  assert.equal(dev.normalizeType(null), "medio");
+  assert.equal(dev.normalizeType(""), "medio");
+  for (const t of dev.TYPES) assert.equal(dev.normalizeType(t), t);
+  assert.throws(() => dev.normalizeType("lento"), /tipo di sviluppo non valido: lento \(veloce, medio, approfondito\)/);
+  assert.throws(() => dev.normalizeType("Medio"), /tipo di sviluppo non valido/);
+  assert.equal(dev.chosenByOf(undefined), "predefinito");
+  assert.equal(dev.chosenByOf("veloce"), "utente");
+});
+
+test("backendOnlyOf: solo backend dai file, interfaccia dai file e dalle dipendenze", () => {
+  assert.deepEqual(dev.backendOnlyOf(["src/engine.mjs", "bin/yano.mjs"], { dependencies: { mqtt: "5" } }), { backendOnly: true, evidence: [] });
+  const ui = dev.backendOnlyOf(["src/engine.mjs", "app/page.tsx", "src/index.css"], {});
+  assert.equal(ui.backendOnly, false);
+  assert.deepEqual(ui.evidence, ["app/page.tsx", "src/index.css"]);
+  const html = dev.backendOnlyOf(["index.html"], {});
+  assert.equal(html.backendOnly, false);
+  assert.deepEqual(html.evidence, ["index.html"]);
+  const next = dev.backendOnlyOf(["src/engine.mjs"], { dependencies: { next: "15" } });
+  assert.equal(next.backendOnly, false);
+  assert.deepEqual(next.evidence, ["package.json: next"]);
+  // Un progetto senza file e senza dipendenze non ha interfaccia: non si inventa niente.
+  assert.equal(dev.backendOnlyOf([], {}).backendOnly, true);
+});
+
+test("sensitivePaths: le cinque categorie, per token e non per sottostringa", () => {
+  const cats = dev.sensitivePaths([
+    "src/auth/session.ts",
+    "src/secrets.mjs",
+    "src/billing/invoice.ts",
+    "src/users/profile.ts",
+    "src/rbac/policy.ts",
+  ]);
+  assert.deepEqual(cats, [
+    { file: "src/auth/session.ts", category: "autenticazione" },
+    { file: "src/secrets.mjs", category: "segreti" },
+    { file: "src/billing/invoice.ts", category: "pagamenti" },
+    { file: "src/users/profile.ts", category: "dati_personali" },
+    { file: "src/rbac/policy.ts", category: "permessi" },
+  ]);
+  // Token interi: la sottostringa non conta, la documentazione non conta.
+  assert.deepEqual(dev.sensitivePaths(["src/author.ts", "src/authors.md", "docs/authorization.md"]), []);
+  // I file di segreti e le migrazioni restano controllati anche sotto una cartella di documentazione.
+  assert.deepEqual(dev.sensitivePaths(["docs/.env", "migrations/001.sql", "docs/keys/id_rsa"]), [
+    { file: "docs/.env", category: "segreti" },
+    { file: "migrations/001.sql", category: "dati_personali" },
+    { file: "docs/keys/id_rsa", category: "segreti" },
+  ]);
+});
+
+const diffOf = (file, ...lines) => [
+  `diff --git a/${file} b/${file}`,
+  `--- a/${file}`,
+  `+++ b/${file}`,
+  `@@ -1,0 +1,${lines.length} @@`,
+  ...lines.map((l) => `+${l}`),
+].join("\n");
+
+test("sensitiveDiff: righe aggiunte e rimosse, niente testo, niente documentazione, niente intestazioni", () => {
+  const neutral = diffOf("src/handler.ts", "const a = verifyJwt(token);", "const b = passwordHash(pw);");
+  assert.deepEqual(dev.sensitiveDiff(neutral), [
+    { file: "src/handler.ts", line: 1, category: "autenticazione" },
+    { file: "src/handler.ts", line: 2, category: "segreti" },
+  ]);
+  // Le stesse parole in un .md non contano.
+  const md = ["diff --git a/README.md b/README.md", "--- a/README.md", "+++ b/README.md", "@@ -1,0 +1,1 @@", "+verifyJwt e passwordHash: come funzionano"].join("\n");
+  assert.deepEqual(dev.sensitiveDiff(md), []);
+  // Una riga rimossa sensibile conta come una aggiunta.
+  const removed = ["diff --git a/src/api/handler.ts b/src/api/handler.ts", "--- a/src/api/handler.ts", "+++ b/src/api/handler.ts", "@@ -7 +7,0 @@", "-  if (!checkPassword(u, p)) return;", "@@ -1,0 +1,1 @@", "+  return ok();"].join("\n");
+  assert.deepEqual(dev.sensitiveDiff(removed), [{ file: "src/api/handler.ts", line: 7, category: "permessi" }].map((f) => (f.category === "permessi" ? { ...f, category: "segreti" } : f)));
+  // Le sole intestazioni non producono niente.
+  assert.deepEqual(dev.sensitiveDiff(["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/auth.ts", "@@ -1,0 +1,1 @@", "+const x = 1;"].join("\n")), []);
+});
+
+test("recipe: sei combinazioni con ruoli, needs, escalateTo e passi latenti", () => {
+  const shape = (r) => r.steps.map((s) => s.id);
+  const r = (type, backendOnly) => dev.recipe(pb(), { type, backendOnly });
+
+  const veloceUi = r("veloce", false);
+  assert.deepEqual(shape(veloceUi), ["plan", "fullstack", "visual", "qa", "scan", "merge"]);
+  assert.equal(veloceUi.escalateTo, "qa");
+  assert.equal(veloceUi.steps[0].role, "backend", "in veloce il piano lo fa il fullstack");
+  assert.equal(veloceUi.steps.at(-1).review, "backend", "il merge lo controlla il fullstack, mai escalateTo");
+  assert.deepEqual(veloceUi.latent.map((s) => s.id), ["reviewer", "security"]);
+
+  const veloceBe = r("veloce", true);
+  assert.deepEqual(shape(veloceBe), ["plan", "fullstack", "scan", "merge"]);
+  assert.equal(veloceBe.escalateTo, "reviewer");
+  assert.deepEqual(veloceBe.latent.map((s) => s.id), ["reviewer", "security"], "anche in veloce l'escalation aggiunge i due gate");
+
+  const medioUi = r("medio", false);
+  assert.deepEqual(shape(medioUi), ["plan", "backend", "frontend", "visual", "qa", "scan", "merge"]);
+  assert.equal(medioUi.escalateTo, "cto");
+  assert.equal(medioUi.steps[0].role, "cto");
+  assert.equal(medioUi.steps[0].review, "qa");
+  assert.deepEqual(medioUi.steps.find((s) => s.id === "merge").needs, ["scan", "qa"]);
+  assert.ok(!medioUi.steps.some((s) => s.id === "security"), "security non è attivo in medio");
+
+  const medioBe = r("medio", true);
+  assert.deepEqual(shape(medioBe), ["plan", "backend", "scan", "merge"]);
+  assert.equal(medioBe.escalateTo, "cto");
+  assert.equal(medioBe.steps[1].review, "reviewer");
+  assert.deepEqual(medioBe.latent.map((s) => s.id), ["reviewer", "security"]);
+
+  const approUi = r("approfondito", false);
+  assert.deepEqual(shape(approUi), ["plan", "backend", "frontend", "visual", "qa", "scan", "security", "merge"]);
+  assert.equal(approUi.escalateTo, "cto");
+  assert.deepEqual(approUi.latent, [], "in approfondito security c'è già");
+  assert.deepEqual(approUi.steps.find((s) => s.id === "merge").needs, ["scan", "qa", "security"]);
+
+  const approBe = r("approfondito", true);
+  assert.deepEqual(shape(approBe), ["plan", "backend", "qa", "scan", "security", "merge"]);
+  assert.deepEqual(approBe.steps.find((s) => s.id === "qa").needs, ["backend"], "in backend-only il QA prova con script e API");
+
+  // La scansione c'è in ogni ricetta e nessun merge la salta.
+  for (const type of dev.TYPES) for (const backendOnly of [true, false]) {
+    const one = r(type, backendOnly);
+    assert.ok(one.steps.some((s) => s.type === "scan"), `${type}/${backendOnly}: scansione sempre presente`);
+    for (const s of one.steps) assert.ok(!(s.needs ?? []).includes("security") || one.steps.some((d) => d.id === "security"));
+  }
+});
+
+test("recipe non tocca un playbook senza passi di sviluppo", () => {
+  const other = { name: "doc", escalateTo: "cto", steps: [{ id: "write", role: "backend" }] };
+  assert.equal(dev.recipe(other, { type: "veloce", backendOnly: true }), other);
+});
+
+test("potential: unione di attivi e latenti per i modelli", () => {
+  const p = dev.potential(pb(), { type: "medio", backendOnly: false });
+  const ids = p.steps.map((s) => s.id);
+  assert.ok(ids.includes("reviewer") && ids.includes("security"), "i ruoli latenti entrano nello snapshot");
+  assert.equal(p.latent, undefined);
+  assert.deepEqual(p.steps.find((s) => s.id === "merge").needs, ["scan", "qa"], "il merge resta sui gate attivi");
+});
+
+test("escalate: idempotente, aggiorna merge.needs e rifà la scansione se il diff sensibile cambia", () => {
+  const playbook = dev.recipe(pb(), { type: "medio", backendOnly: false });
+  const { task } = engine.createTask(playbook, { id: "t1", title: "x", description: "y", root: "/r", worktree: "/w", base: "main", port: 3100 });
+  task.development = { type: "medio", backendOnly: false, evidence: [], sensitive: false, escalatedAt: null, chosenBy: "utente" };
+  // La scansione è già passata: un diff sensibile nuovo la riapre.
+  task.steps.scan.status = "done";
+  const first = dev.escalate(task, { paths: ["src/auth/session.ts"], diff: "" });
+  assert.deepEqual(first.added, ["reviewer", "security"]);
+  assert.equal(task.development.sensitive, true);
+  assert.ok(task.development.escalatedAt);
+  assert.deepEqual(task.playbook.steps.find((s) => s.id === "merge").needs, ["scan", "qa", "reviewer", "security"]);
+  assert.equal(task.steps.scan.status, "pending");
+  assert.ok(task.steps.security && task.steps.security.status === "pending");
+  // Stessa valutazione: il merge in corso non si interrompe.
+  task.steps.merge.status = "merging";
+  dev.escalate(task, { paths: ["src/auth/session.ts"] });
+  assert.equal(task.steps.merge.status, "merging", "nessun cambiamento, nessun reset");
+  // Idempotente: la stessa valutazione non aggiunge niente.
+  const steps = task.playbook.steps.length;
+  const again = dev.escalate(task, { paths: ["src/auth/session.ts"], diff: "" });
+  assert.deepEqual(again.added, []);
+  assert.equal(task.playbook.steps.length, steps);
+  assert.deepEqual(again.locations, [{ file: "src/auth/session.ts", category: "autenticazione" }]);
+  // Il diff sensibile è cambiato dopo l'ultima scansione: la scansione torna da rifare e il merge aspetta.
+  task.steps.scan.status = "done";
+  task.development.scannedKey = task.development.sensitiveKey ?? "";
+  task.steps.merge.status = "merging";
+  dev.escalate(task, { diff: diffOf("src/api/handler.ts", "const ok = verifyJwt(t);") });
+  assert.equal(task.steps.scan.status, "pending");
+  assert.equal(task.steps.merge.status, "pending", "valutazione nuova: il merge aspetta");
+  // Un diff senza segnali non aggiunge niente.
+  const quiet = engine.createTask(dev.recipe(pb(), { type: "veloce", backendOnly: true }), { id: "t2", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
+  quiet.development = { type: "veloce", backendOnly: true, evidence: [], sensitive: false, escalatedAt: null, chosenBy: "utente" };
+  const none = dev.escalate(quiet, { paths: ["src/handler.ts"], diff: diffOf("src/handler.ts", "const x = 1;") });
+  assert.deepEqual(none.added, []);
+  assert.equal(quiet.development.sensitive, false);
+});
+
+test("escalate non tocca un merge in corso se la valutazione non cambia", () => {
+  const { task } = engine.createTask(dev.recipe(pb(), { type: "veloce", backendOnly: true }), { id: "t3", title: "x", description: "y", root: "/r", worktree: "/w", base: "main", port: 3100 });
+  task.development = { type: "veloce", backendOnly: true, evidence: [], sensitive: false, escalatedAt: null, chosenBy: "utente" };
+  task.steps.merge.status = "merging";
+  // Un diff senza segnali non aggiunge gate e non deve interrompere il merge in corso.
+  const quiet = dev.escalate(task, { paths: ["src/handler.ts"], diff: diffOf("src/handler.ts", "const x = 1;") });
+  assert.deepEqual(quiet.added, []);
+  assert.equal(task.steps.merge.status, "merging", "il merge in corso resta in corso");
+  // Con un segnale nuovo i gate entrano e il merge aspetta.
+  const loud = dev.escalate(task, { paths: ["src/auth/session.ts"] });
+  assert.deepEqual(loud.added, ["reviewer", "security"]);
+  assert.equal(task.steps.merge.status, "pending");
+});
+
+test("sensitiveDiff: nessun testo di riga nei risultati, solo file riga e categoria", () => {
+  const secret = ["sk", "finta", "t70"].join("-");
+  const diff = diffOf("src/config.ts", `const apiKey = "${secret}";`);
+  const found = dev.sensitiveDiff(diff);
+  assert.equal(found.length, 1);
+  assert.deepEqual(Object.keys(found[0]).sort(), ["category", "file", "line"]);
+  assert.ok(!JSON.stringify(found).includes(secret));
+});

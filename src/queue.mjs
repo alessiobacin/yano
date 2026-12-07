@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, readJson, writeJson, loadTeam } from "./config.mjs";
+import { normalizeType } from "./development.mjs";
 import * as projectsApi from "./projects.mjs";
 
 export const QUEUE_FILE = path.join(HOME, "queue.json");
@@ -71,7 +72,7 @@ export function save(state) {
 const realOf = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
 export const samePath = (a, b) => a === b || realOf(a) === realOf(b);
 
-export function add(state, { project, title, description, brief, team: teamName = "dev", playbook: wanted, design = null, images = [], after = [], needsUser = false, parallel = false, experiment = false }) {
+export function add(state, { project, title, description, brief, team: teamName = "dev", playbook: wanted, design = null, images = [], after = [], needsUser = false, parallel = false, experiment = false, development = null }) {
   // Un errore qui non deve lasciare niente su file: si valida tutto prima di toccare lo stato.
   if (!project) throw new Error("serve il percorso assoluto del progetto");
   if (project === "-") throw new Error(`la coda vuole il percorso del progetto (non "-")`);
@@ -91,6 +92,8 @@ export function add(state, { project, title, description, brief, team: teamName 
   const available = team.playbooks ?? [team.playbook];
   if (wanted && !available.includes(wanted)) throw new Error(`il team ${teamName} non ha il playbook ${wanted} (${available.join(", ")})`);
   for (const id of after) if (!state.items.some((i) => i.id === id)) throw new Error(`dopo sconosciuto: ${id}`);
+  // Tipo di sviluppo: si valida qui, prima di scrivere la voce (contratto v34, A).
+  if (development !== null && development !== undefined) normalizeType(development);
   for (const f of images) if (!IMAGE.test(f) || !fs.existsSync(f)) throw new Error(`immagine non trovata o di tipo non supportato: ${f}`);
   projectsApi.checkImages(images);
   const id = `q${Math.max(0, ...state.items.map((i) => numId(i.id))) + 1}`;
@@ -103,6 +106,8 @@ export function add(state, { project, title, description, brief, team: teamName 
     playbook: wanted ?? team.playbook,
     design,
     images,
+    // Il tipo scelto viaggia con la voce e si ripassa a `create` quando parte (v34, A).
+    ...(development ? { development } : {}),
     after,
     needsUser: !!needsUser,
     parallel: !!parallel,

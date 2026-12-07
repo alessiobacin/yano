@@ -1178,8 +1178,8 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano setup`, `yano env …` | configurazione e variabili |
 | `yano vault …` | gestore segreti: chiavi e password dei server, permessi per team, registro |
 | `yano status [task]`, `yano log …` | stato e diario |
-| `yano task <progetto o -> "titolo" ["descrizione"] [team] [playbook] [--design '<json>'] [--credentials A,B]` | crea un task senza orchestratore: team di default `dev`, i flag si riconoscono in qualunque posizione e uno sconosciuto è un errore |
-| `yano queue …` | coda dei task: aggiunge, elenca, toglie, rilascia, imposta quanti alla volta |
+| `yano task <progetto o -> "titolo" ["descrizione"] [team] [playbook] [--dev veloce\|medio\|approfondito] [--design '<json>'] [--credentials A,B]` | crea un task senza orchestratore: team di default `dev`, i flag si riconoscono in qualunque posizione e uno sconosciuto è un errore |
+| `yano queue …` | coda dei task: aggiunge (anche con `--dev`), elenca, toglie, rilascia, imposta quanti alla volta |
 | `yano analyst …` | analista giornaliero dei run: stato, statistiche, proposte, accetta/rifiuta/rimanda, ricerca web, rapporto |
 | `yano update [status\|retry]` | aggiornamento del motore: cosa è in sospeso, come riprovare |
 | `yano celeris …` | decisioni veloci: stato, rapporto, accendi/spegni un uso, abilita un progetto |
@@ -1189,6 +1189,29 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |
 | `yano memory [status\|list\|search\|retry\|rm\|stats\|start]` | memoria degli agenti: salvati/in attesa/falliti, cosa ha scritto yano, ricerca, recupero e riscrittura, cancellazione a monte, misura, avvio |
 | `yano shots <url>`, `yano demo <cartella>` | screenshot e app di prova |
+
+### Tipi di sviluppo: veloce, medio, approfondito
+
+Il tipo lo sceglie l'utente nell'intervista iniziale (`--dev` da terminale, `development` da MCP e
+coda). Il motore non lo deduce dal testo della richiesta: lo valida e lo congela nel task
+(`task.development`), che `yano status` mostra. Assente vale `medio`.
+
+| tipo | agenti | chi lavora |
+|---|---|---|
+| `veloce` (2) | fullstack + QA nel browser (senza interfaccia: fullstack + reviewer) | piano e sviluppo sullo stesso agente |
+| `medio` (3) | CTO, frontend, backend, QA (senza interfaccia: CTO, backend, reviewer) | CTO pianifica e supervisiona |
+| `approfondito` (4 + CTO) | CTO, frontend, backend, reviewer, QA e security | senza interfaccia: CTO, backend, reviewer, QA e security (QA con script e API) |
+
+- «Solo backend» lo decide il motore **dai file del progetto** (`git ls-files` e `package.json`), mai
+  il piano: senza interfaccia non ci sono passi `frontend` né QA visuale.
+- La scansione deterministica c'è sempre e non è saltabile.
+- Se il diff tocca autenticazione, segreti, pagamenti, dati personali o permessi, il motore aggiunge
+  `reviewer` e `security` anche in veloce e medio; in approfondito `security` c'è sempre. La
+  valutazione avviene prima di ogni scansione e prima del merge: il merge non parte con una
+  valutazione vecchia.
+- Chi controlla usa un modello diverso da chi scrive.
+- Con `--dev` sbagliato il task non nasce: `tipo di sviluppo non valido: <valore> (veloce, medio,
+  approfondito)`.
 
 ## Sviluppo
 

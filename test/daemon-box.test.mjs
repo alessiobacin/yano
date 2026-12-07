@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
+import { execFileSync } from "node:child_process";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-box-"));
 process.env.YANO_HOME = path.join(tmp, "home");
@@ -60,7 +61,14 @@ const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], check
 
 const mkProject = (name) => {
   const project = fs.mkdtempSync(path.join(tmp, `${name}-`));
-  fs.mkdirSync(path.join(project, ".git"), { recursive: true });
+  // Un repository vero: il motore legge l'elenco dei file del progetto dal Mac (contratto v34, B).
+  const git = (...a) => execFileSync("git", a, { cwd: project, encoding: "utf8" });
+  git("init", "-b", "main");
+  git("config", "user.email", "t@t");
+  git("config", "user.name", "t");
+  fs.writeFileSync(path.join(project, "a.txt"), "a\n");
+  git("add", "-A");
+  git("commit", "-m", "init");
   return project;
 };
 
@@ -107,9 +115,9 @@ test("la suite nel container gira con TMPDIR della cartella temporanea del task"
   const agent = connect();
   clients.push(agent);
   await new Promise((r) => agent.once("connect", r));
-  await agent.subscribeAsync(T.inbox(`${task.id}.cto`), { qos: 1 });
-  await call({ op: "submit", taskId: task.id, role: "backend", result: { assignmentId: task.assignments.backend.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/"], models: ["a"] } });
-  await agent.send(T.presence(`${task.id}.cto`), { online: true }, { retain: true });
+  await agent.subscribeAsync(T.inbox(`${task.id}.reviewer`), { qos: 1 });
+  await call({ op: "submit", taskId: task.id, role: "cto", result: { assignmentId: task.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/"], models: ["a"] } });
+  await agent.send(T.presence(`${task.id}.reviewer`), { online: true }, { retain: true });
   const ran = async () => calls.filter((a) => a.includes("--json"));
   for (const end = Date.now() + 5000; !(await ran()).length && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
   const suite = (await ran())[0];

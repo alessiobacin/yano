@@ -138,6 +138,16 @@ test("queue add, design, scan, context, resume, celeris, analyst stats, memory",
 
 // Guardia anti-deriva: comandi dispatchati in bin = chiavi di SPECS = casi di questo test;
 // e i flag dichiarati in SPECS per un comando sono quelli della sua riga di USAGE.
+test("--dev: il tipo di sviluppo su task e coda, con valore obbligatorio e tipo noto", () => {
+  assert.equal(parseTask(["p", "t", "d", "--dev", "veloce"]).development, "veloce");
+  assert.equal(parseTask(["p", "t"]).development, undefined, "assente: il motore applica medio");
+  assert.throws(() => parseTask(["p", "t", "d", "--dev"]), /uso: --dev vuole un valore/);
+  assert.throws(() => parseTask(["p", "t", "d", "--dev", "lento"]), /tipo di sviluppo non valido: lento \(veloce, medio, approfondito\)/);
+  assert.equal(parseQueueAdd(["p", "t", "b", "dev", "feature", "--dev", "approfondito"]).development, "approfondito");
+  assert.throws(() => parseQueueAdd(["p", "t", "--dev"]), /uso: --dev vuole un valore/);
+  assert.throws(() => parseQueueAdd(["p", "t", "--dev", "Medio"]), /tipo di sviluppo non valido: Medio/);
+});
+
 test("SPECS, dispatch in bin/yano.mjs e USAGE restano allineati", () => {
   const source = fs.readFileSync(bin, "utf8");
   const dispatched = [...new Set([...source.matchAll(/cmd === "([a-z]+)"/g)].map((m) => m[1]))].sort();

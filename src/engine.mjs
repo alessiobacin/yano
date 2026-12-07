@@ -1,4 +1,5 @@
 import { bareModel } from "./config.mjs";
+import { DEV_STEPS } from "./development.mjs";
 import { measuresFor } from "./visual/measures.mjs";
 import { addUsage, managerUse } from "./usage.mjs";
 import { normalizeMany, overlap } from "./paths.mjs";
@@ -58,8 +59,16 @@ export function designSkill(task) {
 // La storia strutturata alimenta il diario del progetto.
 export const record = (task, entry) => (task.history ??= []).push({ at: new Date().toISOString(), ...entry });
 
-// Il giudizio sulla scansione lo dà il gate che da essa dipende (security in feature).
-const judgmentRole = (task, id) => task.playbook.steps.find((s) => s.kind === "gate" && (s.needs ?? []).includes(id))?.role ?? "security";
+// Il giudizio sulla scansione lo dà il gate attivo che da essa dipende, e la sicurezza viene prima
+// del reviewer aggiunto dall'escalation; senza security giudica il reviewer, altrimenti chi controlla
+// la ricetta (contratto v34, D).
+const judgmentRole = (task, id) => {
+  const gates = gatesOf(task);
+  const onScan = gates.filter((s) => (s.needs ?? []).includes(id));
+  const pick = onScan.find((s) => s.role === "security") ?? onScan.find((s) => s.role === "reviewer") ?? onScan[0]
+    ?? gates.find((s) => s.role === "reviewer") ?? gates.find((s) => s.role);
+  return pick?.role ?? "reviewer";
+};
 
 function roleFor(task, id) {
   const step = task.steps[id];
@@ -310,7 +319,12 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     const bad = skip.filter((s) => !def(task, s)?.optional);
     if (a.kind !== "work" || !d.allowSkip) return { ok: false, error: "skip vale solo quando consegni il piano", effects: [] };
     if (bad.length) return { ok: false, error: `non si possono saltare: ${bad.join(", ")}`, effects: [] };
-    if (skip.includes("backend") && skip.includes("frontend")) return { ok: false, error: "almeno uno tra backend e frontend deve lavorare", effects: [] };
+    // Dopo gli skip deve restare almeno un passo di sviluppo attivo (contratto v34, C): in backend-only
+    // l'unico è `backend`, in veloce l'unico è `fullstack` e non è saltabile.
+    const working = task.playbook.steps.filter((s) => DEV_STEPS.includes(s.id)).map((s) => s.id);
+    if (working.length && working.every((id) => skip.includes(id))) {
+      return { ok: false, error: "dopo gli skip deve restare almeno un passo di sviluppo attivo", effects: [] };
+    }
   }
   // Il piano dichiara il tipo del lavoro frontend: senza, il motore non sa quale skill imporre.
   if (frontend !== undefined) {
@@ -948,12 +962,16 @@ export function admit(task) {
 
 export { managerUse, managerLine } from "./usage.mjs";
 
+// La ricetta è cambiata (escalation): il daemon riprende la schedulazione da qui.
+export const reschedule = (task) => schedule(task);
+
 export function summarize(task) {
   return {
     id: task.id,
     title: task.title,
     team: task.team,
     status: task.status,
+    ...(task.development ? { development: task.development } : {}),
     worktree: task.worktree,
     ...(task.box ? { container: `yano-${task.team}`, project: task.root } : {}),
     port: task.port,

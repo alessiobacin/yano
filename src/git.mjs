@@ -81,7 +81,11 @@ export function changedPaths(repo, base, run = (...a) => git(repo, ...a)) {
   return [...new Set([...committed, ...worktree, ...untracked])].sort();
 }
 
-export function diffRange(repo, from) {
+// I file del progetto, tracciati e non: il motore li guarda per decidere se c'è un'interfaccia
+// (contratto v34, B). Errore di git = errore, mai un ripiego.
+export const projectFiles = (repo) => rawGit(repo, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
+
+export const diffRange = (repo, from) => {
   const untracked = rawGit(repo, ["ls-files", "--others", "--exclude-standard"]).trimEnd().split("\n").filter(Boolean);
   const parts = [rawGit(repo, ["diff", from]).trimEnd()];
   for (const f of untracked) {

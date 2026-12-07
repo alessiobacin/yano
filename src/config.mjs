@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { TYPES, recipe } from "./development.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const HOME = process.env.YANO_HOME || path.join(os.homedir(), ".yano");
@@ -273,15 +274,35 @@ export async function seedLevels({ listModels, file = levelsFile } = {}) {
 // per un modello esplicito già scritto nel team.json o arrivato dentro un pacchetto di terzi.
 export function freeOversightErrors(view, playbook) {
   const agents = view.agents ?? {};
-  // Sono "manager" il capo del playbook e ogni ruolo che dichiara il livello manager, non solo l'escalateTo.
-  const managers = Object.entries(agents).filter(([role, a]) => role === playbook.escalateTo || a.level === "manager").map(([role]) => agents[role].model);
+  // Sono "manager" i ruoli con il livello manager: in veloce il capo della ricetta è chi controlla,
+  // non un orchestratore, e un lavoratore gratuito resta ammesso.
+  const managers = Object.entries(agents).filter(([, a]) => a.level === "manager").map(([, a]) => a.model);
   // Con la vista risolta `manager` c'è; con un team grezzo si guarda il capo del playbook.
   const models = [view.manager ?? agents[playbook.escalateTo]?.model, ...managers, view.advisor?.model];
   return [...new Set(models.filter(isFreeModel))].map(freeModelError);
 }
 
-// Regola: ogni lavoro è controllato da un agente con un altro modello.
+// Regola: ogni lavoro è controllato da un agente con un altro modello. Con un playbook a ricette
+// (contratto v34, F) la regola vale per tutte: 3 tipi × 2 forme, escalation compresa.
 export function modelRuleErrors(team, playbook) {
+  return [...new Set(variantsOf(playbook).flatMap((p) => ruleErrors(team, p)))];
+}
+
+// Una ricetta ha piano, un passo di sviluppo, scansione e merge: gli altri playbook non si toccano.
+const isRecipeBook = (playbook) => !!playbook?.steps?.some((s) => s.id === "backend" || s.id === "frontend") && ["plan", "scan", "merge"].every((id) => playbook.steps.some((s) => s.id === id));
+
+function variantsOf(playbook) {
+  // Il playbook dichiarato viene per primo: i suoi errori restano quelli di sempre, le ricette
+  // aggiungono i propri senza cambiare l'ordine conosciuto.
+  if (!isRecipeBook(playbook)) return [playbook];
+  const forms = [playbook];
+  for (const type of TYPES) for (const backendOnly of [true, false]) {
+    forms.push(recipe(playbook, { type, backendOnly }), recipe(playbook, { type, backendOnly, latent: true }));
+  }
+  return forms;
+}
+
+function ruleErrors(team, playbook) {
   const errors = [...freeOversightErrors(team, playbook)];
   const model = (role) => team.agents[role]?.model;
   for (const [role, agent] of Object.entries(team.agents)) {
