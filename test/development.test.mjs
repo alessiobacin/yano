@@ -300,3 +300,35 @@ test("autenticazione generica (getAuth/getSession): il diff non passa il gate", 
   assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const name = author.name;")), []);
   assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const cache = get(key);")), []);
 });
+
+test("helper di autorizzazione (access/policy/allow): la rimozione non sfugge al gate", () => {
+  const removed = [
+    "diff --git a/src/api/handler.ts b/src/api/handler.ts",
+    "--- a/src/api/handler.ts",
+    "+++ b/src/api/handler.ts",
+    "@@ -10,4 +11,0 @@",
+    "-  if (!userCanAccess(user, doc)) return deny();",
+    "-  assertAccess(req, doc);",
+    "-  enforcePolicy(ACTIONS.read, doc);",
+    "-  return hasAccess(doc);",
+  ].join("\n");
+  assert.deepEqual(dev.sensitiveDiff(removed), [
+    { file: "src/api/handler.ts", line: 10, category: "permessi" },
+    { file: "src/api/handler.ts", line: 11, category: "permessi" },
+    { file: "src/api/handler.ts", line: 12, category: "permessi" },
+    { file: "src/api/handler.ts", line: 13, category: "permessi" },
+  ]);
+  // Percorso dedicato.
+  assert.deepEqual(dev.sensitivePaths(["src/access.ts"]), [{ file: "src/access.ts", category: "permessi" }]);
+  // Nomi innocui restano fuori: `can` da solo non è un segnale (troppe righe comuni), `author` nemmeno.
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const canRender = true;")), []);
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const name = author.name;")), []);
+  assert.deepEqual(dev.sensitivePaths(["src/author.ts", "docs/authorization.md"]), []);
+  // Non regressione: autenticazione e proprietario continuano a scattare.
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const u = await getAuth(req);")), [
+    { file: "src/api/handler.ts", line: 1, category: "autenticazione" },
+  ]);
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "if (doc.ownerId !== user.id) throw new Error('403');")), [
+    { file: "src/api/handler.ts", line: 1, category: "permessi" },
+  ]);
+});
