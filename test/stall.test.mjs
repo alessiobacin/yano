@@ -125,7 +125,7 @@ test("agente fermo con incarico aperto: richiamato e poi bloccato con la diagnos
   assert.deepEqual(t.steps.plan.advisorModels, ["forte"]);
   await ask();
   assert.match((await ask()).why, /2 consulenze/);
-  // Tempo scaduto: il motore chiede la consulenza da solo (v34: oltre 2× il limite del passo).
+  // Tempo scaduto: il motore chiede la consulenza da solo (v35: oltre 2× il limite del passo).
   got.length = 0;
   t.consults = [];
   t.assignments.backend.since = Date.now() - 25 * 60_000;
@@ -260,7 +260,7 @@ test("riavvio in container: il reap parte prima di chiudere tab e processi", { t
   assert.equal(h.sent.find((m) => m.payload?.type === "reap")?.topic, `yano/teams/dev/agents/${t.id}.backend/inbox`);
 });
 
-// --- v34: l'advisor si consulta di rado, e solo per il lavoro vero del passo ---
+// --- v35: l'advisor si consulta di rado, e solo per il lavoro vero del passo ---
 
 // Un tick del motore con un battito fresco: `advise` sono le consulenze chieste dal motore.
 const advises = (h) => h.got.filter((m) => m.type === "advise");
