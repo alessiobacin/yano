@@ -112,7 +112,8 @@ yano log [progetto] | yano log <task>   diario di cosa è successo
 yano scan <cartella> [--json] [--tools <file>]   scansione deterministica: segreti, dipendenze, statica
 yano vault                   gestore segreti: stato, segreti e permessi (mai i valori)
 yano vault init              crea la cassaforte e il token del Mac
-yano vault add <nome> [--kind ssh|web|api|db|generic …]  aggiunge un segreto (valore chiesto di nascosto)
+yano vault add <nome> [--kind ssh|web|api|db|generic|totp …]  aggiunge un segreto (valore chiesto di nascosto)
+yano vault mfa <servizio> totp|email|sms|push …   dichiara il secondo fattore del servizio (yano vault mfa <servizio> --clear)
 yano vault use <nome> --program … --env VAR   come un generic usa il valore (mcp|exec)
 yano vault import-env <NOME>  sposta una variabile da .env alla cassaforte, senza mostrarla
 yano projects                cartelle che l'orchestratore può leggere (yano projects add|rm <cartella>)
@@ -1094,11 +1095,16 @@ const SECRET_FLAGS = {
   "--submit-selector": "submitSelector", "--username": "username",
   "--header": "header", "--scheme": "scheme", "--query": "query", "--methods": "methods", "--paths": "paths", "--rate": "rate",
   "--engine": "engine", "--database": "database",
+  // seed TOTP e secondo fattore: gli stessi flag servono a yano vault add --kind totp e a yano vault mfa
+  "--issuer": "issuer", "--account": "account", "--digits": "digits", "--period": "period", "--algorithm": "algorithm",
+  "--secret": "secret", "--from": "from", "--mailbox": "mailbox", "--code-pattern": "codePattern",
+  "--max-age": "maxAgeSec", "--sender": "sender", "--max-skew": "maxSkewSec", "--ttl": "codeTtlSec",
+  "--mcp": "mcp", "--app": "app", "--text": "textPattern", "--timeout": "timeoutSec", "--skew": "clockSkewSec",
   "--use-program": "useProgram", "--use-env": "useEnv", "--use-mode": "useMode", "--use-args": "useArgs", "--use-cwd": "useCwd", "--allow-args": "allowArgs",
   // yano vault use: gli stessi campi con i nomi brevi del contratto
   "--program": "useProgram", "--env": "useEnv", "--mode": "useMode", "--args": "useArgs", "--cwd": "useCwd",
 };
-const BOOL_FLAGS = new Set(["--password-stdin", "--rotate", "--host-token", "--allow-private", "--tls", "--no-tls", "--read-only", "--writable"]);
+const BOOL_FLAGS = new Set(["--password-stdin", "--rotate", "--host-token", "--allow-private", "--tls", "--no-tls", "--read-only", "--writable", "--seed-stdin", "--key-stdin", "--clear"]);
 
 function secretFlags(argv) {
   const out = {};
@@ -1193,6 +1199,14 @@ async function secretDef(f, { partial = false, kind: fallbackKind } = {}) {
     if (use) def.use = use;
     return def;
   }
+  if (kind === "totp") {
+    const def = { kind };
+    for (const key of ["issuer", "account", "algorithm"]) if (f[key] !== undefined) def[key] = f[key];
+    for (const key of ["digits", "period"]) if (f[key] !== undefined) def[key] = Number(f[key]);
+    // il seed non si passa mai da argv: prompt nascosto, oppure stdin per gli script
+    if (f["seed-stdin"] || !partial) def.seed = await readValue({ "password-stdin": f["seed-stdin"] }, "seed TOTP (base32)");
+    return def;
+  }
   throw new Error(`kind sconosciuto: ${kind}`);
 }
 
@@ -1274,6 +1288,38 @@ async function vaultCommand(sub, ...rest) {
     if (!items.length) return console.log("nessun segreto: yano vault add <nome>");
     for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(7)} ${s.target.padEnd(38)} agents: ${s.agents ? "sì" : "no"}   team: ${s.teams.join(", ") || "-"}`);
     console.log(`\nCassaforte: ${vault.home} (i valori non vengono mai mostrati)`);
+    return;
+  }
+  if (sub === "mfa") {
+    const [service, method, ...args] = rest;
+    if (!service) throw new Error("uso: yano vault mfa <servizio> totp|email|sms|push … (oppure --clear)");
+    if (!vault.secret(service)) throw new Error(`segreto "${service}" non registrato: yano vault add ${service} …`);
+    if (rest.includes("--clear") || !method) {
+      if (!rest.includes("--clear")) throw new Error("uso: yano vault mfa <servizio> totp|email|sms|push … (oppure --clear)");
+      vault.editSecret(service, { mfa: null });
+      console.log(`${service}: secondo fattore rimosso`);
+      return;
+    }
+    const f = secretFlags(args);
+    const num = (v) => (v === undefined || v === "" ? undefined : Number(v));
+    // password IMAP e chiave del gateway: prompt nascosto oppure stdin, mai argv
+    const fromStdin = f["key-stdin"] || f["password-stdin"];
+    const secretValue = async (label) => (fromStdin ? secretValueFromStdin() : readSecret(label));
+    let mfa;
+    if (method === "totp") {
+      if (!f.secret) throw new Error("manca --secret <nome-segreto-totp>: yano vault add TOTP_X --kind totp");
+      mfa = { method, totp: { secret: f.secret } };
+    } else if (method === "email") {
+      mfa = { method, email: { host: f.host, port: num(f.port), tls: true, user: f.user, mailbox: f.mailbox, from: f.from, codePattern: f.codePattern, maxAgeSec: num(f.maxAgeSec), password: await secretValue("password IMAP") } };
+    } else if (method === "sms") {
+      mfa = { method, sms: { sender: f.sender, codePattern: f.codePattern, maxSkewSec: num(f.maxSkewSec), codeTtlSec: num(f.codeTtlSec), signingKey: await secretValue("chiave di firma del gateway SMS") } };
+    } else if (method === "push") {
+      mfa = { method, push: { mcp: f.mcp, app: f.app, textPattern: f.textPattern, timeoutSec: num(f.timeoutSec), clockSkewSec: num(f.clockSkewSec) } };
+    } else {
+      throw new Error(`metodo sconosciuto: ${method} (totp, email, sms, push)`);
+    }
+    vault.editSecret(service, { mfa });
+    console.log(`${service}: secondo fattore ${method} dichiarato (nessun valore mostrato)`);
     return;
   }
   if (sub === "edit") {

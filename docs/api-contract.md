@@ -945,7 +945,7 @@ File `src/scan/tools.json`, uno per strumento:
 {
   "gitleaks": { "bin": "gitleaks", "version": "8.28.0",
                 "sha256": { "linux-arm64": "3770c7eb…" },
-                "args": ["detect", "--no-banner", "--redact", "--report-format", "json", "--report-path", "{report}"] },
+                "args": ["detect", "--no-banner", "--redact", "--config", "{config}", "--report-format", "json", "--report-path", "{report}"] },
   "osv-scanner": { "bin": "osv-scanner", "version": "2.2.2", "sha256": { "linux-arm64": "62004a8b…" } },
   "semgrep":  { "bin": "semgrep", "version": "1.100.0", "verify": "version" },
   "npm":      { "bin": "npm", "version": "10.9.0", "verify": "version" }
@@ -965,8 +965,12 @@ File `src/scan/tools.json`, uno per strumento:
   container gli stessi strumenti vanno installati sul Mac.
 - Nei test `tools.json` può avere `"verify": false` (solo fixture): salta l'impronta, non la
   versione. È l'unico modo per provare lo scanner senza la rete.
-- `args` può contenere `{rules}` (regole semgrep locali), `{dir}`, `{lockfile}` e `{report}` (file
-  temporaneo dentro `.yano/scan`, cancellato subito dopo la lettura).
+- `args` può contenere `{rules}` (regole semgrep locali), `{config}` (config di gitleaks),
+  `{dir}`, `{lockfile}` e `{report}` (file temporaneo dentro `.yano/scan`, cancellato subito dopo
+  la lettura).
+- La config di gitleaks (`src/scan/gitleaks.toml`) estende le regole di default e **esclude
+  `.yano/`**: gli artefatti di yano (output degli strumenti, rapporti) non sono progetto, e una
+  pagina scaricata può contenere un token pubblico che non è un segreto del codice.
 - Determinismo: l'esito degli strumenti dipende dal loro database (OSV, advisory npm). Due giri
   vicini danno lo stesso rapporto; un advisory pubblicato nel frattempo può cambiarlo.
 
@@ -8932,6 +8936,394 @@ file toccati (solo `await`), `docs/api-contract.md`, `README.md`.
   lo logga. Servirebbe una cancellazione cooperativa, che non c'è.
 - La coda ha una corsia propria: è un cambio rispetto alla catena unica della v12. Non apre nuove
   rotte HTTP, nuovi messaggi MQTT o nuovi comandi `yano`.
+
+# Contratto v34 — risolutore 2FA nel broker (task t69)
+
+Stato: **piano** (passo `plan`). Nessuna implementazione in questo passo. Contratto **vincolante**
+per l'implementazione backend e i test. Il passo frontend non serve: nessuna rotta o dato è pensato
+per una UI web; l'unico ingresso umano è la CLI (`yano vault`/`yano server`).
+
+## A. Principio e ambito
+
+Il broker risolve il **secondo fattore** al posto dell'agente, per i soli servizi che l'utente ha
+registrato. L'agente chiama **solo** `POST /v1/login` e riceve gli stessi effetti di oggi
+(`storageState` dell'origine autorizzata): **non vede mai codici, seed o chiavi**. Il risolutore è
+invocato *dentro* il flusso di login; non esiste una rotta "dammi il codice".
+
+Metodi per servizio (uno solo, dichiarato in registrazione):
+
+1. **TOTP** — seed cifrato nella cassaforte (inserito dall'utente da terminale), codice generato dal
+   broker secondo RFC 6238.
+2. **Email** — il broker legge il codice via IMAP con una regola per mittente.
+3. **SMS** — endpoint del broker (solo tailnet, firmato) che riceve il webhook dell'app gateway sul
+   telefono; estrae il codice con una regola per mittente, lo usa **una volta**, non lo salva.
+4. **Push** — notifica da approvare tramite un Android MCP, limitata ad app e testo previsti; senza
+   telefono collegato il broker **si ferma e chiede**.
+
+Invarianti (non negoziabili, come il resto del contratto):
+
+- Nessun endpoint, campo, log o messaggio d'errore restituisce un **valore** (codice, seed, chiave,
+  password IMAP).
+- Il risolutore lavora **solo** per segreti registrati e presenti in `allow` per l'identità del token.
+- Un codice è **monouso** e vive solo in memoria; nessuna persistenza su disco, nessuna riga di audit
+  con il valore.
+- Nessuna funzione crea account, aggira CAPTCHA/anti-bot o forza l'MFA: se il metodo non è
+  dichiarato o non riesce, il login **si ferma** con errore.
+
+## B. Dati: dichiarazione del metodo per servizio
+
+`mfa` è un campo **facoltativo** del segreto registrato (`yano vault add … --mfa …` e
+`yano server add … --mfa …`). Assente = nessun secondo fattore: comportamento invariato
+(`422 MFA_REQUIRED` se la pagina chiede un OTP).
+
+### B.1 `mfa` sul segreto (metadati + credenziali, tutto nel vault cifrato)
+
+```json
+{
+  "method": "totp" | "email" | "sms" | "push",
+  "totp":  { "secret": "TOTP_GITHUB" },
+  "email": { "host": "imap.example.com", "port": 993, "tls": true,
+             "user": "me@example.com", "password": "<password>", "mailbox": "INBOX",
+             "from": "no-reply@example.com", "codePattern": "\\b(\\d{6})\\b",
+             "maxAgeSec": 300 },
+  "sms":   { "signingKey": "<chiave di firma del gateway>", "sender": "+390000000000",
+             "codePattern": "\\b(\\d{6})\\b", "maxSkewSec": 300, "codeTtlSec": 120 },
+  "push":  { "mcp": "ANDROID_MCP", "app": "com.banca.app",
+             "textPattern": "Conferma accesso", "timeoutSec": 90, "clockSkewSec": 60 }
+}
+```
+
+Regole di validazione (codice, non LLM):
+
+- `method` obbligatorio; oggetto del metodo obbligatorio e coerente; campi extra ignorati.
+- `email.tls` deve essere `true` (nessun IMAP in chiaro); `port` default 993.
+- `email.from` e `sms.sender` sono **regole per mittente** (confronto normalizzato), non fiducia
+  crittografica (vedi G).
+- `sms.signingKey` è la chiave HMAC del gateway.
+- `push.app` è il **package** dell'app del servizio (confronto esatto) e `push.textPattern` è una
+  **sottostringa letterale** che il testo della notifica deve contenere: insieme sono l'allowlist. Il
+  broker approva **solo** una notifica che corrisponde a entrambi; ogni altra notifica viene ignorata.
+  Il broker **non crea** notifiche: approva quella che il servizio ha già inviato al telefono.
+- `push.mcp` è il **nome di un segreto registrato `kind:"api"`** che descrive l'endpoint HTTP del
+  server Android MCP: origine fissa, `auth` in un header, **un solo** percorso POST — la forma che
+  `mcpHttpTarget()` già richiede. Il broker lo risolve dal vault per uso interno (vedi D.3). Se il
+  nome non esiste, non è `api` o non ha quella forma → `424 MFA_UNAVAILABLE`. Quel segreto **non va
+  concesso a nessun team**: è una credenziale del broker, non dell'agente.
+- I valori sensibili (`email.password`, `sms.signingKey`, seed TOTP) entrano nel **redattore** in
+  `secretValues()` come già avviene per le altre credenziali.
+
+### B.2 Nuovo tipo di segreto `kind: "totp"` (seed)
+
+Il seed non sta dentro `mfa`: è un segreto a sé, così lo coprono la cifratura e il redattore già
+esistenti. Inserito dall'utente da terminale (input nascosto), mai passato come argomento.
+
+```json
+{ "kind": "totp", "seed": "<base32>", "issuer": "GitHub", "account": "me@example.com",
+  "digits": 6, "period": 30, "algorithm": "SHA1" | "SHA256" | "SHA512" }
+```
+
+`GET /v1/secrets` per un `kind: "totp"` restituisce **solo metadati**:
+`{ "name": "TOTP_GITHUB", "kind": "totp", "target": { "issuer": "GitHub", "account": "me@example.com", "digits": 6, "period": 30 } }` — **mai il seed**.
+
+### B.3 Comandi CLI (non API)
+
+- `yano vault add <nome> --kind totp [--issuer …] [--account …] [--digits 6] [--period 30] [--algorithm SHA1]`
+  — il seed base32 è chiesto da terminale con input **nascosto** (mai da argv; `--seed-stdin` per
+  script), scritto cifrato; base32 non valido o seed < 10 byte → errore.
+- `yano vault mfa <servizio> totp --secret <nome-totp>` — referenzia il seed.
+- `yano vault mfa <servizio> email --host … --port 993 --user … --from … --mailbox INBOX --code-pattern '\d{6}' --max-age 300`
+  — password IMAP da input nascosto o `--password-stdin`.
+- `yano vault mfa <servizio> sms --sender +39… --code-pattern '\d{6}' --max-skew 300 --ttl 120`
+  — chiave di firma del gateway da input nascosto o `--key-stdin`.
+- `yano vault mfa <servizio> push --mcp <nome-segreto-api> --app com.banca.app --text 'Conferma accesso' --timeout 90 [--skew 60]`
+- `yano vault mfa <servizio> --clear` rimuove il metodo.
+
+Non esiste una scorciatoia `yano server add --mfa`: `yano server add` registra il server e basta; il
+metodo 2FA si dichiara **solo** con `yano vault mfa <servizio> …`, anche per `totp` (che referenzia il
+seed creato con `yano vault add --kind totp`). Un solo posto per il metodo, niente campi duplicati.
+
+Nessuna di queste è una rotta HTTP: valgono le regole già scritte (`/v1/admin/*` → `404`).
+
+## C. Trasporti e autenticazione
+
+| Percorso | Trasporto | Auth |
+|---|---|---|
+| `/v1/login`, `/v1/secrets`, … | listener attuali (loopback TCP / socket unix) | `Authorization: Bearer <token>` (invariato) |
+| `/v1/hooks/sms/{service}` | **solo** listener tailnet (`YSECRET_HOOKS_BIND`) | HMAC del gateway (vedi D.2) |
+
+Il listener dei webhook **non** è esposto su loopback né sul socket unix: un client dell'agente non
+può fingersi il gateway. «Solo tailnet» è una **verifica nel codice**, non una convenzione:
+
+- `YSECRET_HOOKS_BIND` deve essere un **IP letterale** (non un nome, non un wildcard) dentro i range
+  Tailscale IPv4 `100.64.0.0/10` o IPv6 `fd7a:115c:a1e0::/48`.
+- `0.0.0.0`, `::`, loopback, un IP di LAN o un nome che risolve altrove → il listener **non parte**
+  (log senza valori) e la rotta risponde `404`, come se non esistesse.
+- Se `YSECRET_HOOKS_BIND` è assente, il listener non parte e la rotta risponde `404`.
+- `tailscale serve` **non** è un'alternativa supportata in questo contratto: inoltrerebbe a un bind
+  non tailnet e la verifica del peer non sarebbe nostra. Fuori scope.
+
+La tailnet è difesa in profondità (WireGuard) ma **non** sostituisce l'autenticazione: resta
+obbligatoria la firma HMAC del gateway.
+
+## D. Endpoint
+
+### D.1 `POST /v1/login` (esteso, invariato nella forma)
+
+Richiesta/risposta **identiche** al contratto v2. Cambia solo il comportamento interno:
+
+- se il segreto dichiara `mfa`, alla comparsa del campo OTP il broker risolve il codice col metodo
+  dichiarato, lo inserisce e invia; l'agente riceve solo `storageState`;
+- se `mfa` è assente, comportamento invariato (`422 MFA_REQUIRED`, stop);
+- al termine il codice viene azzerato dalla memoria e **non** compare in risposta, log o audit.
+
+Nuovi esiti d'errore (stessa forma `{ "error": { "code", "message" } }`):
+
+| Status | `error.code` | Quando |
+|---|---|---|
+| 422 | `MFA_REQUIRED` | OTP richiesto ma nessun `mfa` dichiarato (invariato) |
+| 424 | `MFA_UNAVAILABLE` | metodo dichiarato ma non utilizzabile (seed mancante, telefono/MCP non collegato, gateway non configurato): il broker si ferma e chiede |
+| 503 | `MFA_CODE_NOT_FOUND` | email/SMS: nessun codice entro il timeout |
+| 504 | `TIMEOUT` | push: nessuna approvazione osservata entro `timeoutSec` (codice esistente) |
+| 409 | `MFA_CODE_AMBIGUOUS` | la regola trova più codici distinti: non si sceglie a caso |
+| 502 | `MFA_RESOLVER_FAILED` | errore del metodo (IMAP, MCP, gateway) non altrimenti classificato |
+| 403 | `MFA_APPROVAL_DENIED` | l'utente ha negato la notifica push |
+
+`message` è sempre passato dal redattore e non contiene mai il codice.
+
+### D.2 `POST /v1/hooks/sms/{service}` (nuovo — webhook del gateway SMS)
+
+Riceve il webhook dell'app gateway (es. **capcom6/android-sms-gateway**, Apache-2.0). Formato e firma
+**verificati** sulla documentazione ufficiale (`docs.sms-gate.app/features/webhooks/`):
+
+- Il gateway invia `POST` con corpo JSON e header:
+  - `X-Signature`: firma HMAC in **esadecimale**;
+  - `X-Timestamp`: timestamp Unix in **secondi** usato nella firma.
+- Firma = `HMAC-SHA256(chiave_firma, corpo_grezzo + X-Timestamp)`, confrontata in tempo costante.
+- Il corpo grezzo va usato **prima** del parsing JSON.
+- Evento singolo `sms:received`; evento batch `sms:batch:received` con `payload.messages[]`.
+  Campi utili: `deviceId`, `event`, `payload.messageId`, `payload.message`, `payload.sender`,
+  `payload.receivedAt`. (Envelope singolo: `{ deviceId, event: "sms:received", payload: { messageId, message, sender, … } }`.)
+
+Esempio (valori finti):
+
+```http
+POST /v1/hooks/sms/BANCA HTTP/1.1
+X-Signature: <hex hmac>
+X-Timestamp: 1790000000
+Content-Type: application/json
+
+{ "deviceId": "finto-device", "event": "sms:received",
+  "payload": { "messageId": "msg-1", "message": "Codice 000000 per accedere",
+               "sender": "+390000000000", "receivedAt": "2026-12-02T10:00:00+01:00" } }
+```
+
+Elaborazione (nessun valore restituito):
+
+1. `{service}` deve essere un segreto registrato con `mfa.method = "sms"`; altrimenti `404 NOT_FOUND`
+   (nessuna enumerazione).
+2. Verifica firma HMAC sul corpo grezzo; se assente/errata → `401 UNAUTHORIZED` (nessun dettaglio,
+   stessa risposta per qualunque causa).
+3. `|now − X-Timestamp| > maxSkewSec` → `401 UNAUTHORIZED` (anti-replay temporale, nessun dettaglio).
+4. `messageId` già visto (per lo stesso servizio) → `200 { "ok": true }`: **non** è un errore, il
+   gateway ritenta la stessa consegna e il codice già consumato non viene riusato.
+5. Mittente non conforme alla regola `sender` → `200 { "ok": true }` (si ignora, non si rivela nulla).
+6. Estrazione con `codePattern`: zero match → `200 { "ok": true }` ma nessun codice in cache;
+   più codici distinti → scarta (ambiguo).
+7. Codice in **cache in memoria** (per servizio, TTL `codeTtlSec`, `used:false`), mai su disco.
+
+Risposta di successo: `200 { "ok": true }`. **Mai** il codice, mai lo stato interno.
+
+| Status | `error.code` | Quando |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | firma assente/errata o timestamp fuori tolleranza (nessun dettaglio) |
+| 404 | `NOT_FOUND` | servizio sconosciuto o senza `mfa.method = "sms"` |
+| 400 | `BAD_REQUEST` | corpo non JSON o oltre 64 KiB |
+| 405 | `METHOD_NOT_ALLOWED` | metodo ≠ POST |
+
+Un `messageId` ripetuto con firma e timestamp validi **non** produce errore: risponde `200 { "ok":
+true }` in modo idempotente e non rende di nuovo disponibile un codice già consumato.
+
+### D.3 Push (nessuna rotta pubblica) — approvazione della notifica del servizio
+
+La notifica la invia il **servizio**, non il broker: dopo il login primario (credenziali inviate) è il
+servizio a generare la richiesta push e a mostrare l'attesa; l'app resta in attesa finché l'utente
+non approva sul telefono. Il broker **non genera né invia** alcuna notifica. Usa un **Android MCP**
+(adattatore richiesto, non standard universale; protocollo interno come `mcphttp.mjs`) solo per
+**rilevare e approvare** quella notifica, limitandosi al package `app` e alla sottostringa
+`textPattern` dell'allowlist. L'agente non ha rotte per approvare o leggere lo stato.
+
+**Come il broker raggiunge l'MCP** (adattatore richiesto, `mfa.push.mcp`): il valore è il **nome di
+un segreto registrato `kind:"api"`** nel vault, con origine fissa, `auth` header e **un solo**
+percorso POST. Il broker lo risolve internamente e lo usa con `mcpHttpTarget()` + `callMcpHttp()`
+(JSON-RPC `tools/list`, `tools/call`), esattamente come il ponte `/v1/mcp-http` ma **senza** passare
+dal token dell'agente. Quindi `mfa.push.mcp` non è un alias magico tipo `"android"`: se il nome non
+esiste, non è `api`, non ha auth header o non ha un solo percorso POST → `424 MFA_UNAVAILABLE`
+(fail-closed). Il segreto `api` dell'MCP è una credenziale del broker e non va concesso a nessun team.
+
+**Trigger** (nessun campo OTP): il metodo è dichiarato (`mfa.method = "push"`). Dopo il submit,
+se la pagina non è già sulla sessione autorizzata, il broker annota `notBefore = submitAt −
+clockSkewSec` (default 60 s) ed entra in attesa di approvazione invece di fermarsi con
+`MFA_REQUIRED`. La tolleranza di orologio assorbe lo sfasamento telefono/broker sul campo
+`postedAt`. L'allowlist (`app` uguale, `text` sottostringa) e un solo `approve_notification` per
+login evitano di approvare per errore una notifica vecchia; il residuo è bounded da `clockSkewSec`
+(limite dichiarato). Se la pagina mostra un campo OTP, il broker si **ferma**
+(`MFA_REQUIRED`/errore): niente fallback push→OTP. Se il login si chiude subito senza secondo
+fattore, l'attesa non parte.
+
+**Contratto MCP minimo** (adattatore richiesto; è ciò che il finto deve implementare):
+
+- discovery: `tools/list` → deve elencare almeno `get_device_status`, `wait_notification`,
+  `approve_notification`; se manca uno dei tre o il server non risponde → `424 MFA_UNAVAILABLE`.
+- `get_device_status` — input `{}` → `{ "connected": true|false }`. `false` o nessuna risposta →
+  `424 MFA_UNAVAILABLE` (telefono da collegare).
+- `wait_notification` — input `{ "app": "com.banca.app", "text": "Conferma accesso",
+  "notBefore": "<ISO-8601>", "timeoutSec": 30 }` → `{ "notificationId": "<id opaco>", "app": ...,
+  "text": ..., "postedAt": ... }`. `app` è confrontato per **uguaglianza**, `text` per
+  **sottostringa**; deve essere `postedAt >= notBefore`. Nessuna notifica corrispondente entro
+  `timeoutSec` → errore del tool (il broker decide timeout/retry).
+- `approve_notification` — input `{ "notificationId": "<id opaco>" }` → `{ "result": "approved" |
+  "denied" }`. L'id viene **solo** da `wait_notification`, mai dall'agente.
+
+Mappatura config→tool: `mfa.push.app` → `app`, `mfa.push.textPattern` → `text`, `mfa.push.timeoutSec` →
+`timeoutSec`. Il broker non costruisce testo: passa il valore dichiarato dall'utente.
+
+Flusso del broker (controlla la pagina mentre attende):
+
+1. `get_device_status`; telefono assente → `424 MFA_UNAVAILABLE` **subito** (si ferma e chiede di
+   collegare il telefono).
+2. `wait_notification` con `notBefore` del submit; poi `approve_notification` con l'id ricevuto.
+3. `approved` → attende che la pagina arrivi all'origine autorizzata con sessione e consegna
+   `storageState`.
+4. `denied` → `403 MFA_APPROVAL_DENIED`.
+5. nessuna notifica nuova entro `timeoutSec` → `504 TIMEOUT`.
+
+Il broker non passa mai testo arbitrario al telefono e non approva notifiche di altre app.
+
+### D.4 TOTP / Email (interni al login)
+
+Nessuna rotta dedicata: `totp` genera il codice al volo (RFC 6238, ±1 passo di tolleranza), `email`
+legge via IMAP con TLS le email del mittente entro `maxAgeSec`, applica `codePattern` e richiede
+**esattamente un** codice distinto. Zero → `503 MFA_CODE_NOT_FOUND`; più di uno → `409 MFA_CODE_AMBIGUOUS`.
+
+## E. Registro (audit) — senza valori
+
+Ogni uso aggiunge una riga in `$YSECRET_HOME/audit.log` con gli stessi campi di oggi, più
+`mfa: "<method>"`:
+
+```json
+{"ts":"2026-12-02T10:00:00.000Z","client":"team:remediation","secret":"BANCA","action":"login",
+ "mfa":"sms","target":"https://app.example.com","result":"ok"}
+```
+
+Ammessi solo `action: "login"`, `mfa`, `result` (`ok|error`), `errorCode`. **Mai** codice, seed,
+chiave o contenuto del messaggio. Anche i webhook rifiutati si registrano (senza corpo).
+
+## F. Criteri di accettazione (verificabili)
+
+1. `POST /v1/login` su un servizio con `mfa: totp` completa il login e la risposta non contiene il
+   codice né il seed (ricerca testuale nel JSON di risposta: assente).
+2. RFC 6238: i vettori ufficiali dell'Appendice B producono i codici attesi con `digits = 8`,
+   `period = 30`, `T0 = 0`, seed ASCII **distinti** (20 caratteri per SHA1, 32 per SHA256, 64 per
+   SHA512); tutti e **sei** gli istanti. Un seed che non è base32 valido è rifiutato (non solo la
+   lunghezza). Tabella minima che il test deve contenere:
+
+   | `T` | SHA1 (seed 20 byte) | SHA256 (seed 32 byte) | SHA512 (seed 64 byte) |
+   |---|---|---|---|
+   | 59 | 94287082 | 46119246 | 90693936 |
+   | 1111111109 | 07081804 | 68084774 | 25091201 |
+   | 1111111111 | 14050471 | 67062674 | 99943326 |
+   | 1234567890 | 89005924 | 91819424 | 93441116 |
+   | 2000000000 | 69279037 | 90698825 | 38618901 |
+   | 20000000000 | 65353130 | 77737706 | 47863826 |
+3. Email: con IMAP finto, mittente conforme e un solo codice → login; nessun codice →
+   `503 MFA_CODE_NOT_FOUND`; due codici distinti → `409 MFA_CODE_AMBIGUOUS`; email più vecchia di
+   `maxAgeSec` o mittente diverso → ignorata; IMAP senza TLS rifiutato in validazione.
+4. SMS: webhook firmato valido → `200 {ok:true}`, codice disponibile una sola volta; secondo uso →
+   assente; `messageId` ripetuto → `200` idempotente senza secondo codice; firma errata → `401
+   UNAUTHORIZED`; timestamp vecchio → `401 UNAUTHORIZED`; servizio sconosciuto → `404 NOT_FOUND`;
+   mittente diverso → `200` senza codice; payload batch gestito; **nessun file** scritto e **nessuna**
+   riga di audit con il codice.
+5. Push: con sito finto che mostra l'attesa push e MCP finto che sblocca *solo* dopo
+   `approve_notification`, il login prosegue e restituisce solo `storageState`; una notifica con
+   package o testo diversi **non** viene approvata (`wait_notification` non la restituisce, poi `504
+   TIMEOUT`); telefono assente (`get_device_status.connected=false`) → `424 MFA_UNAVAILABLE`;
+   rifiuto dell'utente → `403 MFA_APPROVAL_DENIED`; se compare un campo OTP il broker si ferma, senza
+   fallback push→OTP.
+6. La risposta di `/v1/login` non contiene mai la stringa del codice né il seed (ricerca testuale su
+   tutto il JSON), anche nei casi push.
+7. `secretValues()` include seed TOTP, password IMAP e chiave SMS; il redattore li oscura in ogni
+   uscita.
+8. La rotta `/v1/hooks/sms/*` **non** è raggiungibile sul listener loopback né sul socket unix.
+9. Bind del listener hook: un `YSECRET_HOOKS_BIND` fuori dai range Tailscale (`100.64.0.0/10`,
+   `fd7a:115c:a1e0::/48`) — incluso `127.0.0.1`, `0.0.0.0` e un IP di LAN — viene **rifiutato**: il
+   listener non parte e la rotta risponde `404`.
+10. Nessuna funzione di creazione account / bypass CAPTCHA/anti-bot esiste nel codice (grep nei test).
+11. README aggiornato con una sezione "2FA" e i test di documentazione restano verdi.
+12. Validazione `normalizeMfa`: metodo sconosciuto, `email.tls: false`, `sms` senza `signingKey`,
+    `push` senza `app` o `textPattern`, `totp` con seed non base32 → tutti rifiutati con
+    `BAD_REQUEST` (test negativi accanto ai positivi).
+13. Servizio non registrato o non in `allow` → `403 FORBIDDEN`/`404 NOT_FOUND` come da contratto v2;
+    nessuna risposta rivela valori.
+
+## G. Minacce, limiti dichiarati
+
+- **TOTP**: il seed è la credenziale; sta solo cifrato nel vault e non esce mai. Il codice è monouso
+  per definizione temporale (RFC 6238), tolleranza ±1 passo per orologi sfasati. Un seed perso non è
+  recuperabile (va reinserito).
+- **Email**: il mittente è un **filtro**, non una prova crittografica di autenticità (SPF/DKIM non
+  sono verificati dal broker). Un codice ambiguo non si sceglie: si fallisce. IMAP in chiaro vietato.
+- **SMS**: la firma HMAC del gateway autentica il **dispositivo**, non il mittente dell'SMS; la regola
+  per mittente è anch'essa un filtro. L'endpoint è solo tailnet con chiave, con tolleranza temporale
+  e dedup per `messageId`. Il codice non è mai persistito; un riavvio del broker perde i codici in
+  cache (si richiede un nuovo SMS). Il webhook è documentato per `capcom6/android-sms-gateway`; altri
+  gateway richiedono un adattatore (fuori scope).
+- **Push**: il broker approva la notifica che il **servizio** ha già inviato, tramite Android MCP e
+  solo per package `app` + sottostringa `textPattern` in allowlist; non crea notifiche e non approva
+  altro. Senza telefono/MCP si ferma (fail-closed). Il confronto è su package **e** testo: una
+  notifica di un'altra app con lo stesso testo non passa. L'MCP si raggiunge con un segreto `api`
+  nominato in `mfa.push.mcp`, risolto dal vault per uso interno: quel segreto non va concesso a
+  nessun team. Lo sfasamento di orologio è tollerato entro `clockSkewSec`; oltre resta un margine
+  dichiarato, non un'assenza di controllo.
+- **Comuni**: nessun valore nei log; segreti finti nei test e chiavi costruite a pezzi; le prove usano
+  server finti (IMAP, gateway SMS, MCP Android). Un codice in cache è in memoria del processo broker:
+  chi ha accesso al processo ha già la cassaforte.
+- **Fuori scope**: creazione account, CAPTCHA/anti-bot, metodi diversi dai quattro, persistenza dei
+  codici, UI web.
+
+## H. File del piano (implementazione)
+
+`mfa-push.test.mjs` usa `fakesite.mjs` con sfida push pendente e un `fakemcp.mjs` che sblocca la
+pagina **solo** dopo `approve_notification`, così la prova è end-to-end (il `fakemcp` espone la forma
+`tools/list` + `tools/call` di `callMcpHttp`). Test esistenti da aggiornare (perché toccati):
+`broker/test/model.test.mjs` (`kind: totp`/`normalizeMfa`), `broker/test/login.test.mjs` e
+`broker/test/http.test.mjs` (login/hook senza valori), `test/vault-cli.test.mjs` e
+`test/vault-secrets.test.mjs` (`yano vault add --kind totp`, `yano vault mfa`, prompt nascosto),
+`test/server.test.mjs` (`yano server add` resta invariato), `broker/test/readme.test.mjs` (sezione
+2FA in `broker/README.md`). Il `README.md` di radice non ha un test dedicato che lo legga: la sua
+sezione 2FA si controlla a mano.
+
+Nuovi (broker): `broker/lib/mfa/index.mjs` (dispatch), `totp.mjs`, `email.mjs` (+ client IMAP minimo
+`imap.mjs`), `sms.mjs`, `push.mjs`, `rules.mjs`, `tailnet.mjs` (validazione del bind). Nuovi test:
+`broker/test/mfa-totp.test.mjs`,
+`mfa-email.test.mjs`, `mfa-sms.test.mjs`, `mfa-push.test.mjs`, `mfa-login.test.mjs`, helper
+`broker/test/helpers/{fakeimap,fakesmsgw,fakemcp}.mjs`.
+
+Modificati (broker): `lib/model.mjs` (`normalizeMfa`, `kind: totp`, `secretValues`, `target`),
+`lib/broker/web.mjs` (risoluzione OTP), `lib/broker/server.mjs` (rotta hook SMS, wiring login, audit),
+`lib/errors.mjs` (nuovi codici), `lib/audit.mjs` (campo `mfa`, mai valori). Modificati (yano):
+`src/vault.mjs`, `src/server.mjs`, `bin/yano.mjs` (CLI `--kind totp`, `vault mfa`; `server add`
+invariato). Documentazione: `README.md`, `broker/README.md`, `docs/api-contract.md` (questo),
+`broker/docs/api-contract.md` (rinvio).
+
+## I. Cosa NON cambia
+
+Trasporti e token esistenti; forma di `/v1/login`, `/v1/secrets`, `/v1/exec`; `policy.json` e
+`tokens.json`; l'invariante "nessun valore esce"; le regole di approvazione dei comandi; nessun
+`/v1/admin/*`.
+
+## J. QA visuale
+
+QA visuale: solo desktop — **non eseguita**, perché il passo frontend è escluso (nessuna UI).
 
 # Contratto — ambienti obbligatori e rilascio (task t67, fase piano)
 

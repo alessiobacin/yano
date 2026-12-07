@@ -76,6 +76,8 @@ export function targetOf(s) {
   if (s.kind === 'ssh') return `${s.user}@${s.host}:${s.port}`;
   if (s.kind === 'web' || s.kind === 'api') return s.origin;
   if (s.kind === 'db') return `${s.engine}://${s.host}:${s.port}/${s.database}`;
+  // di un seed TOTP si mostrano solo i metadati: il seed non esce mai
+  if (s.kind === 'totp') return [s.issuer, s.account].filter(Boolean).join(' · ') || '(seed TOTP)';
   return '(custodito)';
 }
 

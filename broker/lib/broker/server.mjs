@@ -21,6 +21,8 @@ import { classifyDbBody, dbCommand, defaultConnect, runDb, validateDb } from './
 import { McpProxy, runProgram, useOf } from './program.mjs';
 import { callMcpHttp } from './mcphttp.mjs';
 import { makeRateLimiter } from './ratelimit.mjs';
+import { createSmsStore, handleSmsHook } from '../mfa/sms.mjs';
+import { assertTailnetBind } from '../mfa/tailnet.mjs';
 import { appConfig, defaultDeps, preflight, readState, runPromote, runRollback, runStaging, statusOf } from './release.mjs';
 
 export const VERSION = '0.1.0';
@@ -29,6 +31,8 @@ function targetOf(s) {
   if (s.kind === 'ssh') return { host: s.host, port: s.port, user: s.deploy?.user ?? s.user };
   if (s.kind === 'web' || s.kind === 'api') return { origin: s.origin };
   if (s.kind === 'db') return { engine: s.engine, host: s.host, port: s.port, database: s.database };
+  // di un seed TOTP escono solo i metadati: il seed non compare mai
+  if (s.kind === 'totp') return { issuer: s.issuer ?? null, account: s.account ?? null, digits: s.digits, period: s.period };
   return {};
 }
 
@@ -67,7 +71,8 @@ function timeout(body, def, max) {
 
 /**
  * Broker: unico detentore della cassaforte. Nessuna rotta amministrativa.
- * Due trasporti (socket Unix e 127.0.0.1) sullo stesso handler.
+ * Due trasporti (socket Unix e 127.0.0.1) sullo stesso handler, più il listener dei webhook SMS
+ * che sta solo sulla tailnet.
  */
 export async function startBroker({
   home = defaultHome(),
@@ -79,14 +84,22 @@ export async function startBroker({
   engine = engineKind(),
   connect = defaultConnect(),
   lookup,
+  hooksBind = process.env.YSECRET_HOOKS_BIND,
+  hooksPort = Number(process.env.YSECRET_HOOKS_PORT || 3201),
+  login = runLogin,
+  mfaDeps = {},
   // Rilascio (contratto t67): i test iniettano le loro dipendenze, nessun ssh vero.
   appsFile = join(dirname(controlDir), 'apps.json'),
   release = null,
 } = {}) {
   let vault = loadVault(home, passphrase);
+  // un bind fuori dalla tailnet va rifiutato prima di aprire qualunque listener
+  const hooksAddr = assertTailnetBind(hooksBind);
   let stamp = vaultStamp(home);
   const startedAt = Date.now();
   const limiter = makeRateLimiter();
+  // un codice SMS vive solo qui, in memoria: chi ha il processo ha già la cassaforte
+  const smsStore = createSmsStore();
 
   // la cassaforte può essere modificata solo dall'amministrazione locale: si ricarica su cambiamento
   const current = () => {
@@ -118,7 +131,7 @@ export async function startBroker({
     return { status: r.status, json: await r.json().catch(() => null) };
   });
 
-  const handler = async (req, res) => {
+  const handler = async (req, res, opts = {}) => {
     const vaultNow = current();
     const redact = makeRedactor(Object.entries(vaultNow.secrets).flatMap(([n, s]) => secretValues(n, s)));
     let client = 'unknown';
@@ -153,6 +166,14 @@ export async function startBroker({
       throw new YError('APPROVAL_REQUIRED', `comando fermato, serve l'autorizzazione di chi ha chiesto il lavoro: ${why}`, { digest: key, secret: secretName, reason: level });
     };
 
+    // Limite di frequenza: vale anche per le rotte che avviano lavoro costoso (browser, IMAP, ssh).
+    const limit = (name, secret) => {
+      const rate = limiter.take(`${name}\u0000${client}`, secret.rate ?? { max: 60, windowSec: 60 });
+      if (rate.ok) return;
+      res.setHeader('retry-after', String(rate.retryAfterSec));
+      throw new YError('RATE_LIMITED', `troppe richieste: riprova fra ${rate.retryAfterSec} s`, { retryAfterSec: rate.retryAfterSec });
+    };
+
     // Stream NDJSON: finché non arriva output non scrivo l'header, così gli errori prima dello
     // stream (host key, auth, timeout) restano JSON con lo status del contratto.
     const runStream = async ({ secret, target, timeoutMs, invoke }) => {
@@ -182,6 +203,31 @@ export async function startBroker({
 
     try {
       const path = new URL(req.url, 'http://broker').pathname;
+
+      // Webhook del gateway SMS: autenticato dalla firma HMAC, non dal token dell'agente.
+      // Vive solo sul listener tailnet: su loopback e socket unix la rotta non esiste.
+      const hook = /^\/v1\/hooks\/sms\/([^/]+)$/.exec(path);
+      if (hook && opts.hooks) {
+        action = 'mfa-hook';
+        client = 'gateway';
+        secretName = decodeURIComponent(hook[1]);
+        if (req.method !== 'POST') throw new YError('METHOD_NOT_ALLOWED', `il webhook SMS accetta solo POST: ${req.method}`);
+        const raw = (await readRaw(req, 64 * 1024)).toString('utf8');
+        try {
+          const out = handleSmsHook({ service: secretName, raw, headers: req.headers, secrets: vaultNow.secrets, store: smsStore });
+          // nessun valore: solo che il webhook è stato accettato
+          audit({ secret: secretName, action, mfa: 'sms', result: 'ok' });
+          return json(res, 200, out);
+        } catch (e) {
+          // un webhook rifiutato si registra senza corpo e senza dettagli
+          audit({ secret: secretName, action, mfa: 'sms', result: 'error', errorCode: e?.code ?? 'INTERNAL' });
+          throw e;
+        }
+      }
+
+      // Sui listener dell'agente (loopback e socket unix) la rotta del webhook non esiste proprio.
+      if (/^\/v1\/hooks\/sms\/[^/]+$/.test(path) && !opts.hooks) throw new YError('NOT_FOUND', `rotta non disponibile: ${req.method} ${path}`);
+
       const token = bearer(req);
       // Identità: token del team (policy) oppure token della cassaforte creato dall'amministrazione locale.
       const policyId = authenticate({ home: controlDir, token });
@@ -211,6 +257,7 @@ export async function startBroker({
         const timeoutMs = timeout(body, 30000, 300000);
         const target = `${identityOf(secret, 'deploy').user}@${secret.host}:${secret.port}`;
         const command = commandFromArgv(argv);
+        limit(secretName, secret);
         gate(secret, command);
         // sudo si valida prima di aprire il canale: senza configurazione nessuna connessione
         sudoCommand(command, identityOf(secret, 'deploy'));
@@ -227,6 +274,7 @@ export async function startBroker({
         const command = validateCommand(body.command);
         const timeoutMs = timeout(body, 120000, 900000);
         const target = `${identityOf(secret, 'deploy').user}@${secret.host}:${secret.port}`;
+        limit(secretName, secret);
         gate(secret, command);
         sudoCommand(command, identityOf(secret, 'deploy'));
         return await runStream({ secret, target, timeoutMs, invoke: (cb) => runSsh({ secret, command, home, timeoutMs, ...cb }) });
@@ -241,6 +289,7 @@ export async function startBroker({
         const timeoutMs = timeout(body, 30000, 120000);
         const secret = scopedSecret(vaultNow, id, body.secret);
         if (secret.kind !== 'ssh' && secret.kind !== 'web') throw new YError('BAD_REQUEST', 'il segreto non è di tipo ssh o web');
+        limit(secretName, secret);
         const checkedAt = new Date().toISOString();
         const target = targetOf(secret);
         if (secret.kind === 'web') {
@@ -318,15 +367,19 @@ export async function startBroker({
         const secret = scopedSecret(vaultNow, id, body.secret);
         if (secret.kind !== 'web') throw new YError('BAD_REQUEST', 'il segreto non è di tipo web');
         const timeoutMs = timeout(body, 60000, 180000);
+        // ogni login avvia un browser e legge la posta: il limite vale anche qui
+        limit(secretName, secret);
         // bonifico lo storage state coi soli valori di questo segreto: redigere con quelli
         // di tutti i segreti potrebbe rompere una sessione legittima per collisione
         const redactSecret = makeRedactor(secretValues(secretName, secret));
         try {
-          const out = await runLogin({ secret, home, timeoutMs, kind: engine, redact: redactSecret });
-          audit({ secret: secretName, action, target: secret.origin, result: 'ok' });
-          return json(res, 200, { secret: secretName, ...out });
+          const out = await login({ secret, home, timeoutMs, kind: engine, redact: redactSecret, mfa: { secretName, secrets: vaultNow.secrets, store: smsStore, deps: mfaDeps, lookup } });
+          // il metodo usato resta un metadato del registro: la risposta non cambia (contratto v2)
+          const { mfa: usedMfa, ...loginOut } = out;
+          audit({ secret: secretName, action, target: secret.origin, result: 'ok', mfa: usedMfa ?? undefined });
+          return json(res, 200, { secret: secretName, ...loginOut });
         } catch (e) {
-          audit({ secret: secretName, action, target: secret.origin, result: 'error', errorCode: e?.code ?? 'INTERNAL' });
+          audit({ secret: secretName, action, target: secret.origin, result: 'error', errorCode: e?.code ?? 'INTERNAL', mfa: secret.mfa?.method });
           throw e;
         }
       }
@@ -506,6 +559,20 @@ export async function startBroker({
     chmodSync(socketPath, 0o600);
     seenSocket = socketPath;
     servers.push(sock);
+  }
+
+  // Listener dei webhook: solo tailnet, verificato qui. Assente = hook disabilitato.
+  if (hooksAddr) {
+    const hooks = http.createServer(async (req, res) => {
+      const path = new URL(req.url, 'http://broker').pathname;
+      if (!/^\/v1\/hooks\/sms\/[^/]+$/.test(path)) return sendError(res, new YError('NOT_FOUND', `rotta non disponibile: ${req.method} ${path}`));
+      return handler(req, res, { hooks: true });
+    });
+    await new Promise((resolve, reject) => {
+      hooks.once('error', reject);
+      hooks.listen(hooksPort, hooksAddr, resolve);
+    });
+    servers.push(hooks);
   }
 
   const addr = tcp ? server.address() : null;

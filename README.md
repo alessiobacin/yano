@@ -269,6 +269,34 @@ yano approve t7 --no    # nega (resta negato)
 Valgono anche la chat con l'orchestratore e Telegram. `yano approve` scrive la decisione dove la
 legge il broker: senza quella, il comando riceve `428 APPROVAL_REQUIRED` e non viene eseguito.
 
+## 2FA: il secondo fattore lo risolve il broker
+
+L'agente chiede **solo** il login (`POST /v1/login`) e riceve la sessione: non vede mai codici, seed o
+chiavi. Il metodo si dichiara **per servizio registrato**, solo da terminale (non è una rotta HTTP):
+
+```bash
+yano vault add TOTP_BANCA --kind totp        # seed base32 chiesto di nascosto, cifrato nel vault
+yano vault mfa BANCA totp --secret TOTP_BANCA
+yano vault mfa BANCA email --host imap.example.com --user me@example.com \
+  --from no-reply@example.com --code-pattern '\b(\d{6})\b' --password-stdin
+yano vault mfa BANCA sms --sender +390000000000 --code-pattern '\b(\d{6})\b' --key-stdin
+yano vault mfa BANCA push --mcp ANDROID_MCP --app com.banca.app --text 'Conferma accesso'
+yano vault mfa BANCA --clear                 # toglie il metodo
+```
+
+- **TOTP**: codice generato dal broker (RFC 6238) dal seed cifrato; il seed non esce mai.
+- **Email**: il broker legge con IMAP+TLS la posta del mittente dichiarato entro `maxAgeSec`; zero o
+  più codici distinti e si ferma (`503`/`409`), non sceglie.
+- **SMS**: il telefono inoltra l'SMS a `/v1/hooks/sms/{servizio}`, listener **solo tailnet** con firma
+  HMAC del gateway (adattatore per `capcom6/android-sms-gateway`); il codice resta in memoria e si usa
+  una volta. Sui listener dell'agente quella rotta non esiste (`404`).
+- **Push**: la notifica la invia il servizio; il broker la approva via Android MCP solo entro
+  l'allowlist `app` + sottostringa di testo. Senza telefono collegato si ferma e chiede.
+
+Se il metodo non è dichiarato o non riesce il login **si ferma** (`422 MFA_REQUIRED`, `424
+MFA_UNAVAILABLE`, `403 MFA_APPROVAL_DENIED`, `504 TIMEOUT`). Nessuna funzione crea account o aggira
+CAPTCHA/anti-bot. Il registro del broker annota il metodo (`mfa: "sms"`) e l'esito, mai un valore.
+
 ## Cosa può fare l'orchestratore
 
 L'orchestratore resta sul tuo Mac ma **non ha una shell**: parte con `pi-bolt` senza gli strumenti base
