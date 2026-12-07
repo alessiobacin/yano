@@ -68,6 +68,7 @@ test("differenze: decisione caso per caso, solo copy|fix, registrata come differ
   assert.ok(r.ok);
   assert.deepEqual(r.decided, ["b1"]);
   assert.equal(task.differences[0].by, "utente");
+  assert.equal(task.differences[0].user, true);
   assert.equal(task.differences[0].test, "bug-1");
   assert.deepEqual(r.pending.bugs.map((b) => b.id), ["b2"]);
   engine.decisionBugs(task, { decisions: [{ id: "b2", decision: "fix" }] });
@@ -95,4 +96,14 @@ test("differenze: copy e fix governano il gate (tre casi K13)", async () => {
   assert.equal(fix.verdict, "equal");
   const stalled = compare({ old, new: got("failed"), differences: [{ id: "b1", decision: "fix", by: "utente", test: "bug-1" }], baselineFailures: ["bug-1"], coverage: full });
   assert.equal(stalled.verdict, "diff");
+});
+
+test("differenze: un fix deciso dall'utente chiude il gate anche con by reale diverso da 'utente'", async () => {
+  const { compare } = await import("../src/parity.mjs");
+  const task = mk();
+  task.pending = { kind: "bugs", bugs: [{ id: "b1", test: "bug-1", observed: "x", expected: "y" }], label: "x" };
+  engine.decisionBugs(task, { decisions: [{ id: "b1", decision: "fix" }], by: "Alessio da terminale" });
+  assert.equal(task.differences[0].user, true);
+  const r = compare({ old: [{ test: "bug-1", status: "failed" }], new: [{ test: "bug-1", status: "passed" }], differences: task.differences, baselineFailures: ["bug-1"], coverage: { entries: 1, covered: 1, missing: [] } });
+  assert.equal(r.verdict, "equal", JSON.stringify(r.mismatches));
 });

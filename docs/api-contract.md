@@ -9029,7 +9029,7 @@ hanno e il motore li tratta come assenti.
 | `blocks` | `{at, hash, list: [{id, title, inventory: [entryId], paths: [path]}]}` | motore, leggendo `consegne/refactoring/blocchi.json` |
 | `baseline` | `{at, runs: 2, resultsHash, ok}` | motore |
 | `frozen` | `{at, by, dir, files: [path], repoFiles: [path], hash, inventoryHash, blocksHash}` (`files` = dentro lo snapshot, `repoFiles` = copia nel worktree; `hash` = snapshot intero) | motore |
-| `differences` | `[{id, kind: "bug", decision: "copy"|"fix", by, at, test, note}]` | solo `approve` (utente) |
+| `differences` | `[{id, kind: "bug", decision: "copy"|"fix", by, at, test, note, user: true}]` (`user: true` = decisa dall'utente per provenienza; `by` resta chi ha approvato) | solo `approve` (utente) |
 | `decisions` | `{proposal?, staging?, production?}` ciascuno `{ok, by, at}` | solo `approve` (utente) |
 | `pending` | `{kind: "proposal"|"bugs"|"staging"|"production", ...}` — **uno solo per volta**, come v13 | motore |
 | `cursor` | `{block, at}` per i passi `perBlock` | motore |
@@ -9206,6 +9206,12 @@ solo quando ogni costrutto visto è classificato.
 porta o l'URL scritti fissi: solo `$PORT`/`$TARGET_URL`, così lo stesso comando prova i due lati.
 Nessun `mirror`.
 
+**Ambiente dei comandi**: i comandi di `start`/`suite`/`db` sono scritti dall'agente tester, quindi
+partono con un'**allowlist** (`PATH`, `HOME`, `TMPDIR`/`TMP`/`TEMP`, `LANG`/`LC_*`, `TZ`, `CI`,
+`NO_COLOR`, `FORCE_COLOR`) più gli input del gate (`TARGET_SIDE`, `TARGET_URL`, `PORT`,
+`DATABASE_URL`, `APP_ROOT`, `SUITE_DIR`). Mai `process.env` intero: un comando non vede
+`YANO_MQTT_*`, la passphrase della cassaforte né altre variabili del daemon.
+
 ### G2. `refactor/coverage.json` — la mappa che rende calcolabile il 100% (rilievo 3)
 
 ```json
@@ -9273,7 +9279,8 @@ Lato per lato, in ordine fisso (`old` poi `new`), con gli input di E3:
 Formula, unica e verificabile (rilievo 4-bis):
 
 ```
-wanted     = { test : ∃ differences[id] con decision "fix", by = utente, test ∈ baseline.failures }
+wanted     = { test : ∃ differences[id] con decision "fix", user = true, test ∈ baseline.failures }
+             (per i task vecchi senza `user`, vale `by = "utente"`)
 expected   = { t ∈ wanted : esito(old) = "failed" ∧ esito(new) = "passed" }
 different  = { test ∈ suite : esito(old) ≠ esito(new) } ∪ { probe, db }
 mismatches = different − expected
@@ -9323,7 +9330,7 @@ davvero sulla vecchia app.
    parità a essere trattenuto.
 3. Decisione caso per caso, solo dall'utente: `yano approve <task> --decide <bug>=copy|fix`. Ogni
    decisione scrive **una** voce in `task.differences`
-   `{id, kind: "bug", decision, by, at, test, note}` + `record({type: "difference"})`; quando tutti i
+   `{id, kind: "bug", decision, by, at, test, note, user: true}` + `record({type: "difference"})`; quando tutti i
    bug del pending sono decisi, `task.pending` sparisce. `differences` non esiste in `yano_submit`
    (rifiutato: «solo l'utente può aggiungere differenze volute»).
 4. **Le due scelte non sono la stessa cosa**:

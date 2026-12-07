@@ -4,6 +4,18 @@ import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 
 export const sha = (text) => crypto.createHash("sha256").update(String(text ?? "")).digest("hex");
+// I comandi della suite li scrive l'agente tester: l'ambiente non deve portarsi dietro i segreti
+// del daemon (stessa allowlist della suite, src/tests.mjs). DATABASE_URL resta: è l'input del gate.
+const SAFE_ENV = ["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "CI", "NO_COLOR", "FORCE_COLOR"];
+const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)/i;
+const isSecretName = (name) => SECRET_NAME.test(name) || name.startsWith("YANO_MQTT_");
+function gateEnv(extra = {}) {
+  const env = {};
+  for (const name of SAFE_ENV) if (process.env[name] !== undefined) env[name] = process.env[name];
+  for (const [name, value] of Object.entries(extra)) if (value !== undefined && !isSecretName(name)) env[name] = value;
+  return env;
+}
+
 
 // Normalizzazione dei risultati della suite: ordinati, senza campi volatili.
 export function normalizeResults(list, { drop = [] } = {}) {
@@ -80,7 +92,7 @@ const statusOf = (results, test) => results.find((r) => r.test === test)?.status
 
 // Esecuzione di un comando del config. L'ambiente è il solo canale: nessuna porta scritta fissa.
 export function shell(cmd, { cwd, env = {}, timeoutMs = 120000 } = {}) {
-  const r = spawnSync("/bin/bash", ["-lc", cmd], { cwd, env: { ...process.env, ...env }, timeout: timeoutMs, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync("/bin/bash", ["-lc", cmd], { cwd, env: gateEnv(env), timeout: timeoutMs, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return { ok: (r.status ?? 1) === 0 && !r.error, status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "", error: r.error?.message };
 }
 
@@ -122,7 +134,7 @@ export async function runSide({ side, config, appRoot, suiteDir, port, databaseU
   const values = {};
   try {
     if (config.start) {
-      child = spawn("/bin/bash", ["-lc", config.start], { cwd: appRoot, env: { ...process.env, ...env }, detached: true, stdio: "ignore" });
+      child = spawn("/bin/bash", ["-lc", config.start], { cwd: appRoot, env: gateEnv(env), detached: true, stdio: "ignore" });
       child.unref();
       const ready = config.ready ? String(config.ready).replace("$TARGET_URL", env.TARGET_URL) : `${env.TARGET_URL}/`;
       if (!(await waitReady(ready, timeoutMs))) return { ok: false, results: [], values, ran, error: `il lato ${side} non risponde su TARGET_URL` };
@@ -186,7 +198,10 @@ export function compare({ old: oldResults = [], new: newResults = [], probes = [
     ...probes.filter((p) => p.old !== p.new).map((p) => `probe:${p.id}`),
     ...db.filter((d) => d.old !== d.new).map((d) => `db:${d.id}`),
   ];
-  const userFix = differences.filter((d) => d.decision === "fix" && d.by === "utente" && baselineFailures.includes(d.test));
+  // La decisione è dell'utente per provenienza (user: true da decisionBugs), non per il nome: il by
+  // reale è chi ha approvato ("Alessio da terminale"). `by: "utente"` resta accettato per i task vecchi.
+  const isUser = (d) => d.user === true || d.by === "utente";
+  const userFix = differences.filter((d) => d.decision === "fix" && isUser(d) && baselineFailures.includes(d.test));
   const allowed = new Set();
   const expected = [];
   const proof = [];

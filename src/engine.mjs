@@ -361,7 +361,7 @@ export function decisionBugs(task, { decisions = [], by = "utente" } = {}) {
   const decided = [];
   for (const d of decisions) {
     const b = known.get(d.id);
-    task.differences.push({ id: d.id, kind: "bug", decision: d.decision, by, at, test: b.test, note: String(d.note ?? "") });
+    task.differences.push({ id: d.id, kind: "bug", decision: d.decision, by, at, test: b.test, note: String(d.note ?? ""), user: true });
     record(task, { type: "difference", id: d.id, text: `${d.decision} su ${b.test}` });
     known.delete(d.id);
     decided.push(d.id);

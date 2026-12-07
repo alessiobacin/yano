@@ -90,3 +90,14 @@ test("parità: una differenza su tabella DB è un mismatch (K12)", () => {
   assert.ok(r.mismatches.includes("db:orders"));
   assert.equal(r.verdict, "diff");
 });
+
+test("parità K13: il fix dell'utente vale per provenienza (user:true), qualunque sia il by", () => {
+  const oldR = [{ test: "bug-1", status: "failed" }];
+  const newR = [{ test: "bug-1", status: "passed" }];
+  const base = { old: oldR, new: newR, baselineFailures: ["bug-1"], coverage: full };
+  // Il by reale è chi ha approvato, non la parola "utente".
+  const r = compare({ ...base, differences: [{ id: "b1", decision: "fix", by: "Alessio da terminale", user: true, test: "bug-1" }] });
+  assert.equal(r.verdict, "equal");
+  // Compatibilità con le differenze già registrate (by "utente" senza flag).
+  assert.equal(compare({ ...base, differences: [{ id: "b1", decision: "fix", by: "utente", test: "bug-1" }] }).verdict, "equal");
+});

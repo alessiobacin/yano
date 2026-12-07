@@ -72,3 +72,24 @@ test("esecuzione: un dump fallito è un lato non eseguito (mai superato)", async
   assert.equal(r.ok, false);
   assert.match(r.error, /dump DB fallito/);
 });
+
+test("security: la suite non eredita i segreti del daemon (allowlist)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-parity-secret-"));
+  const out = path.join(dir, "seen.json");
+  const secret = ["segreto", "finto", "t68"].join("-");
+  const before = process.env.YANO_MQTT_PASSWORD;
+  process.env.YANO_MQTT_PASSWORD = secret;
+  try {
+    fs.writeFileSync(path.join(dir, "suite.mjs"), `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(out)}, JSON.stringify({ side: process.env.TARGET_SIDE ?? null, leak: process.env.YANO_MQTT_PASSWORD ?? "assente", path: !!process.env.PATH }));\nconsole.log(JSON.stringify([{test:"a",status:"passed"}]));\n`);
+    const r = await runSide({ side: "old", config: { version: 1, suite: "node suite.mjs", probes: [{ id: "test:a", kind: "test", ref: "a" }] }, appRoot: dir, suiteDir: dir, port: 3120, databaseUrl: "x" });
+    assert.ok(r.ok);
+    const seen = JSON.parse(fs.readFileSync(out, "utf8"));
+    assert.equal(seen.leak, "assente");
+    assert.equal(seen.side, "old");
+    assert.equal(seen.path, true);
+    assert.equal(r.results[0].status, "passed");
+  } finally {
+    if (before === undefined) delete process.env.YANO_MQTT_PASSWORD;
+    else process.env.YANO_MQTT_PASSWORD = before;
+  }
+});

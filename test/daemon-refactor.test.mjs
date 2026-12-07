@@ -127,6 +127,7 @@ test("daemon: approve --decide registra la differenza e svuota il pending", asyn
   const saved = JSON.parse(fs.readFileSync(path.join(tasksDir, "t70.json"), "utf8"));
   assert.equal(saved.differences[0].decision, "fix");
   assert.equal(saved.differences[0].by, "ale");
+  assert.equal(saved.differences[0].user, true);
   assert.equal(saved.pending, undefined);
 });
 
