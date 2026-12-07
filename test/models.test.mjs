@@ -17,6 +17,7 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 const config = await import("../src/config.mjs");
 const { DEFAULT_LEVELS, loadLevels, saveLevels, levelsFile, levelsErrors, resolveTeam, modelRuleErrors, loadTeam, loadPlaybook, setModel, seedLevels, snapshotModels } = config;
+const { potential } = await import("../src/development.mjs");
 
 const write = (file, text) => (fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, text));
 // Un team fuori dalla repo: gli stessi percorsi di `~/yano-work/teams` (contratto v32, B).
@@ -308,7 +309,7 @@ test("snapshot del task: cambio di livello e riavvio non toccano i task in corso
 
   const first = await call({ op: "create", project, title: "uno", team: "dev", playbook: "feature" });
   const snapA = daemon.tasks.get(first.id).models;
-  assert.deepEqual(snapA, snapshotModels(loadTeam("dev"), loadPlaybook("feature"), DEFAULT_LEVELS), "lo snapshot del task è la vista risolta");
+  assert.deepEqual(snapA, snapshotModels(loadTeam("dev"), potential(loadPlaybook("feature"), daemon.tasks.get(first.id).development), DEFAULT_LEVELS), "lo snapshot del task è la vista risolta, con i ruoli latenti");
   assert.equal(model(first.id, "cto"), DEFAULT_LEVELS.manager, "lo spawn usa lo snapshot");
   assert.equal(model(first.id, "backend"), DEFAULT_LEVELS.workers[1]);
 

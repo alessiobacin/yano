@@ -1,5 +1,6 @@
 // Analisi degli argomenti dei comandi di bin/yano.mjs (contratto v33, B): pura, senza I/O, così i
 // test la coprono. I sottocomandi che parsano dentro src/*.mjs hanno là i loro test.
+import { normalizeType } from "./development.mjs";
 const uso = (m) => new Error(`uso: ${m}`);
 
 // --nome: true vuole un valore, false è un booleano. Un flag non dichiarato è un errore, mai scartato.
@@ -24,28 +25,31 @@ export function splitArgs(argv, spec = {}) {
   return { values, positional };
 }
 
-const TASK = { flags: { "--design": true, "--credentials": true } };
+const TASK = { flags: { "--design": true, "--credentials": true, "--dev": true } };
 
 export function parseTask(argv) {
   const [project, title, description, ...rest] = argv;
-  if (!project || !title) throw uso('yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design \'<json>\'] [--credentials A,B]');
+  if (!project || !title) throw uso('yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design \'<json>\'] [--dev veloce|medio|approfondito] [--credentials A,B]');
   const { values, positional } = splitArgs(rest, TASK);
   const design = values["--design"] === undefined ? undefined : JSON.parse(values["--design"]);
   // Credenziali: solo nomi. Un elenco vuoto non è "nessuna credenziale": è un errore di battitura.
   const credentials = values["--credentials"] === undefined ? undefined : String(values["--credentials"]).split(",").map((x) => x.trim()).filter(Boolean);
   if (values["--credentials"] !== undefined && !credentials.length) throw uso("--credentials A,B (nomi delle credenziali, mai valori)");
   const [team = "dev", playbook] = positional;
-  return { project, title, description: description ?? "", team, playbook, design, credentials };
+  // Il tipo di sviluppo è una scelta dell'utente: qui si valida, prima di toccare il task.
+  const development = values["--dev"] === undefined ? undefined : normalizeType(values["--dev"]);
+  return { project, title, description: description ?? "", team, playbook, design, credentials, development };
 }
 
-const QUEUE_ADD = { flags: { "--after": true, "--design": true, "--needs-user": false, "--parallel": false } };
+const QUEUE_ADD = { flags: { "--after": true, "--design": true, "--needs-user": false, "--parallel": false, "--dev": true } };
 
 export function parseQueueAdd(argv) {
   const { values, positional } = splitArgs(argv, QUEUE_ADD);
   const [project, title, brief, team, playbook] = positional;
-  if (!project || !title) throw uso('yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--design \'<json>\']');
+  if (!project || !title) throw uso('yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--dev veloce|medio|approfondito] [--design \'<json>\']');
   return {
     project, title, brief: brief ?? "", team, playbook,
+    development: values["--dev"] === undefined ? undefined : normalizeType(values["--dev"]),
     after: values["--after"]?.split(",").map((s) => s.trim()).filter(Boolean),
     needsUser: values["--needs-user"] === true,
     parallel: values["--parallel"] === true,
@@ -186,7 +190,7 @@ export const SPECS = {
   model: { flags: {} },
   shots: { flags: {} },
   status: { flags: {} },
-  queue: { flags: { "--all": false, "--after": true, "--design": true, "--needs-user": false, "--parallel": false } },
+  queue: { flags: { "--all": false, "--after": true, "--design": true, "--needs-user": false, "--parallel": false, "--dev": true } },
   analyst: { flags: { "--date": true } },
   update: { flags: {} },
   celeris: CELERIS,

@@ -26,7 +26,8 @@ import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
 import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
 import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks } from "./config.mjs";
-import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween } from "./git.mjs";
+import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
+import * as developmentApi from "./development.mjs";
 import { ensureReport, reportPath, readReport, writeReport, labelTriage } from "./tests.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as herdrApi from "./herdr.mjs";
@@ -79,6 +80,17 @@ const normalizeCredentials = engine.normalizeCredentials;
 
 // Guasto d'ambiente, non della voce: la coda si ferma, la voce resta in attesa (contratto v27, B).
 const envError = (err) => Object.assign(err instanceof Error ? err : new Error(String(err)), { env: true });
+
+// Il package.json del progetto decide se c'è un'interfaccia: assente va bene, illeggibile no.
+function readPackage(project) {
+  const file = path.join(project, "package.json");
+  if (!fs.existsSync(file)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new Error(`package.json non leggibile: ${err.message}`);
+  }
+}
 
 // Dà al motore solo ciò che serve a decidere: stato, motivo, rilievi, modelli, chiamate, copertura.
 function visualResultOf(report) {
@@ -689,10 +701,36 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return { report, file: writeReport(task.root, report), cached: false };
   }
 
+  // Valutazione deterministica dei percorsi e del diff del task: se la ricetta cambia, si riprende.
+  async function escalateNow(task) {
+    const dir = task.worktree ?? task.root;
+    let paths = [];
+    let diff = "";
+    try {
+      paths = changedPaths(dir, task.base ?? "HEAD");
+      diff = diffRange(dir, task.base ?? "HEAD");
+    } catch (err) {
+      log(`[${task.id}] diff non leggibile per l'escalation: ${err.message}`);
+      return false;
+    }
+    const esc = developmentApi.escalate(task, { paths, diff });
+    if (!esc.added.length && !esc.reset) return false;
+    if (esc.added.length) engine.record(task, { type: "escalation", text: `diff sensibile: aggiunti ${esc.added.join(", ")} (${esc.locations.map((l) => l.file).join(", ")})` });
+    save(task);
+    log(`[${task.id}] escalation: ${esc.added.join(", ") || "scansione da rifare"}`);
+    await run(task, engine.reschedule(task));
+    return true;
+  }
+
   // Scansione deterministica: la esegue il motore, non un agente. Rapporto fuori da git.
   async function scanStep(task, step) {
     const dir = task.worktree ?? task.root;
     const outDir = path.join(task.root, ".yano", "scan");
+    // Prima di ogni scansione: un diff sensibile aggiunge reviewer e security (contratto v37, D).
+    if (await escalateNow(task)) return;
+    // I task creati prima della v37 non hanno `development`: se ne crea uno vuoto qui.
+    const shape = developmentApi.developmentOf(task);
+    shape.scannedKey = shape.sensitiveKey ?? "";
     // Scansione del motore: nel frattempo nessun agente sta lavorando per questo task.
     task.engineBusy = true;
     let result;
@@ -806,6 +844,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   async function merge(task, step) {
+    // Prima del merge: ultima valutazione del diff. Se qualcosa è cambiato il merge aspetta i gate.
+    if (await escalateNow(task)) return;
+    // La suite sull'ultimo commit: senza un gate dopo il lavoro (veloce e medio backend-only) nessuno
+    // la eseguirebbe, e un test mai eseguito non è superato.
+    await testsStep(task, { step, role: task.playbook.escalateTo });
+    if (task.tests?.status === "failed") {
+      log(`[${task.id}] merge fermo: la suite fallisce sull'ultimo commit`);
+      await run(task, engine.merged(task, step, { ok: false, kind: "user", detail: "la suite fallisce sull'ultimo commit: correggi prima del merge" }).effects);
+      return;
+    }
     let result;
     const from = (() => { try { return head(task.root); } catch { return null; } })();
     try { result = await mergeTask(task, task.steps[step].round, task.box ? { wt: wtGit(task), sync: () => boxes.syncBase(task), publish: () => boxes.publishBranch(task) } : {}); }
@@ -1340,7 +1388,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     item.status = "starting";
     item.reason = null;
     item.recoverable = false;
-    return { id: item.id, taskId: item.taskId, project: item.project, title: item.title, brief: item.brief, team: item.team, playbook: item.playbook, images: item.images, design: item.design ?? undefined, parallel: item.parallel };
+    return { id: item.id, taskId: item.taskId, project: item.project, title: item.title, brief: item.brief, team: item.team, playbook: item.playbook, images: item.images, design: item.design ?? undefined, parallel: item.parallel, development: item.development ?? undefined };
   }
   async function promote() {
     if (!client.connected) return;
@@ -1387,7 +1435,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Un guasto d'ambiente su una voce ferma le altre: tornano in attesa nel settle, senza avvio.
       if (envFailed) { outcomes.push({ id: job.id, status: "skipped" }); continue; }
       try {
-        await ops.create({ project: job.project, title: job.title, description: job.brief, team: job.team, playbook: job.playbook, images: job.images, design: job.design, id: job.taskId, queueId: job.id, parallel: job.parallel });
+        await ops.create({ project: job.project, title: job.title, description: job.brief, team: job.team, playbook: job.playbook, images: job.images, design: job.design, id: job.taskId, queueId: job.id, parallel: job.parallel, development: job.development });
         outcomes.push({ id: job.id, status: "started", taskId: job.taskId });
       } catch (err) {
         if (err?.env) { envFailed = true; outcomes.push({ id: job.id, status: "env", message: String(err.message) }); }
@@ -1649,8 +1697,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   });
 
   const ops = {
-    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false }) {
-      // Le credenziali si controllano PRIMA del worktree: se manca qualcosa il task non nasce.
+    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false, development }) {
+      // Tipo di sviluppo e credenziali si controllano PRIMA del worktree: se qualcosa non va il task non nasce.
+      const devType = developmentApi.normalizeType(development);
       const creds = normalizeCredentials(declared);
       if (creds.length) {
         const missing = await credentials.missing(creds);
@@ -1691,6 +1740,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (leak) throw envError(new Error(`il team ${teamName} ha accesso a ${leak} (production): yano vault deny ${teamName} ${leak === "*" ? "'*'" : leak}`));
       }
       for (const s of playbook.steps) for (const r of [s.role, s.review].filter(Boolean)) if (!team.agents[r]) throw envError(new Error(`il team ${teamName} non ha il ruolo ${r}`));
+      // «Solo backend» lo decide il motore sui file del progetto, mai il piano (contratto v37, B).
+      const shape = developmentApi.backendOnlyOf(projectFiles(project), readPackage(project));
+      const active = developmentApi.recipe(playbook, { type: devType, backendOnly: shape.backendOnly });
+      for (const s of active.steps) for (const r of [s.role, s.review].filter(Boolean)) if (!team.agents[r]) throw envError(new Error(`il team ${teamName} non ha il ruolo ${r}`));
+      const potential = developmentApi.potential(playbook, { type: devType, backendOnly: shape.backendOnly });
       // Prima il container: i controlli del team si fanno dentro.
       const inBox = boxed(team);
       if (inBox) {
@@ -1707,8 +1761,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (failed.length) throw envError(new Error(`servizi non pronti, task non creato:\n${health.report(failed)}`));
       // Una sola vista risolta (v32, B-bis): regole, advisor e modelli del task vengono da qui.
       const levels = loadLevels();
-      const view = resolveTeam(team, playbook, levels);
-      const rule = modelRuleErrors(view, playbook);
+      const view = resolveTeam(team, potential, levels);
+      const rule = modelRuleErrors(view, potential);
       if (rule.length) throw envError(new Error(`controllo incrociato non rispettato:\n${rule.join("\n")}`));
       let n = 1;
       // Id imposto dalla coda: riservato su file prima della creazione, quindi un doppione è un errore.
@@ -1746,9 +1800,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         fs.mkdirSync(tmp, { recursive: true });
       }
       const memoryState = { enabled: memory.enabled(), written: [], deleted: [] };
-      const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [],
+      const { task, effects } = engine.createTask(active, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [],
+        // Il tipo e la forma si congelano qui: un cambio di playbook non tocca i task già creati.
+        development: { type: devType, backendOnly: shape.backendOnly, evidence: shape.evidence, sensitive: false, escalatedAt: null, chosenBy: developmentApi.chosenByOf(development) },
         // I modelli si congelano qui: un cambio di livello vale per i task nuovi, non per questo (v32, B-bis).
-        models: snapshotModels(team, playbook, levels), manager: { role: playbook.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...(target ? { app: target.name, project } : {}), ...(appConfigured ? { enforceApp: true } : {}), ...wt });
+        models: snapshotModels(team, potential, levels), manager: { role: active.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...(target ? { app: target.name, project } : {}), ...(appConfigured ? { enforceApp: true } : {}), ...wt });
       tasks.set(id, task);
       save(task);
       // Il registro si aggiorna solo a task nato: un errore dopo non lascia una cartella registrata.
