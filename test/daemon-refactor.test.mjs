@@ -63,6 +63,27 @@ const parityTask = {
   steps: { parity: { status: "blocked", round: 0, feedback: [], summary: "", files: [], authorModels: [], advisorModels: [], blockReason: "attesa" } },
 };
 fs.writeFileSync(path.join(tasksDir, "t72.json"), JSON.stringify(parityTask));
+// Task per i difetti di sicurezza dello snapshot: drop invalida e percorso che esce dal progetto.
+const mkStability = (id, { drop = [], files = [] } = {}) => {
+  const root = path.join(tmp, id);
+  const worktree = path.join(root, ".yano", "worktrees", id);
+  fs.mkdirSync(path.join(worktree, "refactor"), { recursive: true });
+  fs.writeFileSync(path.join(worktree, "refactor", "parity.config.json"), JSON.stringify({ version: 1, suite: "node refactor/a.mjs", normalize: { drop }, probes: [] }));
+  fs.writeFileSync(path.join(worktree, "refactor", "suite.json"), JSON.stringify({ version: 1, tests: files }));
+  fs.writeFileSync(path.join(worktree, "refactor", "coverage.json"), JSON.stringify({ version: 1, map: {} }));
+  fs.writeFileSync(path.join(worktree, "refactor", "a.mjs"), 'console.log(JSON.stringify([{test:"a",status:"passed"}]));\n');
+  const task = {
+    ...base(id),
+    root, worktree, base: "main",
+    inventory: { at: "x", hash: "i", count: 0, complete: true, ids: [] },
+    playbook: { name: "refactoring", maxRounds: 3, escalateTo: "cto", steps: [{ id: "stability", type: "stability", needs: [] }] },
+    steps: { stability: { status: "blocked", round: 0, feedback: [], summary: "", files: [], authorModels: [], advisorModels: [], blockReason: "attesa" } },
+  };
+  fs.writeFileSync(path.join(tasksDir, `${id}.json`), JSON.stringify(task));
+};
+mkStability("t73", { drop: ["("], files: [{ id: "a", file: "refactor/a.mjs" }] });
+mkStability("t74", { files: [{ id: "t1", file: "../payload.txt" }] });
+
 
 
 // Progetto finto per `yano inventory`: una pagina e una rotta.
@@ -153,4 +174,26 @@ test("daemon: parità con vecchia (radice) e nuova (worktree) e dump DB su entra
   // Il dump DB è davvero eseguito, una volta per lato.
   assert.deepEqual(fs.readFileSync(dumps72, "utf8").trim().split("\n"), [p72, w72]);
   assert.equal(done.parity.coverage.covered, 0);
+});
+
+test("daemon: stability blocca una normalize.drop invalida, senza far cadere il tick", async () => {
+  await call({ op: "retry", taskId: "t73", note: "review" });
+  const t = await waitFor(() => {
+    const x = JSON.parse(fs.readFileSync(path.join(tasksDir, "t73.json"), "utf8"));
+    return ["done", "blocked"].includes(x.steps.stability.status) ? x : null;
+  });
+  assert.ok(t, "stability non conclusa");
+  assert.equal(t.steps.stability.status, "blocked");
+  assert.match(t.steps.stability.blockReason, /normalize.drop non valida/);
+});
+
+test("daemon: stability rifiuta un percorso che esce dal progetto", async () => {
+  await call({ op: "retry", taskId: "t74", note: "review" });
+  const t = await waitFor(() => {
+    const x = JSON.parse(fs.readFileSync(path.join(tasksDir, "t74.json"), "utf8"));
+    return ["done", "blocked"].includes(x.steps.stability.status) ? x : null;
+  });
+  assert.ok(t, "stability non conclusa");
+  assert.equal(t.steps.stability.status, "blocked");
+  assert.match(t.steps.stability.blockReason, /fuori dal progetto/);
 });

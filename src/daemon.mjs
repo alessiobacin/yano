@@ -374,13 +374,26 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // La suite vive in uno snapshot neutro, fuori dai worktree: la vecchia app non la contiene (E2).
   const copySnapshot = (task, wt) => {
     const snap = snapshotDir(task);
-    fs.rmSync(snap, { recursive: true, force: true });
     const suite = readOr(path.join(wt, "refactor", "suite.json"), { tests: [] });
     const wanted = [...new Set(["refactor/parity.config.json", "refactor/coverage.json", "refactor/suite.json", ...(suite.tests ?? []).map((t) => t.file).filter(Boolean)])];
+    // `t.file` lo scrive l'agente tester: niente percorsi assoluti o con `..` che escano dal progetto
+    // o dallo snapshot (lettura/copia di file fuori perimetro).
+    const within = (base, rel) => {
+      const root = path.resolve(base);
+      const full = path.resolve(base, rel);
+      return full === root || full.startsWith(`${root}${path.sep}`);
+    };
+    const bad = wanted.filter((rel) => typeof rel !== "string" || path.isAbsolute(rel) || !within(wt, rel) || !within(snap, rel));
+    if (bad.length) return { error: `suite: percorsi fuori dal progetto/snapshot: ${bad.slice(0, 5).join(", ")}` };
+    fs.rmSync(snap, { recursive: true, force: true });
+    const realWt = fs.realpathSync(wt);
     const files = [];
     for (const rel of wanted) {
       const src = path.join(wt, rel);
       if (!fs.existsSync(src)) continue;
+      // Anche un symlink dentro il progetto non deve portare fuori: si controlla il percorso reale.
+      const realSrc = fs.realpathSync(src);
+      if (realSrc !== realWt && !realSrc.startsWith(`${realWt}${path.sep}`)) return { error: `suite: percorso che esce dal progetto: ${rel}` };
       const dst = path.join(snap, rel);
       fs.mkdirSync(path.dirname(dst), { recursive: true });
       fs.copyFileSync(src, dst);
@@ -403,10 +416,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const suite = readOr(path.join(wt, "refactor", "suite.json"), null);
     const coverage = readOr(path.join(wt, "refactor", "coverage.json"), null);
     if (!config || !suite || !coverage) return blockStep(task, stepId, "manca refactor/parity.config.json, refactor/suite.json o refactor/coverage.json", "stability");
-    const { snap, files } = copySnapshot(task, wt);
+    const snapInfo = copySnapshot(task, wt);
+    if (snapInfo.error) return blockStep(task, stepId, snapInfo.error, "stability");
+    const { snap, files } = snapInfo;
     const hash = hashDir(snap);
     const tests = (suite.tests ?? []).map((t) => t.id);
-    const check = parityApi.validateCoverage({ map: coverage.map, probes: config.probes, inventoryIds: task.inventory?.ids ?? [], suiteIds: tests });
+    const check = parityApi.validateCoverage({ map: coverage.map, probes: config.probes, inventoryIds: task.inventory?.ids ?? [], suiteIds: tests, drop: config.normalize?.drop ?? [] });
     if (check.errors.length) return blockStep(task, stepId, check.errors[0], "stability");
     const port = (task.port ?? 3100) + 20;
     const opts = { config, appRoot: wt, suiteDir: snap, port, databaseUrl: `yano_${task.id}_old`, timeoutMs: 120000 };
@@ -488,13 +503,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         await visualStep(task, e.step);
       } else if (e.type === "inventory") {
         save(task);
-        await inventoryStep(task, e.step);
+        try { await inventoryStep(task, e.step); } catch (err) { await blockStep(task, e.step, `inventario non eseguito: ${err.message}`, "inventory"); }
       } else if (e.type === "stability") {
         save(task);
-        await stabilityStep(task, e.step);
+        try { await stabilityStep(task, e.step); } catch (err) { await blockStep(task, e.step, `stabilità non eseguita: ${err.message}`, "stability"); }
       } else if (e.type === "parity") {
         save(task);
-        await parityStep(task, e.step);
+        try { await parityStep(task, e.step); } catch (err) { await blockStep(task, e.step, `parità non eseguita: ${err.message}`, "parity"); }
       } else if (e.type === "freeze") {
         save(task);
       } else if (e.type === "scan-ignore") {

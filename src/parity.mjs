@@ -19,7 +19,14 @@ function gateEnv(extra = {}) {
 
 // Normalizzazione dei risultati della suite: ordinati, senza campi volatili.
 export function normalizeResults(list, { drop = [] } = {}) {
-  const drops = drop.map((re) => new RegExp(re));
+  // `drop` è scritto dall'agente tester: una regex invalida non deve lanciare, ma diventare un errore.
+  const drops = drop.map((re) => {
+    try {
+      return new RegExp(re);
+    } catch {
+      throw new Error(`normalize.drop non valida: ${re}`);
+    }
+  });
   return [...list]
     .map((r) => ({
       test: r.test,
@@ -40,8 +47,15 @@ function dropFields(value, drops) {
 }
 
 // Validazione di `coverage.json` al congelamento (G2): un errore è un difetto di baseline.
-export function validateCoverage({ map, probes = [], inventoryIds = [], suiteIds = [] } = {}) {
+export function validateCoverage({ map, probes = [], inventoryIds = [], suiteIds = [], drop = [] } = {}) {
   const errors = [];
+  for (const re of drop) {
+    try {
+      new RegExp(re);
+    } catch {
+      errors.push(`parity.config.json: normalize.drop non valida: ${re}`);
+    }
+  }
   const entries = Object.keys(map ?? {});
   const want = new Set(inventoryIds);
   const missing = inventoryIds.filter((id) => !Object.hasOwn(map ?? {}, id));
@@ -177,6 +191,9 @@ export async function runSide({ side, config, appRoot, suiteDir, port, databaseU
       }
     }
     return { ok: suite.ok, results, values, ran, db, error: suite.ok ? undefined : `suite fallita (${suite.status}): ${(suite.stderr ?? "").slice(0, 300)}` };
+  } catch (err) {
+    // Un config scritto dall'agente non deve far cadere il tick del daemon: errore del lato.
+    return { ok: false, results: [], values, ran, db: null, error: err.message };
   } finally {
     if (child) {
       try {

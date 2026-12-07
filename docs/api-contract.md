@@ -9121,7 +9121,10 @@ solo quando ogni costrutto visto è classificato.
    prima di eseguire, il motore **copia** suite, config e mappa in uno snapshot neutro
    `<radice>/.yano/refactor/<task>/suite/` (fuori da entrambi i worktree, `.yano/` già escluso dai
    commit) e da lì in poi **la suite è lo snapshot**: lo stesso file per old e new, non due copie da
-   allineare. La copia è fedele (hash del contenuto) e lo snapshot è quello che si congela: modificare
+   I `file` elencati in `refactor/suite.json` sono percorsi **relativi dentro il progetto**: un percorso
+   assoluto, con `..` o che (anche via symlink) esce dal worktree è un difetto e `stability` si blocca
+   con il motivo, senza copiare nulla.
+   La copia è fedele (hash del contenuto) e lo snapshot è quello che si congela: modificare
    la copia nel worktree dopo il freeze non cambia niente.
 3. **Input di ogni esecuzione** (rilievo 2): i comandi non indovinano il lato. Il motore esporta
    sempre `TARGET_SIDE` (`old`|`new`), `TARGET_URL` (`http://127.0.0.1:<porta>`), `PORT`,
@@ -9210,7 +9213,9 @@ Nessun `mirror`.
 partono con un'**allowlist** (`PATH`, `HOME`, `TMPDIR`/`TMP`/`TEMP`, `LANG`/`LC_*`, `TZ`, `CI`,
 `NO_COLOR`, `FORCE_COLOR`) più gli input del gate (`TARGET_SIDE`, `TARGET_URL`, `PORT`,
 `DATABASE_URL`, `APP_ROOT`, `SUITE_DIR`). Mai `process.env` intero: un comando non vede
-`YANO_MQTT_*`, la passphrase della cassaforte né altre variabili del daemon.
+`YANO_MQTT_*`, la passphrase della cassaforte né altre variabili del daemon. Anche `normalize.drop` è
+un dato dell'agente: le regex sono validate al congelamento e a ogni lato; un pattern invalido è un
+errore (`normalize.drop non valida: <pattern>`), mai un'eccezione che ferma il motore.
 
 ### G2. `refactor/coverage.json` — la mappa che rende calcolabile il 100% (rilievo 3)
 

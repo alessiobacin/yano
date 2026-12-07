@@ -93,3 +93,11 @@ test("security: la suite non eredita i segreti del daemon (allowlist)", async ()
     else process.env.YANO_MQTT_PASSWORD = before;
   }
 });
+
+test("security: una normalize.drop invalida è un errore del lato, non un lancio", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-parity-drop-"));
+  fs.writeFileSync(path.join(dir, "suite.mjs"), 'console.log(JSON.stringify([{test:"a",status:"passed"}]));\n');
+  const r = await runSide({ side: "old", config: { version: 1, suite: "node suite.mjs", normalize: { drop: ["("] }, probes: [] }, appRoot: dir, suiteDir: dir, port: 3120, databaseUrl: "x" });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /normalize.drop non valida/);
+});

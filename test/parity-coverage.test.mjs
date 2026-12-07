@@ -101,3 +101,8 @@ test("parità K13: il fix dell'utente vale per provenienza (user:true), qualunqu
   // Compatibilità con le differenze già registrate (by "utente" senza flag).
   assert.equal(compare({ ...base, differences: [{ id: "b1", decision: "fix", by: "utente", test: "bug-1" }] }).verdict, "equal");
 });
+
+test("copertura: una normalize.drop invalida è un errore al congelamento", () => {
+  const r = validateCoverage({ map: {}, probes: [], inventoryIds: [], suiteIds: [], drop: ["("] });
+  assert.ok(r.errors.some((e) => /normalize.drop non valida/.test(e)), r.errors.join("; "));
+});
