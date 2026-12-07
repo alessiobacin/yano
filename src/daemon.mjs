@@ -21,7 +21,7 @@ import { scan, writeScan } from "./scan.mjs";
 import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
 import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
-import { HOME, ROOT, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks } from "./config.mjs";
+import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween } from "./git.mjs";
 import { ensureReport, reportPath, readReport, writeReport, labelTriage } from "./tests.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
@@ -38,6 +38,7 @@ import { agentStatus, createWatchdog, hurryText, nudgeText } from "./watchdog.mj
 import * as celeris from "./celeris.mjs";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
+import { REV, shortRev, sameRev } from "./rev.mjs";
 
 const ORCH = "orchestrator";
 const RELAUNCH_WINDOW = 10 * 60_000;
@@ -96,7 +97,7 @@ export const orchestratorRuntime = () => path.join(process.env.YANO_WORK || path
  * Prepara prompt, agent dir e script di lancio dell'orchestratore. Nessun isolamento di sistema: il
  * limite è l'elenco di strumenti passato a `--tools` (contratto v30).
  */
-export function prepareOrchestrator({ runtime, promptSource, owner = "", model = "llmproxy", gatewayUrl, gatewayKey, mqttUser, mqttPassword, vault: vaultInfo = {}, spec = {}, herdr = herdrApi, home = os.homedir(), yanoHome = HOME } = {}) {
+export function prepareOrchestrator({ runtime, promptSource, owner = "", model, gatewayUrl, gatewayKey, mqttUser, mqttPassword, vault: vaultInfo = {}, spec = {}, herdr = herdrApi, home = os.homedir(), yanoHome = HOME } = {}) {
   fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
   const promptFile = path.join(runtime, "orchestrator.md");
   fs.writeFileSync(promptFile, fs.readFileSync(promptSource, "utf8").replaceAll("{{owner}}", owner), { mode: 0o600 });
@@ -124,6 +125,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return [t.id, t];
   }));
   const online = new Set();
+  // Lanci rinviati durante un aggiornamento: un incarico aperto non deve fermare l'aggiornamento.
+  const postponedIds = new Set();
   const beats = new Map();
   const watchdog = createWatchdog({ cfg: watch });
   const timing = new Map();
@@ -276,6 +279,24 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const updateRoot = update.root ?? ROOT;
   const hooks = { restart: update.restart };
   const updateState = () => (selfUpdateApi.enabled() ? selfUpdateApi.load() : selfUpdateApi.idle());
+  // La configurazione su disco non è più quella del processo: durante un aggiornamento il motore
+  // vecchio leggerebbe team, playbook, prompt ed estensione del commit nuovo.
+  const staleConfig = () => {
+    const up = updateState();
+    if (up.phase === "pending") return "aggiornamento del motore in attesa di riavvio";
+    if (up.phase === "restarting") return "aggiornamento del motore in corso";
+    let now = null;
+    try { now = head(ROOT); } catch { return null; }
+    if (!sameRev(now, REV)) return `il codice su disco è ${shortRev(now)}, il motore gira su ${shortRev(REV)}`;
+    return null;
+  };
+  const refuseStale = (id) => {
+    const reason = staleConfig();
+    if (!reason) return;
+    // Solo gli agenti di un incarico sbloccano l'aggiornamento: l'orchestratore non deve da solo.
+    if (id !== ORCH) postponedIds.add(id);
+    throw Object.assign(new Error(`${reason}: lancio di ${id} rimandato`), { postponed: true });
+  };
   // "Incarico aperto": un task vivo con almeno un incarico. Un task bloccato non trattiene il riavvio.
   const working = () => [...tasks.values()].some((t) => t.status === "running" && Object.keys(t.assignments ?? {}).length > 0);
 
@@ -312,7 +333,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     log,
   };
 
-  const applyUpdate = () => selfUpdateApi.execute(selfUpdateApi.load(), updateDeps);
+  const applyUpdate = () => { postponedIds.clear(); return selfUpdateApi.execute(selfUpdateApi.load(), updateDeps); };
   const settleUpdate = () => selfUpdateApi.settle(selfUpdateApi.load(), updateDeps);
 
   // Dopo un merge riuscito sul repository del motore: la coda si ferma finché non gira il codice nuovo.
@@ -710,9 +731,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   async function spawnAgent(task, role) {
-    const team = loadTeam(task.team);
-    const spec = { ...team.agents[role], model: modelsOf(task).agents?.[role] ?? team.agents[role].model };
     const id = agentId(task, role);
+    refuseStale(id);
+    // Un ruolo senza modello esplicito non parte: né col routing automatico né senza `--model`.
+    const model = modelsOf(task).agents?.[role];
+    if (!model || model === AUTO_MODEL) throw Object.assign(new Error(`nessun modello per il ruolo ${role} del task ${task.id}: il lancio è rifiutato`), { noModel: true });
+    const team = loadTeam(task.team);
+    const spec = { ...team.agents[role], model };
     const promptFile = path.join(HOME, "run", `${id}.md`);
     const clis = Object.entries(spec.cli ?? {}).map(([c, note]) => `- ${c}: ${note}`).join("\n") || "- nessuna in particolare";
     fs.mkdirSync(path.dirname(promptFile), { recursive: true });
@@ -754,6 +779,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   function spawnOrchestrator() {
+    refuseStale(ORCH);
     const runtime = orchestratorRuntime();
     const secretsNow = ensureSecrets([]);
     // L'orchestratore è unico e globale: il livello si legge all'avvio, cambiarlo chiede un riavvio.
@@ -825,7 +851,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       offlineSince.set(id, now);
       orchestratorStarted ||= id === ORCH;
       log(`avvio ${id}`);
-      try { await relaunch(id); } catch (err) { log(`${id} non avviato: ${err.message}`); }
+      try { await relaunch(id); } catch (err) {
+        log(`${id} non avviato: ${err.message}`);
+        // Un rinvio non è un riavvio andato a male: il contatore torna com'era.
+        if (err.postponed) { relaunches.set(id, recent); continue; }
+        if (err.noModel) {
+          const [taskId, role] = id.split(".");
+          const task = tasks.get(taskId);
+          await block(task, role, task.assignments?.[role], err.message, task.tabs?.[role]);
+          continue;
+        }
+      }
       if (recent.length === 2) {
         herdr.alert("yano: agente instabile", `${id} riavviato 3 volte in 10 minuti`);
         notifier.raise(`agent:${id}`, `yano: ${id} è instabile (riavviato 3 volte in 10 minuti)`);
@@ -1131,7 +1167,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (selfUpdateApi.blocks(up)) {
         // La coda non avvia niente mentre aspetta il riavvio; con "pending" e nessun incarico aperto
         // l'aggiornamento parte adesso (una voce attiva non viene mai interrotta).
-        if (up.phase === "pending" && !working()) mode = "update";
+        if (up.phase === "pending" && (!working() || postponedIds.size)) mode = "update";
       } else if (queueApi.isBlocked(state, Date.now(), envRetryAt)) {
         // Coda ferma per un guasto d'ambiente: nessun lancio finché il controllo non torna ok (v27, C.1).
       } else {
