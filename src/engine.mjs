@@ -730,6 +730,9 @@ function independenceBlock(task, id) {
   const reason = s.blockReason ?? (task.history ?? []).filter((h) => h.type === "blocked" && h.step === id).at(-1)?.text ?? "";
   if (!String(reason).startsWith(INDEPENDENCE)) return null;
   const d = def(task, id);
+  // Un passo di lavoro non è un controllo (es. blockqa, `independent: true` senza `review`):
+  // il retry lo rimette in coda come su main, `model task` non lo tocca.
+  if (d?.kind !== "gate" && !d?.review) return null;
   const control = d?.kind === "gate" ? "gate" : "review";
   return { kind: "independence", control, role: control === "gate" ? id : d?.review };
 }

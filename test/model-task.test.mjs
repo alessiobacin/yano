@@ -215,6 +215,34 @@ test("nessun candidato indipendente: errore di §C.1 #10 senza scritture", () =>
   assert.equal(t.pendingModels, undefined);
 });
 
+test("blockqa (lavoro independent, non un controllo): il retry riprende il lavoro", () => {
+  // blockqa è un passo di lavoro con `independent: true`, senza `kind: gate` né `review`:
+  // non è un controllo, quindi `yano model task` non lo tocca e il retry lo rimette in coda.
+  const t = engine.createTask(loadPlaybook("refactoring"), { id: "t68", title: "x", description: "y", worktree: "/w", port: 3100 }).task;
+  t.assignments = {};
+  t.models = { agents: { cto: KIMI, reviewer: KIMI, qa: MUSE, refactorer: DEEP } };
+  t.steps.stability.status = "done";
+  t.steps.rewrite.status = "done";
+  t.steps.rewrite.authorModels = [DEEP];
+  t.steps.rewrite.files = ["src/b.mjs"];
+  t.steps.blockqa.status = "blocked";
+  t.steps.blockqa.summary = "verificato";
+  t.steps.blockqa.files = ["refactor/suite.json"];
+  t.steps.blockqa.blockReason = `controllo non indipendente: chi controlla ha usato [${MUSE}], chi ha lavorato [${DEEP}]. Cambia modello con "yano model set" e poi riprendi il task.`;
+  t.history = [{ at: new Date().toISOString(), type: "blocked", step: "blockqa", text: t.steps.blockqa.blockReason }];
+  // qa non è un ruolo di controllo: nessuna eccezione implicita lo rende tale.
+  assert.match(engine.modelTaskCheck(t, { role: "qa", model: KIMI, managers: MANAGERS }).error, /ruolo non di controllo: qa/);
+  const r = engine.retry(t);
+  assert.ok(r.ok, r.error);
+  assert.ok(["queued", "working"].includes(t.steps.blockqa.status), `come su main: il lavoro si rimette in coda, non al controllo: ${t.steps.blockqa.status}`);
+  assert.ok(r.effects.some((e) => e.type === "dispatch" && e.role === "qa"), "riparte il lavoro con la QA");
+  assert.ok(!r.effects.some((e) => e.role === "reviewer" || e.role === "cto"), "nessun controllo coinvolto");
+  assert.equal(t.steps.blockqa.summary, "verificato");
+  assert.deepEqual(t.steps.blockqa.files, ["refactor/suite.json"]);
+  assert.deepEqual(t.steps.blockqa.authorModels, [], "la QA non scrive la storia degli autori");
+  assert.deepEqual(r.effects.filter((e) => e.type === "commit" || e.type === "merge"), []);
+});
+
 test("independent() non cambia: manager e advisor restano rifiutati come autori", () => {
   const t = fixture();
   // Il manager (cto) controlla il piano: può approvarlo solo se non l'ha scritto lui.
