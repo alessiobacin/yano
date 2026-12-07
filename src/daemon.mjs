@@ -146,6 +146,19 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     writeJson(path.join(dir, `${t.id}.json`), t);
     try { diary.write(t); } catch (err) { log(`[${t.id}] diario non scritto: ${err.message}`); }
   };
+  // Pausa = cronometro azzerato (v35, A): il tempo fermo non entra mai nel conteggio del passo.
+  const pauseStretch = (task, role) => {
+    const a = task?.assignments?.[role];
+    if (!a || (a.working === false && !a.since)) return;
+    a.working = false;
+    delete a.since;
+    save(task);
+  };
+  // Un riavvio del motore è una pausa: all'avvio ogni incarico riparte fermo e riparte da zero.
+  for (const task of tasks.values()) {
+    if (task.status !== "running") continue;
+    for (const role of Object.keys(task.assignments ?? {})) pauseStretch(task, role);
+  }
   // Un ricordo rifiutato a monte lascia una riga qui e nel task: mai in silenzio (contratto v26, C).
   const remember = (task, list) => memory.remember(task, list, {
     save: () => save(task),
@@ -267,6 +280,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (!ref || (ref.step ?? "idle") !== a.step) return relaunch(agentId(task, role));
     // Prima di ogni incarico di controllo il rapporto del commit corrente; se c'è già si riusa.
     if (CONTROL_KINDS.has(a.kind)) await testsStep(task, a);
+    // Il cronometro del passo parte con l'incarico, dopo la suite: quel tempo non è dell'agente.
+    a.since = Date.now();
+    a.working = true;
     if (online.has(agentId(task, role))) {
       const advise = a.kind === "work" ? task.steps[a.step].advise : undefined;
       const text = await briefFor(task, a, reviewPack(task, a, await safePack(task)));
@@ -483,6 +499,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   async function testsStep(task, a) {
     const dir = task.worktree ?? task.root;
+    // Mentre il motore esegue i test l'agente aspetta: non è tempo di lavoro (v35, A).
+    task.engineBusy = true;
     try {
       // Un solo await: `r` è il risultato (rapporto, file, cache), non la promessa.
       const r = task.box ? await testsInBox(task) : await ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox });
@@ -506,6 +524,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       log(`[${task.id}] test non eseguiti: ${err.message}`);
       engine.record(task, { type: "tests", status: "not_run", text: `suite non eseguita: ${err.message}` });
     }
+    delete task.engineBusy;
     save(task);
   }
 
@@ -528,6 +547,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   async function scanStep(task, step) {
     const dir = task.worktree ?? task.root;
     const outDir = path.join(task.root, ".yano", "scan");
+    // Scansione del motore: nel frattempo nessun agente sta lavorando per questo task.
+    task.engineBusy = true;
     let result;
     try {
       const { report, summary } = task.box ? await scanInBox(task, dir) : scan(dir, { ignoreFile: ignoreFiles(task, dir), outDir, scope: { base: task.base ?? null } });
@@ -538,6 +559,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Anche un errore della scansione non è mai "pulito".
       result = { status: "failed", clean: false, grave: false, summary: `scansione non eseguita: ${err.message}`, findings: [] };
     }
+    delete task.engineBusy;
     await run(task, engine.scanResult(task, step, result).effects);
   }
 
@@ -625,12 +647,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   async function visualStep(task, step) {
     let report;
+    // La QA visuale la esegue il motore: nel frattempo nessun agente lavora per questo task.
+    task.engineBusy = true;
     try {
       report = engine.visualApplicable(task) ? await (visual ?? runVisualTask)(task, step) : { status: "skipped" };
       if (report.status !== "skipped") writeVisual(task.root, report, step);
     } catch (err) {
       report = { status: "failed", findings: [], probes: [], models: [], calls: 0, errors: [`QA visuale non eseguita: ${err.message}`] };
     }
+    delete task.engineBusy;
     await run(task, engine.visualResult(task, step, visualResultOf(report)).effects);
   }
 
@@ -907,30 +932,38 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (done.filter((c) => c.step === step).length >= maxPerStep) return `finite le ${maxPerStep} consulenze di questo passo`;
   };
 
-  const advise = async (task, role, a, reason, fallback) => {
+  // Advisor giù (429/402/rete): per 10 minuti il motore non lo richiama da solo (v35, B.2).
+  const ADVISE_COOLDOWN_MS = 10 * 60_000;
+  const advisorDown = (task, now) => !!task.advisorDown && now - Date.parse(task.advisorDown.at) < ADVISE_COOLDOWN_MS;
+
+  const advise = async (task, role, a, reason, fallback, origin) => {
+    if (advisorDown(task, Date.now())) return false;
+    // Chi ha chiesto la consulenza: l'op `consult` lo consuma solo se il motivo torna identico.
+    a.adviseOrigin = { origin, reason };
     note(task, `${role}: consulenza dell'advisor (${reason})`);
     const brief = await briefFor(task, a, reviewPack(task, a, await safePack(task)));
     return client.send(inbox(agentId(task, role)), { type: "advise", assignmentId: a.id, taskId: task.id, reason, fallback, brief });
   };
 
-  // Tempo scaduto sul passo o sull'intero task: si chiede aiuto invece di insistere.
-  async function deadlines(task, role, a, now) {
+  // Tempo del passo: il cronometro corre solo nel lavoro vero dell'agente (v35, A).
+  const workable = (task, status) => task.status === "running" && status === "working" && !task.engineBusy && !task.pending;
+
+  // Tempo scaduto sul passo: una consulenza sola, oltre 2× il limite. Il tempo totale del task non
+  // consulta più (v35: `taskLimitMin` resta un campo dei playbook, inerte).
+  async function deadlines(task, role, a, now, status) {
+    if (!workable(task, status)) return pauseStretch(task, role);
+    // Primo tick o ripresa dopo una pausa: il tratto di lavoro (ri)parte adesso.
+    if (a.working === false || !a.since) { a.working = true; a.since = now; save(task); }
     if (!task.advisor || !engine.advisorEligible(task, a) || exhausted(task, a.step)) return;
-    if (!a.since) { a.since = now; save(task); }
-    const limit = task.playbook.steps.find((s) => s.id === a.step).limitMin;
-    const asked = a.timeConsults ?? 0;
-    const open = (now - a.since) / 60_000;
-    if (limit && asked < 2 && open >= limit * (asked + 1)) {
-      a.timeConsults = asked + 1;
-      save(task);
-      return advise(task, role, a, `tempo: passo aperto da ${Math.round(open)} min, limite ${limit}`);
-    }
-    const total = (now - Date.parse(task.log[0]?.at ?? new Date(now).toISOString())) / 60_000;
-    if (task.playbook.taskLimitMin && total >= task.playbook.taskLimitMin && !a.overtime) {
-      a.overtime = true;
-      save(task);
-      return advise(task, role, a, `tempo: il task dura da ${Math.round(total)} min, limite ${task.playbook.taskLimitMin}`);
-    }
+    const limit = task.playbook.steps.find((s) => s.id === a.step)?.limitMin;
+    const step = task.steps[a.step];
+    // Una volta sola per passo, anche su un incarico nuovo (v35, A).
+    if (!limit || step.timeConsulted || now - a.since < limit * 2 * 60_000) return;
+    // Advisor giù: il segno non si spende e il tick successivo dopo il cooldown ritenta (v35, B.2).
+    if (advisorDown(task, now)) return;
+    step.timeConsulted = true;
+    save(task);
+    return advise(task, role, a, `tempo: passo al lavoro da ${Math.round((now - a.since) / 60_000)} min, limite ${limit}`, undefined, "time");
   }
 
   async function guard() {
@@ -973,7 +1006,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           }).catch(() => {});
         }
         // Comando appeso: prima si toglie di mezzo quello, poi semmai si chiede aiuto all'advisor.
-        if (r.kind !== "stuck_tool") await deadlines(task, role, a, now);
+        if (r.kind !== "stuck_tool") await deadlines(task, role, a, now, status);
         if (r.action === "unstick") {
           const minutes = Math.max(1, Math.round((now - (Number(beat?.toolSince) || now)) / 60_000));
           note(task, `${role}: ${r.reason}`);
@@ -989,7 +1022,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           a.stallConsult = true;
           // Stessa consulenza del motore, in ombra: la review successiva dà l'etichetta.
           celeris.shadowOn(task.steps[a.step], "advisor", `Consulenza di stallo (${role} sul passo ${a.step}): ${r.reason}${beat?.error ? `. Ultimo errore: ${beat.error}` : ""}`, { project: task.root ?? task.worktree });
-          await advise(task, role, a, `${r.reason}${beat?.error ? `. Ultimo errore: ${beat.error}` : ""}`, nudgeText(a.id));
+          await advise(task, role, a, `${r.reason}${beat?.error ? `. Ultimo errore: ${beat.error}` : ""}`, nudgeText(a.id), "stall");
         } else if (r.action === "nudge") {
           note(task, `${role}: ${r.reason}`);
           await client.send(inbox(id), { type: "nudge", assignmentId: a.id, taskId: task.id, text: nudgeText(a.id), brief: engine.brief(task, a) });
@@ -1597,7 +1630,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const { model } = task.advisor;
       const limit = exhausted(task, a.step);
       if (limit) return no(limit);
-      const consult = { id: task.consults.length + 1, step: a.step, role, reason: String(reason).slice(0, 300), model, at: new Date().toISOString() };
+      const consult = { id: task.consults.length + 1, step: a.step, role, reason: String(reason).slice(0, 300), model, at: new Date().toISOString(), origin: a.adviseOrigin?.reason === String(reason) ? a.adviseOrigin.origin : "agent" };
+      delete a.adviseOrigin;
       task.consults.push(consult);
       delete task.steps[a.step].advise;
       task.log.push({ at: consult.at, text: `advisor chiamato da ${role} su ${a.step}: ${consult.reason}` });
@@ -1610,6 +1644,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const consult = task.consults?.find((c) => c.id === consultId);
       if (!consult) throw new Error("consulenza sconosciuta");
       Object.assign(consult, { ok, used: ok && used, served: model, usage, error, ...(advice ? { advice: String(advice).slice(0, 600) } : {}) });
+      if (!ok) {
+        // Advisor giù: niente richieste ravvicinate, e il «una volta sola» si libera solo se a
+        // fallire è stata proprio quella consulenza temporale di quel passo (v35, B).
+        task.advisorDown = { error: String(error ?? "").slice(0, 200), at: new Date().toISOString() };
+        if (consult.origin === "time") task.steps[consult.step].timeConsulted = false;
+      } else delete task.advisorDown;
       // Il consiglio che ha funzionato è una lezione: nel progetto e nel ruolo di chi l'ha chiesto.
       if (ok && used) {
         try {
@@ -2203,9 +2243,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
     chain = chain.then(async () => {
       if (kind === "presence") {
-        if (!payload.length || !JSON.parse(payload).online) return void online.delete(id);
-        online.add(id);
         const [taskId, role] = id.split(".");
+        if (!payload.length || !JSON.parse(payload).online) {
+          online.delete(id);
+          // L'agente non c'è più (caduto, riavviato): quel tempo è una pausa, non lavoro.
+          pauseStretch(tasks.get(taskId), role);
+          return;
+        }
+        online.add(id);
         const task = tasks.get(taskId);
         if (task) await dispatch(task, role);
         return;
