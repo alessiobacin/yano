@@ -125,10 +125,10 @@ test("agente fermo con incarico aperto: richiamato e poi bloccato con la diagnos
   assert.deepEqual(t.steps.plan.advisorModels, ["forte"]);
   await ask();
   assert.match((await ask()).why, /2 consulenze/);
-  // Tempo scaduto: il motore chiede la consulenza da solo.
+  // Tempo scaduto: il motore chiede la consulenza da solo (v35: oltre 2× il limite del passo).
   got.length = 0;
   t.consults = [];
-  t.assignments.cto.since = Date.now() - 11 * 60_000;
+  t.assignments.cto.since = Date.now() - 25 * 60_000;
   await h.beat({ at: Date.now(), busy: true, tool: "", error: "" });
   await wait();
   await daemon.guard();
@@ -146,8 +146,8 @@ test("comando appeso: prima si chiude, l'advisor non si consulta; a passo finito
   const t = daemon.tasks.get(task.id);
   t.advisor = { model: "forte", maxPerStep: 2, maxPerTask: 5 };
   t.consults = [];
-  // Incarico oltre il limite del passo: senza il comando appeso l'advisor sarebbe già stato chiamato.
-  t.assignments.cto.since = Date.now() - 11 * 60_000;
+  // Incarico oltre 2× il limite del passo: senza il comando appeso l'advisor sarebbe già stato chiamato.
+  t.assignments.cto.since = Date.now() - 25 * 60_000;
   const since = Date.now() - 10 * 60_000;
   // Durante un comando appeso non arriva nessun evento: il battito resta quello dell'avvio.
   await h.beat({ at: since, busy: true, tool: "bash npm test", error: "", toolName: "bash", toolSince: since, toolCallId: "call_1" });
@@ -258,4 +258,230 @@ test("riavvio in container: il reap parte prima di chiudere tab e processi", { t
   assert.deepEqual(order.slice(0, 4), ["reap", "closeTab", "killAgents", "killMarked"], h.trace.join(","));
   // E il reap va all'inbox giusta: sotto yano/teams/<team> per un task in container.
   assert.equal(h.sent.find((m) => m.payload?.type === "reap")?.topic, `yano/teams/dev/agents/${t.id}.cto/inbox`);
+});
+
+// --- v35: l'advisor si consulta di rado, e solo per il lavoro vero del passo ---
+
+// Un tick del motore con un battito fresco: `advise` sono le consulenze chieste dal motore.
+const advises = (h) => h.got.filter((m) => m.type === "advise");
+const minutesAgo = (n) => Date.now() - n * 60_000;
+const workTick = async (h, beat = { at: Date.now(), busy: true, tool: "bash", error: "" }) => {
+  await h.beat(beat);
+  await h.wait();
+  await h.daemon.guard();
+  await h.wait();
+};
+
+test("tempo del passo: una consulenza sola, oltre 2× il limite, anche con un incarico nuovo", { timeout: 30_000 }, async (t) => {
+  const h = await harness({ graceMs: 0 });
+  t.after(() => h.close());
+  const task = h.daemon.tasks.get(h.task.id);
+  task.advisor = { model: "forte", maxPerStep: 2, maxPerTask: 5 };
+  task.consults = [];
+  const a = task.assignments.cto;
+  assert.equal(a.step, "plan");
+
+  // Sotto 2× il limite del passo (plan: 10): nessuna consulenza.
+  a.since = minutesAgo(15);
+  await workTick(h);
+  assert.deepEqual(advises(h), [], "sotto 2× il limite non si consulta");
+  assert.ok(!task.steps.plan.timeConsulted);
+
+  // Oltre 2× il limite: una consulenza, con il tempo del passo nel testo.
+  a.since = minutesAgo(25);
+  await workTick(h);
+  assert.equal(advises(h).length, 1, "oltre 2× il limite si consulta");
+  assert.match(advises(h)[0].reason, /passo al lavoro da 2[0-9] min, limite 10/);
+  assert.equal(task.steps.plan.timeConsulted, true, "il passo ricorda di averlo fatto");
+
+  // Tick successivi sopra soglia: nessuna seconda consulenza.
+  await workTick(h);
+  await workTick(h);
+  assert.equal(advises(h).length, 1, "il passo non chiede una seconda consulenza");
+
+  // Incarico nuovo sullo stesso passo (giro di correzione o riavvio): il segno vale ancora.
+  a.id = `${task.id}-nuovo`;
+  a.since = minutesAgo(40);
+  await workTick(h);
+  assert.equal(advises(h).length, 1, "nemmeno un incarico nuovo la ripete");
+});
+
+test("il tempo totale del task non consulta: tre giorni di pausa, poi due passi oltre 60 min", { timeout: 30_000 }, async (t) => {
+  const h = await harness({ graceMs: 0 });
+  t.after(() => h.close());
+  const task = h.daemon.tasks.get(h.task.id);
+  task.advisor = { model: "forte", maxPerStep: 2, maxPerTask: 5 };
+  task.consults = [];
+  const a = task.assignments.cto;
+  // Il task è nato tre giorni fa e da allora aspettava l'utente.
+  task.log[0].at = new Date(minutesAgo(3 * 24 * 60)).toISOString();
+
+  // Il tratto di lavoro salvato prima della pausa è vecchissimo: al riavvio l'incarico riparte in pausa.
+  a.since = minutesAgo(3 * 24 * 60);
+  a.working = false;
+  await workTick(h);
+  assert.deepEqual(advises(h), [], "un task fermo tre giorni non consulta");
+  assert.ok(a.since > minutesAgo(1), "alla ripresa il cronometro riparte da zero");
+  await workTick(h);
+  assert.deepEqual(advises(h), [], "né dopo la ripresa, finché il passo è sotto soglia");
+
+  // Due passi consecutivi: oltre 60 minuti di task (`taskLimitMin`), nessuna consulenza.
+  a.since = minutesAgo(19);
+  await workTick(h);
+  a.step = "backend";
+  a.id = `${task.id}-secondo`;
+  a.since = minutesAgo(45);
+  task.log[0].at = new Date(minutesAgo(70)).toISOString();
+  await workTick(h);
+  assert.deepEqual(advises(h), [], "il tempo totale del task non chiama più l'advisor");
+  assert.equal(task.playbook.taskLimitMin, 60);
+  assert.equal(a.overtime, undefined, "il segno overtime per incarico non esiste più");
+});
+
+test("pause: agente fermo, attesa dell'utente, motore ai test, agente caduto — nessuna consulenza", { timeout: 40_000 }, async (t) => {
+  const h = await harness({ graceMs: 0 });
+  t.after(() => h.close());
+  const task = h.daemon.tasks.get(h.task.id);
+  task.advisor = { model: "forte", maxPerStep: 2, maxPerTask: 5 };
+  task.consults = [];
+  const a = task.assignments.cto;
+  const start = () => { a.since = minutesAgo(30); a.working = true; h.got.length = 0; };
+
+  // Agente fermo: la pausa azzera il cronometro.
+  start();
+  await workTick(h, { at: Date.now(), busy: false, tool: "", error: "" });
+  assert.deepEqual(advises(h), [], "un agente fermo non fa scattare il tempo del passo");
+  assert.equal(a.working, false, "è in pausa");
+  assert.equal(a.since, undefined, "e il cronometro è azzerato");
+  await workTick(h);
+  assert.deepEqual(advises(h), [], "alla ripresa il tempo riparte da zero");
+  assert.ok(a.since > minutesAgo(1), "il cronometro riparte dalla ripresa");
+
+  // Attesa dell'utente (credenziali, comandi): pausa.
+  start();
+  task.pending = { kind: "command", label: "comando da autorizzare", command: "ls" };
+  await workTick(h);
+  assert.deepEqual(advises(h), [], "con il task in attesa dell'utente non si consulta");
+  assert.equal(a.since, undefined);
+  delete task.pending;
+  await workTick(h);
+  assert.deepEqual(advises(h), []);
+  assert.ok(a.since > minutesAgo(1), "alla ripresa il cronometro riparte dalla ripresa");
+
+  // Il motore esegue la suite: quel tempo non è dell'agente.
+  start();
+  task.engineBusy = true;
+  await workTick(h);
+  assert.deepEqual(advises(h), [], "il tempo dei test del motore non conta");
+  assert.equal(a.since, undefined);
+  delete task.engineBusy;
+  await workTick(h);
+  assert.deepEqual(advises(h), []);
+  assert.ok(a.since > minutesAgo(1));
+
+  // Agente caduto (riavvio): anche quel tempo è una pausa.
+  start();
+  await h.planner.send(h.T.presence(`${task.id}.cto`), { online: false }, { retain: true });
+  await h.wait(300);
+  assert.equal(a.since, undefined, "l'agente che sparisce azzera il cronometro");
+  assert.equal(a.working, false);
+  await h.planner.send(h.T.presence(`${task.id}.cto`), { online: true }, { retain: true });
+  await h.wait(300);
+  await workTick(h);
+  assert.deepEqual(advises(h), []);
+  assert.ok(a.since > minutesAgo(1), "al ritorno il cronometro riparte dalla ripresa");
+});
+
+test("consulenza fallita (429): l'agente prosegue, il tetto non si consuma, niente ripetizioni ravvicinate", { timeout: 30_000 }, async (t) => {
+  const h = await harness({ graceMs: 0 });
+  t.after(() => h.close());
+  const task = h.daemon.tasks.get(h.task.id);
+  task.advisor = { model: "forte", maxPerStep: 2, maxPerTask: 5 };
+  task.consults = [];
+  const a = task.assignments.cto;
+  const consult = (reason) => h.call({ op: "consult", taskId: task.id, role: "cto", assignmentId: a.id, reason });
+
+  // La consulenza per il tempo parte, l'agente la chiede e l'advisor risponde 429.
+  a.since = minutesAgo(25);
+  await workTick(h);
+  const reason = advises(h)[0].reason;
+  const granted = await consult(reason);
+  assert.ok(granted.allowed);
+  assert.equal(task.consults.at(-1).origin, "time", "il motore sa che è stata chiesta dal tempo");
+  await h.call({ op: "consulted", taskId: task.id, consultId: granted.consultId, ok: false, error: "429 Too Many Requests (uscita 0, 3 tentativi)" });
+
+  // Fallita: non ferma l'agente, non consuma il tetto, non libera... cioè libera il «una volta sola».
+  assert.equal(task.status, "running", "l'agente prosegue da solo");
+  assert.equal(task.consults.filter((c) => c.ok !== false).length, 0, "una fallita non consuma il tetto");
+  assert.equal(task.steps.plan.timeConsulted, false, "la consulenza temporale fallita si può rifare");
+  assert.match(task.advisorDown.error, /429/);
+  // Le consulenze chieste dall'agente non sono toccate dal guasto.
+  assert.ok((await consult("idea mia")).allowed, "l'agente può ancora chiedere consiglio");
+
+  // Nessuna ripetizione ravvicinata verso lo stesso errore: 10 minuti di attesa.
+  h.got.length = 0;
+  a.since = minutesAgo(60);
+  await workTick(h);
+  assert.deepEqual(advises(h), [], "nessun nuovo advise entro 10 minuti dall'errore");
+  // Passati i 10 minuti, se il passo è ancora oltre soglia, si ritenta una volta.
+  task.advisorDown.at = new Date(minutesAgo(11)).toISOString();
+  await workTick(h);
+  assert.equal(advises(h).length, 1, "dopo il cooldown si ritenta");
+  assert.match(advises(h)[0].reason, /limite 10/);
+});
+
+test("il fallimento di un'altra consulenza non riabilita quella temporale", { timeout: 30_000 }, async (t) => {
+  const h = await harness({ graceMs: 0 });
+  t.after(() => h.close());
+  const task = h.daemon.tasks.get(h.task.id);
+  task.advisor = { model: "forte", maxPerStep: 5, maxPerTask: 5 };
+  task.consults = [];
+  const a = task.assignments.cto;
+  const consult = (reason) => h.call({ op: "consult", taskId: task.id, role: "cto", assignmentId: a.id, reason });
+  const fail429 = (consultId) => h.call({ op: "consulted", taskId: task.id, consultId, ok: false, error: "429 Too Many Requests" });
+
+  // La consulenza temporale va a buon fine: il passo ha speso il suo «una volta sola».
+  a.since = minutesAgo(25);
+  await workTick(h);
+  const timeAsk = await consult(advises(h)[0].reason);
+  assert.equal(task.consults.at(-1).origin, "time");
+  await h.call({ op: "consulted", taskId: task.id, consultId: timeAsk.consultId, ok: true, model: "forte", usage: { input: 1, output: 1 } });
+  assert.equal(task.steps.plan.timeConsulted, true);
+  assert.equal(a.adviseOrigin, undefined, "il segno dell'origine si consuma con la consulenza");
+
+  // Una consulenza chiesta dall'agente fallisce con 429: non riabilita quella temporale.
+  const agentAsk = await consult("una mia idea");
+  assert.equal(task.consults.at(-1).origin, "agent");
+  await fail429(agentAsk.consultId);
+  assert.equal(task.steps.plan.timeConsulted, true, "il fallimento di un'altra consulenza non riabilita la temporale");
+
+  // Nemmeno una consulenza di stallo fallita la riabilita.
+  a.adviseOrigin = { origin: "stall", reason: "il watchdog ha chiesto aiuto" };
+  const stallAsk = await consult("il watchdog ha chiesto aiuto");
+  assert.equal(task.consults.at(-1).origin, "stall");
+  await fail429(stallAsk.consultId);
+  assert.equal(task.steps.plan.timeConsulted, true);
+
+  // Passato il cooldown, nessun tick oltre 2× il limite spedisce una seconda consulenza temporale.
+  task.advisorDown.at = new Date(minutesAgo(11)).toISOString();
+  h.got.length = 0;
+  a.since = minutesAgo(45);
+  await workTick(h);
+  assert.deepEqual(advises(h), [], "il passo ha già avuto la sua consulenza temporale");
+
+  // Caso positivo: se a fallire è la temporale stessa, il segno torna libero e si ritenta.
+  a.step = "backend";
+  a.id = `${task.id}-secondo`;
+  a.since = minutesAgo(61);
+  await workTick(h);
+  assert.equal(advises(h).length, 1, "il passo backend ha un limite suo (30) e il suo «una volta»");
+  assert.match(advises(h)[0].reason, /limite 30/);
+  const backendAsk = await consult(advises(h)[0].reason);
+  assert.equal(task.consults.at(-1).origin, "time");
+  await fail429(backendAsk.consultId);
+  assert.equal(task.steps.backend.timeConsulted, false, "la temporale fallita lascia il posto libero");
+  task.advisorDown.at = new Date(minutesAgo(11)).toISOString();
+  h.got.length = 0;
+  await workTick(h);
+  assert.equal(advises(h).length, 1, "dopo il cooldown si ritenta");
 });

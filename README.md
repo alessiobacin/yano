@@ -269,6 +269,34 @@ yano approve t7 --no    # nega (resta negato)
 Valgono anche la chat con l'orchestratore e Telegram. `yano approve` scrive la decisione dove la
 legge il broker: senza quella, il comando riceve `428 APPROVAL_REQUIRED` e non viene eseguito.
 
+## 2FA: il secondo fattore lo risolve il broker
+
+L'agente chiede **solo** il login (`POST /v1/login`) e riceve la sessione: non vede mai codici, seed o
+chiavi. Il metodo si dichiara **per servizio registrato**, solo da terminale (non è una rotta HTTP):
+
+```bash
+yano vault add TOTP_BANCA --kind totp        # seed base32 chiesto di nascosto, cifrato nel vault
+yano vault mfa BANCA totp --secret TOTP_BANCA
+yano vault mfa BANCA email --host imap.example.com --user me@example.com \
+  --from no-reply@example.com --code-pattern '\b(\d{6})\b' --password-stdin
+yano vault mfa BANCA sms --sender +390000000000 --code-pattern '\b(\d{6})\b' --key-stdin
+yano vault mfa BANCA push --mcp ANDROID_MCP --app com.banca.app --text 'Conferma accesso'
+yano vault mfa BANCA --clear                 # toglie il metodo
+```
+
+- **TOTP**: codice generato dal broker (RFC 6238) dal seed cifrato; il seed non esce mai.
+- **Email**: il broker legge con IMAP+TLS la posta del mittente dichiarato entro `maxAgeSec`; zero o
+  più codici distinti e si ferma (`503`/`409`), non sceglie.
+- **SMS**: il telefono inoltra l'SMS a `/v1/hooks/sms/{servizio}`, listener **solo tailnet** con firma
+  HMAC del gateway (adattatore per `capcom6/android-sms-gateway`); il codice resta in memoria e si usa
+  una volta. Sui listener dell'agente quella rotta non esiste (`404`).
+- **Push**: la notifica la invia il servizio; il broker la approva via Android MCP solo entro
+  l'allowlist `app` + sottostringa di testo. Senza telefono collegato si ferma e chiede.
+
+Se il metodo non è dichiarato o non riesce il login **si ferma** (`422 MFA_REQUIRED`, `424
+MFA_UNAVAILABLE`, `403 MFA_APPROVAL_DENIED`, `504 TIMEOUT`). Nessuna funzione crea account o aggira
+CAPTCHA/anti-bot. Il registro del broker annota il metodo (`mfa: "sms"`) e l'esito, mai un valore.
+
 ## Cosa può fare l'orchestratore
 
 L'orchestratore resta sul tuo Mac ma **non ha una shell**: parte con `pi-bolt` senza gli strumenti base
@@ -580,6 +608,27 @@ Rilanciarlo in background o a pezzi; per un server usare un timeout esplicito.
 Per un comando di test il messaggio porta il limite vero e la variabile giusta («dopo 3 min (limite
 `YANO_TEST_TIMEOUT_MS`)»); se il segmento è un `node --test` senza `--test-force-exit` aggiunge cosa
 fare: rilanciare con `--test-force-exit` (e `--test-timeout=60000`).
+
+**Quando l'advisor viene consultato.** Il motore lo chiama di rado, e solo per il tempo di lavoro
+vero del passo:
+
+- **tempo del passo**: una volta sola, quando il passo è al lavoro da **più del doppio** del suo
+  `limitMin`. Conta solo il lavoro vero dell'agente: non l'attesa con l'agente fermo, non il task in
+  attesa dell'utente (credenziali, comandi), non la suite o la scansione eseguite dal motore, non un
+  riavvio. Ogni pausa azzera il cronometro: alla ripresa si riparte da zero, non si somma.
+- **tempo del task**: **mai**. `taskLimitMin` resta un campo dei playbook, ma non chiama più l'advisor:
+  un task lungo si vede nel diario e nel rapporto dell'analista, non in una consulenza.
+- **stallo del watchdog** (dopo l'ultimo richiamo) e **dopo due bocciature**: come prima.
+- **richiesta dell'agente** (`yano_advisor`): come prima.
+
+I limiti sono stati alzati dove la durata vera li superava: `backend` 30 min, `security` 25 (gli altri
+fermi: `plan` 10, `frontend` 20, `visual` 10, `qa` 15, `scan` 5).
+
+Una consulenza fallita (429, 402, rete) **non ferma l'agente**: prosegue da solo, la fallita non
+consuma il tetto `2` per passo / `5` per task, e il motore non ne richiede un'altra verso lo stesso
+errore entro **10 minuti** (poi ritenta una volta). Il fallimento di una consulenza chiesta dall'agente
+o di una di stallo non riabilita quella per il tempo del passo — che dura «una volta sola»; una
+temporale fallita invece si può rifare dopo il cooldown.
 
 **Il watchdog interviene prima dell'advisor.** Il battito dell'agente ora dice anche quale comando è
 in corso e da quando (`toolSince`, `toolName`, `toolCallId`). Se il comando è appeso (nessuna attività
@@ -1253,3 +1302,103 @@ supera 60 s, alza il suo `timeout` nel test, non il globale.
   temporanea**: va trattata come una password.
 
 Stato e configurazione stanno in `~/.yano` (`YANO_HOME` per cambiarlo). Componenti di terzi: [NOTICE.md](NOTICE.md).
+
+## Refactoring di una app
+
+Il playbook `refactoring` serve a rifare da capo un'app che già funziona **senza cambiarne il
+comportamento osservabile**. Il team si crea con `team-builder` e dichiara
+`"playbooks": ["refactoring"]`; i ruoli richiesti sono `architect`, `tester`, `refactorer`, `qa`,
+`reviewer`, `security`, `deployer`, `cto` (`escalateTo`). Un team senza quei ruoli viene rifiutato
+con l'elenco dei mancanti.
+
+### Gli undici passi (più il rilascio del motore)
+
+1. **`inventory`** (motore) — inventario deterministico dell'intera repo: pagine, rotte, API, job,
+   schema DB, integrazioni, variabili d'ambiente. `yano inventory <progetto|task> [--json]`.
+2. **`proposal`** (architect, review cto) — proposta completa e `consegne/refactoring/blocchi.json`;
+   la proposta **non** si chiude da sola: serve `yano approve <task>` (ok umano obbligatorio).
+3. **`baseline`** (tester) — suite e2e scritta **sulla vecchia app**, `refactor/parity.config.json`,
+   `refactor/coverage.json`, `refactor/suite.json`; i bug trovati in `oldBugs`.
+4. **`stability`** (motore) — copia la suite in uno snapshot neutro `.yano/refactor/<task>/suite/`,
+   la esegue **due volte** sulla vecchia app e congela (hash di snapshot e blocchi).
+5. **`rewrite`** (refactorer, review reviewer) e **`blockqa`** (qa, `independent`) — riscrittura a
+   blocchi, un incarico per blocco, con review e QA a modelli diversi da chi scrive.
+6. **`parity`** (motore, gate) — stessa suite su vecchia e nuova, confronto di risultati, probe HTTP,
+   stato DB e copertura del 100% dell'inventario. Il task **non** si chiude finché non coincidono.
+7. **`scan`**, **`security`**, **`migration`**, **`merge`** — come il flusso `feature`.
+   Il playbook dichiara `"app": true`: dopo il merge il motore apre la versione in staging
+   (broker) e chiede l'ok umano prima della produzione (`yano release approve|reject`).
+   Senza `consegne/refactoring/migrazione.md` e `rollback.md` lo staging non parte.
+
+### Comandi
+
+- `yano inventory <progetto|task> [--json]` — esce `0` se completo, `2` se un costrutto non è
+  riconosciuto (nessun inventario autorevole, il task si ferma). Le esclusioni si dichiarano in
+  `.refactor/inventory.json` (`{"version":1,"exclude":["dist/"]}`) e sono congelate con la suite.
+- `yano parity <task> [--json]` — il referto dell'ultimo gate.
+- `yano approve <task>` — autorizza la proposta (o nega con `--no`).
+- `yano approve <task> --decide <bug>=copy|fix` — un bug della vecchia app per volta: `copy` conserva
+  il comportamento (il test resta fallito su entrambi i lati), `fix` lo corregge (il test passa da
+  `failed` a `passed`). Solo l'utente può decidere e la scelta è registrata come differenza voluta.
+- `yano approve <task> --unfreeze "<motivo>"` — sblocca i file congelati; la suite va rifatta.
+
+### Cosa il motore garantisce
+
+- **Inventario o blocco**: nessuna proposta su un inventario incompleto.
+- **Ok umano**: senza `yano approve` sulla proposta non si riscrive nulla; senza ok niente deploy.
+- **Suite congelata**: la suite vive nello snapshot, il motore ne ricalcola l'hash a ogni consegna e a
+  ogni run; ogni modifica (anche di chi l'ha scritta) blocca il passo. `submit` rifiuta i file
+  congelati dai ruoli diversi da chi ha scritto la baseline.
+- **Parità deterministica**: il gate confronta esiti, probe e DB dello stesso scenario. Una voce
+  dell'inventario è coperta solo se la sua prova gira su **entrambi** i lati.
+- **Differenze solo dall'utente**: `expected` nasce solo da decisioni `fix` dell'utente su test che
+  fallivano davvero sulla vecchia app; un agente non può aggiungere `differences` né sbloccare file.
+
+### Limiti dichiarati
+
+Il motore non esegue deploy né migrazioni: verifica ordine, approvazioni e presenza dei piani (un
+deploy reale resta un'azione dell'agente `deployer` in un ambiente che yano non controlla). Il gate
+verifica la **direzione** di una correzione `fix`, non la sua bontà (la giudicano review e QA del
+blocco); un bug che richiederebbe un **test nuovo** dopo il congelamento non si gestisce nel gate: è
+una nuova richiesta di lavoro. `normalize.drop` è potente e va approvato con la suite. La parità prova
+l'assenza di differenze osservabili su ciò che è dichiarato e provato, non l'equivalenza totale.
+
+## Ambienti: sviluppo, staging, production
+
+Ogni app sviluppata con yano ha tre ambienti, **imposti dal motore**: nessun agente li sceglie, nessun
+agente approva o salta un passaggio.
+
+- **sviluppo** — worktree/container del team, solo dati finti (`seed`). Mai dati né segreti di
+  production: i nomi di production sono rifiutati alla creazione del task.
+- **staging** — la versione da provare a una persona, su un server privato (tailnet o autenticazione).
+  Il motore consegna indirizzo e cose da provare (terminale e Telegram) e **si ferma**: senza una
+  decisione umana non si va avanti. Il rifiuto torna al team dev con la nota.
+- **production** — gli utenti paganti. Ci si arriva **solo** dopo l'ok umano sulla stessa identica
+  versione (stesso commit e stessa impronta) provata in staging. Prima del rilascio il broker fa un
+  backup; `yano release rollback` riporta indietro con un comando. Vale anche per correzioni urgenti.
+
+```sh
+yano app add sito ~/code/sito --config sito.json   # staging, production, production.live
+yano app env sito --live --label v1.4.2            # l'app era già in linea prima di yano
+yano app list
+yano release                                       # versione in ogni ambiente, app per app
+yano release approve t42                           # promuove in production la versione provata
+yano release reject t42 --note "il totale è sbagliato"
+yano release rollback sito                     # torna all'ultimo backup di production
+```
+
+Da Telegram: `/rilascio ok t42` e `/rilascio no t42 <nota>`. Questi comandi li esegue il codice del
+motore, non l'orchestratore: nessun agente può approvare.
+
+**Dati di staging**: una copia di production, fatta dal broker e **anonimizzata** in modo
+deterministico (stesse righe, stessi valori) prima che staging sia usabile. Gli agenti non la vedono
+mai e non va mai verso sviluppo. Protezioni obbligatorie, ognuna con la sua prova: staging non
+pubblico, rete in uscita in default-deny (solo i servizi sandbox dichiarati in `staging.egressAllow`),
+job schedulati spenti, database e segreti distinti, nessun dato in log o nel diario. Se una protezione
+non è verificabile la copia **non viene fatta** e yano chiede. Un'app non ancora in linea non ha dati
+da copiare e usa i dati finti.
+
+Limiti dichiarati: nessuna interfaccia web (stato e decisione da CLI e Telegram); copia dei dati solo
+con Postgres; l'app deve esporre `GET /health/environments`; servono `systemctl`, `crontab`, `ss` e un
+firewall (`nft` o `ufw`) sul server dove il broker lavora. L'anonimizzazione è dichiarata colonna per
+colonna: una colonna non classificata ferma la copia.

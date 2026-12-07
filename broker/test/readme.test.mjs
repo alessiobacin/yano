@@ -20,3 +20,11 @@ test('README dichiara i tre limiti richiesti', () => {
   assert.match(readme, /stealth/i);
   assert.ok(!/ysecret add .*--password /.test(readme), 'la password non deve mai stare in argv');
 });
+
+test('README documenta il 2FA: metodi, CLI, nessun valore nei log', () => {
+  assert.ok(readme.includes('## 2FA'), 'manca la sezione 2FA');
+  for (const method of ['totp', 'email', 'sms', 'push']) assert.ok(readme.includes(`\`${method}\``), `manca il metodo ${method}`);
+  assert.match(readme, /yano vault mfa <servizio>|yano vault mfa BANCA/);
+  assert.match(readme, /MFA_UNAVAILABLE/);
+  assert.match(readme, /solo sulla tailnet|solo tailnet/i);
+});
