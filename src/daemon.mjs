@@ -9,7 +9,7 @@ import * as boxApi from "./box.mjs";
 import * as designApi from "./design.mjs";
 import { ensureSecrets, secretsFile } from "./secrets.mjs";
 import * as recurring from "./recurring.mjs";
-import { createNotifier, isQuestion, send as sendTelegram } from "./notify.mjs";
+import { createNotifier, isQuestion, send as sendTelegram, presence, readConfig as readNotifyConfig } from "./notify.mjs";
 import { startTelegram } from "./telegram.mjs";
 import * as env from "./env.mjs";
 import * as vault from "./vault.mjs";
@@ -36,6 +36,7 @@ import { install as installDeps } from "./deps.mjs";
 import * as procsApi from "./procs.mjs";
 import { agentStatus, createWatchdog, hurryText, nudgeText } from "./watchdog.mjs";
 import * as celeris from "./celeris.mjs";
+import * as whatsappApi from "./whatsapp.mjs";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
 
@@ -116,7 +117,7 @@ export function prepareOrchestrator({ runtime, promptSource, owner = "", model =
   return { script, promptFile, agentDir, env: envMap };
 }
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {} } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -2140,11 +2141,28 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }).catch((err) => log(`errore: ${err.stack}`));
   client.on("close", () => online.clear());
+  // WhatsApp: una voce per tick, avviso di tetto con consegna in proprio (contratto t71, E/G).
+  // `deliver`/`away`/`configured` sono gli stessi valori degli altri avvisi, iniettati.
+  const whatsappTick = async () => {
+    try {
+      return await whatsapp.step({
+        now: Date.now,
+        fetch: globalThis.fetch,
+        deliver: (text) => deliver(text),
+        away: () => presence().away,
+        configured: () => !!readNotifyConfig(),
+        emit: async (msg) => { if (client.connected) await client.send(inbox(ORCH), msg); },
+        log,
+      });
+    } catch (err) {
+      log(`whatsapp: ${err.message}`);
+    }
+  };
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), analystTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), analystTick, whatsappTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

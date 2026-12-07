@@ -25,6 +25,17 @@ test("yano celeris: solo l'utente, gli agenti non si autorizzano da soli", () =>
 });
 
 
+test("yano whatsapp: invii e approvazioni passano dall'utente", () => {
+  for (const c of [
+    "yano whatsapp send proj --to +393331234567 --text 'ciao'",
+    "yano whatsapp approve proj w1 --by tizio",
+    "yano whatsapp status",
+    "node bin/yano.mjs whatsapp consent proj --phone +393331234567 --source 'modulo'",
+  ]) assert.ok(localBlock(c), c);
+  // Il resto della CLI resta leggibile dagli agenti.
+  assert.equal(localBlock("yano telegram status"), null);
+});
+
 test('comandi che possono chiudere fuori dal server: fermati', () => {
   for (const c of [
     "reboot", "shutdown -h now", "systemctl stop sshd", "systemctl disable tailscaled", "ufw allow 22", "iptables -F",

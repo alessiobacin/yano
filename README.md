@@ -1063,6 +1063,43 @@ yano cron run r1                     # subito; rm per eliminare
 
 **Avvio automatico:** `yano autostart on | off | status` (al login: Docker, Tailscale, Herdr, broker, motore, orchestratore).
 
+## Invio WhatsApp con coda e limiti
+
+Yano invia messaggi WhatsApp **per conto di un progetto registrato**, su un canale scelto dal progetto:
+`evolution` (API non ufficiale, per basso volume) o `cloud` (WhatsApp Business ufficiale, Cloud API).
+C'è una coda persistente, un intervallo minimo **fisso** fra un invio e l'altro e un tetto giornaliero:
+default `evolution` 80 al giorno con tetto massimo 150, `cloud` default e massimo 1000.
+
+```bash
+yano whatsapp setup <progetto> --channel evolution --secret whatsapp-evolution --base-url https://host --instance yano
+yano whatsapp setup <progetto> --channel cloud --secret whatsapp-cloud --phone-number-id 1234567890
+yano whatsapp status [<progetto>]     # canale, intervallo, tetto, inviati oggi, coda, opt-out, avviso
+yano whatsapp consent <progetto> --phone +393331234567 --source "modulo del sito"
+yano whatsapp send <progetto> --to +393331234567 --text "ciao"
+yano whatsapp approve <progetto> w1 --by "il tuo nome"   # solo dal terminale
+yano whatsapp list [<progetto>] [--all] | cancel <progetto> <id> | off <progetto>
+yano whatsapp optout <progetto> --phone +393331234567
+```
+
+**Regole che non si aggirano.**
+
+- Ogni `send` nasce `pending_approval`: senza `approve` dal terminale non parte nessuna richiesta.
+  `approve` rifiuta script e agenti (serve un TTY) e non esiste un flag per saltarla.
+- Solo destinatari con **consenso registrato** (`consent`); l'**opt-out** è immediato e definitivo:
+  annulla le voci in coda di quel numero e resta valido finché non c'è un nuovo consenso esplicito
+  (`--source "ri-consenso: …"`). Il worker ricontrolla il consenso sotto il lock, appena prima di inviare.
+- **Tetto giornaliero duro**: superato, i messaggi restano `queued` e ripartono il giorno dopo; ogni blocco produce **un solo**
+  avviso, senza duplicati (Telegram, evento MQTT `whatsapp_limit` e la riga di `status`) che invita a
+  passare al canale ufficiale; un nuovo blocco nello stesso giorno produce un nuovo avviso. Nessun
+  flag per superare il tetto.
+- **Nessuna elusione**: l'intervallo è la costante configurata, misurata dall'ultimo tentativo (quindi vale
+  anche per i ritentativi); niente ritardi casuali, niente jitter, niente accorgimenti per sembrare umani.
+- I segreti stanno nella cassaforte e si leggono solo al momento dell'invio; numeri mascherati
+  nell'audit, testo dei messaggi mai. Gli agenti non possono lanciare `yano whatsapp`.
+- Limiti dichiarati: la granularità dell'intervallo è il tick del motore (fino a 10 s in più, mai in meno);
+  un crash dopo che il provider ha accettato il messaggio può duplicarlo; un messaggio già partito non è
+  revocabile; l'opt-out si registra dalla CLI (il progetto riceve gli STOP e la chiama).
+
 ## QA visuale
 
 Quando il task tocca una pagina (frontend non saltato, oppure file di interfaccia consegnati), il motore esegue **da solo** una QA visuale **prima** della QA, come la scansione: nessun agente per i controlli.
@@ -1187,6 +1224,7 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano ok`, `yano no`, `yano resume` | verifica di un task unito: conferma e chiude, rifiuta con nota, riesuma un agente o il team |
 | `yano team …`, `model …`, `cli …`, `build` | team e modelli |
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |
+| `yano whatsapp setup\|status\|consent\|optout\|send\|approve\|list\|cancel\|off` | invio WhatsApp per progetto: canale, coda, intervallo e tetto, consenso e opt-out, approvazione dal terminale |
 | `yano memory [status\|list\|search\|retry\|rm\|stats\|start]` | memoria degli agenti: salvati/in attesa/falliti, cosa ha scritto yano, ricerca, recupero e riscrittura, cancellazione a monte, misura, avvio |
 | `yano shots <url>`, `yano demo <cartella>` | screenshot e app di prova |
 

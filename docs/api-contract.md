@@ -8973,6 +8973,8 @@ Tutto sotto `~/.yano/whatsapp/`, creato da `yano whatsapp setup`, sempre `0600`,
 - `<key>/queue.json.lock`: lock **breve** per ogni lettura-modifica-scrittura della coda (D).
 - `<key>/send.lock`: lock di **invio** per progetto, tenuto dal worker attraverso claim, POST ed esito,
   e preso da `optout`/`consent`/`approve`/`cancel` (D, E). Contenuto `{ pid, at }` e heartbeat.
+  Le date dei lock usano il tempo reale (`Date.now`), non l'orologio iniettato: l'orologio finto serve
+  agli intervalli e alla scadenza degli stati, non a far scadere un lock vivo.
 - `<key>/audit.jsonl`: una riga JSON per transizione: `{ "at", "project", "id", "event", "phone",
   "reason"? }`. **`phone` mascherato** (`+39***1234`), mai il testo, mai un token, mai un URL.
 
@@ -9086,8 +9088,9 @@ avvisi, e iniettati restano provabili senza rete. Per ogni progetto abilitato, i
    introdurre una tolleranza casuale.
 3. **Una voce per giro**: la più vecchia `queued` con `nextAttemptAt` nullo o passato. Claim, POST ed
    esito stanno tutti sotto il `send.lock` del progetto (D): `sent` (+ `providerId`, `sentAt`,
-   `sentToday + 1`) oppure `queued` con `nextAttemptAt` (ritentabile) oppure `failed`. Un progetto per
-   giro: il tick non apre due invii in parallelo.
+   `sentToday + 1`) oppure `queued` con `nextAttemptAt` (ritentabile) oppure `failed`. Una sola voce per
+   tick in tutto, in sequenza: nessuna POST in parallelo. La voce tentata chiude il giro, riuscita o no;
+   se fallisce prende `nextAttemptAt`, quindi non occupa i giri successivi e passano gli altri progetti.
 4. **Ritentativi deterministici**: 429 → si rispetta `Retry-After` (tetto 1 h) senza consumare un
    tentativo; 5xx/rete/timeout → attese 30 s, 60 s, 120 s, 240 s, 480 s (tetto 15 min), massimo 5
    tentativi poi `failed` con `lastError`. Un 4xx diverso da 429 è definitivo (`failed`). L'attesa
@@ -9281,6 +9284,7 @@ consumo: l'evento usa la stessa forma degli altri.
 ## K. Test che saranno scritti
 
 - `test/whatsapp.test.mjs` (nuovo): A–J con `YANO_HOME` temporaneo, orologio iniettato, `fetch` iniettato
+  e cassaforte iniettata (`deps.secrets` con `list`/`get`: nei test non si tocca mai la cassaforte vera)
   e due server HTTP finti in ascolto su `127.0.0.1` (evolution e cloud). Chiavi finte costruite a pezzi
   (`["whatsapp", "finta", tag].join("-")`), mai intere nel sorgente. Corsa 11 con un `fetch` iniettato
   che chiama `optout` prima di rispondere (POST sospesa), senza `sleep` casuali; avvisi 12/14/15 con

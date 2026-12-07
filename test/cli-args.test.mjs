@@ -50,6 +50,12 @@ const CASES = {
   approve: { argv: ["t1", "--no"], values: { "--no": true }, positional: ["t1"] },
   mcp: { argv: ["key", "add", "nome", "--team", "dev"], values: { "--team": "dev" }, positional: ["key", "add", "nome"] },
   memory: { argv: ["search", "testo", "--ns", "utente", "--limit", "5", "--json"], values: { "--ns": "utente", "--limit": "5", "--json": true }, positional: ["search", "testo"] },
+  // Le chiavi finte si compongono a pezzi: qui è solo un nome di segreto.
+  whatsapp: {
+    argv: ["setup", "/tmp/p", "--channel", "evolution", "--secret", ["whatsapp", "finta", "nome"].join("-"), "--base-url", "https://example.test", "--instance", "yano", "--interval", "60", "--cap", "80", "--all"],
+    values: { "--channel": "evolution", "--secret": ["whatsapp", "finta", "nome"].join("-"), "--base-url": "https://example.test", "--instance": "yano", "--interval": "60", "--cap": "80", "--all": true },
+    positional: ["setup", "/tmp/p"],
+  },
   down: { argv: [], values: {}, positional: [] },
   requirements: { argv: ["--json"], values: { "--json": true }, positional: [] },
   install: { argv: ["--check"], values: { "--check": true }, positional: [] },

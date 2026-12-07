@@ -74,6 +74,8 @@ export function localBlock(command) {
     return "la memoria si raggiunge solo dal gateway (yano_memory), non direttamente";
   }
   if (text.includes(".yano-scan-ignore.json")) return "le eccezioni alla scansione le approva l'utente: proponile in yano_submit";
+  // Invii e approvazioni WhatsApp sono dell'utente, dal suo terminale (contratto t71, H/N).
+  if (/yano(\.mjs)?\s+whatsapp\b/.test(text)) return "invii WhatsApp e approvazioni passano dall'utente";
   if (/yano(\.mjs)?\s+(vault|server|approve|env|secrets?|import|celeris)\b|\.yano\/(\.env|secrets\/|secrets\.json|broker\/|tasks\/)/.test(text)) return "autorizzazioni, segreti e stato di yano non si toccano";
   return null;
 }

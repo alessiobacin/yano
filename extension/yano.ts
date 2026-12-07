@@ -272,6 +272,9 @@ export default async function (pi: ExtensionAPI) {
         say(`[avviso yano] la voce ${m.queueId} "${m.title}" non parte: ${m.reason}\nLeggi yano_queue list e spiega a ${owner} cosa serve per farla ripartire. Non togliere la voce di tua iniziativa.`);
       } else if (m.type === "notify" && m.event === "queue_resumed") {
         say(`[avviso yano] la voce ${m.queueId} "${m.title}" è ripartita (${m.status}).`);
+      } else if (m.type === "notify" && m.event === "whatsapp_limit") {
+        // Solo presentazione: l'orchestratore non approva e non invia (contratto t71, I bis).
+        say(`[avviso yano] WhatsApp ${m.project}: tetto di ${m.dailyCap} messaggi al giorno raggiunto, ${m.queued} in coda. I messaggi restano in coda e ripartono domani. Riferisci a ${owner} che per volumi più alti serve il canale ufficiale, e dagli il comando esatto da lanciare: ${m.command}. Non approvare e non inviare tu: lo fa lui dal terminale.`);
       } else if (m.type === "notify") {
         const todo = m.event === "task_done"
           ? "Leggi yano_status e riferisci a " + owner + " il risultato in poche righe, con il percorso del diario, senza fare domande."
