@@ -19,6 +19,7 @@ import * as notify from "../src/notify.mjs";
 import * as mcp from "../src/mcp.mjs";
 import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
+import * as appsApi from "../src/apps.mjs";
 import * as projectsApi from "../src/projects.mjs";
 import * as serverCli from "../src/server.mjs";
 import * as teams from "../src/teams.mjs";
@@ -43,6 +44,13 @@ yano install [--check]      installa i pacchetti mancanti, una conferma per ognu
 yano context [--probe]       soglia di compattazione, sessioni per passo, prova della cache
 yano logs                    ultime righe del motore
 yano status [task]           stato dei task
+yano app list                le app e i loro ambienti
+yano app add <nome> <progetto> --config <file.json>   configura sviluppo, staging e production
+yano app env <nome> --live --label v1.4.2             dichiara che production è già in linea (o --no-live)
+yano release                 versione di ogni ambiente, app per app
+yano release approve <task>  promuove in production la versione provata in staging
+yano release reject <task> --note "…"   rimanda indietro il lavoro (la produzione non si tocca)
+yano release rollback <app> [--to <backup>]   riporta production all'ultimo backup (o a quello indicato)
 yano queue [list] [--all]    coda dei task: cosa aspetta di partire (--all: anche le concluse)
 yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--design '<json>']
 yano queue remove <id>       toglie una voce non ancora avviata
@@ -810,6 +818,76 @@ async function teamCommand(sub, ...rest) {
   } else throw new Error("uso: yano team [list|import|diff|update|enable|rm]");
 }
 
+// --- App e ambienti (contratto t67): sviluppo, staging, production ---
+const parseOpts = (list) => {
+  const out = { _: [] };
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    if (a === "--live") out.live = true;
+    else if (a === "--no-live") out.live = false;
+    else if (["--config", "--label", "--note", "--to"].includes(a) && list[i + 1] !== undefined) out[a.slice(2)] = list[++i];
+    else if (a.startsWith("--")) throw new Error(`opzione non valida: ${a}`);
+    else out._.push(a);
+  }
+  return out;
+};
+
+const appServers = () => vault.list().filter((s) => s.kind === "ssh").map((s) => s.name);
+
+async function appCommand(sub = "list", name, ...rest) {
+  const opts = parseOpts(rest);
+  const state = appsApi.load();
+  if (sub === "list") {
+    if (!Object.keys(state.apps).length) return console.log("nessuna app: yano app add <nome> <progetto> --config <file.json>");
+    for (const [n, app] of Object.entries(state.apps)) console.log(`${n}: ${app.project} (staging ${app.staging?.server}, production ${app.production?.server}${app.production?.live ? ", live" : ""})`);
+    return;
+  }
+  if (sub !== "add" && sub !== "env") throw new Error("uso: yano app list|add|env");
+  if (!name) throw new Error(`uso: yano app ${sub} <nome> …`);
+  if (sub === "add") {
+    if (!opts._[0]) throw new Error("serve il percorso del progetto: yano app add <nome> <progetto> --config <file.json>");
+    if (!opts.config) throw new Error("serve --config <file.json> con la configurazione degli ambienti (vedi docs/api-contract.md §A)");
+    const config = JSON.parse(fs.readFileSync(opts.config, "utf8"));
+    config.project = path.resolve(opts._[0]);
+    const errors = appsApi.validate(name, config, { servers: appServers(), state });
+    if (errors.length) throw new Error(errors.join("\n"));
+    state.apps[name] = config;
+    appsApi.save(state);
+    console.log(`app ${name}: ${config.project} (staging ${config.staging.server}, production ${config.production.server})`);
+    return;
+  }
+  const app = state.apps[name];
+  if (!app) throw new Error(`app sconosciuta: ${name}`);
+  if (opts.live === undefined) throw new Error("serve --live o --no-live: yano app env <nome> --live --label v1.4.2");
+  app.production = { ...app.production, live: opts.live, ...(opts.label ? { label: opts.label } : {}) };
+  const errors = appsApi.validate(name, app, { servers: appServers(), state });
+  if (errors.length) throw new Error(errors.join("\n"));
+  appsApi.save(state);
+  console.log(`app ${name}: production ${opts.live ? `live (${app.production.label ?? "?"})` : "non ancora in linea"}`);
+}
+
+async function releaseCommand(sub = "status", taskId, ...rest) {
+  if (sub === "status") {
+    const state = appsApi.load();
+    const names = Object.keys(state.apps);
+    if (!names.length) return console.log("nessuna app: yano app add <nome> <progetto> --config <file.json>");
+    console.log(names.map((n) => appsApi.environmentLines(state.apps[n], { ...appsApi.loadRelease(n), app: n }).join("\n")).join("\n\n"));
+    return;
+  }
+  if (sub === "rollback") {
+    // Un comando solo: il ripristino lo esegue il broker, la CLI glielo chiede (contratto t67, D).
+    if (!taskId) throw new Error("uso: yano release rollback <app> [--to <backup>]");
+    const opts = parseOpts(rest);
+    const out = await vault.call("/v1/release/rollback", { app: taskId, ...(opts.to ? { to: opts.to } : {}) });
+    console.log(`rollback ${taskId}: ${out.from} -> production ${out.commit ?? "nessuna versione (greenfield)"}`);
+    return;
+  }
+  if (sub !== "approve" && sub !== "reject") throw new Error(`uso: yano release status | approve <task> | reject <task> --note "…" | rollback <app> [--to <backup>]`);
+  const opts = parseOpts(rest);
+  if (!taskId) throw new Error(`uso: yano release ${sub} <task>${sub === "reject" ? ' --note "…"' : ""}`);
+  await engine({ op: "releaseDecision", taskId, ok: sub === "approve", note: opts.note ?? opts._.join(" "), by: `${env.owner()} da terminale` });
+}
+
 function agentCommand(sub, ...rest) {
   if (sub !== "pack" || !rest[0]) throw new Error("uso: yano agent pack <cartella> [file]");
   console.log(`creato: ${packFile.packAgent(rest[0], rest[1])}`);
@@ -1487,6 +1565,8 @@ try {
     await engine({ op: "resume", taskId: r.taskId, roles: r.roles, note: r.note, by: `${env.owner()} da terminale` });
   }
   else if (cmd === "close") await engine({ op: "close", taskId: a });
+  else if (cmd === "app") await appCommand(a, b, ...args.slice(2));
+  else if (cmd === "release") await releaseCommand(a, b, ...args.slice(2));
   else if (cmd) throw new Error(`comando sconosciuto: ${cmd} (yano --help)`);
   else console.log(USAGE);
 } catch (e) {

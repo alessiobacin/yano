@@ -9540,3 +9540,15 @@ Modificati: `src/config.mjs`, `src/engine.mjs`, `src/daemon.mjs`, `src/mcp.mjs`,
 - Un solo `staging` e una sola `production` per app (`409 STAGING_BUSY`).
 - `release_pending` non scade: la sospensione a tempo v29 (`reviewHours`) resta solo per
   `review_pending`; qui il task è già sospeso e aspetta una decisione (o `yano close`).
+
+### Nota di implementazione (backend t67)
+
+Aggiunte dichiarate, nessun cambio di comportamento del contratto:
+
+- `releases/<app>.json` ha in più `backups`: `[{ id, kind, at, prev }]`, e ogni dump sta in
+  `releases/<app>/<id>.dump` (0600). Serve al rollback: `backup` nella risposta è l'`id`.
+- La copia usa `COPY … TO STDOUT` sul driver già connesso, non `pg_dump`: il broker non ha i binari
+  di Postgres nel PATH garantito. Stesso risultato (produzione → staging, nessun file intermedio),
+  da rivedere quando i binari sono garantiti.
+- §E1 punto 1 è imposto quando almeno un'app è configurata (`enforceApp`): senza nessuna app in
+  `apps.json` yano non può sapere che un progetto è un'app. Il primo `yano app add` attiva il rifiuto.

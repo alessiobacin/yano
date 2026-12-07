@@ -13,6 +13,8 @@ import { createNotifier, isQuestion, send as sendTelegram } from "./notify.mjs";
 import { startTelegram } from "./telegram.mjs";
 import * as env from "./env.mjs";
 import * as vault from "./vault.mjs";
+import * as appsApi from "./apps.mjs";
+import { recordDecision } from "../broker/lib/broker/release.mjs";
 import * as diary from "./diary.mjs";
 import * as memory from "./memory.mjs";
 import { PORT as GATEWAY_PORT } from "./gateway.mjs";
@@ -386,6 +388,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
             await notify(task, { event: "commit_failed", step: e.step, reason: text });
           }
         }
+      } else if (e.type === "release") {
+        // Il broker è l'unico che esegue sui server: il motore chiede, lui fa (contratto t67, D).
+        save(task);
+        await releasePhase(task, e);
       } else if (e.type === "memory") {
         // Effetto del motore: senza attesa e senza mai propagare errori al task.
         try { remember(task, e.entries); }
@@ -393,6 +399,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } else if (e.type === "notify") {
         await notify(task, e);
         if (e.event === "task_review") await announceReview(task);
+        if (e.event === "release_pending") await announceRelease(task);
         if (e.event === "task_done") await release(task);
       } else if (e.type === "suspend") {
         await suspend(task);
@@ -672,6 +679,43 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     try { await deliver(text); } catch (err) { log(`telegram: ${err.message}`); }
   }
 
+  // Le due fasi del rilascio: staging e produzione passano dal broker, mai da un agente.
+  async function releasePhase(task, e) {
+    await run(task, (await releaseCall(task, e)).effects);
+  }
+
+  async function releaseCall(task, e) {
+    const release = task.release ?? {};
+    try {
+      if (e.phase === "staging") {
+        const out = await vault.call("/v1/release/staging", { app: task.app, commit: release.commit, taskId: task.id });
+        return engine.stagingDone(task, out);
+      }
+      const out = await vault.call("/v1/release/promote", { app: task.app, commit: release.commit, digest: release.digest, taskId: task.id });
+      return engine.promoteDone(task, out);
+    } catch (err) {
+      log(`[${task.id}] rilascio ${e.phase}: ${err.message}`);
+      return engine.releaseFailed(task, e.step, err.message);
+    }
+  }
+
+  // La consegna all'umano: URL compreso, perché serve a chi decide (contratto t67, H).
+  async function announceRelease(task) {
+    const app = appsApi.load().apps[task.app] ?? {};
+    const release = task.release ?? {};
+    const text = appsApi.releaseText(task, {
+      app: task.app,
+      commit: release.commit,
+      digest: release.digest,
+      stagingUrl: release.stagingUrl,
+      dataMode: release.dataMode,
+      protections: release.protections,
+      label: app.production?.live === true && !appsApi.loadRelease(task.app).environments?.production ? app.production.label : null,
+    });
+    try { herdrApi.alert?.(`yano: ${task.id} in staging`, text); } catch {}
+    try { await deliver(text); } catch (err) { log(`telegram: ${err.message}`); }
+  }
+
   // Worktree nuovo dal branch unito con la base aggiornata: le sessioni restano quelle dei passi.
   async function rework(task) {
     // Nel container il branch vive là dentro: lo controlla `resumeBoxWorktree`.
@@ -723,7 +767,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: boxes.AGENT_DIR } };
       await boxes.writeFile(task.team, where.promptFile, prompt);
     } else fs.writeFileSync(promptFile, prompt);
-    const secrets = env.envFor(task.team, team);
+    // I nomi di production non arrivano all'agente nemmeno se concessi (t67, G1).
+    const protectedNames = task.app ? appsApi.productionNames(appsApi.load().apps[task.app]) : [];
+    const secrets = env.envFor(task.team, team, protectedNames);
     // La sessione pi è quella del passo che l'agente sta per ricevere.
     const step = task.assignments?.[role]?.step;
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
@@ -1452,6 +1498,19 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Team da correggere, voce sana: sono guasti d'ambiente (v27, B).
       if (wanted && !available.includes(wanted)) throw envError(new Error(`il team ${teamName} non ha il playbook ${wanted} (${available.join(", ")})`));
       const playbook = loadPlaybook(wanted ?? team.playbook, teamName);
+      // L'app e i suoi ambienti si derivano dal progetto: un `app` passato da fuori non li sceglie (t67, F).
+      const appsState = appsApi.load();
+      const target = appsApi.appOf(project, appsState);
+      const appConfigured = Object.keys(appsState.apps).length > 0;
+      if (target) {
+        // §G1: nessun nome di production in development, nemmeno se concesso.
+        const forbidden = appsApi.productionNames(target.app);
+        const bad = creds.find((c) => forbidden.includes(c));
+        if (bad) throw new Error(`la credenziale ${bad} è di production: non si usa in development (usa un segreto di staging o dati finti)`);
+        const granted = [...(team.secrets ?? []), ...(env.grants()[teamName] ?? [])];
+        const leak = granted.find((n) => n === "*" || forbidden.includes(n));
+        if (leak) throw envError(new Error(`il team ${teamName} ha accesso a ${leak} (production): yano vault deny ${teamName} ${leak === "*" ? "'*'" : leak}`));
+      }
       for (const s of playbook.steps) for (const r of [s.role, s.review].filter(Boolean)) if (!team.agents[r]) throw envError(new Error(`il team ${teamName} non ha il ruolo ${r}`));
       // Prima il container: i controlli del team si fanno dentro.
       const inBox = boxed(team);
@@ -1510,7 +1569,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const memoryState = { enabled: memory.enabled(), written: [], deleted: [] };
       const { task, effects } = engine.createTask(playbook, { id, title, description: description ?? "", team: teamName, requestedBy, advisor, consults: [],
         // I modelli si congelano qui: un cambio di livello vale per i task nuovi, non per questo (v32, B-bis).
-        models: snapshotModels(team, playbook, levels), manager: { role: playbook.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...wt });
+        models: snapshotModels(team, playbook, levels), manager: { role: playbook.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...(target ? { app: target.name, project } : {}), ...(appConfigured ? { enforceApp: true } : {}), ...wt });
       tasks.set(id, task);
       save(task);
       // Il registro si aggiorna solo a task nato: un errore dopo non lascia una cartella registrata.
@@ -1670,6 +1729,35 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       return resumed;
     },
+    // Decisione umana sul rilascio (contratto t67, C/E2): approvazione monouso, poi la produzione.
+    async releaseDecision({ taskId, ok, note = "", by = env.owner() } = {}) {
+      const task = need(taskId);
+      const r = engine.releaseDecision(task, { ok, note, by });
+      if (!r.ok) throw new Error(r.error);
+      const release = task.release ?? {};
+      if (task.app && release.commit && release.digest) {
+        recordDecision({ controlDir: vault.dir, app: task.app, commit: release.commit, digest: release.digest, ok: !!ok, by, note, taskId: task.id });
+      }
+      await run(task, r.effects);
+      return engine.summarize(task);
+    },
+    // Gli ambienti di un'app: solo nomi validati e campi di §A, nessun valore di segreto.
+    async appEnvironments({ name, config } = {}) {
+      if (!name || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) throw new Error("nome dell'app non valido");
+      const state = appsApi.load();
+      const candidate = structuredClone(config ?? {});
+      const servers = vault.list().filter((s) => s.kind === "ssh").map((s) => s.name);
+      const errors = appsApi.validate(name, candidate, { servers, state });
+      if (errors.length) throw new Error(errors.join("; "));
+      // Come da `yano server check`: senza un controllo verde il task non nasce, quindi nemmeno l'app.
+      for (const where of ["staging", "production"]) {
+        const check = await vault.checkServer(candidate[where].server).catch((e) => ({ ok: false, reason: e.message }));
+        if (!check.ok) throw new Error(`server ${candidate[where].server}: ${check.reason ?? "yano server check non passa"}`);
+      }
+      state.apps[name] = candidate;
+      appsApi.save(state);
+      return { name, app: candidate };
+    },
     // L'utente conferma: il task si chiude come prima della v29 (worktree rimosso, branch conservato).
     async ok({ taskId, by = env.owner() } = {}) {
       const task = need(taskId);
@@ -1710,7 +1798,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     },
     async close({ taskId }) {
       const task = need(taskId);
-      if (task.status === "running") task.status = "cancelled";
+      // Accettato anche in attesa di una decisione sul rilascio: nessun task appeso (t67, E2.7).
+      if (["running", "release_pending", "releasing"].includes(task.status)) task.status = "cancelled";
       try {
         const step = Object.entries(task.steps).find(([, s]) => s.status !== "done" && s.status !== "pending")?.[0] ?? Object.keys(task.steps)[0];
         remember(task, memory.entries.cancelled(task, { step }));
@@ -2058,6 +2147,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     cancel: (taskId) => queued(() => ops.close({ taskId })),
     create: (args) => queued(() => ops.create(args)),
     approve: (args) => queued(() => ops.approve(args)),
+    release: (cmd) => queued(() => ops.releaseDecision({ taskId: cmd.taskId, ok: cmd.ok, note: cmd.note, by: `${env.owner()} da Telegram` })),
     async request(from, text) {
       if (!text.trim()) throw new Error("messaggio vuoto");
       if (!online.has(ORCH)) throw new Error("l'orchestratore non è collegato, riprova tra poco");
