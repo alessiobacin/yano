@@ -26,6 +26,8 @@ test("QA visuale non eseguita: rapporto scritto, diario not_run, notifica, QA as
   git("config", "user.email", "t@t");
   git("config", "user.name", "t");
   fs.writeFileSync(path.join(project, "a.txt"), "a\n");
+  fs.mkdirSync(path.join(project, "src"), { recursive: true });
+  fs.writeFileSync(path.join(project, "src", "app.css"), "body { margin: 0 }\n");
   git("add", "-A");
   git("commit", "-m", "init");
 

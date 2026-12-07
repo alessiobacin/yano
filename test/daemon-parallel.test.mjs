@@ -67,8 +67,8 @@ const create = (project, title = "prova", extra = {}) => call({ op: "create", pr
 const taskOf = (created) => daemon.tasks.get(created.id);
 const submit = (task, role, result) => call({ op: "submit", taskId: task.id, role, result });
 const planDone = async (task, paths, extra = {}) => {
-  await submit(task, "backend", { assignmentId: task.assignments.backend.id, verdict: "done", summary: "piano", frontend: "nessuna", paths, models: ["a"], ...extra });
-  return submit(task, "cto", { assignmentId: task.assignments.cto.id, verdict: "approved", summary: "ok", models: ["b"] });
+  await submit(task, "cto", { assignmentId: task.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths, models: ["a"], ...extra });
+  return submit(task, "reviewer", { assignmentId: task.assignments.reviewer.id, verdict: "approved", summary: "ok", models: ["b"] });
 };
 const workDone = (task, role, files = []) => submit(task, role, { assignmentId: task.assignments[role].id, verdict: "done", summary: "fatto", files, models: ["a"] });
 const finish = (task) => {
@@ -167,11 +167,11 @@ test("un file non dichiarato, scoperto dal diff, ferma il secondo senza perdere 
   assert.match(git(two.worktree, "log", "--pretty=%s"), /yano\(backend\)/, "il commit resta sul ramo");
 
   // Il primo finisce: il secondo riparte dallo stesso passo, lavoro intatto.
-  const round = two.steps.frontend.round;
+  const round = two.steps.backend.round;
   finish(one);
   await daemon.gate();
   assert.equal(two.paused ?? null, null);
-  assert.equal(two.steps.frontend.round, round, "round intatto");
+  assert.equal(two.steps.backend.round, round, "round intatto");
   assert.match(git(two.worktree, "log", "--pretty=%s"), /yano\(backend\)/, "nessun reset");
 });
 
@@ -224,10 +224,10 @@ test("la suite del task gira con TMPDIR della sua cartella temporanea", async ()
   const agent = connect();
   clients.push(agent);
   await new Promise((r) => agent.once("connect", r));
-  await agent.subscribeAsync(T.inbox(`${t.id}.cto`), { qos: 1 });
-  await submit(t, "backend", { assignmentId: t.assignments.backend.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/t/"], models: ["a"] });
+  await agent.subscribeAsync(T.inbox(`${t.id}.reviewer`), { qos: 1 });
+  await submit(t, "cto", { assignmentId: t.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/t/"], models: ["a"] });
   // Il revisore si ricollega sulla sessione del passo: adesso il motore esegue la suite del task.
-  await agent.send(T.presence(`${t.id}.cto`), { online: true }, { retain: true });
+  await agent.send(T.presence(`${t.id}.reviewer`), { online: true }, { retain: true });
   for (const end = Date.now() + 5000; !fs.existsSync(path.join(t.worktree, "suite-tmpdir.txt")) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
   assert.equal(fs.readFileSync(path.join(t.worktree, "suite-tmpdir.txt"), "utf8").trim(), t.tmp);
 });

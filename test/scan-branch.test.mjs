@@ -74,6 +74,20 @@ test("base non determinabile: la scansione resta piena, mai più stretta", { ski
   assert.ok(leaks(run(dir, { base: "ramo-che-non-esiste" })).some((f) => f.file === "secret.txt"));
 });
 
+test("gli artefatti in .yano/ non sono progetto: la scansione dei segreti li salta", { skip }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-artefatti-"));
+  git(dir, "init", "-q", "-b", "main");
+  // Token finto costruito a pezzi: il sorgente del test non contiene il valore intero.
+  const body = `{"token": "${"4fd548a6 58ca418c 920e6ddc e4a59db2".split(" ").join("")}"}\n`;
+  fs.mkdirSync(path.join(dir, ".yano", "tool-output"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "src"));
+  write(dir, ".yano/tool-output/call.log", body);
+  write(dir, "src/config.js", body);
+  // Il controllo in src/ prova che il valore fa scattare gitleaks: l'esclusione è di .yano/, non del caso.
+  // Il perimetro serve la seconda passata (cartella di lavoro), dove `.yano/` entrava in gioco.
+  assert.deepEqual(leaks(run(dir, { base: "main" })).map((f) => f.file), ["src/config.js"]);
+});
+
 test("il sorgente del test costruisce la chiave a pezzi", () => {
   const source = fs.readFileSync(new URL(import.meta.url), "utf8");
   assert.equal(source.includes(KEY), false);

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { HOME, ROOT, BROKER, teamDir, readJson, writeJson } from "./config.mjs";
+import { HOME, ROOT, BROKER, AUTO_MODEL, teamDir, readJson, writeJson } from "./config.mjs";
 import { agentSettings, readModels } from "./context.mjs";
 import { toolTimeoutMs, testTimeoutMs } from "./procs.mjs";
 
@@ -28,7 +28,7 @@ export const ORCHESTRATOR = { workspace: "yano", extensions: ["caveman"] };
 export const ORCHESTRATOR_TOOLS = [
   "yano_teams", "yano_status", "yano_queue", "yano_health", "yano_create_task", "yano_choice", "yano_retry",
   "yano_approve", "yano_close", "yano_recurring", "yano_projects", "yano_git", "yano_service", "yano_logs",
-  "yano_design", "yano_team_import",
+  "yano_design", "yano_team_import", "yano_app_environments",
 ];
 export const EXTENSIONS = {
   ponytail: path.join(ROOT, "node_modules", "@dietrichgebert", "ponytail", "pi-extension", "index.js"),
@@ -106,6 +106,8 @@ export function usableMcp(mcp = {}, values = {}, { vault } = {}) {
 
 // box: l'agente gira nel container del team; percorsi e collegamenti sono quelli di dentro.
 export function agentCommand({ id, role, cwd, team, spec, promptFile, step, extensions = [], agentDir = AGENT_DIR, box, allowTools }) {
+  // Nessun agente parte senza un modello esplicito: il routing automatico non si sa chi lo serve.
+  if (!spec.model || spec.model === AUTO_MODEL) throw Object.assign(new Error(`nessun modello esplicito per ${role} (${id}): lancio rifiutato`), { id, role });
   const root = box?.root ?? ROOT;
   const inside = (p) => (box ? path.posix.join(root, path.relative(ROOT, p)) : p);
   // --session-id: la sessione è del passo; un agente riavviato riprende la sua conversazione.
@@ -118,7 +120,7 @@ export function agentCommand({ id, role, cwd, team, spec, promptFile, step, exte
   if (allowTools) args.push("--tools", allowTools.join(","));
   for (const s of spec.skills ?? []) args.push("--skill", inside(path.join(teamDir(team), "skills", s)));
   if (spec.excludeTools?.length) args.push("--exclude-tools", spec.excludeTools.join(","));
-  if (spec.model && spec.model !== "llmproxy") args.push("--provider", "llmproxy", "--model", spec.model);
+  args.push("--provider", "llmproxy", "--model", spec.model);
   const env = { PI_CODING_AGENT_DIR: box?.agentDir ?? agentDir, PONYTAIL_DEFAULT_MODE: "full", YANO_AGENT: id, YANO_ROLE: role, YANO_ROOT: root, YANO_MCP: JSON.stringify(spec.mcp ?? {}), YANO_BASH_TIMEOUT_MS: String(toolTimeoutMs()), YANO_TEST_TIMEOUT_MS: String(testTimeoutMs()) };
   // Nel container broker e password sono già impostati all'avvio.
   if (!box) Object.assign(env, { YANO_BROKER: BROKER, YANO_HOME: HOME });

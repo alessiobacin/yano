@@ -15,6 +15,8 @@ const SEMGREP_SEVERITY = { ERROR: "high", WARNING: "medium", INFO: "low" };
 // OSV riporta le severità di GitHub (MODERATE compreso).
 const OSV_SEVERITY = { critical: "critical", high: "high", moderate: "medium", medium: "medium", low: "low" };
 export const RULES_DIR = path.join(ROOT, "src", "scan", "semgrep");
+// Regole di default più l'esclusione degli artefatti di yano (`.yano/`), che non sono progetto.
+export const GITLEAKS_CONFIG = path.join(ROOT, "src", "scan", "gitleaks.toml");
 
 export const toolsFile = () => process.env.YANO_SCAN_TOOLS || path.join(ROOT, "src", "scan", "tools.json");
 
@@ -94,7 +96,7 @@ function gitleaksPasses(t, root, scope) {
 function runTool(name, t, { root, lockfile, outDir, exec, args: base = t.args }) {
   const reportFile = path.join(outDir, `${name}.raw.json`);
   const args = (base ?? []).map((a) =>
-    a === "{rules}" ? RULES_DIR : a === "{dir}" ? "." : a === "{lockfile}" ? path.basename(lockfile) : a === "{report}" ? reportFile : a,
+    a === "{rules}" ? RULES_DIR : a === "{config}" ? GITLEAKS_CONFIG : a === "{dir}" ? "." : a === "{lockfile}" ? path.basename(lockfile) : a === "{report}" ? reportFile : a,
   );
   fs.mkdirSync(outDir, { recursive: true });
   const r = exec({ bin: t.bin, args, cwd: root });

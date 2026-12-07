@@ -124,6 +124,9 @@ const mkProject = (name) => {
   git(project, "config", "user.name", "t");
   fs.writeFileSync(path.join(project, "suite.mjs"), "console.log('# pass 1\\n# fail 0');\n");
   fs.writeFileSync(path.join(project, "a.txt"), "a\n");
+  // Un foglio di stile: il progetto ha un'interfaccia, quindi la ricetta ha frontend e QA visuale.
+  fs.mkdirSync(path.join(project, "src"), { recursive: true });
+  fs.writeFileSync(path.join(project, "src", "app.css"), "body { margin: 0 }\n");
   git(project, "add", "-A");
   git(project, "commit", "-m", "init");
   return project;
@@ -132,7 +135,8 @@ const mkProject = (name) => {
 const VERDICT = { work: "done", review: "approved", gate: "passed", cleanup: "done", conflict: "done", judgment: "done" };
 // Un task che arriva da solo al merge: gli agenti finti consegnano quello che il loro tipo richiede.
 async function toReview(project, { title = "prova" } = {}) {
-  const task = await call({ op: "create", project, title, team: "dev" });
+  // La ricetta completa: frontend, backend, QA, scansione e revisione di sicurezza.
+  const task = await call({ op: "create", project, title, team: "dev", development: "approfondito" });
   const live0 = daemon.tasks.get(task.id);
   live0.advisor = null;
   for (const role of roles.get(task.id)) {
@@ -367,8 +371,8 @@ test("un team in container non può confermare", async () => {
 });
 
 test("team in container: la ripresa rifà il worktree dal branch, non lo ricrea", { timeout: 60_000 }, async () => {
-  const project = fs.mkdtempSync(path.join(tmp, "box-proj-"));
-  fs.mkdirSync(path.join(project, ".git"), { recursive: true });
+  // Un repository vero: la forma del progetto la legge il motore sul Mac (contratto v37, B).
+  const project = mkProject("box-proj");
   inBox = true;
   try {
     boxCalls.length = 0;

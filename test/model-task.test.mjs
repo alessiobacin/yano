@@ -1,4 +1,4 @@
-// Motore puro: i task già bloccati dal controllo non indipendente (contratto v34, task t73).
+// Motore puro: i task già bloccati dal controllo non indipendente (contratto v38, task t73).
 // La storia degli autori non si riscrive: si cambiano i soli modelli di controllo nello snapshot del
 // task, e il retry riparte dal controllo. Nessun file della home, nessun processo, nessun git.
 import test from "node:test";
