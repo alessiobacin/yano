@@ -276,3 +276,11 @@ richieste rifiutate (403/409/422) sono registrate.
   test usano porte effimere (`listen(0)`), per non collidere.
 - Tutte le credenziali nei test sono finte e generate al volo (host key ssh2
   generata, password random, host `127.0.0.1`).
+
+## v34 — risolutore 2FA (task t69)
+
+Il secondo fattore (TOTP, email, SMS, push) lo risolve **il broker**: l'agente riceve solo
+`storageState` e non vede mai codici, seed o chiavi. Il contratto completo — metodi, campi `mfa`,
+errori `422/424/403/409/503/502/504`, webhook `/v1/hooks/sms/{service}` solo tailnet con firma HMAC,
+audit con il solo campo `mfa` — è in [`../../docs/api-contract.md`](../../docs/api-contract.md),
+sezione «Contratto v34» (vincolante).

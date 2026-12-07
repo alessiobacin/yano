@@ -21,6 +21,8 @@ import { classifyDbBody, dbCommand, defaultConnect, runDb, validateDb } from './
 import { McpProxy, runProgram, useOf } from './program.mjs';
 import { callMcpHttp } from './mcphttp.mjs';
 import { makeRateLimiter } from './ratelimit.mjs';
+import { createSmsStore, handleSmsHook } from '../mfa/sms.mjs';
+import { assertTailnetBind } from '../mfa/tailnet.mjs';
 
 export const VERSION = '0.1.0';
 
@@ -28,6 +30,8 @@ function targetOf(s) {
   if (s.kind === 'ssh') return { host: s.host, port: s.port, user: s.deploy?.user ?? s.user };
   if (s.kind === 'web' || s.kind === 'api') return { origin: s.origin };
   if (s.kind === 'db') return { engine: s.engine, host: s.host, port: s.port, database: s.database };
+  // di un seed TOTP escono solo i metadati: il seed non compare mai
+  if (s.kind === 'totp') return { issuer: s.issuer ?? null, account: s.account ?? null, digits: s.digits, period: s.period };
   return {};
 }
 
@@ -66,7 +70,8 @@ function timeout(body, def, max) {
 
 /**
  * Broker: unico detentore della cassaforte. Nessuna rotta amministrativa.
- * Due trasporti (socket Unix e 127.0.0.1) sullo stesso handler.
+ * Due trasporti (socket Unix e 127.0.0.1) sullo stesso handler, più il listener dei webhook SMS
+ * che sta solo sulla tailnet.
  */
 export async function startBroker({
   home = defaultHome(),
@@ -78,11 +83,19 @@ export async function startBroker({
   engine = engineKind(),
   connect = defaultConnect(),
   lookup,
+  hooksBind = process.env.YSECRET_HOOKS_BIND,
+  hooksPort = Number(process.env.YSECRET_HOOKS_PORT || 3201),
+  login = runLogin,
+  mfaDeps = {},
 } = {}) {
   let vault = loadVault(home, passphrase);
+  // un bind fuori dalla tailnet va rifiutato prima di aprire qualunque listener
+  const hooksAddr = assertTailnetBind(hooksBind);
   let stamp = vaultStamp(home);
   const startedAt = Date.now();
   const limiter = makeRateLimiter();
+  // un codice SMS vive solo qui, in memoria: chi ha il processo ha già la cassaforte
+  const smsStore = createSmsStore();
 
   // la cassaforte può essere modificata solo dall'amministrazione locale: si ricarica su cambiamento
   const current = () => {
@@ -103,7 +116,7 @@ export async function startBroker({
     onLine: (line) => appendAudit({ ts: new Date().toISOString(), action: 'mcp', client: 'broker', result: 'output', line }, home),
   });
 
-  const handler = async (req, res) => {
+  const handler = async (req, res, opts = {}) => {
     const vaultNow = current();
     const redact = makeRedactor(Object.entries(vaultNow.secrets).flatMap(([n, s]) => secretValues(n, s)));
     let client = 'unknown';
@@ -167,6 +180,31 @@ export async function startBroker({
 
     try {
       const path = new URL(req.url, 'http://broker').pathname;
+
+      // Webhook del gateway SMS: autenticato dalla firma HMAC, non dal token dell'agente.
+      // Vive solo sul listener tailnet: su loopback e socket unix la rotta non esiste.
+      const hook = /^\/v1\/hooks\/sms\/([^/]+)$/.exec(path);
+      if (hook && opts.hooks) {
+        action = 'mfa-hook';
+        client = 'gateway';
+        secretName = decodeURIComponent(hook[1]);
+        if (req.method !== 'POST') throw new YError('METHOD_NOT_ALLOWED', `il webhook SMS accetta solo POST: ${req.method}`);
+        const raw = (await readRaw(req, 64 * 1024)).toString('utf8');
+        try {
+          const out = handleSmsHook({ service: secretName, raw, headers: req.headers, secrets: vaultNow.secrets, store: smsStore });
+          // nessun valore: solo che il webhook è stato accettato
+          audit({ secret: secretName, action, mfa: 'sms', result: 'ok' });
+          return json(res, 200, out);
+        } catch (e) {
+          // un webhook rifiutato si registra senza corpo e senza dettagli
+          audit({ secret: secretName, action, mfa: 'sms', result: 'error', errorCode: e?.code ?? 'INTERNAL' });
+          throw e;
+        }
+      }
+
+      // Sui listener dell'agente (loopback e socket unix) la rotta del webhook non esiste proprio.
+      if (/^\/v1\/hooks\/sms\/[^/]+$/.test(path) && !opts.hooks) throw new YError('NOT_FOUND', `rotta non disponibile: ${req.method} ${path}`);
+
       const token = bearer(req);
       // Identità: token del team (policy) oppure token della cassaforte creato dall'amministrazione locale.
       const policyId = authenticate({ home: controlDir, token });
@@ -307,11 +345,13 @@ export async function startBroker({
         // di tutti i segreti potrebbe rompere una sessione legittima per collisione
         const redactSecret = makeRedactor(secretValues(secretName, secret));
         try {
-          const out = await runLogin({ secret, home, timeoutMs, kind: engine, redact: redactSecret });
-          audit({ secret: secretName, action, target: secret.origin, result: 'ok' });
-          return json(res, 200, { secret: secretName, ...out });
+          const out = await login({ secret, home, timeoutMs, kind: engine, redact: redactSecret, mfa: { secretName, secrets: vaultNow.secrets, store: smsStore, deps: mfaDeps, lookup } });
+          // il metodo usato resta un metadato del registro: la risposta non cambia (contratto v2)
+          const { mfa: usedMfa, ...loginOut } = out;
+          audit({ secret: secretName, action, target: secret.origin, result: 'ok', mfa: usedMfa ?? undefined });
+          return json(res, 200, { secret: secretName, ...loginOut });
         } catch (e) {
-          audit({ secret: secretName, action, target: secret.origin, result: 'error', errorCode: e?.code ?? 'INTERNAL' });
+          audit({ secret: secretName, action, target: secret.origin, result: 'error', errorCode: e?.code ?? 'INTERNAL', mfa: secret.mfa?.method });
           throw e;
         }
       }
@@ -461,6 +501,20 @@ export async function startBroker({
     chmodSync(socketPath, 0o600);
     seenSocket = socketPath;
     servers.push(sock);
+  }
+
+  // Listener dei webhook: solo tailnet, verificato qui. Assente = hook disabilitato.
+  if (hooksAddr) {
+    const hooks = http.createServer(async (req, res) => {
+      const path = new URL(req.url, 'http://broker').pathname;
+      if (!/^\/v1\/hooks\/sms\/[^/]+$/.test(path)) return sendError(res, new YError('NOT_FOUND', `rotta non disponibile: ${req.method} ${path}`));
+      return handler(req, res, { hooks: true });
+    });
+    await new Promise((resolve, reject) => {
+      hooks.once('error', reject);
+      hooks.listen(hooksPort, hooksAddr, resolve);
+    });
+    servers.push(hooks);
   }
 
   const addr = tcp ? server.address() : null;

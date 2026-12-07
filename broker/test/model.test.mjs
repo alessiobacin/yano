@@ -223,3 +223,67 @@ test('generic: il comando dichiarato non deve essere scrivibile dagli altri uten
   );
   assert.equal(normalizeSecret('X', { kind: 'generic', value: 'v', use: { type: 'program', mode: 'exec', command: ok, env: 'ENV_X' } }).use.command, ok);
 });
+
+// --- v34: secondo fattore dichiarato sul segreto e seed TOTP come segreto a sé ---
+
+const SEED_B32 = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'; // 20 byte ASCII: seed finto, non un segreto vero
+
+test('mfa totp: metodo dichiarato, seed solo per nome', () => {
+  const s = normalizeSecret('BANCA', { kind: 'web', origin: 'https://app.test', loginUrl: 'https://app.test/login', fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'u', password: 'p', mfa: { method: 'totp', totp: { secret: 'TOTP_GITHUB' } } });
+  assert.equal(s.mfa.method, 'totp');
+  assert.equal(s.mfa.totp.secret, 'TOTP_GITHUB');
+  const plain = normalizeSecret('BANCA2', { kind: 'web', origin: 'https://app.test', loginUrl: 'https://app.test/login', fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'u', password: 'p' });
+  assert.equal(plain.mfa, undefined);
+});
+
+test('mfa email: TLS obbligatorio, porta 993 di default, regola per mittente', () => {
+  const mfa = { method: 'email', email: { host: 'imap.test', tls: true, user: 'me@test', password: 'pw-imap', from: 'no-reply@test', codePattern: '\\b(\\d{6})\\b' } };
+  const s = normalizeSecret('BANCA', { kind: 'web', origin: 'https://app.test', loginUrl: 'https://app.test/login', fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'u', password: 'p', mfa });
+  assert.equal(s.mfa.email.port, 993);
+  assert.equal(s.mfa.email.mailbox, 'INBOX');
+  assert.equal(s.mfa.email.maxAgeSec, 300);
+  assert.throws(() => normalizeSecret('X', { kind: 'web', origin: 'https://app.test', loginUrl: 'https://app.test/login', fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'u', password: 'p', mfa: { method: 'email', email: { ...mfa.email, tls: false } } }), /tls/i);
+});
+
+test('mfa: metodi e campi obbligatori, valori coerenti', () => {
+  const web = { kind: 'web', origin: 'https://app.test', loginUrl: 'https://app.test/login', fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'u', password: 'p' };
+  const bad = (mfa) => () => normalizeSecret('X', { ...web, mfa });
+  assert.throws(bad({ method: 'magia' }), /method/);
+  assert.throws(bad({ method: 'sms', sms: { sender: '+390000000000', codePattern: '\\d{6}' } }), /signingKey/);
+  assert.throws(bad({ method: 'push', push: { mcp: 'ANDROID_MCP', textPattern: 'x' } }), /app/);
+  assert.throws(bad({ method: 'push', push: { mcp: 'ANDROID_MCP', app: 'com.test' } }), /textPattern/);
+  assert.throws(bad({ method: 'totp' }), /totp/);
+  assert.throws(bad({ method: 'totp', totp: { secret: '' } }), /secret/);
+  // campi extra ignorati, valori di default coerenti
+  const sms = normalizeSecret('X', { ...web, mfa: { method: 'sms', sms: { signingKey: 'k-firma-sms', sender: '+39 000 000 0000', codePattern: '\\d{6}', extra: 'ignorato' } } }).mfa.sms;
+  assert.equal(sms.maxSkewSec, 300);
+  assert.equal(sms.codeTtlSec, 120);
+  assert.equal(Object.hasOwn(sms, 'extra'), false);
+  const push = normalizeSecret('X', { ...web, mfa: { method: 'push', push: { mcp: 'ANDROID_MCP', app: 'com.banca.app', textPattern: 'Conferma accesso' } } }).mfa.push;
+  assert.equal(push.timeoutSec, 90);
+  assert.equal(push.clockSkewSec, 60);
+});
+
+test('kind totp: seed cifrato nel vault, base32 validato, mai nei metadati', () => {
+  const s = normalizeSecret('TOTP_GITHUB', { kind: 'totp', seed: SEED_B32, issuer: 'GitHub', account: 'me@test' });
+  assert.equal(s.kind, 'totp');
+  assert.equal(s.digits, 6);
+  assert.equal(s.period, 30);
+  assert.equal(s.algorithm, 'SHA1');
+  assert.equal(s.issuer, 'GitHub');
+  assert.throws(() => normalizeSecret('T', { kind: 'totp', seed: 'non-base32!' }), /base32/);
+  assert.throws(() => normalizeSecret('T', { kind: 'totp', seed: 'MZXW6YTB' }), /10 byte/);
+});
+
+test('secretValues include seed TOTP, password IMAP e chiave SMS', () => {
+  const totp = normalizeSecret('TOTP_GITHUB', { kind: 'totp', seed: SEED_B32 });
+  assert.deepEqual(secretValues('TOTP_GITHUB', totp).map(([, v]) => v), [SEED_B32]);
+  const web = { kind: 'web', origin: 'https://app.test', loginUrl: 'https://app.test/login', fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'u', password: 'p' };
+  const email = normalizeSecret('E', { ...web, mfa: { method: 'email', email: { host: 'imap.test', tls: true, user: 'me@test', password: 'pw-imap-1234', from: 'n@test', codePattern: '\\d{6}' } } });
+  assert.ok(secretValues('E', email).map(([, v]) => v).includes('pw-imap-1234'));
+  const sms = normalizeSecret('S', { ...web, mfa: { method: 'sms', sms: { signingKey: 'k-firma-sms-1234', sender: '+390000000000', codePattern: '\\d{6}' } } });
+  assert.ok(secretValues('S', sms).map(([, v]) => v).includes('k-firma-sms-1234'));
+  // il redattore li oscura davvero
+  const redact = makeRedactor(secretValues('S', sms));
+  assert.equal(redact('chiave: k-firma-sms-1234'), 'chiave: [REDACTED:S]');
+});

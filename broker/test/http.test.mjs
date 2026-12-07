@@ -307,3 +307,41 @@ test('/v1/http: traversal con 1..6 giri di encoding resta sempre 403 e non tocca
     await upstream.close();
   }
 });
+
+// v34: la rotta del webhook SMS non esiste sul trasporto dell'agente (loopback e socket unix).
+test('webhook SMS: non raggiungibile su loopback né sul socket unix', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ysecret-hooks-'));
+  const data = emptyVault();
+  data.secrets.BANCA = normalizeSecret('BANCA', {
+    kind: 'web',
+    origin: 'https://app.example.com',
+    loginUrl: 'https://app.example.com/login',
+    fields: { user: '#u', pass: '#p', submit: '#s' },
+    username: 'me@example.com',
+    password: 'Pw-Web-123',
+    mfa: { method: 'sms', sms: { signingKey: ['k', 'firma', 'http'].join('-'), sender: '+390000000000', codePattern: '\\d{6}' } },
+  });
+  data.tokens['agent-ci'] = { hash: hashToken('tok-agent'), allow: ['*'], createdAt: new Date().toISOString() };
+  writeVault(home, PASS, data);
+  const socketPath = join(home, 'broker.sock');
+  const broker = await startBroker({ home, passphrase: PASS, port: 0, socketPath });
+  try {
+    for (const via of ['tcp', 'unix']) {
+      const options = via === 'tcp' ? { host: '127.0.0.1', port: broker.port } : { socketPath };
+      const res = await new Promise((resolve, reject) => {
+        const req = http.request({ ...options, path: '/v1/hooks/sms/BANCA', method: 'POST', headers: { 'content-type': 'application/json' } }, (r) => {
+          let body = '';
+          r.on('data', (d) => (body += d));
+          r.on('end', () => resolve({ status: r.statusCode, body }));
+        });
+        req.on('error', reject);
+        req.end('{}');
+      });
+      assert.equal(res.status, 404, `rotta assente sul trasporto ${via}`);
+      assert.equal(JSON.parse(res.body).error.code, 'NOT_FOUND');
+      assert.ok(!res.body.includes('k-firma-http'), 'nessun valore in risposta');
+    }
+  } finally {
+    await broker.close();
+  }
+});

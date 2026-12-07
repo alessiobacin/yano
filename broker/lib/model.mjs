@@ -2,6 +2,7 @@ import ssh2 from 'ssh2';
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { YError } from './errors.mjs';
+import { seedBytes } from './mfa/totp.mjs';
 
 // v13: maiuscole ammesse (i server si chiamano COMMON), resto invariato
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -208,7 +209,92 @@ function normalizeGeneric(def) {
   return { kind: 'generic', value: secretText(def.value, 'valore', 65536), use: normalizeUse(def.use) };
 }
 
+const MFA_METHODS = new Set(['totp', 'email', 'sms', 'push']);
+
+function int(value, field, def, min, max) {
+  if (value === undefined) return def;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min || n > max) throw new YError('BAD_REQUEST', `${field} deve essere un intero tra ${min} e ${max}`);
+  return n;
+}
+
+/** Regola di estrazione del codice: una sola regex con un gruppo catturante. */
+function codePattern(value, field) {
+  const p = reqString(value, field);
+  if (p.length > 200) throw new YError('BAD_REQUEST', `${field}: massimo 200 caratteri`);
+  let re;
+  try {
+    re = new RegExp(p);
+  } catch {
+    throw new YError('BAD_REQUEST', `${field} non è un espressione regolare valida`);
+  }
+  if (re.global) throw new YError('BAD_REQUEST', `${field}: niente flag globale`);
+  return p;
+}
+
+/**
+ * Secondo fattore dichiarato sul servizio: un solo metodo, con i suoi campi.
+ * È la sola via con cui il broker risolve il codice al posto dell'agente.
+ */
+export function normalizeMfa(mfa) {
+  if (typeof mfa !== 'object' || Array.isArray(mfa) || mfa === null) throw new YError('BAD_REQUEST', 'mfa non valido: serve {method, …}');
+  const method = mfa.method;
+  if (!MFA_METHODS.has(method)) throw new YError('BAD_REQUEST', 'mfa.method deve essere totp, email, sms o push');
+  const out = { method };
+  if (method === 'totp') {
+    const t = mfa.totp ?? {};
+    out.totp = { secret: reqString(t.secret, 'mfa.totp.secret') };
+    return out;
+  }
+  if (method === 'email') {
+    const e = mfa.email ?? {};
+    if (e.tls !== undefined && e.tls !== true) throw new YError('BAD_REQUEST', 'mfa.email.tls deve essere true: IMAP in chiaro vietato');
+    const user = reqString(e.user, 'mfa.email.user');
+    out.email = {
+      host: reqString(e.host, 'mfa.email.host'),
+      port: int(e.port, 'mfa.email.port', 993, 1, 65535),
+      tls: true,
+      user,
+      password: reqString(e.password, 'mfa.email.password'),
+      mailbox: e.mailbox === undefined ? 'INBOX' : reqString(e.mailbox, 'mfa.email.mailbox'),
+      from: reqString(e.from, 'mfa.email.from'),
+      codePattern: codePattern(e.codePattern, 'mfa.email.codePattern'),
+      maxAgeSec: int(e.maxAgeSec, 'mfa.email.maxAgeSec', 300, 10, 86400),
+    };
+    return out;
+  }
+  if (method === 'sms') {
+    const s = mfa.sms ?? {};
+    out.sms = {
+      signingKey: secretText(s.signingKey, 'mfa.sms.signingKey', 8192),
+      sender: reqString(s.sender, 'mfa.sms.sender'),
+      codePattern: codePattern(s.codePattern, 'mfa.sms.codePattern'),
+      maxSkewSec: int(s.maxSkewSec, 'mfa.sms.maxSkewSec', 300, 10, 86400),
+      codeTtlSec: int(s.codeTtlSec, 'mfa.sms.codeTtlSec', 120, 10, 3600),
+    };
+    return out;
+  }
+  const p = mfa.push ?? {};
+  out.push = {
+    mcp: reqString(p.mcp, 'mfa.push.mcp'),
+    app: reqString(p.app, 'mfa.push.app'),
+    textPattern: reqString(p.textPattern, 'mfa.push.textPattern'),
+    timeoutSec: int(p.timeoutSec, 'mfa.push.timeoutSec', 90, 5, 600),
+    clockSkewSec: int(p.clockSkewSec, 'mfa.push.clockSkewSec', 60, 0, 600),
+  };
+  return out;
+}
+
 export function normalizeSecret(name, def = {}) {
+  const out = normalizeBase(name, def);
+  // il secondo fattore è un campo facoltativo di qualunque tipo di segreto: assente = invariato,
+  // null = rimosso (`yano vault mfa <servizio> --clear`)
+  if (def.mfa === null) return out;
+  if (def.mfa !== undefined) out.mfa = normalizeMfa(def.mfa);
+  return out;
+}
+
+function normalizeBase(name, def = {}) {
   if (!NAME_RE.test(String(name ?? ''))) {
     throw new YError('BAD_REQUEST', 'nome non valido: usa lettere, cifre e . _ -, max 64');
   }
@@ -268,7 +354,18 @@ export function normalizeSecret(name, def = {}) {
   if (kind === 'api') return normalizeApi(def);
   if (kind === 'db') return normalizeDb(def);
   if (kind === 'generic') return normalizeGeneric(def);
-  throw new YError('BAD_REQUEST', 'kind deve essere ssh, web, api, db o generic');
+  if (kind === 'totp') {
+    // il seed vive solo qui, cifrato: validarlo all'ingresso evita codici sbagliati al login
+    const seed = String(secretText(def.seed, 'seed')).trim();
+    seedBytes(seed); // base32 e lunghezza minima, prima di salvare
+    const algorithm = String(def.algorithm ?? 'SHA1').toUpperCase();
+    if (!['SHA1', 'SHA256', 'SHA512'].includes(algorithm)) throw new YError('BAD_REQUEST', 'algorithm deve essere SHA1, SHA256 o SHA512');
+    const out = { kind: 'totp', seed, digits: int(def.digits, 'digits', 6, 6, 10), period: int(def.period, 'period', 30, 1, 3600), algorithm };
+    if (def.issuer !== undefined) out.issuer = reqString(def.issuer, 'issuer');
+    if (def.account !== undefined) out.account = reqString(def.account, 'account');
+    return out;
+  }
+  throw new YError('BAD_REQUEST', 'kind deve essere ssh, web, api, db, generic o totp');
 }
 
 /** Valori da oscurare nell'output: mai esposti, sempre presenti al redattore. */
@@ -290,6 +387,11 @@ export function secretValues(name, s) {
     out.push([name, s.password]);
   } else if (s.kind === 'generic') {
     out.push([name, s.value]);
+  } else if (s.kind === 'totp') {
+    out.push([name, s.seed]);
   }
+  // credenziali del secondo fattore: password IMAP e chiave di firma del gateway SMS
+  if (s.mfa?.email?.password) out.push([name, s.mfa.email.password]);
+  if (s.mfa?.sms?.signingKey) out.push([name, s.mfa.sms.signingKey]);
   return out.filter(([, v]) => typeof v === 'string' && v.length > 0);
 }

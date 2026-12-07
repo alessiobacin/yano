@@ -2,6 +2,8 @@ import { chromium } from 'playwright-core';
 import { YError } from '../errors.mjs';
 import { originOf } from '../model.mjs';
 import { engineKind, startEngine } from './engine.mjs';
+import { resolveCode } from '../mfa/index.mjs';
+import { awaitPushApproval } from '../mfa/push.mjs';
 
 const CAPTCHA_SELECTORS = [
   'iframe[src*="recaptcha"]',
@@ -37,11 +39,11 @@ function assertOrigin(url, origin) {
   if (got !== origin) throw new YError('ORIGIN_MISMATCH', `origine ${got ?? url} diversa da quella autorizzata ${origin}`);
 }
 
-async function assertNoChallenge(page) {
+async function challenge(page) {
   const captcha = await page.evaluate((sels) => sels.some((s) => !!document.querySelector(s)), CAPTCHA_SELECTORS);
   if (captcha) throw new YError('CAPTCHA_DETECTED', 'CAPTCHA rilevato: mi fermo, nessun aggiramento');
   const otp = await page.evaluate((sel) => !!document.querySelector(sel), OTP_SELECTOR);
-  if (otp) throw new YError('MFA_REQUIRED', 'secondo fattore richiesto: mi fermo, nessun aggiramento');
+  return { otp };
 }
 
 /** Il form che contiene la password deve postare solo sull'origine autorizzata. */
@@ -59,8 +61,7 @@ async function assertFormOrigin(page, passSelector, origin) {
   }
 }
 
-/** Difesa in profondità: nessuna richiesta verso origini diverse da quella autorizzata. */
-async function blockForeignRequests(page, origin) {
+/** Difesa in profondità: nessuna richiesta verso origini diverse da quella autorizzata. */async function blockForeignRequests(page, origin) {
   try {
     await page.route('**/*', (route) => {
       const url = route.request().url();
@@ -88,8 +89,7 @@ export function filterState(state, origin) {
   return { cookies, origins };
 }
 
-/** Un sito rotto può riflettere la password in cookie o localStorage: la si oscura prima di consegnare. */
-function sanitize(state, redact) {
+/** Un sito rotto può riflettere la password in cookie o localStorage: la si oscura prima di consegnare. */function sanitize(state, redact) {
   const text = JSON.stringify(state);
   const clean = redact(text);
   if (clean === text) return state;
@@ -101,10 +101,27 @@ function sanitize(state, redact) {
 }
 
 /**
+ * Dopo l'approvazione push la pagina deve arrivare alla sessione autorizzata: si ricarica finché
+ * il secondo fattore non è sparito e c'è una sessione. Il broker non forza nulla.
+ */
+async function waitAuthorized({ page, context, secret, timeoutMs }) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const { otp } = await challenge(page);
+    const state = filterState(await context.storageState(), secret.origin);
+    if (!otp && (state.cookies.length || state.origins.length)) return;
+    if (Date.now() >= deadline) throw new YError('TIMEOUT', "la pagina non è arrivata alla sessione autorizzata dopo l'approvazione");
+    await page.waitForTimeout(300);
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs }).catch(() => {});
+    assertOrigin(page.url(), secret.origin);
+  }
+}
+
+/**
  * Il broker apre un browser proprio, digita le credenziali solo sull'origine esatta
  * e restituisce al client esclusivamente la sessione di quell'origine.
  */
-export async function runLogin({ secret, home: h, timeoutMs = 60000, kind = engineKind(), redact = (s) => s }) {
+export async function runLogin({ secret, home: h, timeoutMs = 60000, kind = engineKind(), redact = (s) => s, mfa = {} }) {
   const allowPrivateNetwork = isPrivateHost(new URL(secret.origin).hostname) || process.env.YSECRET_ALLOW_PRIVATE === '1';
   const engine = await startEngine({ kind, home: h, allowPrivateNetwork });
   let browser;
@@ -116,9 +133,11 @@ export async function runLogin({ secret, home: h, timeoutMs = 60000, kind = engi
     assertOrigin(page.url(), secret.origin);
 
     await blockForeignRequests(page, secret.origin);
-    await assertNoChallenge(page);
+    const first = await challenge(page);
+    if (first.otp) throw new YError('MFA_REQUIRED', 'secondo fattore richiesto prima delle credenziali: mi fermo');
     await assertFormOrigin(page, secret.fields.pass, secret.origin);
 
+    const submittedAt = Date.now();
     await page.fill(secret.fields.user, secret.username, { timeout: timeoutMs });
     await page.fill(secret.fields.pass, secret.password, { timeout: timeoutMs });
     await page.click(secret.fields.submit, { timeout: timeoutMs });
@@ -127,13 +146,37 @@ export async function runLogin({ secret, home: h, timeoutMs = 60000, kind = engi
     await page.waitForTimeout(300);
 
     assertOrigin(page.url(), secret.origin);
-    await assertNoChallenge(page);
+    const second = await challenge(page);
+    let method = null;
+    let code = null;
+    if (second.otp) {
+      // il codice lo risolve il broker: all'agente resta solo la sessione
+      if (!secret.mfa) throw new YError('MFA_REQUIRED', 'secondo fattore richiesto: mi fermo, nessun aggiramento');
+      const resolved = await resolveCode({ secret, secretName: mfa.secretName, secrets: mfa.secrets, store: mfa.store, deps: mfa.deps, waitMs: Math.min(timeoutMs, 60000) });
+      method = resolved.method;
+      code = resolved.code;
+      await page.fill(OTP_SELECTOR, resolved.code, { timeout: timeoutMs });
+      await page.press(OTP_SELECTOR, 'Enter');
+      await page.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
+      await page.waitForTimeout(300);
+      assertOrigin(page.url(), secret.origin);
+      const third = await challenge(page);
+      if (third.otp) throw new YError('MFA_CODE_NOT_FOUND', 'il codice inserito non è stato accettato');
+    } else if (secret.mfa?.method === 'push') {
+      // trigger senza campo OTP: si attende l'approvazione della notifica già inviata dal servizio
+      await awaitPushApproval({ cfg: secret.mfa.push, secret: mfa.secrets?.[secret.mfa.push.mcp], submittedAt, timeoutMs: Math.min(timeoutMs, secret.mfa.push.timeoutSec * 1000), redact, lookup: mfa.lookup });
+      method = 'push';
+      await waitAuthorized({ page, context, secret, timeoutMs });
+    }
 
-    const state = sanitize(filterState(await context.storageState(), secret.origin), redact);
+    // un sito rotto può riflettere anche il codice: lo si oscura prima di consegnare la sessione
+    const safeRedact = code ? (s) => redact(s.split(code).join('[REDACTED:mfa]')) : redact;
+    const state = sanitize(filterState(await context.storageState(), secret.origin), safeRedact);
     if (!state.cookies.length && !state.origins.length) {
       throw new YError('LOGIN_FAILED', 'nessuna sessione ottenuta: credenziali rifiutate o login non completato');
     }
-    return { origin: secret.origin, finalUrl: redact(page.url()), engine: kind, storageState: state };
+    // anche l'URL finale passa dal redattore che conosce il codice: un sito può rifletterlo nella query
+    return { origin: secret.origin, finalUrl: safeRedact(page.url()), engine: kind, storageState: state, mfa: method };
   } finally {
     try {
       await browser?.close();
