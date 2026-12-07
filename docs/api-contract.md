@@ -9030,6 +9030,8 @@ Operazione (sola lettura):
 - `managers`: ruoli con livello `manager` del team più `playbook.escalateTo` (li calcola il daemon con
   `loadTeam`, il motore resta puro). `manager: true` sulla voce corrispondente.
 - `state` diverso da `running` non impedisce il rapporto; impedisce solo la scrittura (§C.1).
+- `frozen` è `true` quando il task ha lo snapshot (`task.models`); un task legacy viene risolto e salvato
+  una volta dall'operazione, prima del rapporto, come fa lo spawn.
 
 ### B.3 Fixture sintetica "merge" (solo per il dual-use)
 

@@ -82,9 +82,7 @@ export function parseResume(argv) {
 }
 
 const CELERIS = { flags: { "--giorni": true, "--force": false } };
-
-export function parseCeleris(argv) {
-  const [sub = "status", ...rest] = argv;
+export function parseCeleris(argv) {  const [sub = "status", ...rest] = argv;
   const { values, positional } = splitArgs(rest, CELERIS);
   return { sub, arg: positional[0], file: positional[1], days: values["--giorni"], force: values["--force"] === true };
 }
@@ -94,7 +92,6 @@ export function parseAnalystStats(argv) {
 }
 
 const MEMORY = { flags: { "--ns": true, "--task": true, "--limit": true, "--json": false } };
-
 export function parseMemory(argv) {
   const [action = "status", ...rest] = argv;
   const { values, positional } = splitArgs(rest, MEMORY);
@@ -104,6 +101,17 @@ export function parseMemory(argv) {
     id: action === "rm" ? positional[0] : undefined,
     ns: values["--ns"], task: values["--task"], limit: Number(values["--limit"]) || 20, json: values["--json"] === true,
   };
+}
+
+// `yano model task <task>` (v34): rapporto, oppure il cambio dei controlli di quel task.
+const MODEL_TASK = { flags: { "--control": true } };
+
+export function parseModelTask(argv) {
+  const { values, positional } = splitArgs(argv, MODEL_TASK);
+  const [taskId, role, model] = positional;
+  if (!taskId) throw uso("yano model task <task> [<ruolo> <modello> | --control <modello>]");
+  if (values["--control"] !== undefined) return { taskId, control: values["--control"] };
+  return { taskId, role, model };
 }
 
 // Il contratto documentato degli argomenti: una riga per comando del dispatch di bin/yano.mjs.
@@ -143,7 +151,7 @@ export const SPECS = {
   logs: { flags: {} },
   demo: { flags: {} },
   cli: { flags: {} },
-  model: { flags: {} },
+  model: { flags: { "--control": true } },
   shots: { flags: {} },
   status: { flags: {} },
   queue: { flags: { "--all": false, "--after": true, "--design": true, "--needs-user": false, "--parallel": false } },
