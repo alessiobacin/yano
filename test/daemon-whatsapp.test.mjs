@@ -53,7 +53,7 @@ const okEvolution = () => new Response(JSON.stringify({ key: { id: "prov-1" } })
 async function queued(project, text) {
   await wa.consent(project, phone, { source: "modulo" }, { secrets });
   const { id } = await wa.enqueue(project, { to: phone, text }, { secrets });
-  await wa.approve(project, id, { by: "tizio", isTTY: true }, { secrets });
+  await wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "sì" });
   return id;
 }
 

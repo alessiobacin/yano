@@ -32,8 +32,22 @@ test("yano whatsapp: invii e approvazioni passano dall'utente", () => {
     "yano whatsapp status",
     "node bin/yano.mjs whatsapp consent proj --phone +393331234567 --source 'modulo'",
   ]) assert.ok(localBlock(c), c);
-  // Il resto della CLI resta leggibile dagli agenti.
+  // Un pty finto non è un terminale umano: `script(1)` è l'aggiramento riprodotto dalla revisione.
+  for (const c of [
+    "script -qec 'node poc.mjs'",
+    "/usr/bin/script -qec 'yano whatsapp approve p w1 --by tizio'",
+    "printf 'sì\\n' | script -qec 'node /tmp/poc71/pocpty.mjs'",
+  ]) assert.ok(localBlock(c), c);
+  // Chiamare il modulo direttamente da un interprete salta la CLI e la sua conferma.
+  for (const c of [
+    "node -e 'import(\"./src/whatsapp.mjs\").then(m => m.approve(1, 2))'",
+    "node --input-type=module -e 'import * as wa from \"/work/tasks/t71/src/whatsapp.mjs\"; wa.approve(\"p\", \"w1\")'",
+  ]) assert.ok(localBlock(c), c);
+  // Il resto della CLI resta leggibile dagli agenti (anche leggere il modulo, senza approvare).
   assert.equal(localBlock("yano telegram status"), null);
+  assert.equal(localBlock("cat src/whatsapp.mjs"), null);
+  assert.equal(localBlock("grep -n approve src/whatsapp.mjs"), null);
+  assert.equal(localBlock("node --test test/whatsapp.test.mjs"), null);
 });
 
 test('comandi che possono chiudere fuori dal server: fermati', () => {

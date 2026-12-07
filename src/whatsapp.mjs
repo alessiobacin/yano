@@ -2,6 +2,7 @@
 // consenso/opt-out e approvazione umana. Nessun jitter, nessuna casualità (contratto t71, E).
 import fs from "node:fs";
 import path from "node:path";
+import readline from "node:readline";
 import { HOME } from "./config.mjs";
 import * as projectsApi from "./projects.mjs";
 
@@ -371,17 +372,44 @@ export async function enqueue(project, input = {}, deps = {}) {
   });
 }
 
+const TTY_APPROVE = "l'approvazione si dà dal terminale, non da uno script né da un agente";
+
+// Domanda sul terminale vero: EOF senza risposta vale "no", niente attese eterne (come in bin).
+function askOnTTY(question) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      rl.close();
+      resolve(String(value ?? ""));
+    };
+    rl.on("close", () => finish(""));
+    rl.question(question, finish);
+  });
+}
+
+// Approvazione umana: serve un terminale vero (stdin **e** stdout TTY) e un "sì" scritto. Un pty
+// finto senza input non approva, e `isTTY` passato dal chiamante non vale come prova (era l'aggiramento).
 export async function approve(project, target, opts = {}, deps = {}) {
-  const isTTY = opts.isTTY ?? deps.isTTY ?? !!process.stdout.isTTY;
-  if (!isTTY) throw new Error("l'approvazione si dà dal terminale, non da uno script né da un agente");
   const by = String(opts.by ?? "").trim();
   if (!by) throw new Error('serve --by "<chi>"');
+  const interactive = !!(process.stdin.isTTY && process.stdout.isTTY);
+  const confirm = deps.confirm ?? opts.confirm;
+  if (!interactive && !confirm) throw new Error(TTY_APPROVE);
   const { key } = configured(project);
+  const all = target === "--all" || target === true;
+  const preview = loadQueue(key, deps.now ?? Date.now);
+  const ids = all ? preview.items.filter((i) => i.status === "pending_approval").map((i) => i.id) : [target];
+  if (!ids.length) throw new Error(all ? "nessuna voce in attesa di approvazione" : `id sconosciuto: ${target}`);
+  const question = `Approvare ${ids.length === 1 ? `la voce ${ids[0]}` : `${ids.length} voci (${ids.join(",")})`} di WhatsApp per ${key}? Scrivi "sì": `;
+  const answer = await (confirm ?? askOnTTY)(question);
+  if (!/^(s[iì]|yes)$/i.test(String(answer ?? "").trim())) throw new Error("approvazione annullata: serve un sì scritto da te");
   return withSendLock(key, deps, 30_000, () => {
     const now = deps.now ?? Date.now;
     const q = loadQueue(key, now);
     const r = loadRecipients(key);
-    const all = target === "--all" || target === true;
     const targets = all ? q.items.filter((i) => i.status === "pending_approval") : q.items.filter((i) => i.id === target);
     if (!targets.length) throw new Error(all ? "nessuna voce in attesa di approvazione" : `id sconosciuto: ${target}`);
     for (const item of targets) {

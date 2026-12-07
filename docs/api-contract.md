@@ -9189,9 +9189,13 @@ modo: non c'è un flag per superarlo, solo il canale ufficiale o un tetto divers
 
 - Ogni `send` nasce `pending_approval`. Solo `yano whatsapp approve <progetto> <id|--all> --by "<chi>"`
   la porta `queued` (registra `approvedBy`/`approvedAt` e una riga di audit `approved`).
-- **Solo dal terminale interattivo**: `approve` rifiuta di girare senza TTY
-  (`l'approvazione si dà dal terminale, non da uno script né da un agente`). L'orchestratore non ha un
-  percorso per approvare — nessuno strumento nuovo, nessuna shell — e lo stesso vale per i team.
+- **Solo dal terminale interattivo, con un sì scritto**: `approve` richiede `process.stdin.isTTY` **e**
+  `process.stdout.isTTY`, poi chiede conferma e accetta solo un `sì` digitato
+  (`l'approvazione si dà dal terminale, non da uno script né da un agente`; senza risposta:
+  `approvazione annullata: serve un sì scritto da te`). Un `isTTY` passato dal chiamante non è una
+  prova e viene ignorato: era l'aggiramento con un pty finto (`script -qec`), che senza un sì scritto
+  ora non approva. L'orchestratore non ha un percorso per approvare — nessuno strumento nuovo, nessuna
+  shell — e lo stesso vale per i team.
 - Gli agenti non possono approvare né inviare: `src/guard.mjs` blocca `yano whatsapp …` nel bash degli
   agenti («invii WhatsApp e approvazioni passano dall'utente»).
 - Chat e Telegram possono solo **avvisare**: la notifica di un invio in attesa contiene il comando
@@ -9323,9 +9327,11 @@ più nulla).
 - **Perimetro progetti**: destinatari, coda e audit stanno sotto `$YANO_HOME/whatsapp/<key>`, `0600`,
   raggiunti solo con un progetto registrato e con nome derivato dal percorso (nessun `..`, nessun
   percorso libero).
-- **Approvazione umana**: nessun percorso che invii senza `approve`; `approve` richiede un TTY e gli
-  agenti sono esclusi da `yano whatsapp` dal `guard`. L'orchestratore non ha strumenti né shell per
-  approvare: al massimo riporta il comando all'utente.
+- **Approvazione umana**: nessun percorso che invii senza `approve`; `approve` richiede un terminale
+  vero (stdin e stdout TTY) e un sì scritto, e gli agenti sono esclusi da `yano whatsapp` dal `guard`,
+  che blocca anche i pty finti (`script -qec`) e le chiamate dirette al modulo `src/whatsapp.mjs` da un
+  interprete. L'orchestratore non ha strumenti né shell per approvare: al massimo riporta il comando
+  all'utente.
 - **Nessuna elusione**: intervallo fisso dichiarato, nessun ritardo casuale, nessuna variazione per
   sembrare umani; il tetto giornaliero è un limite duro e il superamento produce un avviso che invita
   al canale ufficiale, non un aggiramento.
@@ -9343,6 +9349,9 @@ più nulla).
   STOP (il progetto li riceve e chiama `yano whatsapp optout`). Se serve, è un lavoro successivo.
 - Nessuna UI: chi non usa il terminale riceve l'avviso con il comando da lanciare. L'approvazione non
   si delega, nemmeno all'orchestratore: è una scelta dell'utente, dal suo terminale.
+- La guardia è un'euristica sul bash degli agenti, come il resto di `src/guard.mjs`: un processo locale
+  che importa il modulo e fornisce da sé la conferma non è fermato a runtime (il seam `deps.confirm`
+  serve ai test). La via reale resta il terminale; l'orchestratore non ha shell per approvare.
 - Il ramo `whatsapp_limit` dell'estensione è solo testo mostrato all'orchestratore: non ha un test
   automatico (l'estensione si prova a mano in un pty, come gli altri rami `notify`); la parte
   verificabile — evento MQTT con i campi giusti, `limitWarn` `none`→`pending`→`delivered`, `away` e

@@ -496,8 +496,8 @@ async function updateCommand(...rest) {
 async function whatsappCommand(...args) {
   const [action = "status", ...more] = args;
   // Gli stessi flag dichiarati in SPECS.whatsapp (la guardia di test/cli-args.test.mjs li confronta
-  // con la riga di USAGE): un flag sconosciuto è un errore, mai scartato.
-  const { values: opts, positional: rest } = splitArgs(more, SPECS.whatsapp);
+  // con la riga di USAGE). `splitArgs` conserva i trattini: le chiavi sono `--phone`, `--by`, …
+  const { values: flags, positional: rest } = splitArgs(more, SPECS.whatsapp);
   const need = (value, usage) => {
     if (value === undefined || value === true || value === "") throw new Error(`uso: ${usage}`);
     return value;
@@ -505,8 +505,8 @@ async function whatsappCommand(...args) {
   if (action === "setup") {
     const project = need(rest[0], "yano whatsapp setup <progetto> --channel evolution|cloud --secret <nome> [--base-url url]");
     const r = await whatsapp.setup(project, {
-      channel: opts.channel, secret: opts.secret, baseUrl: opts["base-url"], instance: opts.instance,
-      phoneNumberId: opts["phone-number-id"], interval: opts.interval, cap: opts.cap,
+      channel: flags["--channel"], secret: flags["--secret"], baseUrl: flags["--base-url"], instance: flags["--instance"],
+      phoneNumberId: flags["--phone-number-id"], interval: flags["--interval"], cap: flags["--cap"],
     });
     return console.log(r.line);
   }
@@ -517,30 +517,34 @@ async function whatsappCommand(...args) {
     return;
   }
   if (action === "list") {
-    const lines = whatsapp.list(rest[0], { all: !!opts.all });
+    const lines = whatsapp.list(rest[0], { all: !!flags["--all"] });
     if (!lines.length) return console.log("la coda WhatsApp è vuota");
     for (const line of lines) console.log(line);
     return;
   }
   if (action === "consent") {
     const project = need(rest[0], 'yano whatsapp consent <progetto> --phone +39… --source "<come>"');
-    const r = await whatsapp.consent(project, need(opts.phone, `yano whatsapp consent <progetto> --phone +39… --source "<come>"`), { name: opts.name, source: opts.source });
+    const r = await whatsapp.consent(project, need(flags["--phone"], `yano whatsapp consent <progetto> --phone +39… --source "<come>"`), { name: flags["--name"], source: flags["--source"] });
     return console.log(r.line);
   }
   if (action === "optout") {
     const project = need(rest[0], "yano whatsapp optout <progetto> --phone +39…");
-    const r = await whatsapp.optout(project, need(opts.phone, "yano whatsapp optout <progetto> --phone +39…"));
+    const r = await whatsapp.optout(project, need(flags["--phone"], "yano whatsapp optout <progetto> --phone +39…"));
     return console.log(r.line);
   }
   if (action === "send") {
     const project = need(rest[0], 'yano whatsapp send <progetto> --to +39… --text "…"');
-    const r = await whatsapp.enqueue(project, { to: need(opts.to, 'yano whatsapp send <progetto> --to +39… --text "…"'), text: opts.text, key: opts.key === true ? undefined : opts.key });
+    const r = await whatsapp.enqueue(project, {
+      to: need(flags["--to"], 'yano whatsapp send <progetto> --to +39… --text "…"'),
+      text: need(flags["--text"], 'yano whatsapp send <progetto> --to +39… --text "…"'),
+      key: flags["--key"],
+    });
     return console.log(r.line);
   }
   if (action === "approve") {
     const project = need(rest[0], 'yano whatsapp approve <progetto> <id|--all> --by "<chi>"');
-    const target = opts.all ? "--all" : need(rest[1], 'yano whatsapp approve <progetto> <id|--all> --by "<chi>"');
-    const r = await whatsapp.approve(project, target, { by: opts.by });
+    const target = flags["--all"] ? "--all" : need(rest[1], 'yano whatsapp approve <progetto> <id|--all> --by "<chi>"');
+    const r = await whatsapp.approve(project, target, { by: need(flags["--by"], 'serve --by "<chi>"') });
     return console.log(r.line);
   }
   if (action === "cancel") {
