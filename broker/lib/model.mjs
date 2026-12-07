@@ -3,6 +3,7 @@ import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { YError } from './errors.mjs';
 import { seedBytes } from './mfa/totp.mjs';
+import { assertSafePattern } from './mfa/rules.mjs';
 
 // v13: maiuscole ammesse (i server si chiamano COMMON), resto invariato
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -221,14 +222,9 @@ function int(value, field, def, min, max) {
 /** Regola di estrazione del codice: una sola regex con un gruppo catturante. */
 function codePattern(value, field) {
   const p = reqString(value, field);
-  if (p.length > 200) throw new YError('BAD_REQUEST', `${field}: massimo 200 caratteri`);
-  let re;
-  try {
-    re = new RegExp(p);
-  } catch {
-    throw new YError('BAD_REQUEST', `${field} non è un espressione regolare valida`);
-  }
-  if (re.global) throw new YError('BAD_REQUEST', `${field}: niente flag globale`);
+  // la regex gira su testo scritto dall'attaccante: si valida qui (ReDoS), non solo la sintassi
+  assertSafePattern(p, field);
+  if (new RegExp(p).global) throw new YError('BAD_REQUEST', `${field}: niente flag globale`);
   return p;
 }
 

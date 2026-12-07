@@ -148,20 +148,30 @@ export async function runLogin({ secret, home: h, timeoutMs = 60000, kind = engi
     assertOrigin(page.url(), secret.origin);
     const second = await challenge(page);
     let method = null;
-    let code = null;
+    // tutti i codici provati vanno oscurati, anche quelli scartati
+    const tried = [];
     if (second.otp) {
       // il codice lo risolve il broker: all'agente resta solo la sessione
       if (!secret.mfa) throw new YError('MFA_REQUIRED', 'secondo fattore richiesto: mi fermo, nessun aggiramento');
       const resolved = await resolveCode({ secret, secretName: mfa.secretName, secrets: mfa.secrets, store: mfa.store, deps: mfa.deps, waitMs: Math.min(timeoutMs, 60000) });
       method = resolved.method;
-      code = resolved.code;
-      await page.fill(OTP_SELECTOR, resolved.code, { timeout: timeoutMs });
-      await page.press(OTP_SELECTOR, 'Enter');
-      await page.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
-      await page.waitForTimeout(300);
-      assertOrigin(page.url(), secret.origin);
-      const third = await challenge(page);
-      if (third.otp) throw new YError('MFA_CODE_NOT_FOUND', 'il codice inserito non è stato accettato');
+      // codice corrente e, se l'orologio del servizio è sfasato, i due passi vicini (±1)
+      const candidates = [resolved.code, ...(resolved.alternates ?? [])];
+      let accepted = false;
+      for (const candidate of candidates) {
+        tried.push(candidate);
+        await page.fill(OTP_SELECTOR, candidate, { timeout: timeoutMs });
+        await page.press(OTP_SELECTOR, 'Enter');
+        await page.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
+        await page.waitForTimeout(300);
+        assertOrigin(page.url(), secret.origin);
+        const again = await challenge(page);
+        if (!again.otp) {
+          accepted = true;
+          break;
+        }
+      }
+      if (!accepted) throw new YError('MFA_CODE_NOT_FOUND', 'il codice inserito non è stato accettato');
     } else if (secret.mfa?.method === 'push') {
       // trigger senza campo OTP: si attende l'approvazione della notifica già inviata dal servizio
       await awaitPushApproval({ cfg: secret.mfa.push, secret: mfa.secrets?.[secret.mfa.push.mcp], submittedAt, timeoutMs: Math.min(timeoutMs, secret.mfa.push.timeoutSec * 1000), redact, lookup: mfa.lookup });
@@ -170,7 +180,7 @@ export async function runLogin({ secret, home: h, timeoutMs = 60000, kind = engi
     }
 
     // un sito rotto può riflettere anche il codice: lo si oscura prima di consegnare la sessione
-    const safeRedact = code ? (s) => redact(s.split(code).join('[REDACTED:mfa]')) : redact;
+    const safeRedact = tried.length ? (s) => tried.reduce((acc, v) => acc.split(v).join('[REDACTED:mfa]'), redact(s)) : redact;
     const state = sanitize(filterState(await context.storageState(), secret.origin), safeRedact);
     if (!state.cookies.length && !state.origins.length) {
       throw new YError('LOGIN_FAILED', 'nessuna sessione ottenuta: credenziali rifiutate o login non completato');

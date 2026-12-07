@@ -165,3 +165,42 @@ test('sms: batch con lo stesso codice ripetuto resta disponibile', () => {
   handleSmsHook({ ...webhook({ raw, ts: Math.floor(now / 1000) }), store, now });
   assert.equal(store.take(SERVICE, now), '333333');
 });
+
+// --- security: estrazione del codice limitata nel tempo anche con pattern ostili ---
+
+test('regole: un pattern ostile non blocca l event loop (budget di tempo)', () => {
+  const evil = 'a'.repeat(40) + '!';
+  const started = process.hrtime.bigint();
+  // o viene rifiutato subito, o restituisce subito: in nessun caso deve restare appeso
+  try {
+    extractCode(evil, '(a+)+b');
+  } catch (e) {
+    assert.match(String(e.message), /ReDoS|annidat|pattern/i);
+  }
+  const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsedMs < 50, `estrazione troppo lenta: ${elapsedMs.toFixed(1)} ms`);
+});
+
+test('regole: testo molto lungo resta dentro il budget', () => {
+  const text = `prefisso ${'x'.repeat(20000)} codice 987654 fine`;
+  const started = Date.now();
+  assert.deepEqual(extractCode(text, '\\b(\\d{6})\\b'), { code: '987654' });
+  assert.ok(Date.now() - started < 50);
+});
+
+test('regole: il codice si trova anche in mezzo a un testo lungo', () => {
+  const text = `${'x'.repeat(9000)} codice 445566 ${'y'.repeat(9000)}`;
+  assert.deepEqual(extractCode(text, '\\b(\\d{6})\\b'), { code: '445566' });
+});
+
+test('regole: codici in due punti lontani del testo restano ambigui', () => {
+  const text = `codice 111111 ${'x'.repeat(9000)} codice 222222 ${'y'.repeat(9000)}`;
+  assert.deepEqual(extractCode(text, '\\b(\\d{6})\\b'), { ambiguous: true });
+});
+
+test('regole: anche (a+)?b viene rifiutato subito, non eseguito', () => {
+  const evil = 'a'.repeat(4096) + '!';
+  const started = Date.now();
+  assert.throws(() => extractCode(evil, '(a+)?b'), /ReDoS|annidat/);
+  assert.ok(Date.now() - started < 50, 'il rifiuto deve essere immediato');
+});

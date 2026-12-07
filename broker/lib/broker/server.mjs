@@ -151,6 +151,14 @@ export async function startBroker({
       throw new YError('APPROVAL_REQUIRED', `comando fermato, serve l'autorizzazione di chi ha chiesto il lavoro: ${why}`, { digest: key, secret: secretName, reason: level });
     };
 
+    // Limite di frequenza: vale anche per le rotte che avviano lavoro costoso (browser, IMAP, ssh).
+    const limit = (name, secret) => {
+      const rate = limiter.take(`${name}\u0000${client}`, secret.rate ?? { max: 60, windowSec: 60 });
+      if (rate.ok) return;
+      res.setHeader('retry-after', String(rate.retryAfterSec));
+      throw new YError('RATE_LIMITED', `troppe richieste: riprova fra ${rate.retryAfterSec} s`, { retryAfterSec: rate.retryAfterSec });
+    };
+
     // Stream NDJSON: finché non arriva output non scrivo l'header, così gli errori prima dello
     // stream (host key, auth, timeout) restano JSON con lo status del contratto.
     const runStream = async ({ secret, target, timeoutMs, invoke }) => {
@@ -234,6 +242,7 @@ export async function startBroker({
         const timeoutMs = timeout(body, 30000, 300000);
         const target = `${identityOf(secret, 'deploy').user}@${secret.host}:${secret.port}`;
         const command = commandFromArgv(argv);
+        limit(secretName, secret);
         gate(secret, command);
         // sudo si valida prima di aprire il canale: senza configurazione nessuna connessione
         sudoCommand(command, identityOf(secret, 'deploy'));
@@ -250,6 +259,7 @@ export async function startBroker({
         const command = validateCommand(body.command);
         const timeoutMs = timeout(body, 120000, 900000);
         const target = `${identityOf(secret, 'deploy').user}@${secret.host}:${secret.port}`;
+        limit(secretName, secret);
         gate(secret, command);
         sudoCommand(command, identityOf(secret, 'deploy'));
         return await runStream({ secret, target, timeoutMs, invoke: (cb) => runSsh({ secret, command, home, timeoutMs, ...cb }) });
@@ -264,6 +274,7 @@ export async function startBroker({
         const timeoutMs = timeout(body, 30000, 120000);
         const secret = scopedSecret(vaultNow, id, body.secret);
         if (secret.kind !== 'ssh' && secret.kind !== 'web') throw new YError('BAD_REQUEST', 'il segreto non è di tipo ssh o web');
+        limit(secretName, secret);
         const checkedAt = new Date().toISOString();
         const target = targetOf(secret);
         if (secret.kind === 'web') {
@@ -341,6 +352,8 @@ export async function startBroker({
         const secret = scopedSecret(vaultNow, id, body.secret);
         if (secret.kind !== 'web') throw new YError('BAD_REQUEST', 'il segreto non è di tipo web');
         const timeoutMs = timeout(body, 60000, 180000);
+        // ogni login avvia un browser e legge la posta: il limite vale anche qui
+        limit(secretName, secret);
         // bonifico lo storage state coi soli valori di questo segreto: redigere con quelli
         // di tutti i segreti potrebbe rompere una sessione legittima per collisione
         const redactSecret = makeRedactor(secretValues(secretName, secret));

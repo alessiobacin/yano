@@ -144,3 +144,12 @@ test('login: la risposta non cambia forma e il registro annota il metodo usato',
     await broker.close();
   }
 });
+
+test('dispatch totp: tolleranza ±1 passo per orologi sfasati', async () => {
+  const now = 1234567890 * 1000;
+  const out = await resolveCode({ secret: web({ method: 'totp', totp: { secret: 'TOTP_TEST' } }), secretName: 'BANCA', secrets: { TOTP_TEST: seedSecret() }, now });
+  const gen = (stepOffset) => generateTotp({ seed: SEED, digits: 6, period: 30, algorithm: 'SHA1', at: now, stepOffset });
+  assert.equal(out.code, gen(0));
+  assert.deepEqual(out.alternates, [gen(-1), gen(1)], 'i vicini servono se il codice corrente viene rifiutato');
+  assert.ok(!out.alternates.includes(out.code), 'i vicini sono passi diversi');
+});

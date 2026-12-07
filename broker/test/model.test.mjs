@@ -287,3 +287,44 @@ test('secretValues include seed TOTP, password IMAP e chiave SMS', () => {
   const redact = makeRedactor(secretValues('S', sms));
   assert.equal(redact('chiave: k-firma-sms-1234'), 'chiave: [REDACTED:S]');
 });
+
+// --- security: il codePattern arriva dall'utente ma gira su testo dell'attaccante (ReDoS) ---
+
+test('mfa: codePattern pericolosi rifiutati (quantificatori annidati, backreference, lookaround)', () => {
+  const web = { kind: 'web', origin: 'https://app.test', loginUrl: 'https://app.test/login', fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'u', password: 'p' };
+  const sms = (codePattern) => () => normalizeSecret('X', { ...web, mfa: { method: 'sms', sms: { signingKey: 'k-firma-sms-1234', sender: '+390000000000', codePattern } } });
+  for (const bad of ['(a+)+b', '(a*)*b', '(a|aa)+b', '((a+))+', '(\\d+){1,}x']) {
+    assert.throws(sms(bad), /ReDoS|annidat/, `deve rifiutare ${bad}`);
+  }
+  assert.throws(sms('(\\w)\\1{3}'), /backreference/);
+  assert.throws(sms('(?=x)\\d+'), /lookaround/);
+  // le regole normali restano ammesse
+  for (const good of ['\\b(\\d{6})\\b', 'codice:? (\\d{4,8})', '(\\d{6})']) {
+    assert.equal(normalizeSecret('X', { ...web, mfa: { method: 'sms', sms: { signingKey: 'k-firma-sms-1234', sender: '+390000000000', codePattern: good } } }).mfa.sms.codePattern, good);
+  }
+});
+
+test('mfa: quantificatore opzionale annidato rifiutato, gruppo opzionale legittimo ammesso', () => {
+  const web = { kind: 'web', origin: 'https://app.test', loginUrl: 'https://app.test/login', fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'u', password: 'p' };
+  const sms = (codePattern) => () => normalizeSecret('X', { ...web, mfa: { method: 'sms', sms: { signingKey: 'k-firma-sms-1234', sender: '+390000000000', codePattern } } });
+  // (a?)+ è esponenziale quanto (a+)+: il quantificatore opzionale dentro il gruppo va rifiutato
+  for (const bad of ['(a?)+b', '(a{1,3})*b', '(\\d?)+x']) {
+    assert.throws(sms(bad), /ReDoS|annidat/, `deve rifiutare ${bad}`);
+  }
+  // un gruppo reso facoltativo una volta sola non è una escalation
+  for (const good of ['(\\d{6})?', '(\\d{6})']) {
+    assert.equal(normalizeSecret('X', { ...web, mfa: { method: 'sms', sms: { signingKey: 'k-firma-sms-1234', sender: '+390000000000', codePattern: good } } }).mfa.sms.codePattern, good);
+  }
+});
+
+test('mfa: gruppo con quantificatore variabile reso opzionale è rifiutato (bypass (a+)?b)', () => {
+  const web = { kind: 'web', origin: 'https://app.test', loginUrl: 'https://app.test/login', fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'u', password: 'p' };
+  const sms = (codePattern) => () => normalizeSecret('X', { ...web, mfa: { method: 'sms', sms: { signingKey: 'k-firma-sms-1234', sender: '+390000000000', codePattern } } });
+  for (const bad of ['(a+)?b', '(a*)?b', '(a{1,3})?b', '(a+){2}b']) {
+    assert.throws(sms(bad), /ReDoS|annidat/, `deve rifiutare ${bad}`);
+  }
+  // ripetizione a lunghezza fissa dentro un gruppo facoltativo: nessuna escalation
+  for (const good of ['(\\d{6})?', '(\\d{6})', '(?:\\d{6})?']) {
+    assert.equal(normalizeSecret('X', { ...web, mfa: { method: 'sms', sms: { signingKey: 'k-firma-sms-1234', sender: '+390000000000', codePattern: good } } }).mfa.sms.codePattern, good);
+  }
+});

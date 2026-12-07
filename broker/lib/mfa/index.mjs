@@ -18,8 +18,11 @@ export async function resolveCode({ secret, secretName, secrets = {}, store, dep
     const seed = secrets[seedName];
     if (!seed) throw new YError('MFA_UNAVAILABLE', `seed TOTP non trovato nel vault: yano vault add ${seedName} --kind totp`);
     if (seed.kind !== 'totp') throw new YError('MFA_UNAVAILABLE', `${seedName} non è un segreto di tipo totp`);
-    const code = generateTotp({ seed: seed.seed, digits: seed.digits, period: seed.period, algorithm: seed.algorithm, at: now });
-    return { code, method: 'totp' };
+    const base = { seed: seed.seed, digits: seed.digits, period: seed.period, algorithm: seed.algorithm, at: now };
+    const code = generateTotp(base);
+    // ±1 passo: se l'orologio del servizio è sfasato, il broker riprova col vicino
+    const alternates = [generateTotp({ ...base, stepOffset: -1 }), generateTotp({ ...base, stepOffset: 1 })];
+    return { code, method: 'totp', alternates };
   }
   if (mfa.method === 'email') {
     const { code } = await fetchEmailCode({ cfg: mfa.email, now, imap: deps.imap });

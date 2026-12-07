@@ -270,6 +270,15 @@ Regole che non cambiano:
 - Il registro (`audit.log`) annota `mfa:"<metodo>"` e l'esito, **mai** il codice, il seed o la chiave.
 - Nessuna funzione crea account o aggira CAPTCHA/anti-bot: se il metodo non c'è o non riesce, il login
   si ferma.
+- `codePattern` è una regex che gira su testo che scrive l'attaccante: un gruppo quantificato che
+  dentro ha una ripetizione **variabile** (`(a+)+b`, `(a?)+b`, `(a+)?b`, `(a{1,3})*b`) o
+  un'alternanza viene **rifiutato** in validazione (ReDoS); restano ammessi i pattern normali come
+  `\b(\d{6})\b` e `(\d{6})?`. Il testo si legge a blocchi sovrapposti, così nessun codice resta fuori.
+- **TOTP**: se il servizio rifiuta il codice (orologio sfasato) il broker riprova coi due passi
+  vicini (±1 passo da 30 s), poi si ferma con `MFA_CODE_NOT_FOUND`.
+- Anche `POST /v1/login` (e `ssh`, `exec`, `check`) ha il limite di frequenza, default **60 richieste
+  ogni 60 s** per segreto e client: oltre la soglia risponde `429 RATE_LIMITED` con `retry-after`.
+  Ogni login avvia un browser e legge la posta, quindi il limite vale come per le altre rotte.
 
 ## Test
 
