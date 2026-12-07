@@ -75,8 +75,8 @@ async function harness({ watch = {}, graceMs = 90_000, trace = [] } = {}) {
   const planner = connect();
   const got = [];
   planner.on("message", (_t, p) => got.push(JSON.parse(p)));
-  await planner.subscribeAsync(T.inbox(`${task.id}.backend`), { qos: 1 });
-  await planner.send(T.presence(`${task.id}.backend`), { online: true }, { retain: true });
+  await planner.subscribeAsync(T.inbox(`${task.id}.cto`), { qos: 1 });
+  await planner.send(T.presence(`${task.id}.cto`), { online: true }, { retain: true });
   await wait();
   // Tutto ciò che il motore spedisce, per controllare destinatari e ordine.
   const sent = [];
@@ -88,7 +88,7 @@ async function harness({ watch = {}, graceMs = 90_000, trace = [] } = {}) {
   };
   return {
     daemon, client, planner, call, task, got, alerts, cleaned, wait, T, sent, trace, boxes,
-    beat: (state) => planner.send(T.activity(`${task.id}.backend`), state, { retain: true }),
+    beat: (state) => planner.send(T.activity(`${task.id}.cto`), state, { retain: true }),
     async close() {
       for (const c of [client, planner]) { try { c.end(true); } catch { /* già chiuso */ } }
       await daemon.stop().catch(() => {});
@@ -116,7 +116,7 @@ test("agente fermo con incarico aperto: richiamato e poi bloccato con la diagnos
   // Consulenze: concesse a chi esegue, con un tetto per passo, e registrate.
   await call({ op: "retry", taskId: task.id, note: "riprova" });
   const t = daemon.tasks.get(task.id);
-  const ask = () => call({ op: "consult", taskId: task.id, role: "backend", assignmentId: t.assignments.backend.id, reason: "prova" });
+  const ask = () => call({ op: "consult", taskId: task.id, role: "cto", assignmentId: t.assignments.cto.id, reason: "prova" });
   assert.equal((await ask()).allowed, false);
   t.advisor = { model: "forte", maxPerStep: 2, maxPerTask: 5 };
   const grant = await ask();
@@ -128,7 +128,7 @@ test("agente fermo con incarico aperto: richiamato e poi bloccato con la diagnos
   // Tempo scaduto: il motore chiede la consulenza da solo.
   got.length = 0;
   t.consults = [];
-  t.assignments.backend.since = Date.now() - 11 * 60_000;
+  t.assignments.cto.since = Date.now() - 11 * 60_000;
   await h.beat({ at: Date.now(), busy: true, tool: "", error: "" });
   await wait();
   await daemon.guard();
@@ -147,7 +147,7 @@ test("comando appeso: prima si chiude, l'advisor non si consulta; a passo finito
   t.advisor = { model: "forte", maxPerStep: 2, maxPerTask: 5 };
   t.consults = [];
   // Incarico oltre il limite del passo: senza il comando appeso l'advisor sarebbe già stato chiamato.
-  t.assignments.backend.since = Date.now() - 11 * 60_000;
+  t.assignments.cto.since = Date.now() - 11 * 60_000;
   const since = Date.now() - 10 * 60_000;
   // Durante un comando appeso non arriva nessun evento: il battito resta quello dell'avvio.
   await h.beat({ at: since, busy: true, tool: "bash npm test", error: "", toolName: "bash", toolSince: since, toolCallId: "call_1" });
@@ -171,15 +171,15 @@ test("comando appeso: prima si chiude, l'advisor non si consulta; a passo finito
 
   // Riavvio dell'agente: pulizia prima di riaprire la tab.
   cleaned.length = 0;
-  await h.planner.send(h.T.presence(`${task.id}.backend`), { online: false }, { retain: true });
+  await h.planner.send(h.T.presence(`${task.id}.cto`), { online: false }, { retain: true });
   await wait(300);
   await daemon.supervise();
-  assert.ok(cleaned.includes(`${task.id}.backend`), `pulizia prima del riavvio: ${cleaned.join(",")}`);
+  assert.ok(cleaned.includes(`${task.id}.cto`), `pulizia prima del riavvio: ${cleaned.join(",")}`);
 
   // Chiusura del task: stessa pulizia, per quell'id agente e non per nome comando.
   cleaned.length = 0;
   await call({ op: "close", taskId: task.id });
-  assert.ok(cleaned.includes(`${task.id}.backend`), `pulizia a task chiuso: ${cleaned.join(",")}`);
+  assert.ok(cleaned.includes(`${task.id}.cto`), `pulizia a task chiuso: ${cleaned.join(",")}`);
 });
 
 test("una consulenza fallita non consuma il tetto, non lascia lezioni e si legge con i numeri", { timeout: 30_000 }, async (ctx) => {
@@ -193,7 +193,7 @@ test("una consulenza fallita non consuma il tetto, non lascia lezioni e si legge
   t.advisor = { model: "forte", maxPerStep: 2, maxPerTask: 5 };
   t.consults = [];
   t.memory = { enabled: true, written: [], queue: [] };
-  const ask = () => call({ op: "consult", taskId: task.id, role: "backend", assignmentId: t.assignments.backend.id, reason: "prova" });
+  const ask = () => call({ op: "consult", taskId: task.id, role: "cto", assignmentId: t.assignments.cto.id, reason: "prova" });
   const fail = (id, error = "503 {\"error\":{\"code\":\"OVERLOADED\"\}} (uscita 0, 2 tentativi, 3,0 s)") => call({ op: "consulted", taskId: task.id, consultId: id, ok: false, error });
 
   // In corso conta: con un solo posto, la seconda richiesta non passa finché la prima è aperta.
@@ -251,11 +251,11 @@ test("riavvio in container: il reap parte prima di chiudere tab e processi", { t
   const t = h.daemon.tasks.get(h.task.id);
   t.box = true;
   h.trace.length = 0;
-  await h.planner.send(h.T.presence(`${t.id}.backend`), { online: false }, { retain: true });
+  await h.planner.send(h.T.presence(`${t.id}.cto`), { online: false }, { retain: true });
   await h.wait(300);
   await h.daemon.supervise();
   const order = h.trace.slice(h.trace.indexOf("reap"));
   assert.deepEqual(order.slice(0, 4), ["reap", "closeTab", "killAgents", "killMarked"], h.trace.join(","));
   // E il reap va all'inbox giusta: sotto yano/teams/<team> per un task in container.
-  assert.equal(h.sent.find((m) => m.payload?.type === "reap")?.topic, `yano/teams/dev/agents/${t.id}.backend/inbox`);
+  assert.equal(h.sent.find((m) => m.payload?.type === "reap")?.topic, `yano/teams/dev/agents/${t.id}.cto/inbox`);
 });

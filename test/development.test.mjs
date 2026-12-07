@@ -203,3 +203,26 @@ test("sensitiveDiff: nessun testo di riga nei risultati, solo file riga e catego
   assert.deepEqual(Object.keys(found[0]).sort(), ["category", "file", "line"]);
   assert.ok(!JSON.stringify(found).includes(secret));
 });
+
+test("varianti di authn/authz: percorsi e righe non sfuggono all'escalation", () => {
+  // Percorsi: la forma abbreviata e i verbi non si perdono.
+  assert.deepEqual(dev.sensitivePaths(["src/authz.ts"]), [{ file: "src/authz.ts", category: "permessi" }]);
+  assert.deepEqual(dev.sensitivePaths(["src/authn.ts"]), [{ file: "src/authn.ts", category: "autenticazione" }]);
+  assert.deepEqual(dev.sensitivePaths(["src/auth/signin.ts"]), [{ file: "src/auth/signin.ts", category: "autenticazione" }]);
+  assert.deepEqual(dev.sensitivePaths(["src/signup.ts"]), [{ file: "src/signup.ts", category: "autenticazione" }]);
+  assert.deepEqual(dev.sensitivePaths(["src/authenticate.ts"]), [{ file: "src/authenticate.ts", category: "autenticazione" }]);
+  // Le stesse parole restano fuori quando sono altro: l'autore non è un permesso, la documentazione non conta.
+  assert.deepEqual(dev.sensitivePaths(["src/author.ts", "src/authors.md", "docs/authorization.md"]), []);
+  // Righe in un file dal nome neutro: la decisione di accesso è sensibile.
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "if (!isAuthenticated(req)) throw new Error('401');")), [
+    { file: "src/api/handler.ts", line: 1, category: "autenticazione" },
+  ]);
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "if (!isAuthorized(u, d)) throw new Error('403');")), [
+    { file: "src/api/handler.ts", line: 1, category: "permessi" },
+  ]);
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const fn = (authn, authz) => authz.ok(authn);")), [
+    { file: "src/api/handler.ts", line: 1, category: "autenticazione" },
+  ]);
+  // Una riga innocua resta innocua: il dizionario si allarga, non diventa cieco.
+  assert.deepEqual(dev.sensitiveDiff(diffOf("src/api/handler.ts", "const ok = (author) => author.name;")), []);
+});

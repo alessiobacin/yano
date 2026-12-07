@@ -32,18 +32,18 @@ export function backendOnlyOf(files = [], pkg) {
 
 // --- diff sensibile: autenticazione, segreti, pagamenti, dati personali, permessi ---
 const PATH_TOKENS = {
-  auth: "autenticazione", login: "autenticazione", logout: "autenticazione", session: "autenticazione", oauth: "autenticazione", oidc: "autenticazione", saml: "autenticazione", jwt: "autenticazione",
+  auth: "autenticazione", authn: "autenticazione", authenticated: "autenticazione", login: "autenticazione", logout: "autenticazione", signin: "autenticazione", signup: "autenticazione", authenticate: "autenticazione", session: "autenticazione", oauth: "autenticazione", oidc: "autenticazione", saml: "autenticazione", jwt: "autenticazione",
   password: "segreti", passwd: "segreti", secret: "segreti", secrets: "segreti", credential: "segreti", credentials: "segreti", crypto: "segreti", apikey: "segreti",
   payment: "pagamenti", payments: "pagamenti", billing: "pagamenti", invoice: "pagamenti", checkout: "pagamenti", stripe: "pagamenti", paypal: "pagamenti", wallet: "pagamenti", refund: "pagamenti",
-  permission: "permessi", permissions: "permessi", permessi: "permessi", role: "permessi", roles: "permessi", rbac: "permessi", acl: "permessi", policy: "permessi", policies: "permessi", admin: "permessi", authorization: "permessi", authorize: "permessi", tenant: "permessi", tenants: "permessi",
+  authz: "permessi", authorized: "permessi", permission: "permessi", permissions: "permessi", permessi: "permessi", role: "permessi", roles: "permessi", rbac: "permessi", acl: "permessi", policy: "permessi", policies: "permessi", admin: "permessi", authorization: "permessi", authorize: "permessi", tenant: "permessi", tenants: "permessi",
   user: "dati_personali", users: "dati_personali", profile: "dati_personali", profiles: "dati_personali", customer: "dati_personali", customers: "dati_personali", privacy: "dati_personali", gdpr: "dati_personali", consent: "dati_personali", personal: "dati_personali", anagrafica: "dati_personali",
 };
 const LINE_TOKENS = {
   password: "segreti", passwd: "segreti", bcrypt: "segreti", argon2: "segreti", private_key: "segreti", api_key: "segreti", access_token: "segreti", refresh_token: "segreti", secret: "segreti",
-  jwt: "autenticazione", jose: "autenticazione", oauth: "autenticazione", oidc: "autenticazione", saml: "autenticazione", csrf: "autenticazione", authenticate: "autenticazione", authentication: "autenticazione", signin: "autenticazione", signup: "autenticazione", login: "autenticazione",
+  jwt: "autenticazione", jose: "autenticazione", oauth: "autenticazione", oidc: "autenticazione", saml: "autenticazione", csrf: "autenticazione", authenticate: "autenticazione", authentication: "autenticazione", authenticated: "autenticazione", authn: "autenticazione", signin: "autenticazione", signup: "autenticazione", login: "autenticazione",
   payment: "pagamenti", charge: "pagamenti", refund: "pagamenti", invoice: "pagamenti", checkout: "pagamenti", stripe: "pagamenti", paypal: "pagamenti", paddle: "pagamenti",
   email: "dati_personali", phone: "dati_personali", tax_id: "dati_personali", iban: "dati_personali", ssn: "dati_personali", birth: "dati_personali", gdpr: "dati_personali", consent: "dati_personali",
-  authorization: "permessi", authorize: "permessi", role: "permessi", permission: "permessi", rbac: "permessi", acl: "permessi", is_admin: "permessi", tenant: "permessi",
+  authorization: "permessi", authorize: "permessi", authorized: "permessi", authz: "permessi", role: "permessi", permission: "permessi", rbac: "permessi", acl: "permessi", is_admin: "permessi", tenant: "permessi",
 };
 const DOC = /\.(md|mdx|rst|txt|adoc)$/i;
 const SECRET_FILE = /^(\.env(\..*)?|secrets\..*|credentials\..*|id_rsa.*|.*\.(pem|key))$/i;
