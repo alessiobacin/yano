@@ -3,6 +3,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import tty from "node:tty";
+import { execFileSync } from "node:child_process";
+import { presence } from "./notify.mjs";
 import { HOME } from "./config.mjs";
 import * as projectsApi from "./projects.mjs";
 
@@ -373,16 +376,54 @@ export async function enqueue(project, input = {}, deps = {}) {
 }
 
 const TTY_APPROVE = "l'approvazione si dà dal terminale, non da uno script né da un agente";
+// I seam di test (`confirm`, `presence`) valgono solo con questa variabile: in produzione sono
+// ignorati, così importare il modulo e passare una conferma non approva niente (era la backdoor).
+const testSeams = () => process.env.YANO_TESTS === "1";
 
-// Domanda sul terminale vero: EOF senza risposta vale "no", niente attese eterne (come in bin).
+// Un pty non è un terminale umano: `script(1)`, `expect`, `unbuffer` creano uno pseudo-terminale
+// e ci rilanciano il comando, quindi il "sì" può arrivare da una pipe. Si guarda la catena dei padri.
+const PTY_WRAPPERS = ["script", "expect", "unbuffer"];
+
+function processName(pid) {
+  try { return fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim(); } catch {}
+  try { return String(execFileSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 })).trim(); } catch {}
+  return "";
+}
+
+function parentOf(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const rest = stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/);
+    return Number(rest[1]); // stato, ppid, …
+  } catch {}
+  try { return Number(String(execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 })).trim()); } catch {}
+  return 0;
+}
+
+function approvalWrapper() {
+  let pid = process.ppid;
+  for (let i = 0; i < 6 && pid > 1; i++) {
+    const base = processName(pid).replace(/^.*\//, "");
+    if (PTY_WRAPPERS.includes(base)) return base;
+    pid = parentOf(pid);
+  }
+  return null;
+}
+
+// La risposta si legge dal terminale controllante (`/dev/tty`), non dallo stdin: una pipe non è
+// un umano che scrive.
 function askOnTTY(question) {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  let fd;
+  try { fd = fs.openSync("/dev/tty", "r"); } catch { throw new Error(`${TTY_APPROVE} (manca /dev/tty)`); }
+  const input = new tty.ReadStream(fd);
+  const rl = readline.createInterface({ input, output: process.stdout, terminal: true });
   return new Promise((resolve) => {
     let done = false;
     const finish = (value) => {
       if (done) return;
       done = true;
       rl.close();
+      try { input.destroy(); } catch {}
       resolve(String(value ?? ""));
     };
     rl.on("close", () => finish(""));
@@ -390,14 +431,21 @@ function askOnTTY(question) {
   });
 }
 
-// Approvazione umana: serve un terminale vero (stdin **e** stdout TTY) e un "sì" scritto. Un pty
-// finto senza input non approva, e `isTTY` passato dal chiamante non vale come prova (era l'aggiramento).
+// Approvazione umana: terminale vero (stdin **e** stdout TTY), nessun wrapper pty nella catena dei
+// padri, utente presente al Mac, e un "sì" scritto sul terminale. Niente di tutto questo si può
+// fornire da codice in produzione: `isTTY` e `confirm` del chiamante sono ignorati senza YANO_TESTS.
 export async function approve(project, target, opts = {}, deps = {}) {
   const by = String(opts.by ?? "").trim();
   if (!by) throw new Error('serve --by "<chi>"');
+  const seams = testSeams();
+  const confirm = seams ? (deps.confirm ?? opts.confirm) : null;
+  const presenceFn = (seams && deps.presence) || presence;
   const interactive = !!(process.stdin.isTTY && process.stdout.isTTY);
-  const confirm = deps.confirm ?? opts.confirm;
   if (!interactive && !confirm) throw new Error(TTY_APPROVE);
+  const wrapper = seams ? null : approvalWrapper();
+  if (wrapper) throw new Error(`l'approvazione non si dà attraverso ${wrapper}(1): serve un terminale umano`);
+  const where = presenceFn();
+  if (where?.away) throw new Error("sei assente: l'approvazione si dà dal terminale quando sei al Mac");
   const { key } = configured(project);
   const all = target === "--all" || target === true;
   const preview = loadQueue(key, deps.now ?? Date.now);

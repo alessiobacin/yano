@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-whatsapp-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// I seam di approve (confirm/presence) valgono solo in modalità test esplicita.
+process.env.YANO_TESTS = "1";
 fs.mkdirSync(process.env.YANO_HOME, { recursive: true, mode: 0o700 });
 
 const projectsApi = await import("../src/projects.mjs");
@@ -512,11 +514,19 @@ const BIN = fileURLToPath(new URL("../bin/yano.mjs", import.meta.url));
 const SCRIPT = "/usr/bin/script"; // pty finto, come nel PoC della revisione di sicurezza
 const hasPty = fs.existsSync(SCRIPT);
 const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
+// Un figlio parte in modalità produzione (senza YANO_TESTS) salvo richiesta esplicita: così i test
+// di sicurezza provano davvero il percorso senza seam.
+const childEnv = (testMode = false) => {
+  const env = { ...process.env, YANO_HOME: process.env.YANO_HOME };
+  if (testMode) env.YANO_TESTS = "1";
+  else delete env.YANO_TESTS;
+  return env;
+};
 const runCli = (args, opts = {}) => spawnSync(process.execPath, [BIN, ...args], {
-  env: { ...process.env, YANO_HOME: process.env.YANO_HOME }, encoding: "utf8", timeout: 30_000, ...opts,
+  env: childEnv(!!opts.testMode), encoding: "utf8", timeout: 30_000, ...opts,
 });
-const runPty = (command, input) => spawnSync(SCRIPT, ["-qec", command, "/dev/null"], {
-  input, env: { ...process.env, YANO_HOME: process.env.YANO_HOME }, encoding: "utf8", timeout: 30_000,
+const runPty = (command, input, { testMode = false } = {}) => spawnSync(SCRIPT, ["-qec", command, "/dev/null"], {
+  input, env: childEnv(testMode), encoding: "utf8", timeout: 30_000,
 });
 
 test("approve: serve un sì scritto, e senza terminale non esiste via (isTTY autocertificato non vale)", async () => {
@@ -531,7 +541,7 @@ test("approve: serve un sì scritto, e senza terminale non esiste via (isTTY aut
   assert.deepEqual(ok.ids, [id]);
 });
 
-test("approve sotto pty finto: senza un sì scritto non approva; con il sì approva", { skip: hasPty ? false : "manca script(1)" }, async () => {
+test("approve sotto pty finto con sì da pipe: rifiutato anche col pty", { skip: hasPty ? false : "manca script(1)" }, async () => {
   const { project, key, phone } = await ready("approve-pty");
   const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
   const poc = path.join(tmp, "poc-approve.mjs");
@@ -543,14 +553,43 @@ test("approve sotto pty finto: senza un sì scritto non approva; con il sì appr
     "",
   ].join("\n"));
   const command = `${shellQuote(process.execPath)} ${shellQuote(poc)}`;
-  // Nessun "sì" scritto (solo Invio): il pty da solo non basta (era l'aggiramento del revisore).
-  const blocked = runPty(command, "\n");
-  assert.notEqual(blocked.status, 0, `${blocked.stdout}${blocked.stderr}`);
+  // L'attacco riprodotto: `printf 'sì' | script -qec …` soddisfa stdin/stdout TTY. Il wrapper nella
+  // catena dei padri lo ferma, e la voce resta in attesa di un umano.
+  const attack = runPty(command, "sì\n");
+  assert.notEqual(attack.status, 0, `${attack.stdout}${attack.stderr}`);
+  assert.match(`${attack.stdout}${attack.stderr}`, /terminale umano|terminale/);
   assert.equal(wa._internals.loadQueue(key, Date.now).items[0].status, "pending_approval");
-  // Un "sì" scritto sul terminale approva.
-  const typed = runPty(command, "sì\n");
+  // Solo la modalità test (seam esplicito) permette di esercitare il percorso con un pty di test.
+  const typed = runPty(command, "sì\n", { testMode: true });
   assert.equal(typed.status, 0, `${typed.stdout}${typed.stderr}`);
   assert.equal(wa._internals.loadQueue(key, Date.now).items[0].status, "queued");
+});
+
+test("approve: la conferma iniettata non vale fuori dalla modalità test (nessuna backdoor)", async () => {
+  const { project, key, phone } = await ready("approve-backdoor");
+  const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
+  const poc = path.join(tmp, "poc-backdoor.mjs");
+  fs.writeFileSync(poc, [
+    `import * as wa from ${JSON.stringify(new URL("../src/whatsapp.mjs", import.meta.url).href)};`,
+    `wa.approve(${JSON.stringify(project)}, ${JSON.stringify(id)}, { by: "tizio" }, { confirm: async () => "sì" })`,
+    `  .then((r) => { console.log("backdoor", r.ids.join(",")); process.exit(0); },`,
+    `        (e) => { console.error("no:", e.message); process.exit(3); });`,
+    "",
+  ].join("\n"));
+  // Processo figlio senza terminale e senza YANO_TESTS: `confirm` è ignorato.
+  const res = spawnSync(process.execPath, [poc], { env: childEnv(false), encoding: "utf8", timeout: 30_000 });
+  assert.notEqual(res.status, 0, `${res.stdout}${res.stderr}`);
+  assert.match(res.stderr, /terminale|assente/);
+  assert.equal(wa._internals.loadQueue(key, Date.now).items[0].status, "pending_approval");
+});
+
+test("approve: se sei assente al Mac non approva", async () => {
+  const { project, phone } = await ready("approve-away");
+  const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
+  await assert.rejects(
+    wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "sì", presence: () => ({ away: true }) }),
+    /assente/,
+  );
 });
 
 test("CLI whatsapp: i flag con i trattini (--phone, --to, --text) arrivano al modulo", async () => {
@@ -584,7 +623,7 @@ test("CLI whatsapp approve: terminale vero e sì scritto approvano", { skip: has
   const { project, key, phone } = await ready("cli-pty");
   const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
   const command = `${shellQuote(process.execPath)} ${shellQuote(BIN)} whatsapp approve ${shellQuote(project)} ${id} --by tizio`;
-  const res = runPty(command, "sì\n");
+  const res = runPty(command, "sì\n", { testMode: true });
   assert.equal(res.status, 0, `${res.stdout}${res.stderr}`);
   assert.match(res.stdout, /approvate 1 voci/);
   assert.equal(wa._internals.loadQueue(key, Date.now).items[0].status, "queued");

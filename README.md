@@ -1084,9 +1084,11 @@ yano whatsapp optout <progetto> --phone +393331234567
 **Regole che non si aggirano.**
 
 - Ogni `send` nasce `pending_approval`: senza `approve` dal terminale non parte nessuna richiesta.
-  `approve` chiede un **sì scritto** su un terminale vero (stdin e stdout TTY): un pty finto o uno
-  script non bastano, `isTTY` autocertificato non vale e non esiste un flag per saltarla. Gli agenti
-  sono bloccati dal `guard`, anche quando provano un pty o chiamano il modulo direttamente.
+  `approve` chiede un **sì scritto** su un terminale vero (stdin e stdout TTY), rifiuta i pty finti
+  (`script`, `expect`, `unbuffer`), vuole che tu sia al Mac e legge la risposta da `/dev/tty`:
+  `isTTY` o una conferma passata da codice non valgono (i seam esistono solo con `YANO_TESTS=1`, che
+  gli agenti non possono impostare) e non esiste un flag per saltarla. Gli agenti sono bloccati dal
+  `guard`, anche quando provano un pty, una CLI rinominata o il modulo direttamente.
 - Solo destinatari con **consenso registrato** (`consent`); l'**opt-out** è immediato e definitivo:
   annulla le voci in coda di quel numero e resta valido finché non c'è un nuovo consenso esplicito
   (`--source "ri-consenso: …"`). Il worker ricontrolla il consenso sotto il lock, appena prima di inviare.

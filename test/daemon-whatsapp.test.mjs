@@ -12,6 +12,8 @@ import { createServer } from "node:net";
 delete process.env.YANO_TOPICS;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-daemon-whatsapp-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// I seam di approve (confirm/presence) valgono solo in modalità test esplicita.
+process.env.YANO_TESTS = "1";
 fs.mkdirSync(process.env.YANO_HOME, { recursive: true, mode: 0o700 });
 
 const { Aedes } = await import("aedes");

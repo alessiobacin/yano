@@ -37,6 +37,17 @@ test("yano whatsapp: invii e approvazioni passano dall'utente", () => {
     "script -qec 'node poc.mjs'",
     "/usr/bin/script -qec 'yano whatsapp approve p w1 --by tizio'",
     "printf 'sì\\n' | script -qec 'node /tmp/poc71/pocpty.mjs'",
+    // Prefissi e launcher: la regola guarda il comando intero, non l'inizio del segmento.
+    "FOO=1 script -qec 'node x'",
+    "env FOO=1 script -qec 'yano whatsapp approve p w1 --by tizio'",
+    "nohup script -qec 'node x' &",
+    "env FOO=1 /usr/bin/script -qec 'node x'",
+    "expect -c 'spawn yano whatsapp approve p w1'",
+    "unbuffer yano whatsapp approve p w1",
+    // CLI rinominata o modulo chiamato da codice.
+    "node /tmp/zz whatsapp status",
+    "node /tmp/zz whatsapp approve p w1 --by tizio",
+    "YANO_TESTS=1 node /tmp/zz whatsapp approve p w1 --by tizio",
   ]) assert.ok(localBlock(c), c);
   // Chiamare il modulo direttamente da un interprete salta la CLI e la sua conferma.
   for (const c of [

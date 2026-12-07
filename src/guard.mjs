@@ -76,12 +76,16 @@ export function localBlock(command) {
   if (text.includes(".yano-scan-ignore.json")) return "le eccezioni alla scansione le approva l'utente: proponile in yano_submit";
   // Invii e approvazioni WhatsApp sono dell'utente, dal suo terminale (contratto t71, H/N).
   if (/yano(\.mjs)?\s+whatsapp\b/.test(text)) return "invii WhatsApp e approvazioni passano dall'utente";
-  // Un pty finto (`script -qec`) non è un terminale umano: con quello si potrebbe approvare da soli.
-  if (/(^|[;&|(]\s*)(?:\/usr\/bin\/)?script\s+-/.test(text)) return "un pty finto non è un terminale umano: l'approvazione WhatsApp non si automatizza";
-  // Chiamare il modulo direttamente da un interprete salta la CLI (e la sua conferma): fermato qui.
+  // Un pty finto (`script -qec`) non è un terminale umano: guardato ovunque nel comando, così
+  // `FOO=1 script …`, `env FOO=1 script …` e `nohup script …` non lo nascondono.
+  if (/\/usr\/bin\/script\b|\bscript\s+-|\bexpect\s+-c\b|\bunbuffer\b/.test(text)) return "un pty finto non è un terminale umano: l'approvazione WhatsApp non si automatizza";
+  // Chiamare il modulo o la CLI rinominata da un interprete salta la conferma umana: fermato qui.
   if (/whatsapp\.mjs/.test(text) && /\b(approve|approv\w*)\b/.test(text) && /\b(node|deno|bun|python[0-9.]?|import|require)\b/.test(text)) {
     return "l'approvazione WhatsApp si dà dal terminale, non da codice";
   }
+  if (/\bnode\b[^\n]*\bwhatsapp\b(?!\.test)/.test(text)) return "l'approvazione WhatsApp si dà dal terminale, non da codice";
+  // La modalità test (`YANO_TESTS=1`) apre i seam di approve: non si attiva dal bash di un agente.
+  if (/\bYANO_TESTS\b/.test(text)) return "la modalità test di yano non si attiva dal bash degli agenti";
   if (/yano(\.mjs)?\s+(vault|server|approve|env|secrets?|import|celeris)\b|\.yano\/(\.env|secrets\/|secrets\.json|broker\/|tasks\/)/.test(text)) return "autorizzazioni, segreti e stato di yano non si toccano";
   return null;
 }
