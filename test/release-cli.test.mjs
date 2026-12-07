@@ -24,6 +24,24 @@ const yanoAsync = (args) => new Promise((resolve) => {
   child.on("close", (status) => resolve({ status, stdout, stderr }));
 });
 
+// Finto broker sulla porta della cassaforte: risponde a /v1/check e a /v1/release/*.
+const fakeBroker = (handler) =>
+  new Promise((resolve) => {
+    const seen = [];
+    const server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => {
+        const payload = body ? JSON.parse(body) : {};
+        seen.push({ url: req.url, auth: req.headers.authorization, body: payload });
+        const [status, out] = handler(req.url, payload);
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(out));
+      });
+    });
+    server.listen(3211, "127.0.0.1", () => resolve({ seen, close: () => new Promise((r) => server.close(r)) }));
+  });
+
 const yano = (args) => spawnSync(process.execPath, [bin, ...args], { input: "", encoding: "utf8", env: { ...process.env, YANO_HOME: process.env.YANO_HOME, YANO_VAULT_PORT: "3211" } });
 // Le dipendenze del progetto (mqtt, ssh2) possono mancare in un checkout appena clonato.
 const available = spawnSync(process.execPath, [bin], { encoding: "utf8" }).status === 0;
@@ -57,9 +75,40 @@ test("app add senza production.live è un errore, e non scrive niente", { skip }
   assert.equal(fs.existsSync(path.join(process.env.YANO_HOME, "apps.json")), false);
 });
 
-test("app add valida e salva con 0600; app list la mostra", { skip }, () => {
-  const r = yano(["app", "add", "sito", project, "--config", writeConfig(config())]);
-  assert.equal(r.status, 0, r.stderr);
+// I server dell'app sono segreti ssh registrati: senza, `yano app add` non deve scrivere niente.
+const registerServers = async () => {
+  const vault = await import("../src/vault.mjs");
+  const pw = ["pw", "finta", "ssh"].join("-");
+  for (const [name, host] of [["STAGING", "staging.example.internal"], ["COMMON", "example.com"]]) {
+    vault.addSecret(name, { kind: "ssh", host, port: 22, user: "deploy", auth: { type: "password", password: pw } });
+  }
+};
+
+test("app add senza server check verde non salva niente", { skip }, async () => {
+  await registerServers();
+  const broker = await fakeBroker(() => [200, { ok: false, kind: "ssh", reason: "sudo non utilizzabile", deploy: { state: "differs" } }]);
+  try {
+    const r = await yanoAsync(["app", "add", "altra", project, "--config", writeConfig(config())]);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /server STAGING \(staging\): sudo non utilizzabile/);
+    const file = path.join(process.env.YANO_HOME, "apps.json");
+    const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { apps: {} };
+    assert.equal(saved.apps.altra, undefined, "un'app senza server verificato non si salva");
+  } finally {
+    await broker.close();
+  }
+});
+
+test("app add valida, controlla i server e salva con 0600; app list la mostra", { skip }, async () => {
+  const broker = await fakeBroker(() => [200, { ok: true, kind: "ssh", reason: null, deploy: { state: "ready" } }]);
+  try {
+    const r = await yanoAsync(["app", "add", "sito", project, "--config", writeConfig(config())]);
+    assert.equal(r.status, 0, r.stderr);
+    // il controllo è `yano server check` su staging e production, col token del Mac
+    assert.deepEqual(broker.seen.filter((s) => s.url === "/v1/check").map((s) => s.body.secret).sort(), ["COMMON", "STAGING"]);
+  } finally {
+    await broker.close();
+  }
   const file = path.join(process.env.YANO_HOME, "apps.json");
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   const list = yano(["app", "list"]);

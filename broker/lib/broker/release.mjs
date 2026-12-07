@@ -196,11 +196,40 @@ async function must(remote, server, command, why) {
   return String(r.stdout ?? '');
 }
 
-/** accesso privato: bind su loopback/tailnet e URL che non risponde pubblicamente. */
+/** La porta che l'URL di staging dichiara: è quella che deve risultare privata. */
+export const portOf = (url) => {
+  try {
+    const u = new URL(String(url));
+    return Number(u.port || (u.protocol === 'https:' ? 443 : 80)) || null;
+  } catch {
+    return null;
+  }
+};
+
+// Loopback e tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48). Tutto il resto è pubblico.
+export const isPrivateAddr = (addr) => {
+  const a = String(addr).replace(/^\[|\]$/g, '');
+  if (/^127\./.test(a) || a === '::1') return true;
+  const m = /^100\.(\d+)\./.exec(a);
+  if (m && Number(m[1]) >= 64 && Number(m[1]) <= 127) return true;
+  return /^fd7a:115c:a1e0:/i.test(a);
+};
+
+/** accesso privato: la porta di staging ascolta solo su loopback/tailnet, e l'URL non risponde in chiaro. */
 export async function checkPrivate({ remote, app, httpGet }) {
+  const port = portOf(app.staging.url);
+  if (!port) throw new YError('STAGING_PREFLIGHT', 'accesso privato: indirizzo di staging non valido');
   const listen = await must(remote, app.staging.server, 'ss -ltn', 'accesso privato');
-  const bound = listen.split('\n').some((line) => /\s(127\.0\.0\.1|\[::1\]|100\.\d+\.\d+\.\d+):\d+\s/.test(line));
-  if (!bound) throw new YError('STAGING_PREFLIGHT', 'accesso privato: staging non è in ascolto su loopback o tailnet');
+  const rows = listen
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .filter((f) => f.length >= 4 && Number(f[3].slice(f[3].lastIndexOf(':') + 1)) === port);
+  if (!rows.length) throw new YError('STAGING_PREFLIGHT', `accesso privato: staging non è in ascolto sulla porta ${port}`);
+  // Basta un bind pubblico sulla stessa porta (0.0.0.0, ::, indirizzo non tailnet) per essere esposti.
+  for (const f of rows) {
+    const addr = f[3].slice(0, f[3].lastIndexOf(':'));
+    if (!isPrivateAddr(addr)) throw new YError('STAGING_PREFLIGHT', `accesso privato: staging in ascolto su ${addr} (serve loopback o tailnet)`);
+  }
   const res = await httpGet(app.staging.url).catch(() => null);
   if (app.staging.access === 'auth') {
     if (res && res.status < 400) throw new YError('STAGING_PREFLIGHT', 'accesso privato: staging risponde senza credenziali');
@@ -211,7 +240,7 @@ export async function checkPrivate({ remote, app, httpGet }) {
 }
 
 /** rete in uscita default-deny: la regola finale è `drop` e tre destinazioni di controllo falliscono. */
-export async function checkEgress({ remote, app }) {
+export async function checkEgress({ remote, app, dbTarget }) {
   const server = app.staging.server;
   const nft = await remote.run(server, 'sudo -n nft list chain inet yano-staging output').catch(() => ({ code: 1, stdout: '' }));
   const ufw = nft.code === 0 ? null : await remote.run(server, 'sudo -n ufw status numbered').catch(() => ({ code: 1, stdout: '' }));
@@ -221,6 +250,9 @@ export async function checkEgress({ remote, app }) {
   }
   // Tre destinazioni che non sono un servizio sandbox dichiarato devono fallire: è la prova del default-deny.
   const controls = ['1.1.1.1 443', 'api.stripe.com 443'];
+  const prod = dbTarget?.(app.database.productionSecret) ?? null;
+  if (!prod?.host || !prod?.port) throw new YError('PROTECTION_UNVERIFIABLE', 'rete in uscita: destinazione del database di production non nota');
+  controls.push(`${prod.host} ${prod.port}`);
   for (const control of controls) {
     const [host, port] = control.split(' ');
     const probe = await remote.run(server, `timeout 3 bash -c 'cat < /dev/tcp/${sh(host)}/${Number(port)}'`).catch(() => ({ code: 1 }));
@@ -273,9 +305,16 @@ const PK_SQL = (tables) =>
 const TYPES_SQL = (tables) =>
   `SELECT table_name AS name, column_name AS column, data_type AS type FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN (${tables.map((t) => quote(t)).join(', ') || "''"})`;
 
-/** Il catalogo di produzione delle tabelle classificate, con chiavi primarie e tipi. */
+const ALL_TABLES_SQL = `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name`;
+
+/**
+ * Il catalogo di produzione di **tutte** le tabelle public, con chiavi primarie e tipi: la copia
+ * scarica tutto, quindi una tabella non dichiarata in `personal.tables` ferma il preflight invece
+ * di passare in staging con i suoi dati (una tabella in più non deve sfuggire).
+ */
 export async function readCatalog({ db, app }) {
-  const tables = Object.keys(app.personal?.tables ?? {});
+  const all = await db.query(app.database.productionSecret, ALL_TABLES_SQL);
+  const tables = (all.rows ?? []).map((r) => (Array.isArray(r) ? r[0] : r.name)).filter(Boolean);
   if (!tables.length) return [];
   const [columns, pks, types] = await Promise.all([
     db.query(app.database.productionSecret, CATALOG_SQL(tables)),
@@ -283,7 +322,8 @@ export async function readCatalog({ db, app }) {
     db.query(app.database.productionSecret, TYPES_SQL(tables)),
   ]);
   const typeOf = new Map((types.rows ?? []).map((r) => [`${r[0]}.${r[1]}`, r[2] ?? '']));
-  const byTable = new Map();
+  // Si parte da tutte le tabelle: una tabella senza colonne note deve comunque risultare non classificata.
+  const byTable = new Map(tables.map((name) => [name, { name, columns: [], pk: [] }]));
   for (const [name, column] of columns.rows ?? []) {
     const entry = byTable.get(name) ?? { name, columns: [], pk: [] };
     entry.columns.push({ name: column, type: typeOf.get(`${name}.${column}`) ?? '' });
@@ -474,16 +514,16 @@ export function statusOf({ state, app, name }) {
  * Le protezioni, una per una, ognuna con la sua prova. Se una non è verificabile si ferma qui:
  * nessuna copia, staging spento e inaccessibile (D.4 e D, errore dopo il deploy).
  */
-async function protections({ remote, db, httpGet, app }) {
+async function protections({ remote, db, httpGet, dbTarget, app }) {
   await checkPrivate({ remote, app, httpGet });
-  await checkEgress({ remote, app });
+  await checkEgress({ remote, app, dbTarget });
   await checkJobs({ remote, app: { ...app, nameHint: app.nameHint } });
   await checkEnvProof({ httpGet, app });
   return { private: true, egressDenied: true, jobsOff: true, envProof: true };
 }
 
 /** staging: preflight, staging spento, deploy senza dati, protezioni, copia, anonimizzazione, prova. */
-export async function runStaging({ controlDir, app, name, commit, taskId, remote, db, httpGet }) {
+export async function runStaging({ controlDir, app, name, commit, taskId, remote, db, httpGet, dbTarget }) {
   if (!commit) throw new YError('BAD_REQUEST', 'serve il commit della versione da provare');
   return withLock(name, 'STAGING_BUSY', async () => {
     const state = readState(controlDir, name);
@@ -496,10 +536,23 @@ export async function runStaging({ controlDir, app, name, commit, taskId, remote
     const server = app.staging.server;
     // 2. staging spento e inaccessibile prima di toccare i dati.
     await remote.run(server, 'sudo -n systemctl stop yano-staging.service');
-    // 3. deploy del candidato su DB di staging vuoto: le protezioni si provano prima della copia.
+    // 3. deploy del candidato: staging deve essere esattamente al commit richiesto, altrimenti
+    //    l'approvazione certificherebbe una stringa e non il codice.
+    // shortcut: la directory dell'app è /var/www/<app>, non un percorso dichiarato in apps.json.
+    const dir = `/var/www/${name}`;
+    if (!/^[0-9a-f]{7,40}$/.test(String(commit))) throw new YError('BAD_REQUEST', 'commit non valido');
+    const fetched = await remote.run(server, `git -C ${sh(dir)} fetch --all --prune`);
+    if (fetched.code !== 0) throw new YError('STAGING_PREFLIGHT', 'deploy del candidato: fetch non riuscito');
+    const checkedOut = await remote.run(server, `git -C ${sh(dir)} checkout --force ${commit}`);
+    if (checkedOut.code !== 0) throw new YError('VERSION_UNKNOWN', `il commit ${commit} non esiste sul server di staging`);
+    const head = await remote.run(server, `git -C ${sh(dir)} rev-parse HEAD`);
+    const at = String(head.stdout ?? '').trim();
+    if (head.code !== 0 || !(at === commit || at.startsWith(commit))) {
+      throw new YError('VERSION_UNKNOWN', `staging non è al commit ${commit}`);
+    }
     await remote.run(server, 'sudo -n systemctl start yano-staging.service');
     // 4. protezioni applicate e verificate.
-    const proven = await protections({ remote, db, httpGet, app: { ...app, nameHint: name } });
+    const proven = await protections({ remote, db, httpGet, dbTarget, app: { ...app, nameHint: name } });
     const dataMode = liveNow(app, state) ? 'anonymized' : 'fake';
     const catalog = dataMode === 'anonymized' ? ((await readCatalog({ db, app })) ?? []) : [];
     if (dataMode === 'anonymized') {
@@ -567,7 +620,8 @@ export async function runPromote({ controlDir, app, name, commit, digest, taskId
     // deploy + health: la produzione si tocca solo ora.
     await remote.run(app.production.server, `sudo -n systemctl restart yano-${name}.service`);
     const health = await httpGet(app.production.url).catch(() => null);
-    if (!health || health.status >= 500) {
+    // Un 404 è un deploy rotto, non una production sana: gli utenti paganti non devono vederlo.
+    if (!health || health.status >= 400) {
       history(state, `deploy ${commit} non sano: production non aggiornata`);
       writeState(controlDir, state);
       throw new YError('STAGING_PREFLIGHT', 'production non risponde dopo il deploy');
@@ -594,7 +648,8 @@ export async function runRollback({ controlDir, app, name, to, remote, db }) {
     } catch {
       throw new YError('ROLLBACK_FAILED', 'ripristino del database non riuscito');
     }
-    await remote.run(app.production.server, 'sudo -n systemctl stop yano-production.service').catch(() => ({}));
+    // L'unità è quella dell'app: un nome fisso fermerebbe un servizio che non esiste (o quello sbagliato).
+    await remote.run(app.production.server, `sudo -n systemctl stop yano-${name}.service`).catch(() => ({}));
     if (backup.kind === 'initial') {
       delete state.environments.production; // torna greenfield: liveNow ridiventa falso
     } else if (backup.kind === 'adopted') {

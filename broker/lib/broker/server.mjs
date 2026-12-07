@@ -108,6 +108,11 @@ export async function startBroker({
   });
 
   const releaseDeps = release ?? defaultDeps({ secretOf: (n) => current().secrets?.[n], home, connect });
+  // La destinazione del DB di production serve alla terza sonda dell'egress (contratto t67, D).
+  const dbTarget = release?.dbTarget ?? ((name) => {
+    const s = current().secrets?.[name];
+    return s?.host && s?.port ? { host: s.host, port: s.port } : null;
+  });
   const httpGet = release?.httpGet ?? (async (url) => {
     const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
     return { status: r.status, json: await r.json().catch(() => null) };
@@ -455,7 +460,7 @@ export async function startBroker({
         if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) throw new YError('BAD_REQUEST', 'app non valida');
         const app = appConfig({ appsFile, name });
         const phase = releasePath[1];
-        const deps = { remote: releaseDeps.remote, db: releaseDeps.db, httpGet };
+        const deps = { remote: releaseDeps.remote, db: releaseDeps.db, httpGet, dbTarget };
         let out;
         if (phase === 'preflight') {
           out = await preflight({ ...deps, app: { ...app, nameHint: name }, state: readState(controlDir, name), name });

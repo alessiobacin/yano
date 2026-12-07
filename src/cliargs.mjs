@@ -150,6 +150,8 @@ export const SPECS = {
   analyst: { flags: { "--date": true } },
   update: { flags: {} },
   celeris: CELERIS,
+  app: { flags: { "--config": true, "--live": false, "--no-live": false, "--label": true } },
+  release: { flags: { "--note": true, "--to": true } },
   context: { flags: { "--probe": false } },
   task: TASK,
   retry: { flags: {} },

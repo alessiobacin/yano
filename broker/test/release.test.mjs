@@ -17,7 +17,7 @@ const baseApp = () => ({
   deploy: { kind: 'files' },
   staging: {
     server: 'STAGING',
-    url: 'https://staging.example.internal',
+    url: 'https://staging.example.internal:8443',
     access: 'tailnet',
     env: { SMTP_HOST: 'sandbox' },
     egressAllow: ['sandbox-mail.example.internal:587'],
@@ -32,19 +32,45 @@ const baseApp = () => ({
 
 const catalog = () => [{ name: 'users', columns: [{ name: 'id', type: 'uuid' }, { name: 'email', type: 'text' }, { name: 'born_at', type: 'timestamp with time zone' }], pk: ['id'] }];
 
-function harness({ app = baseApp(), rows = null, timers = [], cron = {}, crontab = '', nft = 'chain yano-staging {\n  ip daddr 1.2.3.4 tcp dport 443 accept\n  drop\n}', health = { email: 'sandbox', sms: 'off', push: 'off', webhooks: 'off', payments: 'sandbox' }, isPublic = false } = {}) {
+function harness({
+  app = baseApp(), rows = null, timers = [], cron = {}, crontab = '',
+  nft = 'chain yano-staging {\n  ip daddr 1.2.3.4 tcp dport 443 accept\n  drop\n}',
+  health = { email: 'sandbox', sms: 'off', push: 'off', webhooks: 'off', payments: 'sandbox' },
+  isPublic = false,
+  listen = null, // righe di `ss -ltn`: sostituiscono quelle finte
+  extraTables = [], // tabelle public che apps.json non dichiara
+  head = null, // HEAD restituita da rev-parse (default: il commit appena deployato)
+  prodDb = { host: 'prod-db.internal', port: 5432 },
+  prodDbReachable = false,
+  prodStatus = null, // status di production dopo il deploy (default: 200 se in linea)
+} = {}) {
   const events = [];
   let deployed = false;
+  let deployedCommit = null;
+  const port = Number(new URL(app.staging.url).port || 443);
+  const listenLines = listen ?? [`LISTEN 0 511 ${isPublic ? '0.0.0.0' : '127.0.0.1'}:${port} 0.0.0.0:*`];
+  const allTables = [...catalog().map((t) => t.name), ...extraTables];
   // La realtà di production segue la dichiarazione, salvo che il test dica quante righe ci sono.
   const realityRows = () => (rows ?? (app.production.live === true ? 1 : 0));
   const remote = {
     async run(secret, command) {
       events.push({ kind: 'ssh', secret, command });
       if (command === 'id -u') return { code: 0, stdout: '1001', stderr: '' };
-      if (command === 'ss -ltn') return { code: 0, stdout: isPublic ? 'LISTEN 0 511 0.0.0.0:8443 0.0.0.0:*' : 'LISTEN 0 511 127.0.0.1:8443 0.0.0.0:*', stderr: '' };
+      if (command === 'ss -ltn') return { code: 0, stdout: listenLines.join('\n'), stderr: '' };
       if (command.includes('nft list chain')) return { code: 0, stdout: nft, stderr: '' };
       if (command.includes('ufw status')) return { code: 1, stdout: '', stderr: '' };
-      if (command.startsWith('timeout 3 bash')) return { code: 1, stdout: '', stderr: '' };
+      if (command.startsWith('timeout 3 bash')) {
+        // La terza sonda è quella verso il DB di production: se passa, l'egress non è chiuso.
+        const target = /\/dev\/tcp\/(\S+?)\/(\d+)/.exec(command);
+        if (prodDbReachable && target && target[1] === prodDb.host && Number(target[2]) === prodDb.port) return { code: 0, stdout: '', stderr: '' };
+        return { code: 1, stdout: '', stderr: '' };
+      }
+      // Il deploy porta staging al commit richiesto; rev-parse dice dove si trova davvero.
+      if (command.includes('git -C') && command.includes('checkout --force')) {
+        deployedCommit = command.split('checkout --force ')[1].trim();
+        return { code: 0, stdout: '', stderr: '' };
+      }
+      if (command.includes('git -C') && command.includes('rev-parse HEAD')) return { code: 0, stdout: `${head ?? deployedCommit ?? ''}\n`, stderr: '' };
       if (command.includes('systemctl list-timers')) return { code: 0, stdout: JSON.stringify(timers), stderr: '' };
       if (command.includes('systemctl is-enabled')) return { code: 0, stdout: 'enabled', stderr: '' };
       if (command.includes('cut -d: -f1 /etc/passwd')) return { code: 0, stdout: 'root\n', stderr: '' };
@@ -59,6 +85,7 @@ function harness({ app = baseApp(), rows = null, timers = [], cron = {}, crontab
     async query(secret, sql) {
       events.push({ kind: 'db', secret, sql });
       if (sql === 'SELECT 1') return { rows: [[1]] };
+      if (/information_schema\.tables/.test(sql)) return { rows: allTables.map((n) => [n]) };
       if (/table_constraints/.test(sql)) return { rows: catalog().flatMap((t) => t.pk.map((c) => [t.name, c])) };
       if (/data_type AS type/.test(sql)) return { rows: catalog().flatMap((t) => t.columns.map((c) => [t.name, c.name, c.type])) };
       if (/information_schema\.columns/.test(sql)) return { rows: catalog().flatMap((t) => t.columns.map((c) => [t.name, c.name])) };
@@ -81,6 +108,7 @@ function harness({ app = baseApp(), rows = null, timers = [], cron = {}, crontab
     events.push({ kind: 'http', url });
     if (url.endsWith('/health/environments')) return { status: 200, json: health };
     if (url === app.production.url) {
+      if (prodStatus !== null) return { status: prodStatus, json: null };
       if (realityRows() > 0 || deployed) return { status: 200, json: null };
       throw new Error('production non risponde');
     }
@@ -90,7 +118,9 @@ function harness({ app = baseApp(), rows = null, timers = [], cron = {}, crontab
   // Una cartella di controllo per prova: lo stato dei rilasci non si mescola fra test.
   const controlDir = join(mkdtempSync(join(tmp, 'task-')), 'broker');
   mkdirSync(join(controlDir, 'releases'), { recursive: true });
-  return { events, remote, db, httpGet, controlDir, app };
+  // La destinazione del DB di production: serve alla terza sonda dell'egress.
+  const dbTarget = () => prodDb;
+  return { events, remote, db, httpGet, dbTarget, controlDir, app };
 }
 
 const APPROVAL = { by: 'Alessio da terminale' };
@@ -237,6 +267,10 @@ test('criterio 14: rollback initial rimuove il record, adopted torna fuori yano'
   assert.equal(readState(green.controlDir, 'sito').environments.production.backupKind, 'initial');
   const back = await runRollback({ ...green, name: 'sito', remote: green.remote, db: green.db });
   assert.equal(back.from, promoted.backup);
+  // L'unità fermata è quella dell'app: mai un nome fisso (review t67).
+  const stopped = green.events.filter((e) => e.kind === 'ssh' && e.command.includes('systemctl stop'));
+  assert.ok(stopped.some((e) => e.command.includes('yano-sito.service')), 'ferma yano-sito.service');
+  assert.ok(!stopped.some((e) => e.command.includes('yano-production')), 'nessuna unità inventata');
   assert.equal(readState(green.controlDir, 'sito').environments.production, undefined, 'greenfield davvero');
 
   const adopted = harness();
@@ -297,7 +331,7 @@ test('criterio 8: le rotte di rilascio sono solo del Mac (403 per un team)', asy
   const team = policy.addTeamToken(controlDir, 'dev');
   writeFileSync(join(home, 'apps.json'), JSON.stringify({ version: 1, apps: { sito: {
     deploy: { kind: 'files' },
-    staging: { server: 'STAGING', url: 'https://staging.example.internal', access: 'tailnet', env: {}, egressAllow: [] },
+    staging: { server: 'STAGING', url: 'https://staging.example.internal:8443', access: 'tailnet', env: {}, egressAllow: [] },
     production: { server: 'COMMON', url: 'https://example.com', live: false },
     integrations: {}, scheduledJobs: 'off',
     database: { engine: 'postgres', stagingSecret: 'STAGING_DB', productionSecret: 'COMMON_DB' },
@@ -326,4 +360,59 @@ test('criterio 8: le rotte di rilascio sono solo del Mac (403 per un team)', asy
   } finally {
     await broker.close();
   }
+});
+
+// --- Rilievi della revisione di sicurezza (t67): ognuno con la sua prova ---
+
+test('sicurezza: una tabella public non dichiarata ferma la copia (ANON_RULES_MISSING)', async () => {
+  const h = harness({ extraTables: ['audit_log'] });
+  h.app.production.live = true;
+  h.app.production.label = 'v1.4.2';
+  await assert.rejects(runStaging({ ...h, name: 'sito', commit: 'def5678' }), (e) => e.code === 'ANON_RULES_MISSING');
+  assert.ok(!h.events.some((e) => e.kind === 'dump' || e.kind === 'restore'), 'nessuna copia con una tabella non classificata');
+});
+
+test('sicurezza: un bind 0.0.0.0 sulla porta di staging è pubblico anche con una riga loopback', async () => {
+  const h = harness({ listen: ['LISTEN 0 511 127.0.0.1:8443 0.0.0.0:*', 'LISTEN 0 511 0.0.0.0:8443 0.0.0.0:*'] });
+  h.app.production.live = true;
+  h.app.production.label = 'v1.4.2';
+  await assert.rejects(runStaging({ ...h, name: 'sito', commit: 'def5678' }), (e) => e.code === 'STAGING_PREFLIGHT' && /0\.0\.0\.0/.test(e.message));
+  assert.ok(!h.events.some((e) => e.kind === 'dump'));
+  // Stessa porta ma solo loopback e tailnet: passa.
+  const ok = harness({ listen: ['LISTEN 0 511 127.0.0.1:8443 0.0.0.0:*', 'LISTEN 0 511 100.101.102.103:8443 0.0.0.0:*'] });
+  ok.app.production.live = true;
+  ok.app.production.label = 'v1.4.2';
+  const out = await runStaging({ ...ok, name: 'sito', commit: 'def5678' });
+  assert.equal(out.protections.private, true);
+});
+
+test('sicurezza: staging che raggiunge il DB di production non è isolato', async () => {
+  const h = harness({ prodDbReachable: true });
+  h.app.production.live = true;
+  h.app.production.label = 'v1.4.2';
+  await assert.rejects(runStaging({ ...h, name: 'sito', commit: 'def5678' }), (e) => e.code === 'STAGING_PREFLIGHT' && /prod-db\.internal:5432/.test(e.message));
+  assert.ok(!h.events.some((e) => e.kind === 'dump'), 'nessuna copia se il DB di production è raggiungibile');
+  // La sonda verso il DB di production viene davvero eseguita.
+  assert.ok(h.events.some((e) => e.kind === 'ssh' && e.command.includes('prod-db.internal/5432')));
+});
+
+test('sicurezza: staging deve essere al commit richiesto, non a quello che dice l input', async () => {
+  const h = harness({ head: 'abc9999' });
+  h.app.production.live = true;
+  h.app.production.label = 'v1.4.2';
+  await assert.rejects(runStaging({ ...h, name: 'sito', commit: 'def5678' }), (e) => e.code === 'VERSION_UNKNOWN');
+  assert.equal(readState(h.controlDir, 'sito').environments.staging, undefined, 'nessuno staging sano registrato');
+  assert.ok(!h.events.some((e) => e.kind === 'dump'));
+  // Il deploy porta davvero il commit richiesto sul server.
+  assert.ok(h.events.some((e) => e.kind === 'ssh' && /checkout --force def5678/.test(e.command)));
+});
+
+test('sicurezza: production che risponde 404 non è sana, e il record non si scrive', async () => {
+  const h = harness({ prodStatus: 404 });
+  h.app.production.live = true;
+  h.app.production.label = 'v1.4.2';
+  const staged = await runStaging({ ...h, name: 'sito', commit: 'def5678' });
+  recordDecision({ controlDir: h.controlDir, app: 'sito', commit: staged.commit, digest: staged.digest, ok: true, ...APPROVAL });
+  await assert.rejects(runPromote({ ...h, name: 'sito', commit: staged.commit, digest: staged.digest }), (e) => e.code === 'STAGING_PREFLIGHT');
+  assert.equal(readState(h.controlDir, 'sito').environments.production, undefined, 'nessuna production registrata');
 });

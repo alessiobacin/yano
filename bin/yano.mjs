@@ -46,7 +46,7 @@ yano logs                    ultime righe del motore
 yano status [task]           stato dei task
 yano app list                le app e i loro ambienti
 yano app add <nome> <progetto> --config <file.json>   configura sviluppo, staging e production
-yano app env <nome> --live --label v1.4.2             dichiara che production è già in linea (o --no-live)
+yano app env <nome> --live|--no-live --label v1.4.2   dichiara che production è già in linea, o che non lo è
 yano release                 versione di ogni ambiente, app per app
 yano release approve <task>  promuove in production la versione provata in staging
 yano release reject <task> --note "…"   rimanda indietro il lavoro (la produzione non si tocca)
@@ -834,6 +834,16 @@ const parseOpts = (list) => {
 
 const appServers = () => vault.list().filter((s) => s.kind === "ssh").map((s) => s.name);
 
+// Ogni app passa dal controllo dei server, come `yano server check`: senza, il task non nasce (t67, 4).
+const checkAppServers = async (config) => {
+  for (const where of ["staging", "production"]) {
+    const server = config?.[where]?.server;
+    if (!server) continue;
+    const check = await vault.checkServer(server).catch((e) => ({ ok: false, reason: e.message }));
+    if (!check.ok) throw new Error(`server ${server} (${where}): ${check.reason ?? "yano server check non passa"}`);
+  }
+};
+
 async function appCommand(sub = "list", name, ...rest) {
   const opts = parseOpts(rest);
   const state = appsApi.load();
@@ -851,6 +861,7 @@ async function appCommand(sub = "list", name, ...rest) {
     config.project = path.resolve(opts._[0]);
     const errors = appsApi.validate(name, config, { servers: appServers(), state });
     if (errors.length) throw new Error(errors.join("\n"));
+    await checkAppServers(config);
     state.apps[name] = config;
     appsApi.save(state);
     console.log(`app ${name}: ${config.project} (staging ${config.staging.server}, production ${config.production.server})`);
