@@ -5,16 +5,47 @@ import { HOME, readJson, writeJson } from "./config.mjs";
 import { createOutageLog, readConfig, telegram } from "./notify.mjs";
 
 const offsetFile = path.join(HOME, "telegram-offset.json");
+const NOTE_MAX = 500;
+
+/**
+ * Le decisioni sul rilascio da Telegram (contratto t67, C): deterministiche, mai inoltrate
+ * all'orchestratore. `null` = non è un comando di rilascio.
+ */
+export function parseReleaseCommand(text) {
+  const line = String(text ?? "").trim();
+  const m = /^\/rilascio(?:\s+(ok|no))?(?:\s+(\S+))?(?:\s+([\s\S]*))?$/i.exec(line);
+  if (!m) return null;
+  const [, verb, id, rest = ""] = m;
+  if (!verb) return { error: "Uso: /rilascio ok <task> | /rilascio no <task> <nota>" };
+  const taskId = /^t\d+$/i.test(id ?? "") ? id.toLowerCase() : null;
+  if (!taskId) return { error: "Serve il task: /rilascio ok t42 | /rilascio no t42 <nota>" };
+  const note = rest.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim();
+  if (note.length > NOTE_MAX) return { error: `Nota troppo lunga (massimo ${NOTE_MAX} caratteri)` };
+  if (verb.toLowerCase() === "ok") return { ok: true, taskId, note };
+  if (!note) return { error: `Serve la nota: /rilascio no ${taskId} <cosa non va>` };
+  return { ok: false, taskId, note };
+}
 const STALE_SECONDS = 15 * 60;
 const RETRY_MAX = 60_000;
 
-export async function handleUpdate(update, { chatId, api, reply, now = Date.now, log = console.log, attempt = 1 }) {
+export async function handleUpdate(update, { chatId, api, reply, now = Date.now, log = console.log, attempt = 1, decide }) {
   const m = update.message;
   if (!m) return;
   // Chiunque può scrivere al bot: vale solo la tua chat privata.
   if (m.chat?.type !== "private" || m.chat.id !== chatId || m.from?.id !== chatId) return log("telegram: messaggio di uno sconosciuto ignorato");
   if (now() / 1000 - m.date > STALE_SECONDS) return reply("Questo messaggio è arrivato mentre ero spento: se vale ancora, rimandalo.");
   if (!m.text) return reply("Per ora leggo solo il testo.");
+  // Le decisioni sul rilascio le prende il codice: non passano dall'orchestratore.
+  const release = parseReleaseCommand(m.text);
+  if (release) {
+    if (release.error) return reply(release.error);
+    try {
+      const out = await (decide ? decide(release) : api.release(release));
+      return reply(typeof out === "string" ? out : `Rilascio ${release.ok ? "approvato" : "rifiutato"} per ${release.taskId}.`);
+    } catch (err) {
+      return reply(`Rilascio non registrato: ${err.message}`);
+    }
+  }
   if (m.text === "/start") return reply("yano: scrivimi qui e parlo con l'orchestratore.");
   try {
     await api.telegram(m.text);

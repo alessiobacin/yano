@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { bareModel, ENGINE_TYPES } from "./config.mjs";
+import { withRelease } from "./apps.mjs";
 import { measuresFor } from "./visual/measures.mjs";
 import { addUsage, managerUse } from "./usage.mjs";
 import { normalizeMany, overlap } from "./paths.mjs";
@@ -23,6 +24,16 @@ export const occupying = (task) => {
 };
 
 export function createTask(playbook, meta) {
+  // Modalità rilascio (contratto t67, E1): il playbook lo dice (`app: true`), il motore lo impone.
+  // `enforceApp` lo mette il motore quando almeno un'app è configurata: senza nessuna app
+  // configurata yano non può sapere che il progetto è un'app (primo `yano app add`).
+  if (playbook.app === true && !meta.app && meta.enforceApp) {
+    throw new Error(`manca l'app: nessuna configurazione degli ambienti (yano app add <nome> ${meta.project ?? "<progetto>"})`);
+  }
+  if (meta.app && playbook.app !== true && (playbook.steps ?? []).some((s) => s.type === "merge")) {
+    throw new Error(`il progetto ${meta.project ?? "?"} è l'app ${meta.app}: usa un playbook che rilascia (app: true)`);
+  }
+  if (meta.app) playbook = withRelease(playbook);
   const steps = {};
   for (const def of playbook.steps) {
     steps[def.id] = { status: "pending", round: 0, escalations: 0, feedback: [], summary: "", files: [], authorModels: [], advisorModels: [] };
@@ -95,6 +106,16 @@ function schedule(task) {
     if (d.type === "merge") {
       step.status = "merging";
       effects.push({ type: "merge", step: d.id });
+    } else if (d.type === "release") {
+      // Il broker lavora: nessun agente, nessun dispatch (contratto t67, E2).
+      step.status = "releasing";
+      effects.push({ type: "release", step: d.id, phase: d.phase });
+    } else if (d.type === "approval") {
+      // Staging pronto: il task si sospende e aspetta una persona, mai un agente.
+      step.status = "release_pending";
+      task.status = "release_pending";
+      record(task, { type: "release_pending", step: d.id, text: "Versione in staging: aspetta la decisione dell'utente." });
+      effects.push({ type: "suspend" }, { type: "notify", event: "release_pending", step: d.id });
     } else if (d.type === "scan") {
       // La scansione la esegue il motore: nessun agente, nessun token.
       step.status = "scanning";
@@ -1069,11 +1090,12 @@ function recheck(task, from, direct = true) {
   }
 }
 
-export function merged(task, stepId, { ok, kind, detail = "" }) {
+export function merged(task, stepId, { ok, kind, detail = "", commit = null }) {
   const step = task.steps[stepId];
   if (step?.status !== "merging") return { ok: false, error: "nessun merge in corso", effects: [] };
   if (ok) {
-    const unfinished = task.playbook.steps.filter((d) => d.id !== stepId && !satisfied(task, d.id));
+    // I passi del rilascio non si aspettano: senza questa esclusione il merge non si chiuderebbe mai.
+    const unfinished = task.playbook.steps.filter((d) => d.id !== stepId && d.type !== "release" && d.type !== "approval" && !satisfied(task, d.id));
     if (unfinished.length) {
       step.status = "blocked";
       const reason = `merge eseguito con passi non finiti: ${unfinished.map((d) => d.id).join(", ")}`;
@@ -1084,6 +1106,12 @@ export function merged(task, stepId, { ok, kind, detail = "" }) {
     step.status = "done";
     log(task, "merge completato");
     record(task, { type: "merge", step: stepId, text: `Lavoro unito al branch ${task.base ?? ""} del progetto.` });
+    // In modalità rilascio il merge è intermedio: la versione va in staging, non "da verificare".
+    if (task.app) {
+      task.release = { app: task.app, project: task.project ?? task.root, commit: commit ?? null, since: new Date().toISOString() };
+      record(task, { type: "merge", step: stepId, text: "Merge intermedio: parte la versione di staging." });
+      return { ok: true, effects: schedule(task) };
+    }
     // Il task resta aperto finché l'utente non conferma: gli agenti restano al loro posto (v29, C3).
     const since = new Date().toISOString();
     task.status = "review_pending";
@@ -1143,8 +1171,80 @@ export function reviewText(task, { commit } = {}) {
   return lines.join("\n");
 }
 
+/**
+ * Decisione umana su un rilascio (contratto t67, E2.4): mai un agente, mai una scorciatoia.
+ * `ok` fa partire la produzione; `no` rimanda indietro i passi che il playbook corregge.
+ */
+export function releaseDecision(task, { ok, note = "", by = "utente" } = {}) {
+  if (task.status !== "release_pending") {
+    return { ok: false, error: `il task ${task.id} non è in attesa di una decisione sul rilascio (stato: ${task.status})`, effects: [] };
+  }
+  const approve = task.steps.approve;
+  if (!approve || approve.status !== "release_pending") return { ok: false, error: "nessun rilascio in attesa", effects: [] };
+  const why = cleanWhy(note);
+  // Un rifiuto senza nota non si applica: prima si valida, poi si tocca lo stato.
+  if (!ok && !why) return { ok: false, error: `scrivi la nota: cosa non va (yano release reject ${task.id} --note "…")`, effects: [] };
+  delete task.candidate;
+  delete task.pending;
+  if (ok) {
+    approve.status = "done";
+    task.status = "running";
+    const text = `Approvato da ${by}${note ? `: ${cleanWhy(note)}` : ""}.`;
+    log(task, `rilascio approvato da ${by}`);
+    record(task, { type: "approved", step: "approve", by, text });
+    return { ok: true, effects: schedule(task) };
+  }
+  const fixes = (def(task, "approve")?.fixes ?? []).filter((id) => task.steps[id] && !task.steps[id].skipped);
+  approve.status = "pending";
+  task.status = "running";
+  log(task, `rilascio rifiutato da ${by}: ${why}`);
+  record(task, { type: "release_rejected", step: "approve", by, text: `Rifiutato da ${by}: ${why}` });
+  const effects = resetDownstream(task, fixes);
+  for (const id of fixes) effects.push(...sendBack(task, id, `Rilascio rifiutato da ${by}: ${why}`));
+  return { ok: true, effects: [...effects, ...schedule(task)] };
+}
+
+/** Staging pronto: la versione da provare, per la consegna all'umano (§H). */
+export function stagingDone(task, { commit, digest = null, stagingUrl = null, dataMode = "fake", protections = {} } = {}) {
+  const step = task.steps.staging;
+  if (step?.status !== "releasing") return { ok: false, error: "nessuno staging in corso", effects: [] };
+  step.status = "done";
+  step.summary = `staging ${commit} (dati ${dataMode})`;
+  task.release = { ...(task.release ?? {}), commit, digest, stagingUrl, dataMode, protections };
+  log(task, `staging pronto: ${commit} (dati ${dataMode})`);
+  record(task, { type: "release_staging", step: "staging", text: `Staging pronto: ${commit}, dati ${dataMode}.` });
+  return { ok: true, effects: schedule(task) };
+}
+
+/** Un rilascio che il broker non è riuscito a preparare: il passo si ferma e si chiede. */
+export function releaseFailed(task, stepId, reason) {
+  const step = task.steps[stepId];
+  if (!step) return { ok: false, error: `passo sconosciuto: ${stepId}`, effects: [] };
+  step.status = "blocked";
+  step.blockReason = String(reason ?? "rilascio non riuscito").slice(0, 300);
+  log(task, `${stepId} fermato: ${step.blockReason}`);
+  record(task, { type: "blocked", step: stepId, kind: "release", text: step.blockReason });
+  return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: step.blockReason }] };
+}
+
+/** Produzione aggiornata: il task è finito, come un `yano ok` di v29. */
+export function promoteDone(task, { commit, digest = null, backup = null } = {}) {
+  const step = task.steps.release;
+  if (step?.status !== "releasing") return { ok: false, error: "nessuna promozione in corso", effects: [] };
+  step.status = "done";
+  step.summary = `production ${commit}`;
+  task.release = { ...(task.release ?? {}), commit, digest, backup };
+  task.status = "done";
+  task.approved = { by: "yano release", at: new Date().toISOString() };
+  log(task, `production ${commit}`);
+  record(task, { type: "release", step: "release", text: `Production aggiornata: ${commit}.` });
+  return { ok: true, effects: [{ type: "notify", event: "task_done", step: "release" }] };
+}
+
 /** L'utente conferma: da qui il task è chiuso, come prima della v29. */
 export function okReview(task, { by = "utente" } = {}) {
+  // In modalità rilascio la verifica è il rilascio: non si chiude dal terminale.
+  if (task.app) return { ok: false, error: `il task ${task.id} si verifica in staging: usa yano release approve|reject`, effects: [] };
   if (task.status !== "review_pending") return { ok: false, error: `il task ${task.id} non è da verificare`, effects: [] };
   task.status = "done";
   task.approved = { by, at: new Date().toISOString() };
@@ -1406,6 +1506,8 @@ export function brief(task, a, pkg, mems = []) {
     task.description,
     ``,
     `Cartella di lavoro: ${task.worktree}. Porta riservata a questo incarico: ${portFor(task, a.step)}.`,
+    // App e ambienti, mai indirizzi: gli agenti non devono raggiungere staging (contratto t67, F).
+    task.app ? `App ${task.app} (ambienti: development, staging, production).` : "",
     task.tmp ? `Cartella temporanea del task (TMPDIR della suite): ${task.tmp}. Database di prova: yano_${task.id}.` : ``,
     task.paths ? `Percorsi dichiarati dal piano: ${task.paths.join(", ")}.` : ``,
     a.kind === "work" && def(task, a.step).perBlock && task.cursor

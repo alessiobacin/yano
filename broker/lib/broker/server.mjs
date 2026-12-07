@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { chmodSync, existsSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { YError } from '../errors.mjs';
 import { appendAudit, readAudit } from '../audit.mjs';
 import { makeRedactor, redactDeep } from '../redact.mjs';
@@ -21,6 +21,7 @@ import { classifyDbBody, dbCommand, defaultConnect, runDb, validateDb } from './
 import { McpProxy, runProgram, useOf } from './program.mjs';
 import { callMcpHttp } from './mcphttp.mjs';
 import { makeRateLimiter } from './ratelimit.mjs';
+import { appConfig, defaultDeps, preflight, readState, runPromote, runRollback, runStaging, statusOf } from './release.mjs';
 
 export const VERSION = '0.1.0';
 
@@ -78,6 +79,9 @@ export async function startBroker({
   engine = engineKind(),
   connect = defaultConnect(),
   lookup,
+  // Rilascio (contratto t67): i test iniettano le loro dipendenze, nessun ssh vero.
+  appsFile = join(dirname(controlDir), 'apps.json'),
+  release = null,
 } = {}) {
   let vault = loadVault(home, passphrase);
   let stamp = vaultStamp(home);
@@ -101,6 +105,17 @@ export async function startBroker({
     home,
     redact: (s) => makeRedactor(Object.entries(current().secrets).flatMap(([n, x]) => secretValues(n, x)))(s),
     onLine: (line) => appendAudit({ ts: new Date().toISOString(), action: 'mcp', client: 'broker', result: 'output', line }, home),
+  });
+
+  const releaseDeps = release ?? defaultDeps({ secretOf: (n) => current().secrets?.[n], home, connect });
+  // La destinazione del DB di production serve alla terza sonda dell'egress (contratto t67, D).
+  const dbTarget = release?.dbTarget ?? ((name) => {
+    const s = current().secrets?.[name];
+    return s?.host && s?.port ? { host: s.host, port: s.port } : null;
+  });
+  const httpGet = release?.httpGet ?? (async (url) => {
+    const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+    return { status: r.status, json: await r.json().catch(() => null) };
   });
 
   const handler = async (req, res) => {
@@ -430,6 +445,36 @@ export async function startBroker({
         }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         return res.end(out.reply);
+      }
+
+
+      // --- Rilasci (contratto t67, D): host-only, mai un agente. ---
+      const releasePath = /^\/v1\/release\/(preflight|staging|promote|rollback|status)$/.exec(path);
+      if (req.method === 'POST' && releasePath) {
+        action = 'release';
+        // Nessun token di team, nessun orchestratore: il rilascio lo comanda solo il Mac.
+        if (id.kind !== 'host') throw new YError('HOST_ONLY', 'le rotte di rilascio sono solo del Mac');
+        const body = await readJson(req);
+        task = typeof body.taskId === 'string' ? body.taskId.slice(0, 40) : undefined;
+        const name = typeof body.app === 'string' ? body.app : '';
+        if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) throw new YError('BAD_REQUEST', 'app non valida');
+        const app = appConfig({ appsFile, name });
+        const phase = releasePath[1];
+        const deps = { remote: releaseDeps.remote, db: releaseDeps.db, httpGet, dbTarget };
+        let out;
+        if (phase === 'preflight') {
+          out = await preflight({ ...deps, app: { ...app, nameHint: name }, state: readState(controlDir, name), name });
+        } else if (phase === 'staging') {
+          out = await runStaging({ ...deps, controlDir, app, name, commit: body.commit, taskId: body.taskId });
+        } else if (phase === 'promote') {
+          out = await runPromote({ ...deps, controlDir, app, name, commit: body.commit, digest: body.digest, taskId: body.taskId });
+        } else if (phase === 'rollback') {
+          out = await runRollback({ ...deps, controlDir, app, name, to: body.to });
+        } else {
+          out = statusOf({ state: readState(controlDir, name), app, name });
+        }
+        audit({ action, phase, result: 'ok' });
+        return json(res, 200, out);
       }
 
       throw new YError('NOT_FOUND', `rotta non disponibile: ${req.method} ${path}`);

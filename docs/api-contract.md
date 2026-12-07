@@ -8933,7 +8933,627 @@ file toccati (solo `await`), `docs/api-contract.md`, `README.md`.
 - La coda ha una corsia propria: è un cambio rispetto alla catena unica della v12. Non apre nuove
   rotte HTTP, nuovi messaggi MQTT o nuovi comandi `yano`.
 
-# Contratto v34 — supporto al refactoring: inventario, congelamento, parità (task t68)
+# Contratto — ambienti obbligatori e rilascio (task t67, fase piano)
+
+Versione: **34** (task t67, terza correzione dopo la revisione). Le v1–v33 restano **vincolanti e
+invariate** dove non toccate. Nessuna implementazione in questo passo.
+
+Tre ambienti per ogni app, **imposti dal motore**, mai scelti da un agente: `development`
+(worktree/container del team, dati finti), `staging` (versione da provare a un umano), `production`
+(utenti paganti). Il motore decide stato e transizioni; il broker è l'unico che esegue sui server.
+Nessun agente approva, promuove o salta un passaggio.
+
+## 0. Cosa corregge questa versione
+
+1. **Classificazione dei playbook**: i passi di rilascio non si iniettano più in ogni playbook che ha
+   un `merge`. `merge` c'è anche in `teams/team-and-agent-builder/playbooks/build.json` (pacchetti
+   team/agente), in `test/fixtures/team-ops/playbooks/diagnose.json` e in
+   `consegne/remediation.yano-team.json` (riparazioni e configurazione). Ora decide un campo del
+   playbook, `"app": true`, e il motore **rifiuta** un playbook con `merge` e senza quel campo su un
+   progetto che è un'app: nessun rilascio saltato in silenzio, nessun task di configurazione
+   costretto a staging.
+2. **Isolamento di development**: non basta il default-deny della policy. Il motore rifiuta il task
+   se la credenziale dichiarata, un grant preesistente (anche `*`) o una variabile d'ambiente
+   concessa nominano qualcosa di production; `envFor` non inietta mai un nome di production.
+3. **Protezioni di staging eseguibili**: `integrations`, `scheduledJobs`, `access` non sono più solo
+   valori dichiarati. Ogni protezione ha un'azione del broker e una verifica; se una non è
+   verificabile, **niente copia** e si chiede all'umano.
+4. **Deriva dello schema**: ogni colonna di ogni tabella deve essere classificata (trasformazione o
+   non-personale esplicito), non solo le tabelle. Una colonna nuova in una tabella nota ferma il
+   preflight prima del dump.
+5. **`release_pending` ferma davvero**: effetto `suspend` (tab e processi chiusi, come la sospensione
+   v29), ripresa alla decisione, `yano close` accettato anche in quello stato.
+6. **Rifiuto**: `sendBack` solo ai passi non saltati (un frontend opzionale saltato dal piano non
+   viene creato), con caso backend-only testato.
+7. **Contraddizione sugli URL**: gli agenti **non** vedono indirizzi; il brief nomina solo app e
+   ambienti. La checklist la deriva il motore dal task: il broker non la riceve e non la restituisce.
+8. **Rifiuto per ogni playbook**: i passi da correggere non sono più fissi (`backend`,`frontend`).
+   `fixes` si **deriva dal playbook** (i `fixes` dei suoi gate: `feature` → backend/frontend,
+   `incident-code` → repair). Il rifiuto di una remediation non va in `TypeError` e non riapre ID
+   inesistenti: torna a `repair`/`verify` e rifà diagnosi e controlli.
+9. **Primo rilascio**: l'intervista chiede **sempre** il target di production, anche prima del primo
+   deploy; la copia dei dati dipende dalla presenza di una **versione** in production, non dal blocco
+   di configurazione. Primo rilascio: backup dello stato iniziale registrato (anche "assente"), poi
+   deploy; il rollback riporta a quello stato.
+10. **Protezioni indipendenti dall'app**: rete in uscita **default-deny con allowlist** (non un
+    elenco di canary da bloccare) e inventario dei job **fail-closed** (tutti i timer di sistema e i
+    crontab di tutti gli utenti, non solo `yano-*`). Un provider non elencato, una variabile diversa
+    da quella letta dall'endpoint o un timer fuori pattern non possono più agire.
+11. **App già in linea prima di yano**: "production esiste" non si deduce più dal file di rilascio.
+    L'intervista dichiara `production.live` (obbligatorio, nessun default) e, se live, l'etichetta
+    della versione in linea. App adottata e mai rilasciata = utenti e dati reali ⇒ copia
+    anonimizzata obbligatoria; solo un'app nuova (greenfield) usa i dati finti. Preflight incrocia la
+    dichiarazione con la realtà (URL di production che risponde) e, se non torna, chiede.
+12. **Ripiego fake chiarito**: nessuna scorciatoia. Un'app live senza sandbox/egress ammessi **non
+    viene consegnata in staging**: niente copia e niente `dataMode:"fake"`, il task si ferma e
+    chiede all'umano (§K).
+13. **Anonimizzazione riproducibile**: numerazione con `ROW_NUMBER() OVER (ORDER BY <chiave
+    primaria>)` (tabella senza chiave primaria = regola non garantita, niente copia) e
+    trasformazione `date` definita (istante fisso), così "stessi input → stessi valori" non dipende
+    dall'ordine di Postgres né da un dettaglio non scritto.
+14. **Transizione greenfield ↔ live, una sola regola**: `liveNow = record di rilascio || live`
+    (`src/apps.mjs`), usata da preflight, copia, `seed` e vista. La prima promozione scrive il
+    record (⇒ `liveNow` vero) e il rollback `initial` lo rimuove (⇒ falso), senza mai riscrivere
+    `apps.json` e senza segnalare contraddizioni che non esistono. Test sulla stessa app:
+    greenfield → prima promozione → seconda release con copia anonimizzata → rollback iniziale →
+    di nuovo `seed`.
+
+
+## A. Configurazione dell'app: `~/.yano/apps.json` (file host, non API)
+
+`0600`, scritto solo da codice (`yano app add|env` sul Mac o il tool MCP dell'orchestratore).
+**Nessun default silenzioso.** `project` è l'unica associazione app → progetto: motore e broker non
+accettano percorsi alternativi.
+
+```json
+{
+  "version": 1,
+  "apps": {
+    "sito": {
+      "project": "/Users/alessio/code/sito",
+      "createdAt": "2026-12-02T09:00:00.000Z",
+      "deploy": { "kind": "files" },
+      "staging": {
+        "server": "STAGING", "url": "https://staging.example.internal", "access": "tailnet",
+        "env": { "SMTP_HOST": "sandbox", "STRIPE_MODE": "test", "WEBHOOKS_ENABLED": "off", "CRON_ENABLED": "0" },
+        "egressAllow": ["sandbox-mail.example.internal:587", "sandbox-api.example.internal:443"]
+      },
+      "production": { "server": "COMMON", "url": "https://example.com", "live": true, "label": "v1.4.2" },
+      "integrations": { "email": "sandbox", "sms": "off", "push": "off", "webhooks": "off", "payments": "sandbox" },
+      "scheduledJobs": "off",
+      "database": { "engine": "postgres", "stagingSecret": "STAGING_DB", "productionSecret": "COMMON_DB" },
+      "personal": {
+        "tables": {
+          "users":  { "columns": { "email": "email", "name": "name", "phone": "phone" }, "noPersonal": ["id", "created_at"] },
+          "orders": { "columns": { "shipping_address": "address" }, "noPersonal": ["id", "user_id", "total_cents", "created_at"] },
+          "schema_migrations": { "noPersonal": ["*"] }
+        }
+      },
+      "seed": "npm run seed:fake"
+    }
+  }
+}
+```
+
+| campo | obbligatorio | vincolo |
+|---|---|---|
+| `project` | sì | percorso assoluto esistente e registrato; **un'app per progetto** (`progetto già associato all'app <x>`) |
+| `deploy.kind` | sì | `files` (`git archive` + `npm ci`) o `docker` |
+| `staging.server`, `production.server` | sì | segreti `kind: ssh` registrati; server diversi |
+| `staging.url`, `production.url` | sì | `https://…`, mai `localhost`; diversi fra loro |
+| `staging.access` | sì | `tailnet` o `auth` |
+| `staging.env` | sì | mappa nome→valore (mai segreti) applicata dal broker al file d'ambiente di staging; nomi validati (`[A-Z][A-Z0-9_]*`) |
+| `staging.egressAllow` | **sempre** | elenco `host:porta` delle **uniche** destinazioni esterne raggiungibili da staging (servizi sandbox). Tutto il resto è negato dal firewall: è un permesso, non un elenco di blocchi |
+| `production.live` | **sempre** | dichiarazione **di partenza**: `true` se production era **già in linea** con utenti/dati reali quando l'app è stata adottata (anche se yano non l'ha mai rilasciata), `false` se l'app non è mai stata deployata. Lo chiede l'intervista: nessun default, `yano app add` senza questo campo è un errore. Dopo il primo rilascio yano comanda il record: `liveNow` (§A) non cambia questo campo |
+| `production.label` | sì se `live: true` | etichetta della versione in linea (es. `v1.4.2`, un tag o un commit): serve a mostrarla e a distinguere le release di yano da quello che c'era prima. Non è un segreto e non è un percorso |
+| `integrations` | sì | ogni voce `off` o `sandbox`; `live` rifiutato |
+| `scheduledJobs` | sì | solo `off` |
+| `database.stagingSecret`, `database.productionSecret` | **sempre** | segreti `kind: db` distinti |
+| `personal.tables` | **sempre** | per ogni tabella: `columns` (colonna → trasformazione fra `email`,`phone`,`name`,`address`,`iban`,`id`,`date`,`freeText`) e `noPersonal` (colonne senza dati personali, o `["*"]`) |
+| `productionEnv` | facoltativo | nomi di segreti/variabili che esistono **solo** per production e che nessun task di development può dichiarare né ricevere (§G1); si sommano a `production.server` e `database.productionSecret` |
+| `seed` | **sempre** | comando di dati finti; unico modo di popolare development; mai in produzione |
+
+**Il target di production c'è sempre, e lo stato "live" si dichiara.** L'intervista chiede dove
+girano staging **e** production per ogni app, anche se l'app non è ancora in linea:
+`production.server`, `production.url`, `database.productionSecret`, `personal.tables` e
+`production.live` sono obbligatori dal primo giorno (la classificazione dei dati si prepara prima di
+avere dati). Due stati distinti, entrambi espliciti:
+
+- **adottata** — `live: true`, nessun rilascio yano: l'app ha utenti paganti e un DB reale ma non ha
+  mai avuto un `releases.json`. Ha dati di production da proteggere, quindi la copia anonimizzata è
+  **obbligatoria** dal primo task;
+- **greenfield** — `live: false`: l'app non è mai stata deployata, non ci sono dati, staging usa dati
+  finti e il primo rilascio crea lo stato.
+
+Nessuno dei due si deduce da un file assente: `releases.environments.production` resta il registro di
+yano, non la prova che production esista (§B.7).
+
+**Una sola regola di precedenza**, usata da preflight, copia, `seed` e vista (`liveNow`):
+
+```
+liveNow(app) = releases.environments.production != null  ||  apps[app].production.live === true
+```
+
+- `production.live` è la **dichiarazione di partenza** (l'app era già in linea quando è stata
+  adottata). Vale finché yano non ha un suo record.
+- Il **record di rilascio** prevale: la prima promozione riuscita scrive
+  `environments.production` con `origin:"yano"`, quindi `liveNow` diventa `true` **senza toccare
+  `apps.json`** (nessun file scritto dal percorso di rilascio). Il rollback `initial` rimuove il
+  record e `liveNow` torna `false`: coerente con il greenfield.
+- Non esiste un terzo stato e non esiste un caso in cui `liveNow` sia vero per uno dei due percorsi e
+  falso per l'altro: chi decide è questa funzione, una sola, in `src/apps.mjs`.
+
+Errori (senza valori): `app sconosciuta: <nome>`, `manca l'app: nessuna configurazione degli
+ambienti (yano app add <nome> <progetto>)`, `progetto non associato all'app <nome>`, `progetto già
+associato all'app <x>`, `server non registrato: <NOME> (yano server add …)`, `staging e production
+non possono stare sullo stesso server`, `staging deve essere privato (tailnet o auth)`, `integrazione
+<x> non è off|sandbox`, `manca la classificazione della colonna <tabella>.<colonna>`, `serve il
+comando dei dati finti (seed)`, `serve l'elenco delle destinazioni esterne ammesse
+(staging.egressAllow)`, `serve il target di production (dove gira: server e indirizzo)`, `serve
+sapere se production è già in linea (production.live: true|false)`, `production è live: serve
+l'etichetta della versione in linea (production.label)`.
+
+## B. Stato dei rilasci: `~/.yano/releases/<app>.json` (file host, non API)
+
+Scritto **solo** dal motore (atomico). Nessun tool per gli agenti.
+
+```json
+{
+  "version": 1,
+  "app": "sito",
+  "environments": {
+    "development": { "commit": "abc1234", "seed": "done", "at": "…" },
+    "staging": { "commit": "def5678", "digest": "sha256:…", "at": "…", "taskId": "t42",
+                 "healthy": true, "dataMode": "anonymized",
+                 "protections": { "private": true, "egressDenied": true, "jobsOff": true, "envProof": true } },
+    "production": { "commit": "aaa1111", "digest": "sha256:…", "at": "…", "taskId": "t39",
+                    "backup": "sito-aaa1111-…", "backupKind": "version", "origin": "yano" }
+  },
+  "candidate": { "taskId": "t42", "commit": "def5678", "digest": null, "since": "…" },
+  "pending":   { "taskId": "t42", "commit": "def5678", "digest": "sha256:…", "since": "…", "protections": { … } },
+  "history": ["…(max 200: versioni, esiti, note umane; mai dati)"]
+}
+```
+
+Invarianti:
+
+1. Gli ambienti sono **indipendenti**: production può servire `aaa1111` mentre staging prova
+   `def5678`.
+2. Solo alla promozione si pretende che la coppia richiesta coincida con `staging.commit`/`digest`
+   **sano** (`healthy: true`) e approvato: altrimenti `409 VERSION_MISMATCH`.
+3. `production` si scrive solo dopo approvazione umana consumata (§C) e backup riuscito (§D).
+4. `pending` esiste fra "staging pronto" e decisione; il task è `release_pending` e sospeso (§E).
+5. Rifiuto: `history` con la nota, `candidate`/`pending` azzerati, `production` **non** toccata.
+6. `rollback` riscrive solo `production`.
+7. `environments.production` è il registro **di yano**, e con `production.live` (§A) forma l'unica
+   funzione che decide lo stato: `liveNow = record != null || live` (§A). Le tre combinazioni:
+   - `live: true`, nessun record = **adottata**: in linea da prima di yano. I dati ci sono ⇒
+     `dataMode:"anonymized"` dal primo task;
+   - `live: false`, nessun record = **greenfield**: nessun dato, `dataMode:"fake"`, si usa il `seed`;
+   - record presente = **rilasciata** (`origin:"yano"` con `commit`/`digest`, oppure
+     `origin:"adopted"` con `commit:null` dopo il rollback di un rilascio su app adottata): i dati ci
+     sono ⇒ `dataMode:"anonymized"`, **anche se `apps.json` dice ancora `live:false`**.
+   Transizione, in un verso e nell'altro, senza stati misti:
+   - greenfield + prima promozione riuscita → il broker scrive il record (`origin:"yano"`) ⇒
+     `liveNow` diventa `true`; la release successiva copia e anonimizza. `apps.json` non viene
+     modificato (`live` resta la dichiarazione di partenza) e **nessuna contraddizione** viene
+     segnalata: non c'è niente da allineare a mano;
+   - rollback `initial` (greenfield) → il record viene rimosso ⇒ `liveNow` torna `false` e la release
+     successiva usa di nuovo il `seed`: si torna greenfield davvero.
+8. `production.backupKind`: `initial` (greenfield: lo stato di partenza non esisteva), `adopted`
+   (app adottata: si archiviano DB reale e artefatto in linea, senza identità yano) o `version`
+   (backup di una versione rilasciata da yano). In tutti e tre i casi `backup` è scritto **prima**
+   del deploy e non c'è un caso che salti il controllo.
+9. Contraddizione, e solo questa: `liveNow` è `false` (nessun record, `live:false`) **ma** l'URL di
+   production risponde o il DB di production ha righe → il preflight la ferma e chiede
+   (`production risulta in linea ma la configurazione dice live: false`, rimedio `yano app env sito
+   --live`). E il caso opposto: `liveNow` vero ma URL muto, DB vuoto e nessuna traccia → chiede. Con
+   un record presente non c'è nessuna contraddizione da segnalare, qualunque cosa dica `live`.
+
+## C. Approvazione umana (mai un agente)
+
+File `~/.yano/broker/releases.json` (`0600`, fuori dai container, consumato una volta), stesso
+meccanismo di `approvals.mjs`:
+
+```json
+{ "version": 1, "approvals": [
+  { "app": "sito", "commit": "def5678", "digest": "sha256:…", "ok": true,
+    "by": "Alessio da terminale", "at": "…", "note": "", "usedAt": null, "taskId": "t42" } ] }
+```
+
+- Scritta **solo** da `yano release approve|reject` (Mac, TTY o `--yes`) e dal comando deterministico
+  di Telegram in `src/telegram.mjs` **prima** dell'inoltro: `/rilascio ok <task>`,
+  `/rilascio no <task> <nota>` (nota obbligatoria, una riga, ≤ 500 caratteri). Il resto va
+  all'orchestratore come oggi.
+- Un agente non può: nessun tool (`TEAM_OPS` invariato), nessuna rotta `/v1/release/*` (host-only),
+  nessun accesso a `~/.yano/broker`; `yano ok` rifiutato sui task di rilascio (§E).
+
+## D. Broker — rotte (host-only)
+
+Regole comuni: bearer, body ≤ 64 KiB, nessun valore di segreto in risposta, registro
+`action:"release"` con soli nomi, **solo identità `host`** (token di team → `403 HOST_ONLY`). Il
+progetto lo prende **solo** da `apps.json`. Comandi usati sul server: solo quelli già ammessi dal
+profilo deploy (`deploy.mjs` `SUDO_COMMANDS`, esteso con `systemctl` per `yano-*.service|*.timer`,
+`nft`/`ufw` e la lettura di `ss -ltn`, `crontab -l`, `systemctl list-timers`).
+
+### `POST /v1/release/preflight`
+input `{ "app": "sito" }`
+→ `{ "ok": true, "deploy": "files", "dataMode": "copy"|"fake",
+      "checks": { "stagingServer": "ok", "productionServer": "ok", "stagingDb": "ok",
+                  "productionDb": "ok", "schema": "ok", "egressPlan": "ok" },
+      "missing": [] }`
+In sola lettura: `yano server check` sui due server, `SELECT 1` sui segreti DB, completezza della
+configurazione, **classificazione di ogni colonna** del catalogo di produzione (§G).
+`missing`: `{ name, remediation }` — `yano server check COMMON` per un server, `yano vault edit
+COMMON_DB` per un DB (mai `yano server check` su `kind: db`), `yano app env sito` per la
+configurazione, `manca la classificazione della colonna users.tax_code` per lo schema, e
+**incrocio di `liveNow` (§A) con la realtà**: se `liveNow` è falso (nessun record, `live:false`) ma
+l'URL di production risponde o il DB di production contiene tabelle con righe → `missing: [{ name:
+"production.live", remediation: "production è in linea: yano app env sito --live" }]`; se `liveNow`
+è vero per la sola dichiarazione (`live:true`, nessun record) ma l'URL non risponde e il DB è vuoto →
+`missing` con la remediation opposta (`yano app env sito --no-live`). Con un record di rilascio
+presente non si segnala niente: è yano che ha messo production lì.
+errori: `404 APP_UNKNOWN`, `424 PREFLIGHT_FAILED`, `400 BAD_REQUEST`.
+
+### `POST /v1/release/staging`
+input `{ "app": "sito", "commit": "def5678", "taskId": "t42" }` — nessun parametro su dati o
+checklist
+→ `{ "ok": true, "commit": "def5678", "digest": "sha256:…", "stagingUrl": "https://…",
+      "dataMode": "anonymized"|"fake",
+      "protections": { "private": true, "egressDenied": true, "jobsOff": true, "envProof": true } }`
+
+`dataMode` **non è un parametro e non è una scelta dell'app**: è `anonymized` se `liveNow` è vero
+(§A: record di rilascio presente **oppure** `production.live: true`) ed è `fake` solo se `liveNow` è
+falso, cioè greenfield senza nessun rilascio. Dopo la prima promozione il record basta: `apps.json`
+può continuare a dire `live:false` e la copia avviene lo stesso. Nessun'altra combinazione produce
+`fake`: non esiste un input che lo chieda.
+
+Ordine fisso, ogni passo verificato da un test sul finto server:
+
+1. **preflight** (§sopra), con **tutte** le regole e **tutte** le colonne validate: incomplete →
+   `424 ANON_RULES_MISSING` con **zero comandi di copia**.
+2. **staging spento e inaccessibile** (servizio fermo, porta chiusa, accesso negato) **prima** di
+   qualsiasi restore, anche se conteneva una copia precedente.
+3. **deploy del candidato senza dati utente** (DB di staging vuoto): serve per poter dimostrare le
+   protezioni prima della copia.
+4. **protezioni: applicate e verificate** (ognuna con la sua prova; una che non si può verificare
+   ferma tutto, `424 STAGING_PREFLIGHT` o `501 PROTECTION_UNVERIFIABLE`, nessuna copia):
+   - *accesso privato*: `ss -ltn` mostra il bind su `127.0.0.1` o sull'indirizzo tailnet; l'URL
+     risponde `401`/`403` senza credenziali (`auth`) o non risponde fuori dalla tailnet (`tailnet`);
+     una risposta `200` pubblica è un fallimento;
+   - *rete in uscita, default-deny*: il broker installa una politica di egress che **nega tutto** e
+     permette **solo** `staging.egressAllow` (sandbox dichiarate) e il DB di staging. La prova non è
+     "blocca questo host": la prova è che il default è `drop` — `nft list chain` (o `ufw status
+     numbered`) mostra la regola finale di `drop`/`deny` agganciata alla unit di staging **e** tre
+     connessioni di controllo dalla macchina staging falliscono: un host qualunque non in allowlist
+     (`1.1.1.1:443`), un provider reale plausibile (`api.stripe.com:443`) e il DB di **production**
+     (il suo `host:porta` non è in allowlist). Se una passa → `424`. Un provider non elencato in
+     configurazione è irraggiungibile per costruzione, non per dichiarazione;
+   - *job: inventario fail-closed*: il broker enumera **tutti** gli scheduler — `systemctl
+     list-timers --all --output=json` (timer di sistema e utente), `crontab -l` di **ogni** utente
+     che ne ha una (`/etc/passwd`, root compreso), `/etc/cron.d/*`, `/etc/crontab`, unit `.service`
+     con `Restart` verso l'esterno — e ferma/disabilita ogni voce che nomina l'app, la sua directory
+     o la produzione. Se l'inventario non è leggibile per un utente, o resta una voce che non si può
+     fermare → `501`. `CRON_ENABLED=0` nell'overlay è solo la seconda barriera, non la prova;
+   - *integrazioni*: `staging.env` scritto dal broker nel file d'ambiente dell'app (variabili
+     validate, mai segreti) e app riavviata; l'app deve rispondere a `GET /health/environments` con i
+     modi dichiarati in `integrations`. **Non è la garanzia**: serve solo a intercettare una app che
+     dichiara sandbox e usa il provider vero. La garanzia è l'egress default-deny qui sopra, che vale
+     anche se l'endpoint mente o non esiste (senza endpoint la prova `envProof` manca → `501`).
+5. **copia** se e solo se `liveNow` è vero (record di rilascio **oppure** `production.live: true`):
+   `pg_dump` letto dal broker e riversato direttamente nel DB di staging (nessun file intermedio,
+   nessun passaggio dagli agenti, **mai** verso development). Greenfield (`live: false`): nessun
+   comando di copia, `dataMode:"fake"`, si usa il `seed`.
+6. **anonimizzazione deterministica**, in transazione. `<n>` è
+   `ROW_NUMBER() OVER (ORDER BY <chiave primaria>)` — sempre lo stesso valore per la stessa riga, su
+   qualunque ordine Postgres restituisca i risultati; una tabella **senza chiave primaria** non ha
+   ordine stabile ⇒ `424 ANON_RULES_MISSING` con `tabella senza chiave primaria: <tabella>` (niente
+   copia, nessun ordine "a caso"). Valori: `email` → `u<n>@example.invalid`, `phone` →
+   `+390000000<n>`, `name` → `Persona <n>`, `address` → `Via <n>, 1`, `iban` → `IT00X<n>`,
+   `freeText` → `NULL`, `date`/timestamp → `1990-01-01T00:00:00Z` (istante fisso: le date non sono
+   più distinguibili, e due esecuzioni danno lo stesso risultato), `id` → invariato (le relazioni
+   restano valide). Stessi input → stessi valori, anche fra due esecuzioni diverse.
+7. **verifica del marcatore** su **tutte** le colonne testuali dello schema (non solo quelle
+   dichiarate, così una deriva si vede) e riavvio dell'app.
+8. `healthy` solo se l'URL risponde, resta privato e `/health/environments` conferma i modi.
+
+Un errore dopo il deploy lascia staging **spento e inaccessibile** e lo dichiara: meglio
+inaccessibile che esposto.
+errori: `424 STAGING_PREFLIGHT`, `424 ANON_RULES_MISSING`, `409 STAGING_BUSY`, `422 VERSION_UNKNOWN`,
+`502 COPY_FAILED`, `504 RELEASE_TIMEOUT`, `501 PROTECTION_UNVERIFIABLE`.
+
+### `POST /v1/release/promote`
+input `{ "app": "sito", "commit": "def5678", "digest": "sha256:…", "taskId": "t42" }`
+→ `{ "ok": true, "commit": "def5678", "digest": "sha256:…", "backup": "sito-…", "productionUrl": "https://…" }`
+
+Ordine: approvazione monouso per `({app,commit,digest})` (`403 APPROVAL_MISSING` /
+`409 APPROVAL_USED`) → identità uguale allo staging **sano** (`409 VERSION_MISMATCH`) → **backup**
+→ deploy → health → consumo. Stesso percorso per hotfix e remediation che cambiano codice: nessuna
+rotta rapida, nessun `--force`.
+
+**Backup, sempre** (nessun caso speciale che salti il controllo):
+- versione rilasciata da yano in linea → dump del DB di produzione + archivio/immagine corrente,
+  `backupKind:"version"`;
+- **app adottata** (`live:true`, nessun record yano) → dump del DB di produzione + archivio della
+  directory app in linea, `backupKind:"adopted"` (`commit:null`, `label` da §A): è il primo rilascio
+  yano di un'app che ha già utenti, quindi il "prima" è quello che c'è adesso;
+- **greenfield** (`live:false`) → `backupKind:"initial"`: dump del DB (anche vuoto: `pg_dump` di uno
+  schema vuoto è valido), niente archivio se la directory app non esiste.
+Se il DB di produzione non risponde al dump → `502 BACKUP_FAILED`, nessun deploy: non esiste un
+primo rilascio senza uno stato a cui tornare. Il controllo non si silenzia mai: `backup` è sempre
+presente nella risposta e nel file.
+
+**Il record è la transizione.** A deploy sano il broker scrive in `releases.json`
+`environments.production = { commit, digest, origin:"yano", backup, backupKind, taskId, at }`: da quel
+momento `liveNow` è vero (§A) per l'app greenfield, quindi la release successiva copia e anonimizza
+anche se `apps.json` dice ancora `live:false`. `apps.json` non viene mai scritto da questo percorso.
+
+### `POST /v1/release/rollback`
+input `{ "app": "sito", "to": "<backup>"? }` → `{ "ok": true, "commit": null|"…", "digest": null|"…", "from": "<backup>" }`
+Ripristina l'ultimo backup (o quello indicato) e riavvia la produzione. Secondo il tipo di backup:
+`initial` → DB ripristinato, servizio fermo, `environments.production` **rimosso** (torna greenfield,
+`commit:null`, e `liveNow` ridiventa falso perché `live:false` e nessun record: la release successiva
+usa il `seed`); `adopted` → DB e artefatto ripristinati, `environments.production` torna
+`origin:"adopted"` con `commit:null` e il `label` di partenza (l'app è di nuovo quella di prima, non
+"mai rilasciata"); `version` → identità precedente ripristinata. Riga in `history` in tutti i casi.
+Un comando, sempre.
+errori: `404 NO_BACKUP`, `409 ROLLBACK_BUSY`, `502 ROLLBACK_FAILED`.
+
+## E. Macchina a stati del motore (`src/engine.mjs`, `src/config.mjs`, `src/apps.mjs`)
+
+### E1. Chi rilascia: il playbook lo dice, il motore lo impone
+
+- Campo nuovo nel playbook: `"app": true`. Solo `playbooks/feature.json` lo ha; un playbook senza
+  campo non rilascia (comportamento v29 identico). Quindi `build.json`, `diagnose.json` e i playbook
+  di sola configurazione restano **invariati**.
+- Regola deterministica alla creazione (`createTask`), con `appOf(project)` da `apps.json`:
+  1. `app:true` e progetto non configurato → **errore** `manca l'app: nessuna configurazione degli
+     ambienti (yano app add <nome> <progetto>)`; nessun worktree.
+  2. progetto configurato come app **e** playbook con `merge` senza `app:true` → **errore** `il
+     progetto <path> è l'app <nome>: usa un playbook che rilascia (app: true)`. Nessun rilascio
+     saltato in silenzio, nessun playbook di configurazione trascinato in staging.
+  3. playbook `app:true` → modalità rilascio: `task.app`, `task.project` salvati e i tre passi
+     aggiunti al playbook del task (non al file): `staging`, `approve`, `release` (§E2).
+  4. senza app e senza `app:true` → flusso v29 invariato.
+- Per la remediation che **cambia codice** di un'app: `consegne/remediation.yano-team.json` riceve un
+  playbook `incident-code` (copia di `incident` con `"app": true`). La riparazione di sola
+  configurazione resta su `incident` e, su un progetto che è un'app, viene rifiutata dal punto 2:
+  una modifica al repo di un'app passa sempre dal rilascio.
+- `modelRuleErrors` salta `type:"release"`/`"approval"`; un playbook `app:true` senza `merge` è un
+  errore di validazione (`playbook app senza merge`).
+
+### E2. I tre passi (aggiunti al task in modalità rilascio)
+
+```json
+{"id":"staging","type":"release","phase":"staging","needs":["merge"],"limitMin":15}
+{"id":"approve","type":"approval","needs":["staging"],"fixes":<derivati>, "limitMin":0}
+{"id":"release","type":"release","phase":"production","needs":["approve"],"limitMin":15}
+```
+
+**`fixes` si deriva dal playbook**, mai fisso: `releaseFixes(playbook)` =
+`[...new Set(playbook.steps.flatMap((s) => s.fixes ?? []))]` (i passi che i gate del playbook già
+correggono). Per `feature`: `["backend","frontend"]`; per `incident-code`: `["repair"]`. Se un
+playbook `app:true` non dichiara nessun `fixes` nei suoi gate → errore di validazione
+(`playbook app senza passi correggibili: nessun gate dice a chi tornare`), invece di un rifiuto che
+non sa dove tornare. I `fixes` sono quindi sempre ID esistenti del playbook: niente
+`task.steps[...]` indefinito, niente `resetDownstream` su passi inesistenti.
+
+`approve` **non ha `kind`**: non è un gate, non ha porta, non entra in `gatesOf`
+(`src/engine.mjs:35`) né nella barriera `gateRelease` (`:196-218`). Nessun deadlock.
+
+Stati: `releasing` (broker al lavoro), `release_pending` (aspetta l'umano).
+
+1. **`schedule`** (`:73-112`): `type:"release"` → `releasing` + effetto `{type:"release", phase}`;
+   `type:"approval"` con `staging` fatto → passo `release_pending`, `task.status =
+   "release_pending"`, effetti `suspend` (tab e processi chiusi come la sospensione v29,
+   `src/daemon.mjs:656-668`) + consegna (§H); nessun `assignment`, nessun ruolo. `schedule` esce
+   subito quando `task.status !== "running"` (`:75`), quindi nessun dispatch.
+2. **`merged`** (`:720-744`) con merge riuscito: i passi `type:"release"|"approval"` sono esclusi dal
+   controllo "passi non finiti". In modalità rilascio: `merge.status="done"`, registro "merge
+   intermedio", `task.status` resta `running`, `task.release={app,project,commit:<HEAD di
+   task.base>}`, effetti `schedule` → parte `staging`. **Niente** `review_pending`/`task_review`.
+   Senza modalità rilascio: v29 identico (test esistenti invariati).
+3. **`okReview`/`yano ok`** (`:795-802`): in modalità rilascio risponde `il task <id> si verifica in
+   staging: usa yano release approve|reject` e non cambia stato.
+4. **Decisione** (op `release({taskId, ok, note, by})`, non in `TEAM_OPS`):
+   - `ok`: approvazione in `releases.json` + `approve.status="done"`, `task.status="running"`,
+     effetti `schedule` (riparte e sospende il rilascio in produzione).
+   - `no`: `sendBack` **solo ai passi non saltati** fra i `fixes` derivati (`if
+     (!task.steps[id] || task.steps[id].skipped) continue`, come `gateRelease`: l'ID mancante non
+     esiste per costruzione, e il controllo resta come cintura): un frontend saltato dal piano non
+     viene creato. Poi `resetDownstream` dagli stessi passi, così tornano `pending` controlli (QA,
+     scan, visual, security), merge, `staging`, `approve`, `release` (`:126-146`, la catena `needs`
+     li copre); `task.status="running"`, `candidate`/`pending` azzerati, approvazioni non consumate
+     cancellate. Per `incident-code` la nota torna a `repair` e `resetDownstream` riapre anche
+     `verify` e il merge: la diagnosi resta, la riparazione e la verifica si rifanno.
+     Una correzione non riparte mai senza controlli nuovi o con la vecchia identità.
+5. **Completamento**: `release` sano → `done`, `task.status="done"`, `notify task_done` (stesso
+   percorso di `okReview`), `history` aggiornato.
+6. **Gate falliti prima dello staging**: invariato. `approve` non è un gate, quindi `gateRelease`
+   non lo aspetta: QA/security bocciati ⇒ `resetDownstream` + `sendBack` subito, `backend.round`
+   cresce. Test dedicato.
+7. **`yano close`** (`src/daemon.mjs:1711-1721`): accettato anche in `release_pending` e `releasing`
+   (`cancelled`), invece di lasciare il task appeso.
+
+## F. Propagazione dell'app (un solo dato)
+
+| punto | cosa cambia |
+|---|---|
+| `src/apps.mjs` (nuovo) | `appOf(project)` (realpath), `validate`, `releaseSteps()`, `releaseText()`, `protectionsOf()`; unico punto che legge/scrive `apps.json` |
+| `src/engine.mjs` `createTask` | modalità rilascio da progetto + `playbook.app` (§E1), tre passi aggiunti, `task.app`/`task.project` |
+| `src/daemon.mjs` `ops.create` (`:1427`) | nessun `app` dall'esterno: si deriva dal progetto; `app` eventualmente passata è solo verificata (`deve coincidere con l'app del progetto`) e non serve a sceglierla |
+| `src/mcp.mjs`, `extension/yano.ts` (`:312`), `src/herdr.mjs` (`:28-32`) | `yano_create_task` invariato (nessun campo nuovo obbligatorio); nuovo tool `yano_app_environments` registrato in `extension/yano.ts` **e** in `ORCHESTRATOR_TOOLS`, che chiama `{op:"appEnvironments"}` |
+| `src/daemon.mjs` `appEnvironments` | valida e salva solo nomi di server registrati e campi di §A; niente valori di segreto; rifiuta se `yano server check` non passa |
+| `src/queue.mjs` (`:74`) + `daemon.mjs` (`:1165`) | la voce conserva `project`; la modalità rilascio si ricalcola alla creazione (la coda non decide ambienti) |
+| broker `/v1/release/*` | app → progetto e percorsi **solo** da `apps.json` |
+| brief del task (`src/engine.mjs`) | contiene `App <nome>` e i nomi degli ambienti, **mai gli indirizzi**; gli agenti non hanno bisogno di raggiungere staging |
+
+## G. Dati e isolamento
+
+### G1. Development: nessun nome di production, mai
+
+Il vincolo non si appoggia al default-deny: sono **rifiuti espliciti** alla creazione del task, con
+il comando di rimedio:
+
+- elenco dei nomi protetti: `production.server`, `database.productionSecret` e ogni variabile
+  dichiarata in `productionEnv` (nuovo campo facoltativo in §A; se assente, i due nomi sopra);
+- credenziale dichiarata dal task che sta nell'elenco → `la credenziale <X> è di production: non si
+  usa in development (usa un segreto di staging o dati finti)`;
+- `policy.json` del team (`grants()[team]`, `teams.<t>.secrets`) che contiene un nome protetto **o
+  `*`** mentre l'app ha production → `il team <t> ha accesso a <X> (production): yano vault deny <t>
+  <X>`; il task non nasce. Con `*` il rimedio è `yano vault deny <t> '*'`, e solo un'app senza
+  production lascia passare `*` (non c'è niente da proteggere);
+- `envFor` (`src/env.mjs:128-133`): al momento dell'iniezione scarta i nomi protetti anche se
+  concessi (fail-closed al punto d'uso), così un grant arrivato dopo non li porta dentro;
+- test: grant **preesistente** `dev.secrets = ["*"]` con app che ha production → task rifiutato;
+  dopo `yano vault deny dev '*'` → task creato; nessuna variabile di production nell'ambiente
+  dell'agente.
+
+### G2. Seed
+
+- obbligatorio per tutte le app; eseguito alla creazione del task **dentro** worktree/container di
+  sviluppo (`development.seed="done"`), con `YANO_TASK_DB=yano_<task>`;
+- in staging solo per un'app **greenfield** (`liveNow` falso, `dataMode:"fake"`); se `liveNow` è
+  vero — adottata, rilasciata da yano, o greenfield già promossa — staging usa la copia anonimizzata
+  (§D.5) e il `seed` non gira;
+- **mai** in produzione: nessuna rotta lo accetta, `yano app env` rifiuta un `seed` con effetto su
+  production;
+- nessun dump né segreto di production in development (§G1 + §D: la copia va solo produzione →
+  staging).
+
+### G3. Copia e anonimizzazione
+
+- solo dal broker, solo produzione → staging, solo se `liveNow` è vero (§A): un'app **adottata** o
+  **rilasciata da yano** ha dati reali, quindi la copia è obbligatoria; un'app **greenfield** non ha
+  dati da copiare e usa il `seed` finché la prima promozione non crea il record. Mai letta dagli
+  agenti, mai verso development, mai su disco del task;
+- **classificazione completa**: per ogni tabella del catalogo di produzione, ogni colonna deve
+  comparire in `columns` (con trasformazione) o in `noPersonal`. Una tabella non elencata o una
+  colonna non classificata → `424 ANON_RULES_MISSING` **prima** del dump, zero comandi di copia.
+  (Caso tipico: production aggiunge `users.tax_code` a una tabella già nota.)
+- verifica del marcatore su tutte le colonne testuali, non solo quelle dichiarate;
+- log, diario, registro, `releases.json`: solo `app`, `commit`, `digest`, `backup`, esito,
+  protezioni, note umane. Nessun contenuto di riga, mai.
+
+## H. Consegna all'umano
+
+`engine.releaseText(task, { app, commit, digest, stagingUrl, protections })` — deterministico, la
+checklist la deriva dal task (titolo, passi eseguiti, file toccati, tipo di frontend):
+
+```
+Task t42 — <titolo>: versione pronta in staging.
+App sito, versione def5678 (sha256:…), dati anonimizzati, protezioni verificate.
+Prova: https://staging.example.internal
+Cosa provare: <titolo>; file toccati: …; frontend: app.
+Poi decidi: yano release approve t42 | yano release reject t42 --note "…"
+Da Telegram: /rilascio ok t42 | /rilascio no t42 <nota>
+```
+
+Per un'app **adottata** la prima consegna dice anche cosa c'era prima (`label` di §A) e che questa è
+la prima versione rilasciata da yano: serve a chi prova in staging e a chi decide su production.
+`yano release` mostra lo stesso: `production: v1.4.2 (fuori yano)` finché non c'è un record, poi
+`production: def5678 (yano)`.
+
+Consegnato da `announceRelease(task)` (come `announceReview`, `src/daemon.mjs:668-676`): avviso
+locale `herdr.alert` + `deliver(text)` (Telegram) + `notify {event:"release_pending"}`. `yano
+status`/`yano release` mostrano lo stesso testo sul Mac (URL compreso: serve all'utente). Gli agenti
+vedono solo `environments: { staging: commit, production: commit, pending: bool }`, **senza URL**.
+Durante `release_pending` il task è sospeso (§E2.1): nessun agente, nessuna tab.
+
+## I. Criteri di accettazione e test
+
+Nuovi: `test/apps.test.mjs`, `test/release-engine.test.mjs`, `test/release-cli.test.mjs`,
+`test/telegram-release.test.mjs`, `broker/test/release.test.mjs`, `test/readme.test.mjs`.
+Da aggiornare: `test/engine-gates.test.mjs`, `test/engine-review.test.mjs`,
+`test/daemon-review.test.mjs`, `test/flow.test.mjs`, `test/daemon-queue.test.mjs`,
+`test/daemon-selfupdate.test.mjs`, `test/orchestrator-tools.test.mjs`,
+`test/daemon-credentials.test.mjs`, `test/approve.test.mjs`, `test/engine.test.mjs`,
+`test/queue.test.mjs`.
+
+| # | criterio | test |
+|---|---|---|
+| 1 | `feature.json` (`app:true`) rilascia; `build.json`/`diagnose.json` no; playbook `app:true` senza progetto configurato → errore; playbook con `merge` senza flag su progetto-app → errore; playbook `app:true` senza `merge` → errore | `test/apps.test.mjs`, `test/flow.test.mjs` |
+| 2 | remediation: `incident-code` (`app:true`) rilascia; `incident` su progetto-app rifiutato; `incident` su server/progetto non-app invariato | `test/release-engine.test.mjs`, `test/flow.test.mjs` |
+| 3 | `apps.json`: mancanze rifiutate senza default, `0600`, staging pubblico/`live` rifiutati, stesso server rifiutato, progetto doppio rifiutato, `staging.env`/`staging.egressAllow`/target production obbligatori anche senza versione in linea | `test/apps.test.mjs` |
+| 4 | **transizione completa**: merge ok → `staging` `releasing` → `release_pending` (+ `suspend`, nessun dispatch) → approve → `release` → task `done`; merge non `blocked`; niente `task_review`; `yano ok` rifiutato | `test/release-engine.test.mjs` |
+| 5 | QA fallita + security chiusa + approvazione non raggiunta → `gateRelease` agisce subito, `backend.round` cresce, nessun deadlock | `test/engine-gates.test.mjs`, `test/release-engine.test.mjs` |
+| 6 | rifiuto: `resetDownstream` da backend/frontend (controlli, merge, staging, approve, release `pending`), produzione invariata, nota nel brief; **frontend saltato non viene creato**; caso backend-only | `test/release-engine.test.mjs` |
+| 7 | `yano close` in `release_pending`/`releasing` chiude tab e processi; nessun agente vivo in attesa | `test/release-engine.test.mjs` |
+| 8 | nessun agente approva: `TEAM_OPS` invariato, nessun tool, `/v1/release/*` `403 HOST_ONLY` | `test/release-engine.test.mjs`, `broker/test/release.test.mjs` |
+| 9 | promozione: senza approvazione `403`; seconda volta `409 APPROVAL_USED`; commit/digest diversi dallo staging sano → `409 VERSION_MISMATCH`, produzione non toccata | `broker/test/release.test.mjs` |
+| 10 | preflight: colonna nuova in tabella nota → `424 ANON_RULES_MISSING` con **zero** comandi di copia; tabella non elencata idem; marcatore cercato in tutte le colonne testuali | `broker/test/release.test.mjs` |
+| 11 | protezioni **indipendenti dall'app**, tutte prima della copia: accesso pubblico `200` → `424`; egress **default-deny** (un host qualunque non in allowlist, `api.stripe.com` e il DB di production non in allowlist → connessioni che falliscono; regola finale `drop` presente) → un host che passa → `424`; timer fuori pattern (`backup-nightly.timer` di un altro utente) e voce di `/etc/cron.d` non fermabili → `501`; `/health/environments` assente o diverso → `501` (non si copia) | `broker/test/release.test.mjs` |
+| 12 | ordine: staging spento/inaccessibile prima del restore; protezioni provate prima del dump; riaccensione solo dopo anonimizzazione e marcatore pulito | `broker/test/release.test.mjs` |
+| 13 | anonimizzazione deterministica (due esecuzioni → stessi valori) e completa su tutte le colonne dichiarate | `broker/test/release.test.mjs` |
+| 14 | **greenfield** (`live:false`, nessun record): zero comandi di copia, `dataMode:"fake"`, `seed` in staging; prima promozione con backup `backupKind:"initial"` scritto **prima** del deploy (`502` se il DB non risponde: nessun rilascio); rollback `initial` → servizio fermo, `environments.production` rimosso; `seed` mai in produzione | `broker/test/release.test.mjs` |
+| 14b | **app adottata** (`live:true`, nessun `releases.json`): `dataMode:"anonymized"` e copia eseguita al primo task; promozione con `backupKind:"adopted"` (DB reale + artefatto in linea) prima del deploy; rollback `adopted` → produzione torna `origin:"adopted"`, non "mai rilasciata" | `broker/test/release.test.mjs`, `test/release-engine.test.mjs` |
+| 14c | versione rilasciata da yano: `dataMode:"anonymized"`, backup `backupKind:"version"`; `seed` solo in development | `broker/test/release.test.mjs` |
+| 29 | transizione sulla **stessa app**: greenfield → promozione riuscita (record `origin:"yano"`, `apps.json` resta `live:false`) → preflight della seconda release **senza** `missing` e `/release/staging` con `dataMode:"anonymized"` (copia eseguita) → rollback `initial` (record rimosso) → release successiva di nuovo `dataMode:"fake"` con `seed`; in nessun passaggio compare `production risulta in linea ma la configurazione dice live: false` | `broker/test/release.test.mjs`, `test/apps.test.mjs` |
+| 15 | backup **prima** del deploy; backup fallito → `502`, nessuna promozione; rollback un comando; `404` senza backup | `broker/test/release.test.mjs` |
+| 16 | seconda release: staging `def5678` con production `aaa1111` va bene; promozione solo contro lo staging approvato; rollback a versione ≠ staging | `broker/test/release.test.mjs` |
+| 17 | development: grant preesistente `["*"]` → task rifiutato con `yano vault deny`; credenziale di production dichiarata → rifiutata; `envFor` non inietta nomi protetti; credenziale `kind: db` non passa da `missingCredentials` ma dal preflight (`yano vault edit`) | `test/daemon-credentials.test.mjs`, `test/release-engine.test.mjs` |
+| 18 | consegna: avviso locale + Telegram con URL, checklist, comandi; agenti senza URL; nessun dispatch durante `release_pending` | `test/release-engine.test.mjs`, `test/telegram-release.test.mjs` |
+| 19 | Telegram: `/rilascio ok|no` dal codice, mai inoltrati; nota mancante rifiutata; chat estranea ignorata | `test/telegram-release.test.mjs` |
+| 20 | `yano release` mostra app e versione nei tre ambienti, con `label` e `(fuori yano)` per un'app adottata e `(yano)` quando il record esiste; nessun dato in log/diario/registro/`releases.json` | `test/release-cli.test.mjs`, `broker/test/release.test.mjs` |
+| 21 | `yano_app_environments` in `ORCHESTRATOR_TOOLS`, in `extension/yano.ts` e nel MCP; salva solo nomi validati | `test/orchestrator-tools.test.mjs`, `test/apps.test.mjs` |
+| 22 | README: tre ambienti, chi approva, backup/rollback, limiti | `test/readme.test.mjs` (nuovo) |
+| 23 | rifiuto su `incident-code`: `releaseFixes` = `["repair"]`, nessun `TypeError`, `sendBack` a `repair`, `resetDownstream` riapre `verify` e merge, diagnosi conservata; playbook `app:true` senza `fixes` → errore di validazione | `test/release-engine.test.mjs`, `test/apps.test.mjs` |
+| 24 | rifiuto su `feature` con frontend saltato: nessun `sendBack` a `frontend`, `backend` riparte; caso backend-only | `test/release-engine.test.mjs` |
+| 25 | nessun provider fuori allowlist raggiungibile: prova con un endpoint reale **non elencato** (`api.stripe.com`) e con un DB di production; inventario job con un timer di un altro utente → `501` e zero copie | `broker/test/release.test.mjs` |
+| 26 | `production.live` obbligatorio: `yano app add` senza → errore; `live:true` senza `label` → errore; `liveNow` falso (nessun record, `live:false`) con URL/DB di production vivi → `missing` con la remediation; caso opposto (`live:true`, nessun record, nulla in linea) → remediation opposta; **con un record presente non si segnala nulla** | `test/apps.test.mjs`, `broker/test/release.test.mjs` |
+| 27 | `date` → `1990-01-01T00:00:00Z` e `<n>` da `ROW_NUMBER() OVER (ORDER BY <chiave primaria>)`: due esecuzioni su righe inserite in ordine diverso danno gli stessi valori; tabella senza chiave primaria → `424 ANON_RULES_MISSING`, zero copie | `broker/test/release.test.mjs` |
+| 28 | app live senza sandbox/egress ammessi: **nessuna** copia e **nessun** `dataMode:"fake"` — il task si ferma e chiede (`501`), staging non consegnato | `broker/test/release.test.mjs`, `test/release-engine.test.mjs` |
+
+Tutti i test usano `YANO_HOME` in `mkdtemp` e il finto server SSH (`broker/test/helpers/fakessh.mjs`)
+o un finto HTTP locale: mai `~/.yano`/`~/.ssh` reali, chiavi finte costruite a pezzi.
+
+## J. File previsti
+
+Nuovi: `src/apps.mjs`, `broker/lib/broker/release.mjs`, i sei file di test nuovi.
+Modificati: `src/config.mjs`, `src/engine.mjs`, `src/daemon.mjs`, `src/mcp.mjs`, `src/telegram.mjs`,
+`src/herdr.mjs`, `src/vault.mjs`, `src/env.mjs`, `src/queue.mjs`, `extension/yano.ts`,
+`broker/lib/broker/server.mjs`, `broker/lib/broker/deploy.mjs` (comandi ammessi),
+`broker/lib/broker/http.mjs`, `bin/yano.mjs`, `playbooks/feature.json`,
+`consegne/remediation.yano-team.json` (playbook `incident-code`), i test esistenti di §I,
+`README.md`, questo contratto.
+
+## K. Limiti dichiarati
+
+- **Nessuna interfaccia web**: stato e decisione via CLI (`yano release`) e Telegram.
+- L'anonimizzazione è **dichiarata** colonna per colonna: il broker applica trasformazioni, non
+  indovina quali colonne contengono dati personali. Una colonna non classificata ferma la copia.
+- Le protezioni richiedono un server dove il broker può usare `systemctl`, `crontab`, `ss` e il
+  firewall (`nft` o `ufw`) con i comandi del profilo deploy: dove non può
+  (`501 PROTECTION_UNVERIFIABLE`) **la copia non si fa** e si chiede. L'app deve esporre
+  `GET /health/environments`: senza, non c'è prova delle integrazioni → `501`, nessuna copia.
+  `dataMode:"fake"` **non** è una scorciatoia per protezioni non verificabili: vale solo per un'app
+  greenfield (`production.live: false`, nessun dato da copiare), e non c'è nessun input che lo
+  scelga.
+- Il default-deny di egress richiede che l'app staging parli con l'esterno solo per le destinazioni
+  in `staging.egressAllow` (servizi sandbox). Un'app **live** che ha bisogno di un provider reale per
+  funzionare non può usare la copia: **nessuna copia** e **nessun `dataMode:"fake"`**, la consegna
+  in staging non avviene e il task si ferma chiedendo un sandbox o una destinazione ammessa. I dati
+  finti valgono solo per un'app greenfield, che non ha nulla da copiare.
+- Copia solo **Postgres**; altri motori → `424 STAGING_PREFLIGHT`.
+- Backup/rollback coprono DB e archivio/immagine, non volumi esterni o servizi terzi.
+- `docker` in produzione dipende dal gruppo `docker` del server (contratto v29).
+- Un solo `staging` e una sola `production` per app (`409 STAGING_BUSY`).
+- `release_pending` non scade: la sospensione a tempo v29 (`reviewHours`) resta solo per
+  `review_pending`; qui il task è già sospeso e aspetta una decisione (o `yano close`).
+
+### Nota di implementazione (backend t67)
+
+Aggiunte dichiarate, nessun cambio di comportamento del contratto:
+
+- `releases/<app>.json` ha in più `backups`: `[{ id, kind, at, prev }]`, e ogni dump sta in
+  `releases/<app>/<id>.dump` (0600). Serve al rollback: `backup` nella risposta è l'`id`.
+- La copia usa `COPY … TO STDOUT` sul driver già connesso, non `pg_dump`: il broker non ha i binari
+  di Postgres nel PATH garantito. Stesso risultato (produzione → staging, nessun file intermedio),
+  da rivedere quando i binari sono garantiti.
+- §E1 punto 1 è imposto quando almeno un'app è configurata (`enforceApp`): senza nessuna app in
+  `apps.json` yano non può sapere che un progetto è un'app. Il primo `yano app add` attiva il rifiuto.
+
+# Contratto v35 — supporto al refactoring: inventario, congelamento, parità (task t68)
 
 Supporto nel motore a un team di refactoring (il team nasce dopo con `team-builder`, questo task
 consegna solo il motore e il playbook). **Nessuna rotta HTTP nuova, nessun comando che parli con
@@ -9387,7 +10007,7 @@ motore, elencati perché il daemon deve eseguirli.
 
 | metodo / comando | percorso / attore | input | output | errori |
 |---|---|---|---|---|
-| `POST` tool MCP `approve` | MCP, chiave del richiedente | `{taskId, ok}` | `{suppressions?, approved}` oggi; con v34 `{kind, decided, differences?}` | `task sconosciuto`, `il task non ha nulla da autorizzare`, `produzione: <motivo>`, `bug sconosciuto: <id>` |
+| `POST` tool MCP `approve` | MCP, chiave del richiedente | `{taskId, ok}` | `{suppressions?, approved}` oggi; con v35 `{kind, decided, differences?}` | `task sconosciuto`, `il task non ha nulla da autorizzare`, `produzione: <motivo>`, `bug sconosciuto: <id>` |
 | CLI `yano approve <task> [--no]` | terminale, `by = <owner> da terminale` | `taskId`, `ok` | come MCP | come sopra |
 | CLI `yano approve <task> --decide <bug>=copy\|fix [--decide …]` | terminale, solo utente | `taskId`, elenco decisioni | `{decided: [id], pending: null\|…}`; **nessuno sblocco di file e nessun ritorno a `baseline`** (H6) | `nessun bug in attesa`, `bug sconosciuto: <id>`, `decisione non valida: <x> (copy, fix)`, `bug <id>: <t> non fa parte della suite congelata`, `bug <id>: il test <t> passa sulla vecchia app, non è un bug` |
 | CLI `yano approve <task> --unfreeze "<motivo>"` | terminale, solo utente | `taskId`, `why` | `{unfrozen: [file], baseline: "queued"}` | `manca il motivo`, `nessun file congelato`, `motivo troppo lungo (max 120)` |

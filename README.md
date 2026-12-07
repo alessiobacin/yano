@@ -1289,3 +1289,42 @@ verifica la **direzione** di una correzione `fix`, non la sua bontà (la giudica
 blocco); un bug che richiederebbe un **test nuovo** dopo il congelamento non si gestisce nel gate: è
 una nuova richiesta di lavoro. `normalize.drop` è potente e va approvato con la suite. La parità prova
 l'assenza di differenze osservabili su ciò che è dichiarato e provato, non l'equivalenza totale.
+## Ambienti: sviluppo, staging, production
+
+Ogni app sviluppata con yano ha tre ambienti, **imposti dal motore**: nessun agente li sceglie, nessun
+agente approva o salta un passaggio.
+
+- **sviluppo** — worktree/container del team, solo dati finti (`seed`). Mai dati né segreti di
+  production: i nomi di production sono rifiutati alla creazione del task.
+- **staging** — la versione da provare a una persona, su un server privato (tailnet o autenticazione).
+  Il motore consegna indirizzo e cose da provare (terminale e Telegram) e **si ferma**: senza una
+  decisione umana non si va avanti. Il rifiuto torna al team dev con la nota.
+- **production** — gli utenti paganti. Ci si arriva **solo** dopo l'ok umano sulla stessa identica
+  versione (stesso commit e stessa impronta) provata in staging. Prima del rilascio il broker fa un
+  backup; `yano release rollback` riporta indietro con un comando. Vale anche per correzioni urgenti.
+
+```sh
+yano app add sito ~/code/sito --config sito.json   # staging, production, production.live
+yano app env sito --live --label v1.4.2            # l'app era già in linea prima di yano
+yano app list
+yano release                                       # versione in ogni ambiente, app per app
+yano release approve t42                           # promuove in production la versione provata
+yano release reject t42 --note "il totale è sbagliato"
+yano release rollback sito                     # torna all'ultimo backup di production
+```
+
+Da Telegram: `/rilascio ok t42` e `/rilascio no t42 <nota>`. Questi comandi li esegue il codice del
+motore, non l'orchestratore: nessun agente può approvare.
+
+**Dati di staging**: una copia di production, fatta dal broker e **anonimizzata** in modo
+deterministico (stesse righe, stessi valori) prima che staging sia usabile. Gli agenti non la vedono
+mai e non va mai verso sviluppo. Protezioni obbligatorie, ognuna con la sua prova: staging non
+pubblico, rete in uscita in default-deny (solo i servizi sandbox dichiarati in `staging.egressAllow`),
+job schedulati spenti, database e segreti distinti, nessun dato in log o nel diario. Se una protezione
+non è verificabile la copia **non viene fatta** e yano chiede. Un'app non ancora in linea non ha dati
+da copiare e usa i dati finti.
+
+Limiti dichiarati: nessuna interfaccia web (stato e decisione da CLI e Telegram); copia dei dati solo
+con Postgres; l'app deve esporre `GET /health/environments`; servono `systemctl`, `crontab`, `ss` e un
+firewall (`nft` o `ufw`) sul server dove il broker lavora. L'anonimizzazione è dichiarata colonna per
+colonna: una colonna non classificata ferma la copia.

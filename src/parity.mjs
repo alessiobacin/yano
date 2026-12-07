@@ -1,4 +1,4 @@
-// Gate di parità deterministico (contratto v34, G): confronto di risultati, probe e DB.
+// Gate di parità deterministico (contratto v35, G): confronto di risultati, probe e DB.
 // Funzioni pure: l'esecuzione dei comandi la fa il daemon, qui si decidono uguaglianza e copertura.
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
