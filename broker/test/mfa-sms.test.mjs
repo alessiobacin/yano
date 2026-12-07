@@ -131,3 +131,37 @@ test('sms: corpo non JSON → 400 BAD_REQUEST', () => {
   const now = Date.now();
   assert.throws(() => handleSmsHook({ ...webhook({ raw: 'non json', ts: Math.floor(now / 1000) }), store: createSmsStore(), now }), (e) => e.code === 'BAD_REQUEST');
 });
+
+test('sms: batch con due codici distinti è ambiguo e non mette nulla in cache', () => {
+  const store = createSmsStore();
+  const now = Date.now();
+  const raw = JSON.stringify({
+    deviceId: 'd',
+    event: 'sms:batch:received',
+    payload: {
+      messages: [
+        { messageId: 'amb-1', message: 'Codice 111111 per accedere', sender: SENDER },
+        { messageId: 'amb-2', message: 'Codice 222222 per accedere', sender: SENDER },
+      ],
+    },
+  });
+  assert.deepEqual(handleSmsHook({ ...webhook({ raw, ts: Math.floor(now / 1000) }), store, now }), { ok: true });
+  assert.equal(store.take(SERVICE, now), null, 'ambiguo: non si sceglie a caso, nessun codice');
+});
+
+test('sms: batch con lo stesso codice ripetuto resta disponibile', () => {
+  const store = createSmsStore();
+  const now = Date.now();
+  const raw = JSON.stringify({
+    deviceId: 'd',
+    event: 'sms:batch:received',
+    payload: {
+      messages: [
+        { messageId: 'same-1', message: 'Codice 333333 per accedere', sender: SENDER },
+        { messageId: 'same-2', message: 'Codice 333333 per accedere', sender: SENDER },
+      ],
+    },
+  });
+  handleSmsHook({ ...webhook({ raw, ts: Math.floor(now / 1000) }), store, now });
+  assert.equal(store.take(SERVICE, now), '333333');
+});

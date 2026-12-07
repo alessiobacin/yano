@@ -73,6 +73,8 @@ export function handleSmsHook({ service, raw, headers = {}, secrets = {}, store,
   } catch {
     throw new YError('BAD_REQUEST', 'JSON non valido');
   }
+  // i codici del batch si valutano insieme: due codici distinti sono ambigui, non si sceglie l'ultimo
+  const codes = new Set();
   for (const msg of messagesOf(event)) {
     const messageId = String(msg?.messageId ?? '');
     // replay della stessa consegna: idempotente, il codice già consumato non torna disponibile
@@ -80,8 +82,9 @@ export function handleSmsHook({ service, raw, headers = {}, secrets = {}, store,
     // mittente non conforme: si ignora, non si rivela nulla
     if (!senderMatches(cfg.sender, msg?.sender)) continue;
     const found = extractCode(msg?.message, cfg.codePattern);
-    // zero match o più codici distinti: nessun codice in cache
-    if (found.code) store.put(service, found.code, cfg.codeTtlSec, now);
+    // zero match o più codici nello stesso messaggio: nessun codice
+    if (found.code) codes.add(found.code);
   }
+  if (codes.size === 1) store.put(service, [...codes][0], cfg.codeTtlSec, now);
   return { ok: true };
 }
