@@ -97,18 +97,20 @@ test("cambiando passo il motore riavvia la tab su una sessione nuova, poi non pi
   const sessionOf = (role) => /--session-id' '([^']+)'/.exec(scriptOf(role))[1];
   const agent = connect();
   try {
-    assert.equal(sessionOf("backend"), `yano-${task.id}-backend-plan`);
+    // In medio il piano lo fa il CTO: il backend parte senza incarico ("idle").
+    assert.equal(sessionOf("cto"), `yano-${task.id}-cto-plan`);
+    assert.equal(sessionOf("backend"), `yano-${task.id}-backend-idle`);
     assert.equal(sessionOf("qa"), `yano-${task.id}-qa-idle`);
     const firstBackendTab = t.tabs.backend.tab;
 
-    // Il backend è collegato e consegna il piano; il CTO approva.
+    // Il CTO consegna il piano; il revisore lo approva.
     await agent.subscribeAsync(T.inbox(`${task.id}.backend`), { qos: 1 });
     await agent.send(T.presence(`${task.id}.backend`), { online: true }, { retain: true });
     await new Promise((r) => setTimeout(r, 150));
-    await call({ op: "submit", taskId: task.id, role: "backend", result: { assignmentId: t.assignments.backend.id, verdict: "done", summary: "piano", models: ["a"], frontend: "app", paths: ["src/"] } });
-    await call({ op: "submit", taskId: task.id, role: "cto", result: { assignmentId: t.assignments.cto.id, verdict: "approved", summary: "ok", models: ["b"] } });
+    await call({ op: "submit", taskId: task.id, role: "cto", result: { assignmentId: t.assignments.cto.id, verdict: "done", summary: "piano", models: ["a"], frontend: "nessuna", paths: ["src/"] } });
+    await call({ op: "submit", taskId: task.id, role: "reviewer", result: { assignmentId: t.assignments.reviewer.id, verdict: "approved", summary: "ok", models: ["b"] } });
 
-    // Il passo è cambiato: una sessione nuova e la vecchia tab chiusa.
+    // Il backend passa da "idle" al passo vero: una sessione nuova e la vecchia tab chiusa.
     assert.equal(t.assignments.backend.step, "backend");
     assert.equal(sessionOf("backend"), `yano-${task.id}-backend-backend`);
     assert.equal(tabsOf("backend").length, 2);
@@ -119,8 +121,8 @@ test("cambiando passo il motore riavvia la tab su una sessione nuova, poi non pi
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(tabsOf("backend").length, 2);
 
-    // Un ruolo partito senza incarico (reviewer, sessione "idle") ruota al primo passo vero.
-    assert.equal(sessionOf("reviewer"), `yano-${task.id}-reviewer-idle`);
+    // Il revisore ha già ruotato sul passo che controlla (il piano): la sessione lo dice.
+    assert.equal(sessionOf("reviewer"), `yano-${task.id}-reviewer-plan`);
     await call({ op: "submit", taskId: task.id, role: "backend", result: { assignmentId: t.assignments.backend.id, verdict: "done", summary: "fatto", models: ["a"] } });
     assert.equal(t.assignments.reviewer.step, "backend");
     assert.equal(sessionOf("reviewer"), `yano-${task.id}-reviewer-backend`);

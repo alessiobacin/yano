@@ -22,6 +22,9 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
   process.env.YANO_SCAN_FAKE = fileURLToPath(new URL("fixtures/scan/cases/clean", import.meta.url));
   const project = path.join(tmp, "app");
   fs.mkdirSync(project);
+  // Un foglio di stile: il progetto ha un'interfaccia, quindi la ricetta ha frontend e QA visuale.
+  fs.mkdirSync(path.join(project, "src"), { recursive: true });
+  fs.writeFileSync(path.join(project, "src", "app.css"), "body { margin: 0 }\n");
   const git = (...a) => execFileSync("git", a, { cwd: project, encoding: "utf8" });
   git("init", "-b", "main");
   git("config", "user.email", "t@t");
@@ -75,8 +78,10 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
   assert.deepEqual([...new Set(workspaces)], ["sviluppo"]);
   // Supervisore: senza orchestratore e CTO collegati, li (ri)avvia.
   await daemon.supervise();
-  assert.deepEqual(tabs.slice(6), ["orchestrator", "backend"]);
-  assert.deepEqual(closed, ["w:2"]);
+  // In medio il piano lo fa il CTO (contratto v37, C): è lui il primo incarico.
+  assert.deepEqual(tabs.slice(6), ["orchestrator", "cto"]);
+  // La tab riaperta è quella del ruolo che esegue il piano (il CTO in medio).
+  assert.deepEqual(closed, ["w:1"]);
   tabs.length = 6;
 
   // Agenti finti: rispondono a ogni incarico scrivendo un file.
