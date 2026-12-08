@@ -8,9 +8,14 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-dev-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// Scansione finta: come gli altri test del motore, nessuno strumento reale (gitleaks ecc.).
+const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
+process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
+process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
 
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
