@@ -42,7 +42,7 @@ export function imageInputs(team) {
     return fs.readdirSync(p).filter((f) => f !== ".DS_Store").sort().flatMap((f) => walk(path.join(p, f)));
   };
   const dir = teamDir(team);
-  const base = ["package.json", "package-lock.json", "bin", "src", "extension", "playbooks", "teams/advisor.md"].map((p) => path.join(ROOT, p));
+  const base = ["package.json", "package-lock.json", "bin", "src", "extension", "playbooks", "teams/advisor.md", "broker/lib/redact.mjs"].map((p) => path.join(ROOT, p));
   return [...base, dir].flatMap((p) => walk(p));
 }
 
@@ -53,6 +53,8 @@ export function buildContext(team) {
   const name = path.basename(dir);
   const context = fs.mkdtempSync(path.join(os.tmpdir(), "yano-ctx-"));
   for (const p of ["package.json", "package-lock.json", "bin", "src", "extension", "playbooks"]) fs.cpSync(path.join(ROOT, p), path.join(context, p), { recursive: true });
+  fs.mkdirSync(path.join(context, "broker", "lib"), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, "broker", "lib", "redact.mjs"), path.join(context, "broker", "lib", "redact.mjs"));
   fs.mkdirSync(path.join(context, "teams"), { recursive: true });
   fs.copyFileSync(path.join(ROOT, "teams", "advisor.md"), path.join(context, "teams", "advisor.md"));
   fs.cpSync(dir, path.join(context, "teams", name), { recursive: true });
