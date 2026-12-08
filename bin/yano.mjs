@@ -19,6 +19,7 @@ import * as notify from "../src/notify.mjs";
 import * as mcp from "../src/mcp.mjs";
 import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
+import * as appsApi from "../src/apps.mjs";
 import * as projectsApi from "../src/projects.mjs";
 import * as serverCli from "../src/server.mjs";
 import * as teams from "../src/teams.mjs";
@@ -28,7 +29,8 @@ import * as memory from "../src/memory.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
 import * as design from "../src/design.mjs";
-import { parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp } from "../src/cliargs.mjs";
+import { parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask, parseApprove, parseInventory, parseParity } from "../src/cliargs.mjs";
+import { inventory } from "../src/inventory.mjs";
 import readline from "node:readline";
 
 const [cmd, ...args] = process.argv.slice(2);
@@ -43,8 +45,15 @@ yano install [--check]      installa i pacchetti mancanti, una conferma per ognu
 yano context [--probe]       soglia di compattazione, sessioni per passo, prova della cache
 yano logs                    ultime righe del motore
 yano status [task]           stato dei task
+yano app list                le app e i loro ambienti
+yano app add <nome> <progetto> --config <file.json>   configura sviluppo, staging e production
+yano app env <nome> --live|--no-live --label v1.4.2   dichiara che production è già in linea, o che non lo è
+yano release                 versione di ogni ambiente, app per app
+yano release approve <task>  promuove in production la versione provata in staging
+yano release reject <task> --note "…"   rimanda indietro il lavoro (la produzione non si tocca)
+yano release rollback <app> [--to <backup>]   riporta production all'ultimo backup (o a quello indicato)
 yano queue [list] [--all]    coda dei task: cosa aspetta di partire (--all: anche le concluse)
-yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--design '<json>']
+yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--dev veloce|medio|approfondito] [--design '<json>']
 yano queue remove <id>       toglie una voce non ancora avviata
 yano queue start <id>        rilascia una voce che aspetta l'utente
 yano queue max [n]           quanti task alla volta (1-8, default 2)
@@ -58,7 +67,7 @@ yano analyst web [nome url|off]   ricerca web dell'analista (MCP)
 yano analyst report [AAAA-MM-GG] rapporto del giorno
 yano update [status|retry]   aggiornamento del motore: cosa è in sospeso, come riprovare
 yano celeris [status|report [--giorni N]|on <uso> [--force]|off <uso>|allow <progetto>|eval <uso> <file>|clear]   decisioni veloci: stato, rapporto, valutazione
-yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--design '<json>'] [--credentials A,B]
+yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--dev veloce|medio|approfondito] [--design '<json>'] [--credentials A,B]
 yano design list             marchi ammessi, commit fissato, versione dell'estrattore
 yano design brand <marchio> [--project <cartella>] [--team dev]
 yano design ref <url>       [--project <cartella>] [--team dev]
@@ -73,6 +82,9 @@ yano model set orchestrator|manager|advisor <modello>   il livello: vale per tut
 yano model set workers <controllori> [<autori> ...]     chi controlla parte dal primo
 yano model set <team> <ruolo> <modello>                 eccezione dichiarata per un ruolo
 yano model set <team> advisor <modello|off>             consulente per i task che non si chiudono
+yano model task <task>       autori, controllori e conflitti di un task già creato
+yano model task <task> --control <modello>   cambia i soli controlli in conflitto di quel task
+yano model task <task> <ruolo> <modello>     un solo ruolo di controllo di quel task
 yano cli add <team> <ruolo> <comando> "a cosa serve"
 yano cli list [team]
 yano shots <url> [cartella]  screenshot delle 9 misure (desktop, poi telefono e tablet in emulazione touch); chiaro per tutte, scuro per un campione per fase
@@ -104,7 +116,8 @@ yano log [progetto] | yano log <task>   diario di cosa è successo
 yano scan <cartella> [--json] [--tools <file>]   scansione deterministica: segreti, dipendenze, statica
 yano vault                   gestore segreti: stato, segreti e permessi (mai i valori)
 yano vault init              crea la cassaforte e il token del Mac
-yano vault add <nome> [--kind ssh|web|api|db|generic …]  aggiunge un segreto (valore chiesto di nascosto)
+yano vault add <nome> [--kind ssh|web|api|db|generic|totp …]  aggiunge un segreto (valore chiesto di nascosto)
+yano vault mfa <servizio> totp|email|sms|push …   dichiara il secondo fattore del servizio (yano vault mfa <servizio> --clear)
 yano vault use <nome> --program … --env VAR   come un generic usa il valore (mcp|exec)
 yano vault import-env <NOME>  sposta una variabile da .env alla cassaforte, senza mostrarla
 yano projects                cartelle che l'orchestratore può leggere (yano projects add|rm <cartella>)
@@ -121,7 +134,9 @@ yano server add <nome> [--host …] [--user …] [--auth key|password] [--key-fi
 yano server check <nome>     riparazione e controllo ripetibili (mostra le differenze, chiede conferma)
 yano import paperclip --source <segreto-ssh> [--team <team>] [--apply] [--apply-permissions]   segreti, MCP e permessi da Paperclip nella cassaforte (solo host)
 yano vault audit [n]         ultime righe del registro del broker
-yano approve <task> [--no]   autorizza o nega un comando che può perdere dati
+yano approve <task> [--no] [--decide <bug>=copy|fix] [--unfreeze "motivo"]  autorizza, decide un bug, sblocca i file congelati
+yano inventory <progetto|task> [--json]  inventario deterministico (exit 2 se incompleto)
+yano parity <task> [--json] referto del gate di parità
 yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
 yano mcp key add <nome> [--team <team>] | yano mcp key rm <nome>
 yano memory                  memoria degli agenti: stato, indirizzo, ricordi per namespace
@@ -507,8 +522,8 @@ async function queueCommand(...rest) {
     return;
   }
   if (action === "add") {
-    const { project, title, brief, team, playbook, after, needsUser, parallel, design: choice } = parseQueueAdd(more);
-    const { item } = await engine({ op: "queue", action: "add", project: project === "-" ? "-" : path.resolve(project), title, description: brief, team, playbook, after, needsUser, parallel, ...(choice ? { design: choice } : {}) }, { print: false });
+    const { project, title, brief, team, playbook, after, needsUser, parallel, design: choice, development } = parseQueueAdd(more);
+    const { item } = await engine({ op: "queue", action: "add", project: project === "-" ? "-" : path.resolve(project), title, description: brief, team, playbook, after, needsUser, parallel, ...(choice ? { design: choice } : {}), ...(development ? { development } : {}) }, { print: false });
     console.log(`${item.id}: in coda (${item.status})`);
     return;
   }
@@ -627,6 +642,18 @@ async function modelCommand(sub, ...rest) {
     const message = await setModel(rest, { listModels: health.listModels, probeModel: health.probeModel });
     console.log(`${message}. Vale per i nuovi task.`);
     if (rest[0] === "orchestrator") console.log("l'orchestratore rilegge il livello all'avvio: yano down e up.");
+    return;
+  }
+  // I modelli dei controlli di un task già esistente (v38): il cambio globale non li tocca.
+  if (sub === "task") {
+    const { taskId, role, control, model } = parseModelTask(rest);
+    const r = await engine({ op: "modelTask", taskId, ...(control !== undefined ? { model: control } : role ? { role, model } : {}) });
+    if (r.changed?.length) console.log(`cambiati: ${r.changed.join(", ")} (solo questo task)`);
+    console.log(`task ${r.taskId} (${r.state}): chi ha lavorato ${r.authors.map((a) => `${a.model} [${a.steps.join(", ")}]`).join("; ") || "(nessuno)"}`);
+    for (const c of r.controls) console.log(`  ${c.role.padEnd(12)}${c.kind.padEnd(7)}${c.model ?? "(nessuno)"}  controlla ${c.checks.join(", ") || "(niente)"}${c.conflicts.length ? `  CONFLITTO: ${c.conflicts.join(", ")}` : ""}`);
+    console.log(`indipendente: ${r.independent ? "sì" : "no"}`);
+    console.log(`candidati: ${r.candidates.map((c) => `${c.model} (${c.per.join(", ")})`).join("; ") || "(nessuno)"}`);
+    if (r.restart?.length) console.log(`al prossimo dispatch: ${r.restart.map((x) => `${x.role} su ${x.step}`).join(", ")} — poi yano retry ${r.taskId}`);
     return;
   }
   const levels = loadLevels();
@@ -809,6 +836,87 @@ async function teamCommand(sub, ...rest) {
     spawnSync("docker", ["rm", "-f", box.boxName(rest[0])], { stdio: "ignore" });
     console.log(`team ${rest[0]} eliminato (${was.startsWith(OUTSIDE_TEAMS + path.sep) ? "fuori dalla repo" : "repo"}; i volumi Docker con il suo lavoro restano)`);
   } else throw new Error("uso: yano team [list|import|diff|update|enable|rm]");
+}
+
+// --- App e ambienti (contratto t67): sviluppo, staging, production ---
+const parseOpts = (list) => {
+  const out = { _: [] };
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    if (a === "--live") out.live = true;
+    else if (a === "--no-live") out.live = false;
+    else if (["--config", "--label", "--note", "--to"].includes(a) && list[i + 1] !== undefined) out[a.slice(2)] = list[++i];
+    else if (a.startsWith("--")) throw new Error(`opzione non valida: ${a}`);
+    else out._.push(a);
+  }
+  return out;
+};
+
+const appServers = () => vault.list().filter((s) => s.kind === "ssh").map((s) => s.name);
+
+// Ogni app passa dal controllo dei server, come `yano server check`: senza, il task non nasce (t67, 4).
+const checkAppServers = async (config) => {
+  for (const where of ["staging", "production"]) {
+    const server = config?.[where]?.server;
+    if (!server) continue;
+    const check = await vault.checkServer(server).catch((e) => ({ ok: false, reason: e.message }));
+    if (!check.ok) throw new Error(`server ${server} (${where}): ${check.reason ?? "yano server check non passa"}`);
+  }
+};
+
+async function appCommand(sub = "list", name, ...rest) {
+  const opts = parseOpts(rest);
+  const state = appsApi.load();
+  if (sub === "list") {
+    if (!Object.keys(state.apps).length) return console.log("nessuna app: yano app add <nome> <progetto> --config <file.json>");
+    for (const [n, app] of Object.entries(state.apps)) console.log(`${n}: ${app.project} (staging ${app.staging?.server}, production ${app.production?.server}${app.production?.live ? ", live" : ""})`);
+    return;
+  }
+  if (sub !== "add" && sub !== "env") throw new Error("uso: yano app list|add|env");
+  if (!name) throw new Error(`uso: yano app ${sub} <nome> …`);
+  if (sub === "add") {
+    if (!opts._[0]) throw new Error("serve il percorso del progetto: yano app add <nome> <progetto> --config <file.json>");
+    if (!opts.config) throw new Error("serve --config <file.json> con la configurazione degli ambienti (vedi docs/api-contract.md §A)");
+    const config = JSON.parse(fs.readFileSync(opts.config, "utf8"));
+    config.project = path.resolve(opts._[0]);
+    const errors = appsApi.validate(name, config, { servers: appServers(), state });
+    if (errors.length) throw new Error(errors.join("\n"));
+    await checkAppServers(config);
+    state.apps[name] = config;
+    appsApi.save(state);
+    console.log(`app ${name}: ${config.project} (staging ${config.staging.server}, production ${config.production.server})`);
+    return;
+  }
+  const app = state.apps[name];
+  if (!app) throw new Error(`app sconosciuta: ${name}`);
+  if (opts.live === undefined) throw new Error("serve --live o --no-live: yano app env <nome> --live --label v1.4.2");
+  app.production = { ...app.production, live: opts.live, ...(opts.label ? { label: opts.label } : {}) };
+  const errors = appsApi.validate(name, app, { servers: appServers(), state });
+  if (errors.length) throw new Error(errors.join("\n"));
+  appsApi.save(state);
+  console.log(`app ${name}: production ${opts.live ? `live (${app.production.label ?? "?"})` : "non ancora in linea"}`);
+}
+
+async function releaseCommand(sub = "status", taskId, ...rest) {
+  if (sub === "status") {
+    const state = appsApi.load();
+    const names = Object.keys(state.apps);
+    if (!names.length) return console.log("nessuna app: yano app add <nome> <progetto> --config <file.json>");
+    console.log(names.map((n) => appsApi.environmentLines(state.apps[n], { ...appsApi.loadRelease(n), app: n }).join("\n")).join("\n\n"));
+    return;
+  }
+  if (sub === "rollback") {
+    // Un comando solo: il ripristino lo esegue il broker, la CLI glielo chiede (contratto t67, D).
+    if (!taskId) throw new Error("uso: yano release rollback <app> [--to <backup>]");
+    const opts = parseOpts(rest);
+    const out = await vault.call("/v1/release/rollback", { app: taskId, ...(opts.to ? { to: opts.to } : {}) });
+    console.log(`rollback ${taskId}: ${out.from} -> production ${out.commit ?? "nessuna versione (greenfield)"}`);
+    return;
+  }
+  if (sub !== "approve" && sub !== "reject") throw new Error(`uso: yano release status | approve <task> | reject <task> --note "…" | rollback <app> [--to <backup>]`);
+  const opts = parseOpts(rest);
+  if (!taskId) throw new Error(`uso: yano release ${sub} <task>${sub === "reject" ? ' --note "…"' : ""}`);
+  await engine({ op: "releaseDecision", taskId, ok: sub === "approve", note: opts.note ?? opts._.join(" "), by: `${env.owner()} da terminale` });
 }
 
 function agentCommand(sub, ...rest) {
@@ -1003,11 +1111,16 @@ const SECRET_FLAGS = {
   "--submit-selector": "submitSelector", "--username": "username",
   "--header": "header", "--scheme": "scheme", "--query": "query", "--methods": "methods", "--paths": "paths", "--rate": "rate",
   "--engine": "engine", "--database": "database",
+  // seed TOTP e secondo fattore: gli stessi flag servono a yano vault add --kind totp e a yano vault mfa
+  "--issuer": "issuer", "--account": "account", "--digits": "digits", "--period": "period", "--algorithm": "algorithm",
+  "--secret": "secret", "--from": "from", "--mailbox": "mailbox", "--code-pattern": "codePattern",
+  "--max-age": "maxAgeSec", "--sender": "sender", "--max-skew": "maxSkewSec", "--ttl": "codeTtlSec",
+  "--mcp": "mcp", "--app": "app", "--text": "textPattern", "--timeout": "timeoutSec", "--skew": "clockSkewSec",
   "--use-program": "useProgram", "--use-env": "useEnv", "--use-mode": "useMode", "--use-args": "useArgs", "--use-cwd": "useCwd", "--allow-args": "allowArgs",
   // yano vault use: gli stessi campi con i nomi brevi del contratto
   "--program": "useProgram", "--env": "useEnv", "--mode": "useMode", "--args": "useArgs", "--cwd": "useCwd",
 };
-const BOOL_FLAGS = new Set(["--password-stdin", "--rotate", "--host-token", "--allow-private", "--tls", "--no-tls", "--read-only", "--writable"]);
+const BOOL_FLAGS = new Set(["--password-stdin", "--rotate", "--host-token", "--allow-private", "--tls", "--no-tls", "--read-only", "--writable", "--seed-stdin", "--key-stdin", "--clear"]);
 
 function secretFlags(argv) {
   const out = {};
@@ -1102,6 +1215,14 @@ async function secretDef(f, { partial = false, kind: fallbackKind } = {}) {
     if (use) def.use = use;
     return def;
   }
+  if (kind === "totp") {
+    const def = { kind };
+    for (const key of ["issuer", "account", "algorithm"]) if (f[key] !== undefined) def[key] = f[key];
+    for (const key of ["digits", "period"]) if (f[key] !== undefined) def[key] = Number(f[key]);
+    // il seed non si passa mai da argv: prompt nascosto, oppure stdin per gli script
+    if (f["seed-stdin"] || !partial) def.seed = await readValue({ "password-stdin": f["seed-stdin"] }, "seed TOTP (base32)");
+    return def;
+  }
   throw new Error(`kind sconosciuto: ${kind}`);
 }
 
@@ -1183,6 +1304,38 @@ async function vaultCommand(sub, ...rest) {
     if (!items.length) return console.log("nessun segreto: yano vault add <nome>");
     for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(7)} ${s.target.padEnd(38)} agents: ${s.agents ? "sì" : "no"}   team: ${s.teams.join(", ") || "-"}`);
     console.log(`\nCassaforte: ${vault.home} (i valori non vengono mai mostrati)`);
+    return;
+  }
+  if (sub === "mfa") {
+    const [service, method, ...args] = rest;
+    if (!service) throw new Error("uso: yano vault mfa <servizio> totp|email|sms|push … (oppure --clear)");
+    if (!vault.secret(service)) throw new Error(`segreto "${service}" non registrato: yano vault add ${service} …`);
+    if (rest.includes("--clear") || !method) {
+      if (!rest.includes("--clear")) throw new Error("uso: yano vault mfa <servizio> totp|email|sms|push … (oppure --clear)");
+      vault.editSecret(service, { mfa: null });
+      console.log(`${service}: secondo fattore rimosso`);
+      return;
+    }
+    const f = secretFlags(args);
+    const num = (v) => (v === undefined || v === "" ? undefined : Number(v));
+    // password IMAP e chiave del gateway: prompt nascosto oppure stdin, mai argv
+    const fromStdin = f["key-stdin"] || f["password-stdin"];
+    const secretValue = async (label) => (fromStdin ? secretValueFromStdin() : readSecret(label));
+    let mfa;
+    if (method === "totp") {
+      if (!f.secret) throw new Error("manca --secret <nome-segreto-totp>: yano vault add TOTP_X --kind totp");
+      mfa = { method, totp: { secret: f.secret } };
+    } else if (method === "email") {
+      mfa = { method, email: { host: f.host, port: num(f.port), tls: true, user: f.user, mailbox: f.mailbox, from: f.from, codePattern: f.codePattern, maxAgeSec: num(f.maxAgeSec), password: await secretValue("password IMAP") } };
+    } else if (method === "sms") {
+      mfa = { method, sms: { sender: f.sender, codePattern: f.codePattern, maxSkewSec: num(f.maxSkewSec), codeTtlSec: num(f.codeTtlSec), signingKey: await secretValue("chiave di firma del gateway SMS") } };
+    } else if (method === "push") {
+      mfa = { method, push: { mcp: f.mcp, app: f.app, textPattern: f.textPattern, timeoutSec: num(f.timeoutSec), clockSkewSec: num(f.clockSkewSec) } };
+    } else {
+      throw new Error(`metodo sconosciuto: ${method} (totp, email, sms, push)`);
+    }
+    vault.editSecret(service, { mfa });
+    console.log(`${service}: secondo fattore ${method} dichiarato (nessun valore mostrato)`);
     return;
   }
   if (sub === "edit") {
@@ -1403,6 +1556,49 @@ function designCommand(action, ...rest) {
   );
 }
 
+// yano inventory: inventario deterministico, exit 2 se incompleto (contratto v36, C).
+function inventoryCommand(...rest) {
+  const { target, json } = parseInventory(rest);
+  const dir = /^t\d+$/.test(target)
+    ? (() => {
+        const file = path.join(HOME, "tasks", `${target}.json`);
+        if (!fs.existsSync(file)) throw new Error(`task sconosciuto: ${target}`);
+        const t = readJson(file);
+        return t.worktree ?? t.root;
+      })()
+    : path.resolve(target);
+  if (!fs.existsSync(dir)) {
+    console.error(`yano: percorso inesistente: ${dir}`);
+    process.exitCode = 1;
+    return;
+  }
+  let res;
+  try {
+    res = inventory(dir);
+  } catch (err) {
+    console.error(`yano: ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  if (json) process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  else {
+    for (const e of res.entries) console.log(`${e.kind.padEnd(12)} ${e.id}`);
+    console.log(`\n${res.entries.length} voci, ${res.excluded.length} esclusioni${res.hash ? `, hash ${res.hash.slice(0, 12)}` : ""}`);
+  }
+  if (!res.complete) {
+    console.error(`inventario incompleto: ${res.unrecognized.length} costrutti non riconosciuti`);
+    for (const u of res.unrecognized.slice(0, 10)) console.error(`${u.source}: ${u.reason}`);
+    process.exitCode = 2;
+  } else process.exitCode = 0;
+}
+
+async function parityCommand(...rest) {
+  const { taskId, json } = parseParity(rest);
+  const data = await engine({ op: "parity", taskId }, { print: false });
+  if (json) process.stdout.write(JSON.stringify(data, null, 2) + "\n");
+  else console.log(`parità: ${data.verdict} — copertura ${data.coverage?.covered ?? 0}/${data.coverage?.entries ?? 0}${(data.coverage?.missing ?? []).length ? ` (mancanti: ${data.coverage.missing.join(", ")})` : ""}`);
+}
+
 function scanCommand(...rest) {
   const { target, json, tools: toolsFile } = parseScan(rest);
   const dir = path.resolve(target);
@@ -1456,7 +1652,12 @@ try {
   else if (cmd === "log") logCommand(a, b);
   else if (cmd === "scan") scanCommand(...args);
   else if (cmd === "design") await designCommand(a, ...args.slice(1));
-  else if (cmd === "approve") await engine({ op: "approve", taskId: a, ok: b !== "--no", by: `${env.owner()} da terminale` });
+  else if (cmd === "approve") {
+    const p = parseApprove(args);
+    await engine({ op: "approve", ...p, by: `${env.owner()} da terminale` });
+  }
+  else if (cmd === "inventory") inventoryCommand(...args);
+  else if (cmd === "parity") await parityCommand(...args);
   else if (cmd === "mcp") mcpCommand(...args);
   else if (cmd === "memory") await memoryCommand(...args);
   else if (cmd === "down") await down();
@@ -1478,7 +1679,7 @@ try {
   else if (cmd === "context") await contextCommand(args);
   else if (cmd === "task") {
     const t = parseTask(args);
-    await engine({ op: "create", project: t.project === "-" ? undefined : path.resolve(t.project), title: t.title, description: t.description, team: t.team, playbook: t.playbook, ...(t.design ? { design: t.design } : {}), ...(t.credentials ? { credentials: t.credentials } : {}), requestedBy: `${env.owner()} da terminale` });
+    await engine({ op: "create", project: t.project === "-" ? undefined : path.resolve(t.project), title: t.title, description: t.description, team: t.team, playbook: t.playbook, ...(t.design ? { design: t.design } : {}), ...(t.development ? { development: t.development } : {}), ...(t.credentials ? { credentials: t.credentials } : {}), requestedBy: `${env.owner()} da terminale` });
   } else if (cmd === "retry") await engine({ op: "retry", taskId: a, note: b });
   // La verifica dell'utente (contratto v29): conferma, ripresa, rifiuto con nota.
   else if (cmd === "ok") await engine({ op: "ok", taskId: a, by: `${env.owner()} da terminale` });
@@ -1488,11 +1689,17 @@ try {
     await engine({ op: "resume", taskId: r.taskId, roles: r.roles, note: r.note, by: `${env.owner()} da terminale` });
   }
   else if (cmd === "close") await engine({ op: "close", taskId: a });
-  // Comando di avvio della QA visuale: il resto dopo `--` è l'argv, mai passato da una shell.
+  // `yano app` ha due funzioni diverse: ambienti (t67: list|add|env) e comando di avvio della
+  // QA visuale (t77: <task> [--remove] -- <argv>, mai passato da una shell). Gli id dei task
+  // (t66…) non sono mai list/add/env, quindi la prima parola basta a distinguerle.
   else if (cmd === "app") {
-    const r = parseApp(args);
-    await engine({ op: "app", taskId: r.taskId, argv: r.argv, remove: r.remove, by: `${env.owner()} da terminale` });
+    if (["list", "add", "env"].includes(a)) await appCommand(a, b, ...args.slice(2));
+    else {
+      const r = parseApp(args);
+      await engine({ op: "app", taskId: r.taskId, argv: r.argv, remove: r.remove, by: `${env.owner()} da terminale` });
+    }
   }
+  else if (cmd === "release") await releaseCommand(a, b, ...args.slice(2));
   else if (cmd) throw new Error(`comando sconosciuto: ${cmd} (yano --help)`);
   else console.log(USAGE);
 } catch (e) {

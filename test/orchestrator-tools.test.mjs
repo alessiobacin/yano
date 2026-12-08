@@ -18,11 +18,11 @@ const daemon = await import("../src/daemon.mjs");
 const EXPECTED = [
   "yano_teams", "yano_status", "yano_queue", "yano_health", "yano_create_task", "yano_choice", "yano_retry",
   "yano_approve", "yano_close", "yano_recurring", "yano_projects", "yano_git", "yano_service", "yano_logs",
-  "yano_design", "yano_team_import", "yano_app",
+  "yano_design", "yano_team_import", "yano_app", "yano_app_environments",
 ];
 const BASE = ["read", "bash", "edit", "write", "grep", "find", "ls", "codemode", "tool_search"];
 
-test("elenco unico: i 17 strumenti ammessi, nessun base, nessun doppione", () => {
+test("elenco unico: i 18 strumenti ammessi, nessun base, nessun doppione", () => {
   assert.deepEqual([...herdr.ORCHESTRATOR_TOOLS].sort(), [...EXPECTED].sort());
   assert.equal(new Set(herdr.ORCHESTRATOR_TOOLS).size, herdr.ORCHESTRATOR_TOOLS.length);
   for (const b of BASE) assert.ok(!herdr.ORCHESTRATOR_TOOLS.includes(b), `${b} non è ammesso`);
@@ -33,7 +33,7 @@ test("script di lancio: niente strumenti base, estensioni solo quelle scelte da 
   const promptSource = path.join(tmp, "prompt.md");
   fs.writeFileSync(promptSource, "sei l'orchestratore di {{owner}}");
   const plan = daemon.prepareOrchestrator({
-    runtime, promptSource, owner: "tizio", model: "llmproxy",
+    runtime, promptSource, owner: "tizio", model: "group:kimi-k3.1-pro",
     gatewayUrl: "http://127.0.0.1:7046/llm", gatewayKey: ["fake", "gateway"].join("-"),
   });
   const script = fs.readFileSync(plan.script, "utf8");
@@ -58,6 +58,9 @@ test("estensione: yano_submit dichiara ogni parametro una volta sola", () => {
   const keys = [...block.matchAll(/^ {6}(\w+): Type/gm)].map((m) => m[1]);
   assert.ok(keys.length >= 5, `schema non letto: ${keys.join(",")}`);
   assert.deepEqual(keys.filter((k, i) => keys.indexOf(k) !== i), [], "parametri duplicati in yano_submit");
+  // Il canale dei bug della vecchia app: dichiarato una volta e inoltrato immutato (K15).
+  assert.equal(keys.filter((k) => k === "oldBugs").length, 1, "oldBugs dichiarato una volta sola");
+  assert.match(src.slice(src.indexOf("async execute", start)), /result: \{ \.\.\.p/, "i parametri arrivano al motore immutati");
 });
 
 test("estensione: yano_team_import non promette parametri che il motore ignora", () => {
@@ -83,7 +86,7 @@ test("estensione: yano_app è registrato e manda op app (nessuna deriva con l'el
 // --- prova in un pty vero, con un modello finto in locale ---
 // Ogni evento SSE si chiude con una riga vuota: senza, il client legge il corpo come errore.
 const SSE = (text) => [
-  `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "m1", type: "message", role: "assistant", model: "llmproxy", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } })}\n`,
+  `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "m1", type: "message", role: "assistant", model: "group:kimi-k3.1-pro", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } })}\n`,
   `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}\n`,
   `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } })}\n`,
   `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n`,
@@ -93,7 +96,7 @@ const SSE = (text) => [
 
 const ANSWER = "RISPOSTA-DEL-MODELLO-FINTO";
 
-test("pty vero: parte, resta vivo, risponde, e il modello vede solo i 17 strumenti", { timeout: 90_000 }, async () => {
+test("pty vero: parte, resta vivo, risponde, e il modello vede solo i 18 strumenti", { timeout: 90_000 }, async () => {
   const tools = [];
   const server = http.createServer((req, res) => {
     let body = "";
@@ -114,7 +117,7 @@ test("pty vero: parte, resta vivo, risponde, e il modello vede solo i 17 strumen
     const promptSource = path.join(tmp, "prompt-pty.md");
     fs.writeFileSync(promptSource, "sei l'orchestratore di {{owner}}");
     const plan = daemon.prepareOrchestrator({
-      runtime, promptSource, owner: "tizio", model: "llmproxy",
+      runtime, promptSource, owner: "tizio", model: "group:kimi-k3.1-pro",
       gatewayUrl: `http://127.0.0.1:${port}/llm`, gatewayKey: "fake-key",
       home: HOME,
     });

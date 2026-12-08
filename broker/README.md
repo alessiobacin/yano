@@ -208,6 +208,8 @@ l'agente non ha accesso ai file e al processo del broker.
 | `YSECRET_OBSCURA_PATH` | binario Obscura alternativo |
 | `YSECRET_CHROMIUM_PATH` | binario Chromium |
 | `YSECRET_ALLOW_PRIVATE` | `1` per permettere origini interne non loopback |
+| `YSECRET_HOOKS_BIND` | IP della **tailnet** su cui ascoltare i webhook SMS (assente = disabilitati; fuori da `100.64.0.0/10` e `fd7a:115c:a1e0::/48` = l'avvio fallisce) |
+| `YSECRET_HOOKS_PORT` | porta dei webhook SMS (default `3201`) |
 
 ## API del broker
 
@@ -232,6 +234,51 @@ Questo broker è il **gestore segreti di yano**: `yano up` lo avvia fuori dai co
 - `403 WEB_NOT_ALLOWED` sul login web se il team non ha il permesso.
 
 Il contratto completo è in [`docs/api-contract.md`](../../docs/api-contract.md).
+
+## 2FA: il secondo fattore lo risolve il broker
+
+L'agente chiama **solo** `POST /v1/login` e riceve `storageState`: non vede mai codici, seed o
+chiavi. Il secondo fattore si dichiara **per servizio registrato**, con la CLI (mai come rotta HTTP):
+
+```bash
+yano vault add TOTP_BANCA --kind totp          # seed base32 chiesto di nascosto, cifrato nel vault
+yano vault mfa BANCA totp --secret TOTP_BANCA
+yano vault mfa BANCA email --host imap.example.com --user me@example.com --from no-reply@example.com --code-pattern '\b(\d{6})\b' --password-stdin
+yano vault mfa BANCA sms --sender +390000000000 --code-pattern '\b(\d{6})\b' --key-stdin
+yano vault mfa BANCA push --mcp ANDROID_MCP --app com.banca.app --text 'Conferma accesso'
+yano vault mfa BANCA --clear                   # toglie il metodo
+```
+
+Metodi:
+
+| Metodo | Cosa fa il broker | Senza disponibilità |
+|---|---|---|
+| `totp` | genera il codice dal seed cifrato (RFC 6238) e lo digita | `424 MFA_UNAVAILABLE` se il seed manca |
+| `email` | legge via **IMAP+TLS** la posta del mittente dichiarato entro `maxAgeSec` | `503 MFA_CODE_NOT_FOUND`, `409 MFA_CODE_AMBIGUOUS` |
+| `sms` | riceve il webhook di un gateway sul telefono (`/v1/hooks/sms/{servizio}`), estrae il codice e lo usa **una volta** | `503 MFA_CODE_NOT_FOUND` |
+| `push` | approva la notifica che il **servizio** ha già inviato, via Android MCP, solo per `app` + sottostringa di testo in allowlist | `424 MFA_UNAVAILABLE` senza telefono, `403 MFA_APPROVAL_DENIED` se rifiuti, `504 TIMEOUT` |
+
+Regole che non cambiano:
+
+- Vale **solo** per i servizi registrati e presenti in `allow` per il token dell'agente.
+- `mfa.push.mcp` è il nome di un segreto **`api`** del vault: il broker lo usa per sé, non va concesso a
+  nessun team.
+- Il listener dei webhook SMS sta **solo sulla tailnet** (`YSECRET_HOOKS_BIND` dentro
+  `100.64.0.0/10` o `fd7a:115c:a1e0::/48`): su loopback e sul socket unix la rotta risponde `404`,
+  e un bind fuori range fa fallire l'avvio. La firma HMAC del gateway resta obbligatoria.
+- Nessun codice viene salvato su disco: solo in memoria del processo, monouso.
+- Il registro (`audit.log`) annota `mfa:"<metodo>"` e l'esito, **mai** il codice, il seed o la chiave.
+- Nessuna funzione crea account o aggira CAPTCHA/anti-bot: se il metodo non c'è o non riesce, il login
+  si ferma.
+- `codePattern` è una regex che gira su testo che scrive l'attaccante: un gruppo quantificato che
+  dentro ha una ripetizione **variabile** (`(a+)+b`, `(a?)+b`, `(a+)?b`, `(a{1,3})*b`) o
+  un'alternanza viene **rifiutato** in validazione (ReDoS); restano ammessi i pattern normali come
+  `\b(\d{6})\b` e `(\d{6})?`. Il testo si legge a blocchi sovrapposti, così nessun codice resta fuori.
+- **TOTP**: se il servizio rifiuta il codice (orologio sfasato) il broker riprova coi due passi
+  vicini (±1 passo da 30 s), poi si ferma con `MFA_CODE_NOT_FOUND`.
+- Anche `POST /v1/login` (e `ssh`, `exec`, `check`) ha il limite di frequenza, default **60 richieste
+  ogni 60 s** per segreto e client: oltre la soglia risponde `429 RATE_LIMITED` con `retry-after`.
+  Ogni login avvia un browser e legge la posta, quindi il limite vale come per le altre rotte.
 
 ## Test
 
