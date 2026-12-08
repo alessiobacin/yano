@@ -302,7 +302,7 @@ CAPTCHA/anti-bot. Il registro del broker annota il metodo (`mfa: "sms"`) e l'esi
 L'orchestratore resta sul tuo Mac ma **non ha una shell**: parte con `pi-bolt` senza gli strumenti base
 (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `codemode`, `tool_search`), senza estensioni
 scoperte da sole, senza skill e senza file di contesto. Restano solo le estensioni scelte da yano
-(`extension/yano.ts`, caveman) e un **elenco chiuso di 16 strumenti** passato con `--tools`:
+(`extension/yano.ts`, caveman) e un **elenco chiuso di 18 strumenti** passato con `--tools`:
 
 | Strumento | Cosa fa |
 |---|---|
@@ -313,6 +313,8 @@ scoperte da sole, senza skill e senza file di contesto. Restano solo le estensio
 | `yano_logs` | ultime righe del container di un team |
 | `yano_design` | riferimenti di design: `list`, `brand`, `ref` |
 | `yano_team_import` | importa un team o un agente **dopo la conferma** dell'utente |
+| `yano_app` | dichiara (o toglie) il comando di avvio della QA visuale quando mancano gli script npm |
+| `yano_app_environments` | configura gli ambienti obbligatori di un'app (sviluppo, staging, production) |
 | `yano_health`, `yano_choice`, `yano_approve` | salute dei servizi, scelte dell'utente, decisioni |
 
 Le letture sul disco sono codice di yano (`src/projects.mjs`, `src/gitread.mjs`), non comandi scelti
@@ -1144,6 +1146,8 @@ Quando il task tocca una pagina (frontend non saltato, oppure file di interfacci
 - **Ambito dichiarato dal piano**: una riga `QA visuale: solo desktop`, `solo mobile` o `completo` (default). Fuori ambito le misure sono `not_required` e il rapporto lo scrive.
 - **Mai superata per omissione**: una misura `not_run`/`not_required` non conta come superata. Il motore declassa a `partial` un `ok` che non abbia tutte le misure richieste `passed`, e nel brief della QA scrive la tabella delle misure, le non provate e che una misura non provata non è superata.
 - **NON ESEGUITA**: se nessun modello risponde (o il tetto è già esaurito), la QA visuale risulta non eseguita in rapporto, diario e notifica, e la QA prosegue; i controlli deterministici restano nel rapporto. La QA deve dare un verdetto vero/falso motivato per ogni rilievo; un rilievo vero è un difetto da correggere.
+
+**Come si avvia l'app.** Il motore avvia l'app nella cartella del task: prima il **comando dichiarato nel task** (`yano app <task> -- <comando…>`, oppure il tool `yano_app`), poi gli script `npm run dev` / `npm start`. Serve alle app che non hanno script npm: per esempio una pagina server-rendered si avvia con `yano app t66 -- node bin/yano.mjs page serve --host 127.0.0.1 --port {port}` (il token `{port}` diventa la porta riservata al task; `PORT` e `HOST=127.0.0.1` sono anche nell'ambiente). Dopo averlo dichiarato, `yano retry <task> "…"` riprende la QA visuale: non serve chiudere né ricreare il task. Il comando è un **argv**, mai una shell: il primo elemento deve essere un runtime noto (`node`, `npm`, `pnpm`, `yarn`, `bun`, `deno`, `python`, `python3`, `ruby`, `php`, `dotnet` — **non** `npx`, che scarica pacchetti remoti), niente percorsi assoluti, niente `..`; i flag del runtime **prima** del programma sono ammessi solo da una tabella chiusa (`node`, `npm`, `pnpm`, `yarn`, `bun`, `deno`, `dotnet`: nessuno; `php`: `-S/-t`; `ruby`: `-w`; `python`/`python3`: `-u/-B/-O/-m`), e chi ha sottocomandi accetta solo quelli che eseguono gli script del progetto (`npm`/`pnpm`/`yarn`: `run`, `start`, `test`; `bun`, `deno`, `dotnet`: `run`) — quindi `--eval=…`, `--import`, `--require`/`-r`, `-e`/`-c`/`-p` (anche attaccate al codice), `deno eval`, `bun x`, `npm exec`, `pnpm dlx` e `yarn dlx` sono rifiutati, mentre i flag dopo il programma sono argomenti dell'app (`--port`); al massimo 16 argomenti da 200 caratteri. Vive solo nel file del task, scritto da un comando autenticato: mai letto dal piano, dal worktree o da `package.json` (contenuti non fidati). L'app gira con `HOME`, `YANO_HOME`, `YANO_WORK` e `TMPDIR` dentro `<cartella>/.yano/`, le `YANO_*` del motore non passano al figlio, stdout e stderr finiscono in `.yano/visual/app.log` (fuori da git, troncato a ogni giro), e allo stop il gruppo di processi riceve `SIGTERM` (`SIGKILL` dopo 3 s). Senza comando e senza script l'errore lo dice: nomina `package.json`, gli script mancanti e il comando da dichiarare.
 
 Rapporto in `.yano/visual/<passo>.json` (versione 2: `scope`, `recheck`, `measures` con esito e controlli, `notTried` con i motivi, `findings` con la misura) e `.md` con la tabella delle misure, fuori da git.
 

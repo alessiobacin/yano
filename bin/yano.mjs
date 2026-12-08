@@ -29,7 +29,7 @@ import * as memory from "../src/memory.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
 import * as design from "../src/design.mjs";
-import { parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseModelTask, parseApprove, parseInventory, parseParity } from "../src/cliargs.mjs";
+import { parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask, parseApprove, parseInventory, parseParity } from "../src/cliargs.mjs";
 import { inventory } from "../src/inventory.mjs";
 import readline from "node:readline";
 
@@ -76,6 +76,7 @@ yano ok <task>               conferma la verifica e chiude il task
 yano no <task> "cosa cambiare"   rifiuta: riapre il team con la nota (come resume)
 yano resume <task> [ruolo] "cosa cambiare"   riesuma un agente o il team, anche a task chiuso
 yano close <task>            chiude gli agenti del task
+yano app <task> [--remove] -- <comando…>   comando di avvio per la QA visuale (quando mancano gli script npm)
 yano model                   livelli, modelli risolti di ogni team e modelli disponibili
 yano model set orchestrator|manager|advisor <modello>   il livello: vale per tutti i team
 yano model set workers <controllori> [<autori> ...]     chi controlla parte dal primo
@@ -1688,7 +1689,17 @@ try {
     await engine({ op: "resume", taskId: r.taskId, roles: r.roles, note: r.note, by: `${env.owner()} da terminale` });
   }
   else if (cmd === "close") await engine({ op: "close", taskId: a });
-  else if (cmd === "app") await appCommand(a, b, ...args.slice(2));
+  // `yano app` ha due funzioni diverse: ambienti (t67: list|add|env) e comando di avvio della
+  // QA visuale (t77: <task> [--remove] -- <argv>, mai passato da una shell). Gli id dei task
+  // (t66…) non sono mai list/add/env, quindi la prima parola basta a distinguerle; senza
+  // argomenti vale come `list`, come su main.
+  else if (cmd === "app") {
+    if (!a || ["list", "add", "env"].includes(a)) await appCommand(a ?? "list", b, ...args.slice(2));
+    else {
+      const r = parseApp(args);
+      await engine({ op: "app", taskId: r.taskId, argv: r.argv, remove: r.remove, by: `${env.owner()} da terminale` });
+    }
+  }
   else if (cmd === "release") await releaseCommand(a, b, ...args.slice(2));
   else if (cmd) throw new Error(`comando sconosciuto: ${cmd} (yano --help)`);
   else console.log(USAGE);
