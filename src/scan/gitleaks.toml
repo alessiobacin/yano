@@ -1,0 +1,7 @@
+# `.yano/` sono gli artefatti di yano (output degli strumenti, rapporti della scansione), non
+# progetto: una pagina scaricata può portarsi dietro un token pubblico e non è un segreto del codice.
+[extend]
+useDefault = true
+
+[allowlist]
+paths = ['''\.yano/''']

@@ -100,7 +100,7 @@ test("create con credenziali pronte: task creato, nomi nel task e nel brief", as
   const t = await daemon.external.create({ project, title: "x", description: "y", team: "dev", credentials: ["COMMON", "APP_DB_URL"] });
   const task = daemon.tasks.get(t.id);
   assert.deepEqual(task.credentials, ["COMMON", "APP_DB_URL"]);
-  assert.match(engine.brief(task, task.assignments.backend), /Credenziali richieste e verificate: COMMON, APP_DB_URL/);
+  assert.match(engine.brief(task, task.assignments.cto), /Credenziali richieste e verificate: COMMON, APP_DB_URL/);
   daemon.stop();
 });
 
@@ -110,8 +110,8 @@ test("guard con missing: pausa del task, passo bloccato, avviso credenziali; app
   verdicts.COMMON = [];
   const t = await daemon.external.create({ project, title: "x", description: "y", team: "dev" });
   const task = daemon.tasks.get(t.id);
-  const step = task.assignments.backend.step;
-  const r = await op({ op: "guard", taskId: t.id, role: "backend", server: "COMMON", command: "systemctl restart app", missing: "COMMON", why: "server non registrato" });
+  const step = task.assignments.cto.step;
+  const r = await op({ op: "guard", taskId: t.id, role: "cto", server: "COMMON", command: "systemctl restart app", missing: "COMMON", why: "server non registrato" });
   assert.equal(r.ok, true, r.error);
   assert.equal(task.pending.kind, "credentials");
   assert.equal(task.steps[step].status, "blocked");
@@ -129,15 +129,15 @@ test("guard con un nome di credenziale iniettato: rifiutato, nessun comando da l
   verdicts.COMMON = [];
   const t = await daemon.external.create({ project, title: "x", description: "y", team: "dev" });
   const task = daemon.tasks.get(t.id);
-  const step = task.assignments.backend.step;
-  const r = await op({ op: "guard", taskId: t.id, role: "backend", server: "COMMON", command: "uptime", missing: "X; touch /tmp/pwned", why: "server non registrato" });
+  const step = task.assignments.cto.step;
+  const r = await op({ op: "guard", taskId: t.id, role: "cto", server: "COMMON", command: "uptime", missing: "X; touch /tmp/pwned", why: "server non registrato" });
   assert.equal(r.ok, false);
   assert.match(r.error, /nome di credenziale non valido/);
   assert.equal(task.pending, undefined, "nessun pending creato");
   assert.equal(task.steps[step].status === "blocked", false, "il passo non va in pausa per un nome non valido");
   assert.ok(!JSON.stringify(task.history ?? []).includes("touch /tmp/pwned"));
   // un nome valido invece mette in pausa, come prima
-  const ok = await op({ op: "guard", taskId: t.id, role: "backend", server: "COMMON", command: "uptime", missing: "COMMON", why: "server non registrato" });
+  const ok = await op({ op: "guard", taskId: t.id, role: "cto", server: "COMMON", command: "uptime", missing: "COMMON", why: "server non registrato" });
   assert.equal(ok.ok, true, ok.error);
   assert.equal(task.pending.kind, "credentials");
   daemon.stop();
@@ -149,7 +149,7 @@ test("recheck: appena la credenziale passa, il pending sparisce e il passo ripar
   verdicts.COMMON = [];
   const t = await daemon.external.create({ project, title: "x", description: "y", team: "dev" });
   const task = daemon.tasks.get(t.id);
-  const step = task.assignments.backend.step;
+  const step = task.assignments.cto.step;
   await daemon.external.create({ project: mkProject("altro"), title: "z", description: "y", team: "dev" });
   // pausa a metà task
   verdicts.COMMON = ["COMMON: controllo fallito (deploy missing) — yano server check COMMON"];

@@ -94,7 +94,7 @@ export function writeVisual(dir, report, name = "report") {
 
 const inside = (px, py, r) => px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
 
-export async function runVisual({ dir, port, plan = "", remaining = 16, recheck = false, deps = {} } = {}) {
+export async function runVisual({ dir, port, plan = "", remaining = 16, recheck = false, app: declared = null, deps = {} } = {}) {
   const env = deps.env ?? process.env;
   const models = deps.models ?? loadModels();
   const timeoutMs = deps.timeoutMs ?? models.timeoutMs;
@@ -177,13 +177,14 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
   let mobileSession = null;
   let app;
   try {
-    app = (deps.launch ?? startApp)(dir, port);
+    // Comando dichiarato nel task (validato pure nel runner) o ripiego sugli script npm.
+    app = (deps.launch ?? startApp)(dir, port, { argv: declared ?? undefined, env });
   } catch (err) {
     return appFailed(`app non avviata: ${err.message}`);
   }
   try {
     if (!(await (deps.waitReady ?? waitForApp)(url, deps.readyMs ?? 60_000))) {
-      return appFailed("app non avviata: nessuna risposta HTTP 200");
+      return appFailed("app non avviata: nessuna risposta HTTP 200 (log: .yano/visual/app.log)");
     }
     // Fase 1: desktop, con la finestra normale.
     let desktopOk = true;
@@ -287,18 +288,26 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
   }
 }
 
+// Nel container il comando arriva come argv di docker exec: JSON, non un file del worktree.
+function appFromArgs(rest) {
+  const at = rest.indexOf("--app-json");
+  if (at < 0) return null;
+  const argv = JSON.parse(rest[at + 1]);
+  return Array.isArray(argv) && argv.length ? argv : null;
+}
+
 // Uso diretto (Mac o dentro il container del team): stampa il rapporto e scrive i file in .yano.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const [dir, portArg, ...rest] = process.argv.slice(2);
   if (!dir || !portArg) {
-    console.error("uso: node src/visual.mjs <cartella> <porta> [--json] [--plan <file>] [--remaining <n>] [--recheck]");
+    console.error("uso: node src/visual.mjs <cartella> <porta> [--json] [--plan <file>] [--remaining <n>] [--recheck] [--app-json <json>]");
     process.exit(2);
   }
   const planAt = rest.indexOf("--plan");
   const plan = planAt >= 0 ? fs.readFileSync(rest[planAt + 1], "utf8") : process.env.YANO_VISUAL_PLAN ?? "";
   const remAt = rest.indexOf("--remaining");
   const remaining = remAt >= 0 ? Number(rest[remAt + 1]) : Number(process.env.YANO_VISUAL_REMAINING ?? loadModels().maxCalls);
-  const report = await runVisual({ dir, port: Number(portArg), plan, remaining, recheck: rest.includes("--recheck") });
+  const report = await runVisual({ dir, port: Number(portArg), plan, remaining, recheck: rest.includes("--recheck"), app: appFromArgs(rest) });
   writeVisual(dir, report, "report");
   if (rest.includes("--json")) process.stdout.write(JSON.stringify(report) + "\n");
   else process.stdout.write(summaryLines(report).join("\n") + "\n");

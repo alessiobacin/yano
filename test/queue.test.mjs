@@ -72,6 +72,16 @@ test("add accetta design, immagini, after, needsUser, parallel", () => {
   assert.deepEqual(item.design, { type: "brand", brand: "acme" });
 });
 
+test("development: salvato sulla voce, tipo ignoto rifiutato, assente resta assente", () => {
+  const state = queue.empty();
+  const item = queue.add(state, { ...base, development: "veloce" });
+  assert.equal(item.development, "veloce");
+  assert.equal(queue.add(state, { ...base, title: "senza tipo" }).development, undefined, "la voce senza campo lo applica dopo, alla creazione");
+  const before = JSON.stringify(state);
+  assert.throws(() => queue.add(state, { ...base, title: "sbagliata", development: "lento" }), /tipo di sviluppo non valido: lento/);
+  assert.equal(JSON.stringify(state), before, "nessuna scrittura");
+});
+
 test("save scrive atomico in 0600 e la rilettura è identica", () => {
   const state = queue.empty();
   queue.add(state, base);

@@ -945,7 +945,7 @@ File `src/scan/tools.json`, uno per strumento:
 {
   "gitleaks": { "bin": "gitleaks", "version": "8.28.0",
                 "sha256": { "linux-arm64": "3770c7eb…" },
-                "args": ["detect", "--no-banner", "--redact", "--report-format", "json", "--report-path", "{report}"] },
+                "args": ["detect", "--no-banner", "--redact", "--config", "{config}", "--report-format", "json", "--report-path", "{report}"] },
   "osv-scanner": { "bin": "osv-scanner", "version": "2.2.2", "sha256": { "linux-arm64": "62004a8b…" } },
   "semgrep":  { "bin": "semgrep", "version": "1.100.0", "verify": "version" },
   "npm":      { "bin": "npm", "version": "10.9.0", "verify": "version" }
@@ -965,8 +965,12 @@ File `src/scan/tools.json`, uno per strumento:
   container gli stessi strumenti vanno installati sul Mac.
 - Nei test `tools.json` può avere `"verify": false` (solo fixture): salta l'impronta, non la
   versione. È l'unico modo per provare lo scanner senza la rete.
-- `args` può contenere `{rules}` (regole semgrep locali), `{dir}`, `{lockfile}` e `{report}` (file
-  temporaneo dentro `.yano/scan`, cancellato subito dopo la lettura).
+- `args` può contenere `{rules}` (regole semgrep locali), `{config}` (config di gitleaks),
+  `{dir}`, `{lockfile}` e `{report}` (file temporaneo dentro `.yano/scan`, cancellato subito dopo
+  la lettura).
+- La config di gitleaks (`src/scan/gitleaks.toml`) estende le regole di default e **esclude
+  `.yano/`**: gli artefatti di yano (output degli strumenti, rapporti) non sono progetto, e una
+  pagina scaricata può contenere un token pubblico che non è un segreto del codice.
 - Determinismo: l'esito degli strumenti dipende dal loro database (OSV, advisory npm). Due giri
   vicini danno lo stesso rapporto; un advisory pubblicato nel frattempo può cambiarlo.
 
@@ -2988,7 +2992,11 @@ avvio di voce:
    coda non parte mentre è in attesa del riavvio).
 3. Se ci sono **task attivi** — almeno un incarico aperto, `Object.keys(task.assignments).length > 0` —
    non si fa altro: si aspetta il giro dopo. **Un task attivo non viene mai interrotto**, e un task
-   bloccato o con una domanda aperta non è attivo e non trattiene l'aggiornamento.
+   bloccato o con una domanda aperta non è attivo e non trattiene l'aggiornamento. Fanno eccezione
+   gli incarichi il cui lancio è stato **rinviato** perché la configurazione su disco non è più quella
+   del processo (`pending`/`restarting`, o `HEAD(root)` diverso dal commit su cui gira il motore):
+   quegli agenti non stanno girando e non ripartono prima del riavvio, quindi non trattengono
+   l'aggiornamento. L'orchestratore rinviato non conta mai (da solo non sblocca l'update).
 4. Con `phase: "pending"` e nessun task attivo, si applica l'aggiornamento e si esce (le voci
    partono al giro successivo):
    - **suite su `main`**: `runSuite(root)` con il limite di tempo di `tests.mjs`
@@ -3118,9 +3126,10 @@ git -C <root> status --porcelain
 3. Un merge `ok` di un task su un altro progetto, o di un task sul repo del motore che tocca solo
    `README.md`, **non** marca nessun aggiornamento (`phase` resta `idle`, nessun
    `~/.yano/update.json` scritto).
-4. Con `phase: "pending"` e un incarico aperto: `promote()` non avvia voci e non esegue la suite; il
-   task attivo non viene toccato (nessuna tab chiusa, nessun incarico cancellato); quando l'incarico
-   si chiude parte l'aggiornamento.
+4. Con `phase: "pending"` e un incarico aperto il cui agente è vivo: `promote()` non avvia voci e non
+   esegue la suite; il task attivo non viene toccato (nessuna tab chiusa, nessun incarico cancellato);
+   quando l'incarico si chiude parte l'aggiornamento. Se invece quell'agente è stato **rinviato**
+   (configurazione non capita), l'aggiornamento parte lo stesso (C.3).
 5. Con `phase: "pending"` e nessun task attivo: `promote()` esegue la suite **prima** di qualunque
    avvio; una voce `pending` non parte in quel giro; con la suite `passed` si passa a `restarting` e
    poi (health `ok`) a `idle`, e la voce parte al giro successivo.
@@ -3145,6 +3154,11 @@ git -C <root> status --porcelain
 12. `npm test` resta verde; nessun passo dei playbook toccato; nessun test scrive in `~/.yano` o
     `~/.ssh` reali (segreti finti, chiavi finte costruite a pezzi); nessun valore di segreto in
     `update.json`, nel diario o negli avvisi.
+13. Nessun agente e nessun orchestratore parte senza un modello esplicito: `agentCommand` rifiuta
+    `spec.model` assente o `llmproxy`; durante `pending`/`restarting` (o con `HEAD(root)` diverso dal
+    commit in esecuzione) i lanci di agenti e orchestratore sono **rinviati** con un motivo nel log,
+    senza contare come riavvii; un ruolo senza modello nello snapshot del task chiude il passo in
+    `blocked` con il motivo nel diario e nessuno script scritto.
 
 ## I. Test che saranno scritti (prima rossi)
 
@@ -3153,6 +3167,7 @@ git -C <root> status --porcelain
 | `test/selfupdate.test.mjs` (nuovo) | 1, 2, 7, 9: `src/selfupdate.mjs` da solo su repository temporanei — `isOwnRepo`, `affectsEngine`, macchina delle fasi con le transizioni ammesse e quelle rifiutate, `blocks`, persistenza `0600` e rilettura identica, guardie del rollback (tree sporco, `from ≠ lastGood`, `attempts ≥ 1`), `YANO_UPDATE=off` |
 | `test/daemon-selfupdate.test.mjs` (nuovo, porta **3360**) | 3–6, 8, 9: motore + MQTT veri, repo finto come "radice del motore" e `suite`/`restart`/`health` iniettati — merge che marca `pending`, coda ferma con incarico aperto, suite eseguita prima di ogni avvio, nessuna voce nel giro dell'aggiornamento, `tests_failed` con evento `self_update`, `retry`, campo `update` nella lista, `selfUpdate` negata a un team |
 | `test/merge.test.mjs` (nuovo) | 11: `mergeTask` su repository temporanei — `main` sporca (modificato e non tracciato) rifiutata con elenco file e nessun commit/branch nuovo; `main` pulita unita come prima (regressione); branch sbagliato resta `user` |
+| `test/launch-guard.test.mjs` (nuovo) | 13: motore + MQTT veri, `herdr` con `agentCommand`/`launchScript` veri — rifiuto senza modello o con `llmproxy`, rinvio dei lanci in `pending` senza contare riavvii, orchestratore rifiutato, passo `blocked` per ruolo senza modello, update che parte con un agente rinviato e che aspetta con l'orchestratore rinviato |
 | `test/daemon-scan.test.mjs` (aggiornato) | 10: `.yano-scan-ignore.json` committato in `main` con un solo file e `status` pulito; file in `.gitignore` → `commit_failed` con le eccezioni ancora valide |
 
 La CLI `yano update` è uno strato sottile sulle operazioni D1 (come `yano queue`): non ha un test
@@ -9379,3 +9394,2600 @@ più nulla).
   `configured` — sta in `test/daemon-whatsapp.test.mjs`.
 - Il tetto `cloud` (default e massimo 1000) è una scelta di yano: i limiti veri della Cloud API
   dipendono dal numero e dalla qualità, e Meta può rispondere 429.
+---
+
+# Contratto — QA visuale: comando di avvio dichiarato (task t77)
+
+Il runner della QA visuale sapeva avviare solo app con `scripts.dev`/`scripts.start`. Ora il task può
+**dichiarare** il suo comando di avvio: nessuno script fittizio in `package.json`, nessun comando
+arbitrario letto da contenuti non fidati (piano, worktree, `package.json`). Vincolante per CLI,
+motore, estensione e test. Nessuna API HTTP nuova.
+
+## A. Dato persistito nel task
+
+`$YANO_HOME/tasks/<id>.json`:
+
+```json
+"appCommand": { "argv": ["node","bin/yano.mjs","page","serve","--host","127.0.0.1","--port","{port}"], "by": "…", "at": "ISO-8601" }
+```
+
+- `argv` è **argv**, mai una stringa di shell. `{port}` viene sostituito dalla porta riservata del task.
+- Chiave assente = nessun comando dichiarato (ripiego sugli script npm).
+- `summarize()` (e quindi `yano status`) espone `app: string[] | null`.
+- Il campo si chiama `appCommand` perché `task.app` è già il NOME dell'app in modalità rilascio
+  (stringa, t67, §E): i due non si toccano, e `--remove` non cancella la modalità rilascio.
+
+## B. Operazione MQTT `op:"app"`
+
+**Non è in `TEAM_OPS`**: un team in container non la legge né la comanda. `owns` limita ai team.
+
+| campo | tipo | note |
+|---|---|---|
+| `taskId` | string | obbligatorio |
+| `argv` | string[]? | il comando (omesso con `remove`) |
+| `remove` | boolean? | toglie il comando dichiarato |
+| `by` | string? | chi lo dichiara (default `env.owner()`) |
+
+Risposta `{app: string[]|null}`. Errori `{ok:false,error}`: task sconosciuto; comando mancante o non
+valido (il messaggio nomina la regola violata); `QA visuale in corso su <task>` (un passo in
+`visual_qa`); `il task non dichiara un comando di avvio` (remove senza comando).
+
+## C. CLI `yano app`
+
+```
+yano app <task> [--remove] -- <comando…>
+yano app <task> --remove
+```
+
+`--remove` è l'unico flag di yano della forma `<task>`. Tutto ciò che segue `--` è il comando del task e **non** passa da
+`splitArgs`: i suoi flag (`--port`, `--host`) non sono interpretati da yano. Senza `--` o senza
+comando: `uso: yano app <task> [--remove] -- <comando…>`. Le altre righe `yano app` (`list`, `add`,
+`env`: ambienti di sviluppo/staging/production, t67) usano `--config/--live/--no-live/--label` e
+non c'entrano con la QA visuale: il dispatcher sceglie dalla prima parola (`list|add|env` →
+ambienti, altrimenti `<task>` → comando di avvio; senza argomenti vale `list`). Tool orchestratore: `yano_app({taskId,
+argv?, remove?})`, stessa op; poi `yano_retry` per riprendere. `yano_app` è in
+`ORCHESTRATOR_TOOLS` (18) e quindi davvero passato con `--tools`.
+
+## D. Validazione (fail-closed, pura, in `src/engine.mjs`)
+
+- `argv` array di 1–16 stringhe non vuote, massimo 200 caratteri ciascuna, senza NUL/CR/LF.
+- `argv[0]` in allowlist, **senza separatori di percorso**: `node`, `npm`, `pnpm`, `yarn`, `bun`,
+  `deno`, `python`, `python3`, `ruby`, `php`, `dotnet`. **`npx` non c'è**: scarica ed esegue
+  pacchetti remoti, cioè codice scelto dagli argomenti (rifiutato e documentato).
+- Nessun argomento con percorso assoluto o segmento `..`.
+- **Flag del runtime: allowlist per posizione, non blacklist.** Gli argomenti che iniziano con `-`
+  prima del primo argomento che non è un flag (il programma, o il sottocomando come `run`) sono
+  ammessi solo se nella tabella `RUNTIME_FLAGS` del runtime: `[]` per node, npm, pnpm, yarn, bun,
+  deno, dotnet; `-S/-t` per php; `-w` per ruby; `-u/-B/-O/-m` per python e python3. Tutto il resto
+  è rifiutato. Così le forme che eseguono codice preso dagli argomenti (`--eval=…`, `--print=…`,
+  `--import data:…`, `--require`/`-r`, `-e`/`-c`/`-p` anche attaccate al codice come `-e1` e
+  `-cprint(1)`) non passano, e non ne entra una nuova senza toccare la tabella. I flag **dopo** il
+  programma sono argomenti dell'app (es. `--port`), non del runtime.
+- **Sottocomandi: allowlist (`RUNTIME_SUBCOMMANDS`).** npm, pnpm e yarn: `run`, `start`, `test`;
+  bun, deno e dotnet: `run`. Fuori restano i **lanciatori** che eseguono un programma o un pacchetto
+  scelto dagli argomenti: `npm exec` (`npm exec -- node -e …` esegue davvero), `npm x`, `pnpm dlx`,
+  `pnpm exec`, `yarn dlx`, `bun x`, `deno eval`, `bun eval`. Un runtime senza tabella (node, python,
+  ruby, php) ha il programma come primo argomento non-flag e tutto il resto sono argomenti dell'app.
+- `spawn(comando, argv, …)` con array: **mai** `sh -c`. La validazione si ripete nel runner (il
+  daemon non è l'unico ingresso). Un comando non valido non scrive e non esegue niente.
+- Forme ammesse dalla tabella, provate nei test: `node bin/yano.mjs page serve --host 127.0.0.1
+  --port {port}`, `npm run dev -- --port {port}`, `npm start`, `pnpm run dev`, `yarn run dev`,
+  `bun run main.ts`, `dotnet run --urls http://127.0.0.1:{port}`, `python3 -m http.server {port}`,
+  `php -S 127.0.0.1:{port}`, `deno run --allow-net main.ts`.
+- **Limite dichiarato**: un flag o sottocomando utile ma fuori tabella (es. `node
+  --enable-source-maps`, `yarn dev` senza `run`, `php -d`, `npx`) viene rifiutato con un messaggio
+  che nomina l'argomento e ciò che è ammesso: si allarga la tabella in `src/engine.mjs`, non si
+  aggira nel task.
+
+## E. Runner (`src/visual/checks.mjs`, `src/visual.mjs`, `src/daemon.mjs`)
+
+- **Precedenza**: comando dichiarato nel task → `npm run dev` → `npm start` → errore.
+- **Ambiente isolato**: `cwd = task.worktree ?? task.root`; `HOME`, `YANO_HOME`, `YANO_WORK`, `TMPDIR`
+  dentro `<cartella>/.yano/`; le `YANO_*` ereditate dal motore (es. `YANO_TEAM_TOKEN`) **non**
+  passano al figlio; `PORT=<task.port>` e `HOST=127.0.0.1`.
+- **Porta**: `{port}` ↔ `task.port`; si sonda sempre `http://127.0.0.1:<task.port>/`. Un comando che
+  non usa `{port}` deve ascoltare la stessa porta, altrimenti la QA fallisce con log e motivo.
+- **Log**: stdout+stderr in `<cartella>/.yano/visual/app.log`, fuori da git, troncato a ogni giro. Nel
+  rapporto solo il percorso relativo e il motivo (spawn/HTTP), mai il contenuto.
+- **Stop**: `spawn` detached, `SIGTERM` al gruppo, `SIGKILL` dopo 3 s (timer non referenziato).
+- **Nel container** il comando arriva come argv di `docker exec` (`--app-json '<json>'`), mai come
+  file del worktree.
+- **Senza comando né script**: `nessun comando di avvio: in package.json mancano scripts.dev e
+  scripts.start e il task non dichiara un comando; dichiaralo con "yano app <task> -- node <script>
+  --port {port}" (log: .yano/visual/app.log)`. Le misure restano `not_run` + `notTried`, stato
+  `failed`: niente auto-retry, il coordinatore corregge e riprende con `retry`.
+
+## F. QA, chiave e URL di prova
+
+- URL sempre `http://127.0.0.1:<task.port>/`: nessun URL esterno.
+- Chiave dei modelli: `YANO_VISUAL_LLM` + `YANO_TEAM_TOKEN` (box/gateway) oppure
+  `~/.pi/agent/models.json` sul Mac. `YANO_VISUAL_MODELS`, `YANO_VISUAL_MAX_CALLS`,
+  `YANO_VISUAL_TIMEOUT_MS` invariati.
+- Screenshot inviati solo se URL locale, `NODE_ENV !== "production"` e `YANO_VISUAL !== "off"`.
+  Nessuna chiave né valore nel rapporto o nel log.
+- Nei test le chiavi finte si costruiscono a pezzi (`["sk","finta",tag].join("-")`).
+
+## G. Criteri di accettazione e test
+
+1. `test/visual-app.test.mjs`: app Node senza script npm; PRIMA l'errore nomina `package.json` e
+   `yano app`, DOPO la dichiarazione la fixture risponde 200 su `127.0.0.1:3110`, `/env` mostra
+   l'ambiente confinato, il log porta il marcatore, `stop()` chiude la porta; `runVisual` arriva a
+   `status:"ok"` con 3 misure desktop + 6 mobile `passed` (pagine e modelli finti, nessun browser);
+   fail-closed (`sh -c`, `/etc/passwd`, `../x`, `-e`, `[]`, non stringhe); engine
+   scrive/sostituisce/rimuove `task.appCommand` e `summarize().app`; il comando non tocca `task.app`
+   (nome dell'app in modalità rilascio, t67).
+2. `test/cli-args.test.mjs`: `SPECS.app`, `CASES.app`, `parseApp` con il taglio su `--`, i flag del
+   comando non interpretati, `--remove`, task mancante; guardia SPECS/dispatch/USAGE verde.
+3. `test/daemon-visual.test.mjs`: `op:"app"` persiste `task.appCommand` nel file del task, un argv non valido
+   è rifiutato e il file resta identico.
+4. `test/orchestrator-tools.test.mjs`: `yano_app` in `ORCHESTRATOR_TOOLS` (18), script di lancio con
+   18 strumenti nel pty, estensione che registra `yano_app` e manda `op:"app"`.
+5. `test/orchestrator-isolation.test.mjs`, `test/visual.test.mjs`, `test/visual-dom.test.mjs`:
+   rieseguiti (elenco orchestratore e runner toccati).
+
+## H. Ripresa di un task già esistente (t66)
+
+Nessuna modifica al worktree o al branch del task:
+
+```
+yano app t66 -- node bin/yano.mjs page serve --host 127.0.0.1 --port 3100
+yano retry t66 "comando di avvio dichiarato per la pagina di stato: riprova la QA visuale"
+```
+
+Se la porta riservata è diversa: `--port {port}`, che il runner sostituisce con `task.port`.
+
+## I. Limiti dichiarati
+
+- Il comando esegue codice del worktree (`node bin/yano.mjs`): attendibile quanto il task approvato dal
+  coordinatore, non di più. L'allowlist evita shell e percorsi esterni, **non è una sandbox**.
+- `HOME` isolato: chi cerca una configurazione globale nella home non la trova (scelta di sicurezza).
+- Il ripiego npm resta invariato (esegue script del worktree): confine preesistente, non introdotto qui.
+- L'estensione TS non ha test unitari: il cablaggio è coperto dall'assert statico e dal pty; l'op dal
+  test MQTT.
+---
+
+# Contratto v34 — risolutore 2FA nel broker (task t69)
+
+Stato: **piano** (passo `plan`). Nessuna implementazione in questo passo. Contratto **vincolante**
+per l'implementazione backend e i test. Il passo frontend non serve: nessuna rotta o dato è pensato
+per una UI web; l'unico ingresso umano è la CLI (`yano vault`/`yano server`).
+
+## A. Principio e ambito
+
+Il broker risolve il **secondo fattore** al posto dell'agente, per i soli servizi che l'utente ha
+registrato. L'agente chiama **solo** `POST /v1/login` e riceve gli stessi effetti di oggi
+(`storageState` dell'origine autorizzata): **non vede mai codici, seed o chiavi**. Il risolutore è
+invocato *dentro* il flusso di login; non esiste una rotta "dammi il codice".
+
+Metodi per servizio (uno solo, dichiarato in registrazione):
+
+1. **TOTP** — seed cifrato nella cassaforte (inserito dall'utente da terminale), codice generato dal
+   broker secondo RFC 6238.
+2. **Email** — il broker legge il codice via IMAP con una regola per mittente.
+3. **SMS** — endpoint del broker (solo tailnet, firmato) che riceve il webhook dell'app gateway sul
+   telefono; estrae il codice con una regola per mittente, lo usa **una volta**, non lo salva.
+4. **Push** — notifica da approvare tramite un Android MCP, limitata ad app e testo previsti; senza
+   telefono collegato il broker **si ferma e chiede**.
+
+Invarianti (non negoziabili, come il resto del contratto):
+
+- Nessun endpoint, campo, log o messaggio d'errore restituisce un **valore** (codice, seed, chiave,
+  password IMAP).
+- Il risolutore lavora **solo** per segreti registrati e presenti in `allow` per l'identità del token.
+- Un codice è **monouso** e vive solo in memoria; nessuna persistenza su disco, nessuna riga di audit
+  con il valore.
+- Nessuna funzione crea account, aggira CAPTCHA/anti-bot o forza l'MFA: se il metodo non è
+  dichiarato o non riesce, il login **si ferma** con errore.
+
+## B. Dati: dichiarazione del metodo per servizio
+
+`mfa` è un campo **facoltativo** del segreto registrato (`yano vault add … --mfa …` e
+`yano server add … --mfa …`). Assente = nessun secondo fattore: comportamento invariato
+(`422 MFA_REQUIRED` se la pagina chiede un OTP).
+
+### B.1 `mfa` sul segreto (metadati + credenziali, tutto nel vault cifrato)
+
+```json
+{
+  "method": "totp" | "email" | "sms" | "push",
+  "totp":  { "secret": "TOTP_GITHUB" },
+  "email": { "host": "imap.example.com", "port": 993, "tls": true,
+             "user": "me@example.com", "password": "<password>", "mailbox": "INBOX",
+             "from": "no-reply@example.com", "codePattern": "\\b(\\d{6})\\b",
+             "maxAgeSec": 300 },
+  "sms":   { "signingKey": "<chiave di firma del gateway>", "sender": "+390000000000",
+             "codePattern": "\\b(\\d{6})\\b", "maxSkewSec": 300, "codeTtlSec": 120 },
+  "push":  { "mcp": "ANDROID_MCP", "app": "com.banca.app",
+             "textPattern": "Conferma accesso", "timeoutSec": 90, "clockSkewSec": 60 }
+}
+```
+
+Regole di validazione (codice, non LLM):
+
+- `method` obbligatorio; oggetto del metodo obbligatorio e coerente; campi extra ignorati.
+- `email.tls` deve essere `true` (nessun IMAP in chiaro); `port` default 993.
+- `email.from` e `sms.sender` sono **regole per mittente** (confronto normalizzato), non fiducia
+  crittografica (vedi G).
+- `sms.signingKey` è la chiave HMAC del gateway.
+- `push.app` è il **package** dell'app del servizio (confronto esatto) e `push.textPattern` è una
+  **sottostringa letterale** che il testo della notifica deve contenere: insieme sono l'allowlist. Il
+  broker approva **solo** una notifica che corrisponde a entrambi; ogni altra notifica viene ignorata.
+  Il broker **non crea** notifiche: approva quella che il servizio ha già inviato al telefono.
+- `push.mcp` è il **nome di un segreto registrato `kind:"api"`** che descrive l'endpoint HTTP del
+  server Android MCP: origine fissa, `auth` in un header, **un solo** percorso POST — la forma che
+  `mcpHttpTarget()` già richiede. Il broker lo risolve dal vault per uso interno (vedi D.3). Se il
+  nome non esiste, non è `api` o non ha quella forma → `424 MFA_UNAVAILABLE`. Quel segreto **non va
+  concesso a nessun team**: è una credenziale del broker, non dell'agente.
+- I valori sensibili (`email.password`, `sms.signingKey`, seed TOTP) entrano nel **redattore** in
+  `secretValues()` come già avviene per le altre credenziali.
+
+### B.2 Nuovo tipo di segreto `kind: "totp"` (seed)
+
+Il seed non sta dentro `mfa`: è un segreto a sé, così lo coprono la cifratura e il redattore già
+esistenti. Inserito dall'utente da terminale (input nascosto), mai passato come argomento.
+
+```json
+{ "kind": "totp", "seed": "<base32>", "issuer": "GitHub", "account": "me@example.com",
+  "digits": 6, "period": 30, "algorithm": "SHA1" | "SHA256" | "SHA512" }
+```
+
+`GET /v1/secrets` per un `kind: "totp"` restituisce **solo metadati**:
+`{ "name": "TOTP_GITHUB", "kind": "totp", "target": { "issuer": "GitHub", "account": "me@example.com", "digits": 6, "period": 30 } }` — **mai il seed**.
+
+### B.3 Comandi CLI (non API)
+
+- `yano vault add <nome> --kind totp [--issuer …] [--account …] [--digits 6] [--period 30] [--algorithm SHA1]`
+  — il seed base32 è chiesto da terminale con input **nascosto** (mai da argv; `--seed-stdin` per
+  script), scritto cifrato; base32 non valido o seed < 10 byte → errore.
+- `yano vault mfa <servizio> totp --secret <nome-totp>` — referenzia il seed.
+- `yano vault mfa <servizio> email --host … --port 993 --user … --from … --mailbox INBOX --code-pattern '\d{6}' --max-age 300`
+  — password IMAP da input nascosto o `--password-stdin`.
+- `yano vault mfa <servizio> sms --sender +39… --code-pattern '\d{6}' --max-skew 300 --ttl 120`
+  — chiave di firma del gateway da input nascosto o `--key-stdin`.
+- `yano vault mfa <servizio> push --mcp <nome-segreto-api> --app com.banca.app --text 'Conferma accesso' --timeout 90 [--skew 60]`
+- `yano vault mfa <servizio> --clear` rimuove il metodo.
+
+Non esiste una scorciatoia `yano server add --mfa`: `yano server add` registra il server e basta; il
+metodo 2FA si dichiara **solo** con `yano vault mfa <servizio> …`, anche per `totp` (che referenzia il
+seed creato con `yano vault add --kind totp`). Un solo posto per il metodo, niente campi duplicati.
+
+Nessuna di queste è una rotta HTTP: valgono le regole già scritte (`/v1/admin/*` → `404`).
+
+## C. Trasporti e autenticazione
+
+| Percorso | Trasporto | Auth |
+|---|---|---|
+| `/v1/login`, `/v1/secrets`, … | listener attuali (loopback TCP / socket unix) | `Authorization: Bearer <token>` (invariato) |
+| `/v1/hooks/sms/{service}` | **solo** listener tailnet (`YSECRET_HOOKS_BIND`) | HMAC del gateway (vedi D.2) |
+
+Il listener dei webhook **non** è esposto su loopback né sul socket unix: un client dell'agente non
+può fingersi il gateway. «Solo tailnet» è una **verifica nel codice**, non una convenzione:
+
+- `YSECRET_HOOKS_BIND` deve essere un **IP letterale** (non un nome, non un wildcard) dentro i range
+  Tailscale IPv4 `100.64.0.0/10` o IPv6 `fd7a:115c:a1e0::/48`.
+- `0.0.0.0`, `::`, loopback, un IP di LAN o un nome che risolve altrove → il listener **non parte**
+  (log senza valori) e la rotta risponde `404`, come se non esistesse.
+- Se `YSECRET_HOOKS_BIND` è assente, il listener non parte e la rotta risponde `404`.
+- `tailscale serve` **non** è un'alternativa supportata in questo contratto: inoltrerebbe a un bind
+  non tailnet e la verifica del peer non sarebbe nostra. Fuori scope.
+
+La tailnet è difesa in profondità (WireGuard) ma **non** sostituisce l'autenticazione: resta
+obbligatoria la firma HMAC del gateway.
+
+## D. Endpoint
+
+### D.1 `POST /v1/login` (esteso, invariato nella forma)
+
+Richiesta/risposta **identiche** al contratto v2. Cambia solo il comportamento interno:
+
+- se il segreto dichiara `mfa`, alla comparsa del campo OTP il broker risolve il codice col metodo
+  dichiarato, lo inserisce e invia; l'agente riceve solo `storageState`;
+- se `mfa` è assente, comportamento invariato (`422 MFA_REQUIRED`, stop);
+- al termine il codice viene azzerato dalla memoria e **non** compare in risposta, log o audit.
+
+Nuovi esiti d'errore (stessa forma `{ "error": { "code", "message" } }`):
+
+| Status | `error.code` | Quando |
+|---|---|---|
+| 422 | `MFA_REQUIRED` | OTP richiesto ma nessun `mfa` dichiarato (invariato) |
+| 424 | `MFA_UNAVAILABLE` | metodo dichiarato ma non utilizzabile (seed mancante, telefono/MCP non collegato, gateway non configurato): il broker si ferma e chiede |
+| 503 | `MFA_CODE_NOT_FOUND` | email/SMS: nessun codice entro il timeout |
+| 504 | `TIMEOUT` | push: nessuna approvazione osservata entro `timeoutSec` (codice esistente) |
+| 409 | `MFA_CODE_AMBIGUOUS` | la regola trova più codici distinti: non si sceglie a caso |
+| 502 | `MFA_RESOLVER_FAILED` | errore del metodo (IMAP, MCP, gateway) non altrimenti classificato |
+| 403 | `MFA_APPROVAL_DENIED` | l'utente ha negato la notifica push |
+
+`message` è sempre passato dal redattore e non contiene mai il codice.
+
+### D.2 `POST /v1/hooks/sms/{service}` (nuovo — webhook del gateway SMS)
+
+Riceve il webhook dell'app gateway (es. **capcom6/android-sms-gateway**, Apache-2.0). Formato e firma
+**verificati** sulla documentazione ufficiale (`docs.sms-gate.app/features/webhooks/`):
+
+- Il gateway invia `POST` con corpo JSON e header:
+  - `X-Signature`: firma HMAC in **esadecimale**;
+  - `X-Timestamp`: timestamp Unix in **secondi** usato nella firma.
+- Firma = `HMAC-SHA256(chiave_firma, corpo_grezzo + X-Timestamp)`, confrontata in tempo costante.
+- Il corpo grezzo va usato **prima** del parsing JSON.
+- Evento singolo `sms:received`; evento batch `sms:batch:received` con `payload.messages[]`.
+  Campi utili: `deviceId`, `event`, `payload.messageId`, `payload.message`, `payload.sender`,
+  `payload.receivedAt`. (Envelope singolo: `{ deviceId, event: "sms:received", payload: { messageId, message, sender, … } }`.)
+
+Esempio (valori finti):
+
+```http
+POST /v1/hooks/sms/BANCA HTTP/1.1
+X-Signature: <hex hmac>
+X-Timestamp: 1790000000
+Content-Type: application/json
+
+{ "deviceId": "finto-device", "event": "sms:received",
+  "payload": { "messageId": "msg-1", "message": "Codice 000000 per accedere",
+               "sender": "+390000000000", "receivedAt": "2026-12-02T10:00:00+01:00" } }
+```
+
+Elaborazione (nessun valore restituito):
+
+1. `{service}` deve essere un segreto registrato con `mfa.method = "sms"`; altrimenti `404 NOT_FOUND`
+   (nessuna enumerazione).
+2. Verifica firma HMAC sul corpo grezzo; se assente/errata → `401 UNAUTHORIZED` (nessun dettaglio,
+   stessa risposta per qualunque causa).
+3. `|now − X-Timestamp| > maxSkewSec` → `401 UNAUTHORIZED` (anti-replay temporale, nessun dettaglio).
+4. `messageId` già visto (per lo stesso servizio) → `200 { "ok": true }`: **non** è un errore, il
+   gateway ritenta la stessa consegna e il codice già consumato non viene riusato.
+5. Mittente non conforme alla regola `sender` → `200 { "ok": true }` (si ignora, non si rivela nulla).
+6. Estrazione con `codePattern`: zero match → `200 { "ok": true }` ma nessun codice in cache;
+   più codici distinti → scarta (ambiguo).
+7. Codice in **cache in memoria** (per servizio, TTL `codeTtlSec`, `used:false`), mai su disco.
+
+Risposta di successo: `200 { "ok": true }`. **Mai** il codice, mai lo stato interno.
+
+| Status | `error.code` | Quando |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | firma assente/errata o timestamp fuori tolleranza (nessun dettaglio) |
+| 404 | `NOT_FOUND` | servizio sconosciuto o senza `mfa.method = "sms"` |
+| 400 | `BAD_REQUEST` | corpo non JSON o oltre 64 KiB |
+| 405 | `METHOD_NOT_ALLOWED` | metodo ≠ POST |
+
+Un `messageId` ripetuto con firma e timestamp validi **non** produce errore: risponde `200 { "ok":
+true }` in modo idempotente e non rende di nuovo disponibile un codice già consumato.
+
+### D.3 Push (nessuna rotta pubblica) — approvazione della notifica del servizio
+
+La notifica la invia il **servizio**, non il broker: dopo il login primario (credenziali inviate) è il
+servizio a generare la richiesta push e a mostrare l'attesa; l'app resta in attesa finché l'utente
+non approva sul telefono. Il broker **non genera né invia** alcuna notifica. Usa un **Android MCP**
+(adattatore richiesto, non standard universale; protocollo interno come `mcphttp.mjs`) solo per
+**rilevare e approvare** quella notifica, limitandosi al package `app` e alla sottostringa
+`textPattern` dell'allowlist. L'agente non ha rotte per approvare o leggere lo stato.
+
+**Come il broker raggiunge l'MCP** (adattatore richiesto, `mfa.push.mcp`): il valore è il **nome di
+un segreto registrato `kind:"api"`** nel vault, con origine fissa, `auth` header e **un solo**
+percorso POST. Il broker lo risolve internamente e lo usa con `mcpHttpTarget()` + `callMcpHttp()`
+(JSON-RPC `tools/list`, `tools/call`), esattamente come il ponte `/v1/mcp-http` ma **senza** passare
+dal token dell'agente. Quindi `mfa.push.mcp` non è un alias magico tipo `"android"`: se il nome non
+esiste, non è `api`, non ha auth header o non ha un solo percorso POST → `424 MFA_UNAVAILABLE`
+(fail-closed). Il segreto `api` dell'MCP è una credenziale del broker e non va concesso a nessun team.
+
+**Trigger** (nessun campo OTP): il metodo è dichiarato (`mfa.method = "push"`). Dopo il submit,
+se la pagina non è già sulla sessione autorizzata, il broker annota `notBefore = submitAt −
+clockSkewSec` (default 60 s) ed entra in attesa di approvazione invece di fermarsi con
+`MFA_REQUIRED`. La tolleranza di orologio assorbe lo sfasamento telefono/broker sul campo
+`postedAt`. L'allowlist (`app` uguale, `text` sottostringa) e un solo `approve_notification` per
+login evitano di approvare per errore una notifica vecchia; il residuo è bounded da `clockSkewSec`
+(limite dichiarato). Se la pagina mostra un campo OTP, il broker si **ferma**
+(`MFA_REQUIRED`/errore): niente fallback push→OTP. Se il login si chiude subito senza secondo
+fattore, l'attesa non parte.
+
+**Contratto MCP minimo** (adattatore richiesto; è ciò che il finto deve implementare):
+
+- discovery: `tools/list` → deve elencare almeno `get_device_status`, `wait_notification`,
+  `approve_notification`; se manca uno dei tre o il server non risponde → `424 MFA_UNAVAILABLE`.
+- `get_device_status` — input `{}` → `{ "connected": true|false }`. `false` o nessuna risposta →
+  `424 MFA_UNAVAILABLE` (telefono da collegare).
+- `wait_notification` — input `{ "app": "com.banca.app", "text": "Conferma accesso",
+  "notBefore": "<ISO-8601>", "timeoutSec": 30 }` → `{ "notificationId": "<id opaco>", "app": ...,
+  "text": ..., "postedAt": ... }`. `app` è confrontato per **uguaglianza**, `text` per
+  **sottostringa**; deve essere `postedAt >= notBefore`. Nessuna notifica corrispondente entro
+  `timeoutSec` → errore del tool (il broker decide timeout/retry).
+- `approve_notification` — input `{ "notificationId": "<id opaco>" }` → `{ "result": "approved" |
+  "denied" }`. L'id viene **solo** da `wait_notification`, mai dall'agente.
+
+Mappatura config→tool: `mfa.push.app` → `app`, `mfa.push.textPattern` → `text`, `mfa.push.timeoutSec` →
+`timeoutSec`. Il broker non costruisce testo: passa il valore dichiarato dall'utente.
+
+Flusso del broker (controlla la pagina mentre attende):
+
+1. `get_device_status`; telefono assente → `424 MFA_UNAVAILABLE` **subito** (si ferma e chiede di
+   collegare il telefono).
+2. `wait_notification` con `notBefore` del submit; poi `approve_notification` con l'id ricevuto.
+3. `approved` → attende che la pagina arrivi all'origine autorizzata con sessione e consegna
+   `storageState`.
+4. `denied` → `403 MFA_APPROVAL_DENIED`.
+5. nessuna notifica nuova entro `timeoutSec` → `504 TIMEOUT`.
+
+Il broker non passa mai testo arbitrario al telefono e non approva notifiche di altre app.
+
+### D.4 TOTP / Email (interni al login)
+
+Nessuna rotta dedicata: `totp` genera il codice al volo (RFC 6238, ±1 passo di tolleranza), `email`
+legge via IMAP con TLS le email del mittente entro `maxAgeSec`, applica `codePattern` e richiede
+**esattamente un** codice distinto. Zero → `503 MFA_CODE_NOT_FOUND`; più di uno → `409 MFA_CODE_AMBIGUOUS`.
+
+## E. Registro (audit) — senza valori
+
+Ogni uso aggiunge una riga in `$YSECRET_HOME/audit.log` con gli stessi campi di oggi, più
+`mfa: "<method>"`:
+
+```json
+{"ts":"2026-12-02T10:00:00.000Z","client":"team:remediation","secret":"BANCA","action":"login",
+ "mfa":"sms","target":"https://app.example.com","result":"ok"}
+```
+
+Ammessi solo `action: "login"`, `mfa`, `result` (`ok|error`), `errorCode`. **Mai** codice, seed,
+chiave o contenuto del messaggio. Anche i webhook rifiutati si registrano (senza corpo).
+
+## F. Criteri di accettazione (verificabili)
+
+1. `POST /v1/login` su un servizio con `mfa: totp` completa il login e la risposta non contiene il
+   codice né il seed (ricerca testuale nel JSON di risposta: assente).
+2. RFC 6238: i vettori ufficiali dell'Appendice B producono i codici attesi con `digits = 8`,
+   `period = 30`, `T0 = 0`, seed ASCII **distinti** (20 caratteri per SHA1, 32 per SHA256, 64 per
+   SHA512); tutti e **sei** gli istanti. Un seed che non è base32 valido è rifiutato (non solo la
+   lunghezza). Tabella minima che il test deve contenere:
+
+   | `T` | SHA1 (seed 20 byte) | SHA256 (seed 32 byte) | SHA512 (seed 64 byte) |
+   |---|---|---|---|
+   | 59 | 94287082 | 46119246 | 90693936 |
+   | 1111111109 | 07081804 | 68084774 | 25091201 |
+   | 1111111111 | 14050471 | 67062674 | 99943326 |
+   | 1234567890 | 89005924 | 91819424 | 93441116 |
+   | 2000000000 | 69279037 | 90698825 | 38618901 |
+   | 20000000000 | 65353130 | 77737706 | 47863826 |
+3. Email: con IMAP finto, mittente conforme e un solo codice → login; nessun codice →
+   `503 MFA_CODE_NOT_FOUND`; due codici distinti → `409 MFA_CODE_AMBIGUOUS`; email più vecchia di
+   `maxAgeSec` o mittente diverso → ignorata; IMAP senza TLS rifiutato in validazione.
+4. SMS: webhook firmato valido → `200 {ok:true}`, codice disponibile una sola volta; secondo uso →
+   assente; `messageId` ripetuto → `200` idempotente senza secondo codice; firma errata → `401
+   UNAUTHORIZED`; timestamp vecchio → `401 UNAUTHORIZED`; servizio sconosciuto → `404 NOT_FOUND`;
+   mittente diverso → `200` senza codice; payload batch gestito; **nessun file** scritto e **nessuna**
+   riga di audit con il codice.
+5. Push: con sito finto che mostra l'attesa push e MCP finto che sblocca *solo* dopo
+   `approve_notification`, il login prosegue e restituisce solo `storageState`; una notifica con
+   package o testo diversi **non** viene approvata (`wait_notification` non la restituisce, poi `504
+   TIMEOUT`); telefono assente (`get_device_status.connected=false`) → `424 MFA_UNAVAILABLE`;
+   rifiuto dell'utente → `403 MFA_APPROVAL_DENIED`; se compare un campo OTP il broker si ferma, senza
+   fallback push→OTP.
+6. La risposta di `/v1/login` non contiene mai la stringa del codice né il seed (ricerca testuale su
+   tutto il JSON), anche nei casi push.
+7. `secretValues()` include seed TOTP, password IMAP e chiave SMS; il redattore li oscura in ogni
+   uscita.
+8. La rotta `/v1/hooks/sms/*` **non** è raggiungibile sul listener loopback né sul socket unix.
+9. Bind del listener hook: un `YSECRET_HOOKS_BIND` fuori dai range Tailscale (`100.64.0.0/10`,
+   `fd7a:115c:a1e0::/48`) — incluso `127.0.0.1`, `0.0.0.0` e un IP di LAN — viene **rifiutato**: il
+   listener non parte e la rotta risponde `404`.
+10. Nessuna funzione di creazione account / bypass CAPTCHA/anti-bot esiste nel codice (grep nei test).
+11. README aggiornato con una sezione "2FA" e i test di documentazione restano verdi.
+12. Validazione `normalizeMfa`: metodo sconosciuto, `email.tls: false`, `sms` senza `signingKey`,
+    `push` senza `app` o `textPattern`, `totp` con seed non base32 → tutti rifiutati con
+    `BAD_REQUEST` (test negativi accanto ai positivi).
+13. Servizio non registrato o non in `allow` → `403 FORBIDDEN`/`404 NOT_FOUND` come da contratto v2;
+    nessuna risposta rivela valori.
+
+## G. Minacce, limiti dichiarati
+
+- **TOTP**: il seed è la credenziale; sta solo cifrato nel vault e non esce mai. Il codice è monouso
+  per definizione temporale (RFC 6238), tolleranza ±1 passo per orologi sfasati. Un seed perso non è
+  recuperabile (va reinserito).
+- **Email**: il mittente è un **filtro**, non una prova crittografica di autenticità (SPF/DKIM non
+  sono verificati dal broker). Un codice ambiguo non si sceglie: si fallisce. IMAP in chiaro vietato.
+- **SMS**: la firma HMAC del gateway autentica il **dispositivo**, non il mittente dell'SMS; la regola
+  per mittente è anch'essa un filtro. L'endpoint è solo tailnet con chiave, con tolleranza temporale
+  e dedup per `messageId`. Il codice non è mai persistito; un riavvio del broker perde i codici in
+  cache (si richiede un nuovo SMS). Il webhook è documentato per `capcom6/android-sms-gateway`; altri
+  gateway richiedono un adattatore (fuori scope).
+- **Push**: il broker approva la notifica che il **servizio** ha già inviato, tramite Android MCP e
+  solo per package `app` + sottostringa `textPattern` in allowlist; non crea notifiche e non approva
+  altro. Senza telefono/MCP si ferma (fail-closed). Il confronto è su package **e** testo: una
+  notifica di un'altra app con lo stesso testo non passa. L'MCP si raggiunge con un segreto `api`
+  nominato in `mfa.push.mcp`, risolto dal vault per uso interno: quel segreto non va concesso a
+  nessun team. Lo sfasamento di orologio è tollerato entro `clockSkewSec`; oltre resta un margine
+  dichiarato, non un'assenza di controllo.
+- **Comuni**: nessun valore nei log; segreti finti nei test e chiavi costruite a pezzi; le prove usano
+  server finti (IMAP, gateway SMS, MCP Android). Un codice in cache è in memoria del processo broker:
+  chi ha accesso al processo ha già la cassaforte.
+- **Fuori scope**: creazione account, CAPTCHA/anti-bot, metodi diversi dai quattro, persistenza dei
+  codici, UI web.
+
+## H. File del piano (implementazione)
+
+`mfa-push.test.mjs` usa `fakesite.mjs` con sfida push pendente e un `fakemcp.mjs` che sblocca la
+pagina **solo** dopo `approve_notification`, così la prova è end-to-end (il `fakemcp` espone la forma
+`tools/list` + `tools/call` di `callMcpHttp`). Test esistenti da aggiornare (perché toccati):
+`broker/test/model.test.mjs` (`kind: totp`/`normalizeMfa`), `broker/test/login.test.mjs` e
+`broker/test/http.test.mjs` (login/hook senza valori), `test/vault-cli.test.mjs` e
+`test/vault-secrets.test.mjs` (`yano vault add --kind totp`, `yano vault mfa`, prompt nascosto),
+`test/server.test.mjs` (`yano server add` resta invariato), `broker/test/readme.test.mjs` (sezione
+2FA in `broker/README.md`). Il `README.md` di radice non ha un test dedicato che lo legga: la sua
+sezione 2FA si controlla a mano.
+
+Nuovi (broker): `broker/lib/mfa/index.mjs` (dispatch), `totp.mjs`, `email.mjs` (+ client IMAP minimo
+`imap.mjs`), `sms.mjs`, `push.mjs`, `rules.mjs`, `tailnet.mjs` (validazione del bind). Nuovi test:
+`broker/test/mfa-totp.test.mjs`,
+`mfa-email.test.mjs`, `mfa-sms.test.mjs`, `mfa-push.test.mjs`, `mfa-login.test.mjs`, helper
+`broker/test/helpers/{fakeimap,fakesmsgw,fakemcp}.mjs`.
+
+Modificati (broker): `lib/model.mjs` (`normalizeMfa`, `kind: totp`, `secretValues`, `target`),
+`lib/broker/web.mjs` (risoluzione OTP), `lib/broker/server.mjs` (rotta hook SMS, wiring login, audit),
+`lib/errors.mjs` (nuovi codici), `lib/audit.mjs` (campo `mfa`, mai valori). Modificati (yano):
+`src/vault.mjs`, `src/server.mjs`, `bin/yano.mjs` (CLI `--kind totp`, `vault mfa`; `server add`
+invariato). Documentazione: `README.md`, `broker/README.md`, `docs/api-contract.md` (questo),
+`broker/docs/api-contract.md` (rinvio).
+
+## I. Cosa NON cambia
+
+Trasporti e token esistenti; forma di `/v1/login`, `/v1/secrets`, `/v1/exec`; `policy.json` e
+`tokens.json`; l'invariante "nessun valore esce"; le regole di approvazione dei comandi; nessun
+`/v1/admin/*`.
+
+## J. QA visuale
+
+QA visuale: solo desktop — **non eseguita**, perché il passo frontend è escluso (nessuna UI).
+
+# Contratto — ambienti obbligatori e rilascio (task t67, fase piano)
+
+Versione: **34** (task t67, terza correzione dopo la revisione). Le v1–v33 restano **vincolanti e
+invariate** dove non toccate. Nessuna implementazione in questo passo.
+
+Tre ambienti per ogni app, **imposti dal motore**, mai scelti da un agente: `development`
+(worktree/container del team, dati finti), `staging` (versione da provare a un umano), `production`
+(utenti paganti). Il motore decide stato e transizioni; il broker è l'unico che esegue sui server.
+Nessun agente approva, promuove o salta un passaggio.
+
+## 0. Cosa corregge questa versione
+
+1. **Classificazione dei playbook**: i passi di rilascio non si iniettano più in ogni playbook che ha
+   un `merge`. `merge` c'è anche in `teams/team-and-agent-builder/playbooks/build.json` (pacchetti
+   team/agente), in `test/fixtures/team-ops/playbooks/diagnose.json` e in
+   `consegne/remediation.yano-team.json` (riparazioni e configurazione). Ora decide un campo del
+   playbook, `"app": true`, e il motore **rifiuta** un playbook con `merge` e senza quel campo su un
+   progetto che è un'app: nessun rilascio saltato in silenzio, nessun task di configurazione
+   costretto a staging.
+2. **Isolamento di development**: non basta il default-deny della policy. Il motore rifiuta il task
+   se la credenziale dichiarata, un grant preesistente (anche `*`) o una variabile d'ambiente
+   concessa nominano qualcosa di production; `envFor` non inietta mai un nome di production.
+3. **Protezioni di staging eseguibili**: `integrations`, `scheduledJobs`, `access` non sono più solo
+   valori dichiarati. Ogni protezione ha un'azione del broker e una verifica; se una non è
+   verificabile, **niente copia** e si chiede all'umano.
+4. **Deriva dello schema**: ogni colonna di ogni tabella deve essere classificata (trasformazione o
+   non-personale esplicito), non solo le tabelle. Una colonna nuova in una tabella nota ferma il
+   preflight prima del dump.
+5. **`release_pending` ferma davvero**: effetto `suspend` (tab e processi chiusi, come la sospensione
+   v29), ripresa alla decisione, `yano close` accettato anche in quello stato.
+6. **Rifiuto**: `sendBack` solo ai passi non saltati (un frontend opzionale saltato dal piano non
+   viene creato), con caso backend-only testato.
+7. **Contraddizione sugli URL**: gli agenti **non** vedono indirizzi; il brief nomina solo app e
+   ambienti. La checklist la deriva il motore dal task: il broker non la riceve e non la restituisce.
+8. **Rifiuto per ogni playbook**: i passi da correggere non sono più fissi (`backend`,`frontend`).
+   `fixes` si **deriva dal playbook** (i `fixes` dei suoi gate: `feature` → backend/frontend,
+   `incident-code` → repair). Il rifiuto di una remediation non va in `TypeError` e non riapre ID
+   inesistenti: torna a `repair`/`verify` e rifà diagnosi e controlli.
+9. **Primo rilascio**: l'intervista chiede **sempre** il target di production, anche prima del primo
+   deploy; la copia dei dati dipende dalla presenza di una **versione** in production, non dal blocco
+   di configurazione. Primo rilascio: backup dello stato iniziale registrato (anche "assente"), poi
+   deploy; il rollback riporta a quello stato.
+10. **Protezioni indipendenti dall'app**: rete in uscita **default-deny con allowlist** (non un
+    elenco di canary da bloccare) e inventario dei job **fail-closed** (tutti i timer di sistema e i
+    crontab di tutti gli utenti, non solo `yano-*`). Un provider non elencato, una variabile diversa
+    da quella letta dall'endpoint o un timer fuori pattern non possono più agire.
+11. **App già in linea prima di yano**: "production esiste" non si deduce più dal file di rilascio.
+    L'intervista dichiara `production.live` (obbligatorio, nessun default) e, se live, l'etichetta
+    della versione in linea. App adottata e mai rilasciata = utenti e dati reali ⇒ copia
+    anonimizzata obbligatoria; solo un'app nuova (greenfield) usa i dati finti. Preflight incrocia la
+    dichiarazione con la realtà (URL di production che risponde) e, se non torna, chiede.
+12. **Ripiego fake chiarito**: nessuna scorciatoia. Un'app live senza sandbox/egress ammessi **non
+    viene consegnata in staging**: niente copia e niente `dataMode:"fake"`, il task si ferma e
+    chiede all'umano (§K).
+13. **Anonimizzazione riproducibile**: numerazione con `ROW_NUMBER() OVER (ORDER BY <chiave
+    primaria>)` (tabella senza chiave primaria = regola non garantita, niente copia) e
+    trasformazione `date` definita (istante fisso), così "stessi input → stessi valori" non dipende
+    dall'ordine di Postgres né da un dettaglio non scritto.
+14. **Transizione greenfield ↔ live, una sola regola**: `liveNow = record di rilascio || live`
+    (`src/apps.mjs`), usata da preflight, copia, `seed` e vista. La prima promozione scrive il
+    record (⇒ `liveNow` vero) e il rollback `initial` lo rimuove (⇒ falso), senza mai riscrivere
+    `apps.json` e senza segnalare contraddizioni che non esistono. Test sulla stessa app:
+    greenfield → prima promozione → seconda release con copia anonimizzata → rollback iniziale →
+    di nuovo `seed`.
+
+
+## A. Configurazione dell'app: `~/.yano/apps.json` (file host, non API)
+
+`0600`, scritto solo da codice (`yano app add|env` sul Mac o il tool MCP dell'orchestratore).
+**Nessun default silenzioso.** `project` è l'unica associazione app → progetto: motore e broker non
+accettano percorsi alternativi.
+
+```json
+{
+  "version": 1,
+  "apps": {
+    "sito": {
+      "project": "/Users/alessio/code/sito",
+      "createdAt": "2026-12-02T09:00:00.000Z",
+      "deploy": { "kind": "files" },
+      "staging": {
+        "server": "STAGING", "url": "https://staging.example.internal", "access": "tailnet",
+        "env": { "SMTP_HOST": "sandbox", "STRIPE_MODE": "test", "WEBHOOKS_ENABLED": "off", "CRON_ENABLED": "0" },
+        "egressAllow": ["sandbox-mail.example.internal:587", "sandbox-api.example.internal:443"]
+      },
+      "production": { "server": "COMMON", "url": "https://example.com", "live": true, "label": "v1.4.2" },
+      "integrations": { "email": "sandbox", "sms": "off", "push": "off", "webhooks": "off", "payments": "sandbox" },
+      "scheduledJobs": "off",
+      "database": { "engine": "postgres", "stagingSecret": "STAGING_DB", "productionSecret": "COMMON_DB" },
+      "personal": {
+        "tables": {
+          "users":  { "columns": { "email": "email", "name": "name", "phone": "phone" }, "noPersonal": ["id", "created_at"] },
+          "orders": { "columns": { "shipping_address": "address" }, "noPersonal": ["id", "user_id", "total_cents", "created_at"] },
+          "schema_migrations": { "noPersonal": ["*"] }
+        }
+      },
+      "seed": "npm run seed:fake"
+    }
+  }
+}
+```
+
+| campo | obbligatorio | vincolo |
+|---|---|---|
+| `project` | sì | percorso assoluto esistente e registrato; **un'app per progetto** (`progetto già associato all'app <x>`) |
+| `deploy.kind` | sì | `files` (`git archive` + `npm ci`) o `docker` |
+| `staging.server`, `production.server` | sì | segreti `kind: ssh` registrati; server diversi |
+| `staging.url`, `production.url` | sì | `https://…`, mai `localhost`; diversi fra loro |
+| `staging.access` | sì | `tailnet` o `auth` |
+| `staging.env` | sì | mappa nome→valore (mai segreti) applicata dal broker al file d'ambiente di staging; nomi validati (`[A-Z][A-Z0-9_]*`) |
+| `staging.egressAllow` | **sempre** | elenco `host:porta` delle **uniche** destinazioni esterne raggiungibili da staging (servizi sandbox). Tutto il resto è negato dal firewall: è un permesso, non un elenco di blocchi |
+| `production.live` | **sempre** | dichiarazione **di partenza**: `true` se production era **già in linea** con utenti/dati reali quando l'app è stata adottata (anche se yano non l'ha mai rilasciata), `false` se l'app non è mai stata deployata. Lo chiede l'intervista: nessun default, `yano app add` senza questo campo è un errore. Dopo il primo rilascio yano comanda il record: `liveNow` (§A) non cambia questo campo |
+| `production.label` | sì se `live: true` | etichetta della versione in linea (es. `v1.4.2`, un tag o un commit): serve a mostrarla e a distinguere le release di yano da quello che c'era prima. Non è un segreto e non è un percorso |
+| `integrations` | sì | ogni voce `off` o `sandbox`; `live` rifiutato |
+| `scheduledJobs` | sì | solo `off` |
+| `database.stagingSecret`, `database.productionSecret` | **sempre** | segreti `kind: db` distinti |
+| `personal.tables` | **sempre** | per ogni tabella: `columns` (colonna → trasformazione fra `email`,`phone`,`name`,`address`,`iban`,`id`,`date`,`freeText`) e `noPersonal` (colonne senza dati personali, o `["*"]`) |
+| `productionEnv` | facoltativo | nomi di segreti/variabili che esistono **solo** per production e che nessun task di development può dichiarare né ricevere (§G1); si sommano a `production.server` e `database.productionSecret` |
+| `seed` | **sempre** | comando di dati finti; unico modo di popolare development; mai in produzione |
+
+**Il target di production c'è sempre, e lo stato "live" si dichiara.** L'intervista chiede dove
+girano staging **e** production per ogni app, anche se l'app non è ancora in linea:
+`production.server`, `production.url`, `database.productionSecret`, `personal.tables` e
+`production.live` sono obbligatori dal primo giorno (la classificazione dei dati si prepara prima di
+avere dati). Due stati distinti, entrambi espliciti:
+
+- **adottata** — `live: true`, nessun rilascio yano: l'app ha utenti paganti e un DB reale ma non ha
+  mai avuto un `releases.json`. Ha dati di production da proteggere, quindi la copia anonimizzata è
+  **obbligatoria** dal primo task;
+- **greenfield** — `live: false`: l'app non è mai stata deployata, non ci sono dati, staging usa dati
+  finti e il primo rilascio crea lo stato.
+
+Nessuno dei due si deduce da un file assente: `releases.environments.production` resta il registro di
+yano, non la prova che production esista (§B.7).
+
+**Una sola regola di precedenza**, usata da preflight, copia, `seed` e vista (`liveNow`):
+
+```
+liveNow(app) = releases.environments.production != null  ||  apps[app].production.live === true
+```
+
+- `production.live` è la **dichiarazione di partenza** (l'app era già in linea quando è stata
+  adottata). Vale finché yano non ha un suo record.
+- Il **record di rilascio** prevale: la prima promozione riuscita scrive
+  `environments.production` con `origin:"yano"`, quindi `liveNow` diventa `true` **senza toccare
+  `apps.json`** (nessun file scritto dal percorso di rilascio). Il rollback `initial` rimuove il
+  record e `liveNow` torna `false`: coerente con il greenfield.
+- Non esiste un terzo stato e non esiste un caso in cui `liveNow` sia vero per uno dei due percorsi e
+  falso per l'altro: chi decide è questa funzione, una sola, in `src/apps.mjs`.
+
+Errori (senza valori): `app sconosciuta: <nome>`, `manca l'app: nessuna configurazione degli
+ambienti (yano app add <nome> <progetto>)`, `progetto non associato all'app <nome>`, `progetto già
+associato all'app <x>`, `server non registrato: <NOME> (yano server add …)`, `staging e production
+non possono stare sullo stesso server`, `staging deve essere privato (tailnet o auth)`, `integrazione
+<x> non è off|sandbox`, `manca la classificazione della colonna <tabella>.<colonna>`, `serve il
+comando dei dati finti (seed)`, `serve l'elenco delle destinazioni esterne ammesse
+(staging.egressAllow)`, `serve il target di production (dove gira: server e indirizzo)`, `serve
+sapere se production è già in linea (production.live: true|false)`, `production è live: serve
+l'etichetta della versione in linea (production.label)`.
+
+## B. Stato dei rilasci: `~/.yano/releases/<app>.json` (file host, non API)
+
+Scritto **solo** dal motore (atomico). Nessun tool per gli agenti.
+
+```json
+{
+  "version": 1,
+  "app": "sito",
+  "environments": {
+    "development": { "commit": "abc1234", "seed": "done", "at": "…" },
+    "staging": { "commit": "def5678", "digest": "sha256:…", "at": "…", "taskId": "t42",
+                 "healthy": true, "dataMode": "anonymized",
+                 "protections": { "private": true, "egressDenied": true, "jobsOff": true, "envProof": true } },
+    "production": { "commit": "aaa1111", "digest": "sha256:…", "at": "…", "taskId": "t39",
+                    "backup": "sito-aaa1111-…", "backupKind": "version", "origin": "yano" }
+  },
+  "candidate": { "taskId": "t42", "commit": "def5678", "digest": null, "since": "…" },
+  "pending":   { "taskId": "t42", "commit": "def5678", "digest": "sha256:…", "since": "…", "protections": { … } },
+  "history": ["…(max 200: versioni, esiti, note umane; mai dati)"]
+}
+```
+
+Invarianti:
+
+1. Gli ambienti sono **indipendenti**: production può servire `aaa1111` mentre staging prova
+   `def5678`.
+2. Solo alla promozione si pretende che la coppia richiesta coincida con `staging.commit`/`digest`
+   **sano** (`healthy: true`) e approvato: altrimenti `409 VERSION_MISMATCH`.
+3. `production` si scrive solo dopo approvazione umana consumata (§C) e backup riuscito (§D).
+4. `pending` esiste fra "staging pronto" e decisione; il task è `release_pending` e sospeso (§E).
+5. Rifiuto: `history` con la nota, `candidate`/`pending` azzerati, `production` **non** toccata.
+6. `rollback` riscrive solo `production`.
+7. `environments.production` è il registro **di yano**, e con `production.live` (§A) forma l'unica
+   funzione che decide lo stato: `liveNow = record != null || live` (§A). Le tre combinazioni:
+   - `live: true`, nessun record = **adottata**: in linea da prima di yano. I dati ci sono ⇒
+     `dataMode:"anonymized"` dal primo task;
+   - `live: false`, nessun record = **greenfield**: nessun dato, `dataMode:"fake"`, si usa il `seed`;
+   - record presente = **rilasciata** (`origin:"yano"` con `commit`/`digest`, oppure
+     `origin:"adopted"` con `commit:null` dopo il rollback di un rilascio su app adottata): i dati ci
+     sono ⇒ `dataMode:"anonymized"`, **anche se `apps.json` dice ancora `live:false`**.
+   Transizione, in un verso e nell'altro, senza stati misti:
+   - greenfield + prima promozione riuscita → il broker scrive il record (`origin:"yano"`) ⇒
+     `liveNow` diventa `true`; la release successiva copia e anonimizza. `apps.json` non viene
+     modificato (`live` resta la dichiarazione di partenza) e **nessuna contraddizione** viene
+     segnalata: non c'è niente da allineare a mano;
+   - rollback `initial` (greenfield) → il record viene rimosso ⇒ `liveNow` torna `false` e la release
+     successiva usa di nuovo il `seed`: si torna greenfield davvero.
+8. `production.backupKind`: `initial` (greenfield: lo stato di partenza non esisteva), `adopted`
+   (app adottata: si archiviano DB reale e artefatto in linea, senza identità yano) o `version`
+   (backup di una versione rilasciata da yano). In tutti e tre i casi `backup` è scritto **prima**
+   del deploy e non c'è un caso che salti il controllo.
+9. Contraddizione, e solo questa: `liveNow` è `false` (nessun record, `live:false`) **ma** l'URL di
+   production risponde o il DB di production ha righe → il preflight la ferma e chiede
+   (`production risulta in linea ma la configurazione dice live: false`, rimedio `yano app env sito
+   --live`). E il caso opposto: `liveNow` vero ma URL muto, DB vuoto e nessuna traccia → chiede. Con
+   un record presente non c'è nessuna contraddizione da segnalare, qualunque cosa dica `live`.
+
+## C. Approvazione umana (mai un agente)
+
+File `~/.yano/broker/releases.json` (`0600`, fuori dai container, consumato una volta), stesso
+meccanismo di `approvals.mjs`:
+
+```json
+{ "version": 1, "approvals": [
+  { "app": "sito", "commit": "def5678", "digest": "sha256:…", "ok": true,
+    "by": "Alessio da terminale", "at": "…", "note": "", "usedAt": null, "taskId": "t42" } ] }
+```
+
+- Scritta **solo** da `yano release approve|reject` (Mac, TTY o `--yes`) e dal comando deterministico
+  di Telegram in `src/telegram.mjs` **prima** dell'inoltro: `/rilascio ok <task>`,
+  `/rilascio no <task> <nota>` (nota obbligatoria, una riga, ≤ 500 caratteri). Il resto va
+  all'orchestratore come oggi.
+- Un agente non può: nessun tool (`TEAM_OPS` invariato), nessuna rotta `/v1/release/*` (host-only),
+  nessun accesso a `~/.yano/broker`; `yano ok` rifiutato sui task di rilascio (§E).
+
+## D. Broker — rotte (host-only)
+
+Regole comuni: bearer, body ≤ 64 KiB, nessun valore di segreto in risposta, registro
+`action:"release"` con soli nomi, **solo identità `host`** (token di team → `403 HOST_ONLY`). Il
+progetto lo prende **solo** da `apps.json`. Comandi usati sul server: solo quelli già ammessi dal
+profilo deploy (`deploy.mjs` `SUDO_COMMANDS`, esteso con `systemctl` per `yano-*.service|*.timer`,
+`nft`/`ufw` e la lettura di `ss -ltn`, `crontab -l`, `systemctl list-timers`).
+
+### `POST /v1/release/preflight`
+input `{ "app": "sito" }`
+→ `{ "ok": true, "deploy": "files", "dataMode": "copy"|"fake",
+      "checks": { "stagingServer": "ok", "productionServer": "ok", "stagingDb": "ok",
+                  "productionDb": "ok", "schema": "ok", "egressPlan": "ok" },
+      "missing": [] }`
+In sola lettura: `yano server check` sui due server, `SELECT 1` sui segreti DB, completezza della
+configurazione, **classificazione di ogni colonna** del catalogo di produzione (§G).
+`missing`: `{ name, remediation }` — `yano server check COMMON` per un server, `yano vault edit
+COMMON_DB` per un DB (mai `yano server check` su `kind: db`), `yano app env sito` per la
+configurazione, `manca la classificazione della colonna users.tax_code` per lo schema, e
+**incrocio di `liveNow` (§A) con la realtà**: se `liveNow` è falso (nessun record, `live:false`) ma
+l'URL di production risponde o il DB di production contiene tabelle con righe → `missing: [{ name:
+"production.live", remediation: "production è in linea: yano app env sito --live" }]`; se `liveNow`
+è vero per la sola dichiarazione (`live:true`, nessun record) ma l'URL non risponde e il DB è vuoto →
+`missing` con la remediation opposta (`yano app env sito --no-live`). Con un record di rilascio
+presente non si segnala niente: è yano che ha messo production lì.
+errori: `404 APP_UNKNOWN`, `424 PREFLIGHT_FAILED`, `400 BAD_REQUEST`.
+
+### `POST /v1/release/staging`
+input `{ "app": "sito", "commit": "def5678", "taskId": "t42" }` — nessun parametro su dati o
+checklist
+→ `{ "ok": true, "commit": "def5678", "digest": "sha256:…", "stagingUrl": "https://…",
+      "dataMode": "anonymized"|"fake",
+      "protections": { "private": true, "egressDenied": true, "jobsOff": true, "envProof": true } }`
+
+`dataMode` **non è un parametro e non è una scelta dell'app**: è `anonymized` se `liveNow` è vero
+(§A: record di rilascio presente **oppure** `production.live: true`) ed è `fake` solo se `liveNow` è
+falso, cioè greenfield senza nessun rilascio. Dopo la prima promozione il record basta: `apps.json`
+può continuare a dire `live:false` e la copia avviene lo stesso. Nessun'altra combinazione produce
+`fake`: non esiste un input che lo chieda.
+
+Ordine fisso, ogni passo verificato da un test sul finto server:
+
+1. **preflight** (§sopra), con **tutte** le regole e **tutte** le colonne validate: incomplete →
+   `424 ANON_RULES_MISSING` con **zero comandi di copia**.
+2. **staging spento e inaccessibile** (servizio fermo, porta chiusa, accesso negato) **prima** di
+   qualsiasi restore, anche se conteneva una copia precedente.
+3. **deploy del candidato senza dati utente** (DB di staging vuoto): serve per poter dimostrare le
+   protezioni prima della copia.
+4. **protezioni: applicate e verificate** (ognuna con la sua prova; una che non si può verificare
+   ferma tutto, `424 STAGING_PREFLIGHT` o `501 PROTECTION_UNVERIFIABLE`, nessuna copia):
+   - *accesso privato*: `ss -ltn` mostra il bind su `127.0.0.1` o sull'indirizzo tailnet; l'URL
+     risponde `401`/`403` senza credenziali (`auth`) o non risponde fuori dalla tailnet (`tailnet`);
+     una risposta `200` pubblica è un fallimento;
+   - *rete in uscita, default-deny*: il broker installa una politica di egress che **nega tutto** e
+     permette **solo** `staging.egressAllow` (sandbox dichiarate) e il DB di staging. La prova non è
+     "blocca questo host": la prova è che il default è `drop` — `nft list chain` (o `ufw status
+     numbered`) mostra la regola finale di `drop`/`deny` agganciata alla unit di staging **e** tre
+     connessioni di controllo dalla macchina staging falliscono: un host qualunque non in allowlist
+     (`1.1.1.1:443`), un provider reale plausibile (`api.stripe.com:443`) e il DB di **production**
+     (il suo `host:porta` non è in allowlist). Se una passa → `424`. Un provider non elencato in
+     configurazione è irraggiungibile per costruzione, non per dichiarazione;
+   - *job: inventario fail-closed*: il broker enumera **tutti** gli scheduler — `systemctl
+     list-timers --all --output=json` (timer di sistema e utente), `crontab -l` di **ogni** utente
+     che ne ha una (`/etc/passwd`, root compreso), `/etc/cron.d/*`, `/etc/crontab`, unit `.service`
+     con `Restart` verso l'esterno — e ferma/disabilita ogni voce che nomina l'app, la sua directory
+     o la produzione. Se l'inventario non è leggibile per un utente, o resta una voce che non si può
+     fermare → `501`. `CRON_ENABLED=0` nell'overlay è solo la seconda barriera, non la prova;
+   - *integrazioni*: `staging.env` scritto dal broker nel file d'ambiente dell'app (variabili
+     validate, mai segreti) e app riavviata; l'app deve rispondere a `GET /health/environments` con i
+     modi dichiarati in `integrations`. **Non è la garanzia**: serve solo a intercettare una app che
+     dichiara sandbox e usa il provider vero. La garanzia è l'egress default-deny qui sopra, che vale
+     anche se l'endpoint mente o non esiste (senza endpoint la prova `envProof` manca → `501`).
+5. **copia** se e solo se `liveNow` è vero (record di rilascio **oppure** `production.live: true`):
+   `pg_dump` letto dal broker e riversato direttamente nel DB di staging (nessun file intermedio,
+   nessun passaggio dagli agenti, **mai** verso development). Greenfield (`live: false`): nessun
+   comando di copia, `dataMode:"fake"`, si usa il `seed`.
+6. **anonimizzazione deterministica**, in transazione. `<n>` è
+   `ROW_NUMBER() OVER (ORDER BY <chiave primaria>)` — sempre lo stesso valore per la stessa riga, su
+   qualunque ordine Postgres restituisca i risultati; una tabella **senza chiave primaria** non ha
+   ordine stabile ⇒ `424 ANON_RULES_MISSING` con `tabella senza chiave primaria: <tabella>` (niente
+   copia, nessun ordine "a caso"). Valori: `email` → `u<n>@example.invalid`, `phone` →
+   `+390000000<n>`, `name` → `Persona <n>`, `address` → `Via <n>, 1`, `iban` → `IT00X<n>`,
+   `freeText` → `NULL`, `date`/timestamp → `1990-01-01T00:00:00Z` (istante fisso: le date non sono
+   più distinguibili, e due esecuzioni danno lo stesso risultato), `id` → invariato (le relazioni
+   restano valide). Stessi input → stessi valori, anche fra due esecuzioni diverse.
+7. **verifica del marcatore** su **tutte** le colonne testuali dello schema (non solo quelle
+   dichiarate, così una deriva si vede) e riavvio dell'app.
+8. `healthy` solo se l'URL risponde, resta privato e `/health/environments` conferma i modi.
+
+Un errore dopo il deploy lascia staging **spento e inaccessibile** e lo dichiara: meglio
+inaccessibile che esposto.
+errori: `424 STAGING_PREFLIGHT`, `424 ANON_RULES_MISSING`, `409 STAGING_BUSY`, `422 VERSION_UNKNOWN`,
+`502 COPY_FAILED`, `504 RELEASE_TIMEOUT`, `501 PROTECTION_UNVERIFIABLE`.
+
+### `POST /v1/release/promote`
+input `{ "app": "sito", "commit": "def5678", "digest": "sha256:…", "taskId": "t42" }`
+→ `{ "ok": true, "commit": "def5678", "digest": "sha256:…", "backup": "sito-…", "productionUrl": "https://…" }`
+
+Ordine: approvazione monouso per `({app,commit,digest})` (`403 APPROVAL_MISSING` /
+`409 APPROVAL_USED`) → identità uguale allo staging **sano** (`409 VERSION_MISMATCH`) → **backup**
+→ deploy → health → consumo. Stesso percorso per hotfix e remediation che cambiano codice: nessuna
+rotta rapida, nessun `--force`.
+
+**Backup, sempre** (nessun caso speciale che salti il controllo):
+- versione rilasciata da yano in linea → dump del DB di produzione + archivio/immagine corrente,
+  `backupKind:"version"`;
+- **app adottata** (`live:true`, nessun record yano) → dump del DB di produzione + archivio della
+  directory app in linea, `backupKind:"adopted"` (`commit:null`, `label` da §A): è il primo rilascio
+  yano di un'app che ha già utenti, quindi il "prima" è quello che c'è adesso;
+- **greenfield** (`live:false`) → `backupKind:"initial"`: dump del DB (anche vuoto: `pg_dump` di uno
+  schema vuoto è valido), niente archivio se la directory app non esiste.
+Se il DB di produzione non risponde al dump → `502 BACKUP_FAILED`, nessun deploy: non esiste un
+primo rilascio senza uno stato a cui tornare. Il controllo non si silenzia mai: `backup` è sempre
+presente nella risposta e nel file.
+
+**Il record è la transizione.** A deploy sano il broker scrive in `releases.json`
+`environments.production = { commit, digest, origin:"yano", backup, backupKind, taskId, at }`: da quel
+momento `liveNow` è vero (§A) per l'app greenfield, quindi la release successiva copia e anonimizza
+anche se `apps.json` dice ancora `live:false`. `apps.json` non viene mai scritto da questo percorso.
+
+### `POST /v1/release/rollback`
+input `{ "app": "sito", "to": "<backup>"? }` → `{ "ok": true, "commit": null|"…", "digest": null|"…", "from": "<backup>" }`
+Ripristina l'ultimo backup (o quello indicato) e riavvia la produzione. Secondo il tipo di backup:
+`initial` → DB ripristinato, servizio fermo, `environments.production` **rimosso** (torna greenfield,
+`commit:null`, e `liveNow` ridiventa falso perché `live:false` e nessun record: la release successiva
+usa il `seed`); `adopted` → DB e artefatto ripristinati, `environments.production` torna
+`origin:"adopted"` con `commit:null` e il `label` di partenza (l'app è di nuovo quella di prima, non
+"mai rilasciata"); `version` → identità precedente ripristinata. Riga in `history` in tutti i casi.
+Un comando, sempre.
+errori: `404 NO_BACKUP`, `409 ROLLBACK_BUSY`, `502 ROLLBACK_FAILED`.
+
+## E. Macchina a stati del motore (`src/engine.mjs`, `src/config.mjs`, `src/apps.mjs`)
+
+### E1. Chi rilascia: il playbook lo dice, il motore lo impone
+
+- Campo nuovo nel playbook: `"app": true`. Solo `playbooks/feature.json` lo ha; un playbook senza
+  campo non rilascia (comportamento v29 identico). Quindi `build.json`, `diagnose.json` e i playbook
+  di sola configurazione restano **invariati**.
+- Regola deterministica alla creazione (`createTask`), con `appOf(project)` da `apps.json`:
+  1. `app:true` e progetto non configurato → **errore** `manca l'app: nessuna configurazione degli
+     ambienti (yano app add <nome> <progetto>)`; nessun worktree.
+  2. progetto configurato come app **e** playbook con `merge` senza `app:true` → **errore** `il
+     progetto <path> è l'app <nome>: usa un playbook che rilascia (app: true)`. Nessun rilascio
+     saltato in silenzio, nessun playbook di configurazione trascinato in staging.
+  3. playbook `app:true` → modalità rilascio: `task.app`, `task.project` salvati e i tre passi
+     aggiunti al playbook del task (non al file): `staging`, `approve`, `release` (§E2).
+  4. senza app e senza `app:true` → flusso v29 invariato.
+- Per la remediation che **cambia codice** di un'app: `consegne/remediation.yano-team.json` riceve un
+  playbook `incident-code` (copia di `incident` con `"app": true`). La riparazione di sola
+  configurazione resta su `incident` e, su un progetto che è un'app, viene rifiutata dal punto 2:
+  una modifica al repo di un'app passa sempre dal rilascio.
+- `modelRuleErrors` salta `type:"release"`/`"approval"`; un playbook `app:true` senza `merge` è un
+  errore di validazione (`playbook app senza merge`).
+
+### E2. I tre passi (aggiunti al task in modalità rilascio)
+
+```json
+{"id":"staging","type":"release","phase":"staging","needs":["merge"],"limitMin":15}
+{"id":"approve","type":"approval","needs":["staging"],"fixes":<derivati>, "limitMin":0}
+{"id":"release","type":"release","phase":"production","needs":["approve"],"limitMin":15}
+```
+
+**`fixes` si deriva dal playbook**, mai fisso: `releaseFixes(playbook)` =
+`[...new Set(playbook.steps.flatMap((s) => s.fixes ?? []))]` (i passi che i gate del playbook già
+correggono). Per `feature`: `["backend","frontend"]`; per `incident-code`: `["repair"]`. Se un
+playbook `app:true` non dichiara nessun `fixes` nei suoi gate → errore di validazione
+(`playbook app senza passi correggibili: nessun gate dice a chi tornare`), invece di un rifiuto che
+non sa dove tornare. I `fixes` sono quindi sempre ID esistenti del playbook: niente
+`task.steps[...]` indefinito, niente `resetDownstream` su passi inesistenti.
+
+`approve` **non ha `kind`**: non è un gate, non ha porta, non entra in `gatesOf`
+(`src/engine.mjs:35`) né nella barriera `gateRelease` (`:196-218`). Nessun deadlock.
+
+Stati: `releasing` (broker al lavoro), `release_pending` (aspetta l'umano).
+
+1. **`schedule`** (`:73-112`): `type:"release"` → `releasing` + effetto `{type:"release", phase}`;
+   `type:"approval"` con `staging` fatto → passo `release_pending`, `task.status =
+   "release_pending"`, effetti `suspend` (tab e processi chiusi come la sospensione v29,
+   `src/daemon.mjs:656-668`) + consegna (§H); nessun `assignment`, nessun ruolo. `schedule` esce
+   subito quando `task.status !== "running"` (`:75`), quindi nessun dispatch.
+2. **`merged`** (`:720-744`) con merge riuscito: i passi `type:"release"|"approval"` sono esclusi dal
+   controllo "passi non finiti". In modalità rilascio: `merge.status="done"`, registro "merge
+   intermedio", `task.status` resta `running`, `task.release={app,project,commit:<HEAD di
+   task.base>}`, effetti `schedule` → parte `staging`. **Niente** `review_pending`/`task_review`.
+   Senza modalità rilascio: v29 identico (test esistenti invariati).
+3. **`okReview`/`yano ok`** (`:795-802`): in modalità rilascio risponde `il task <id> si verifica in
+   staging: usa yano release approve|reject` e non cambia stato.
+4. **Decisione** (op `release({taskId, ok, note, by})`, non in `TEAM_OPS`):
+   - `ok`: approvazione in `releases.json` + `approve.status="done"`, `task.status="running"`,
+     effetti `schedule` (riparte e sospende il rilascio in produzione).
+   - `no`: `sendBack` **solo ai passi non saltati** fra i `fixes` derivati (`if
+     (!task.steps[id] || task.steps[id].skipped) continue`, come `gateRelease`: l'ID mancante non
+     esiste per costruzione, e il controllo resta come cintura): un frontend saltato dal piano non
+     viene creato. Poi `resetDownstream` dagli stessi passi, così tornano `pending` controlli (QA,
+     scan, visual, security), merge, `staging`, `approve`, `release` (`:126-146`, la catena `needs`
+     li copre); `task.status="running"`, `candidate`/`pending` azzerati, approvazioni non consumate
+     cancellate. Per `incident-code` la nota torna a `repair` e `resetDownstream` riapre anche
+     `verify` e il merge: la diagnosi resta, la riparazione e la verifica si rifanno.
+     Una correzione non riparte mai senza controlli nuovi o con la vecchia identità.
+5. **Completamento**: `release` sano → `done`, `task.status="done"`, `notify task_done` (stesso
+   percorso di `okReview`), `history` aggiornato.
+6. **Gate falliti prima dello staging**: invariato. `approve` non è un gate, quindi `gateRelease`
+   non lo aspetta: QA/security bocciati ⇒ `resetDownstream` + `sendBack` subito, `backend.round`
+   cresce. Test dedicato.
+7. **`yano close`** (`src/daemon.mjs:1711-1721`): accettato anche in `release_pending` e `releasing`
+   (`cancelled`), invece di lasciare il task appeso.
+
+## F. Propagazione dell'app (un solo dato)
+
+| punto | cosa cambia |
+|---|---|
+| `src/apps.mjs` (nuovo) | `appOf(project)` (realpath), `validate`, `releaseSteps()`, `releaseText()`, `protectionsOf()`; unico punto che legge/scrive `apps.json` |
+| `src/engine.mjs` `createTask` | modalità rilascio da progetto + `playbook.app` (§E1), tre passi aggiunti, `task.app`/`task.project` |
+| `src/daemon.mjs` `ops.create` (`:1427`) | nessun `app` dall'esterno: si deriva dal progetto; `app` eventualmente passata è solo verificata (`deve coincidere con l'app del progetto`) e non serve a sceglierla |
+| `src/mcp.mjs`, `extension/yano.ts` (`:312`), `src/herdr.mjs` (`:28-32`) | `yano_create_task` invariato (nessun campo nuovo obbligatorio); nuovo tool `yano_app_environments` registrato in `extension/yano.ts` **e** in `ORCHESTRATOR_TOOLS`, che chiama `{op:"appEnvironments"}` |
+| `src/daemon.mjs` `appEnvironments` | valida e salva solo nomi di server registrati e campi di §A; niente valori di segreto; rifiuta se `yano server check` non passa |
+| `src/queue.mjs` (`:74`) + `daemon.mjs` (`:1165`) | la voce conserva `project`; la modalità rilascio si ricalcola alla creazione (la coda non decide ambienti) |
+| broker `/v1/release/*` | app → progetto e percorsi **solo** da `apps.json` |
+| brief del task (`src/engine.mjs`) | contiene `App <nome>` e i nomi degli ambienti, **mai gli indirizzi**; gli agenti non hanno bisogno di raggiungere staging |
+
+## G. Dati e isolamento
+
+### G1. Development: nessun nome di production, mai
+
+Il vincolo non si appoggia al default-deny: sono **rifiuti espliciti** alla creazione del task, con
+il comando di rimedio:
+
+- elenco dei nomi protetti: `production.server`, `database.productionSecret` e ogni variabile
+  dichiarata in `productionEnv` (nuovo campo facoltativo in §A; se assente, i due nomi sopra);
+- credenziale dichiarata dal task che sta nell'elenco → `la credenziale <X> è di production: non si
+  usa in development (usa un segreto di staging o dati finti)`;
+- `policy.json` del team (`grants()[team]`, `teams.<t>.secrets`) che contiene un nome protetto **o
+  `*`** mentre l'app ha production → `il team <t> ha accesso a <X> (production): yano vault deny <t>
+  <X>`; il task non nasce. Con `*` il rimedio è `yano vault deny <t> '*'`, e solo un'app senza
+  production lascia passare `*` (non c'è niente da proteggere);
+- `envFor` (`src/env.mjs:128-133`): al momento dell'iniezione scarta i nomi protetti anche se
+  concessi (fail-closed al punto d'uso), così un grant arrivato dopo non li porta dentro;
+- test: grant **preesistente** `dev.secrets = ["*"]` con app che ha production → task rifiutato;
+  dopo `yano vault deny dev '*'` → task creato; nessuna variabile di production nell'ambiente
+  dell'agente.
+
+### G2. Seed
+
+- obbligatorio per tutte le app; eseguito alla creazione del task **dentro** worktree/container di
+  sviluppo (`development.seed="done"`), con `YANO_TASK_DB=yano_<task>`;
+- in staging solo per un'app **greenfield** (`liveNow` falso, `dataMode:"fake"`); se `liveNow` è
+  vero — adottata, rilasciata da yano, o greenfield già promossa — staging usa la copia anonimizzata
+  (§D.5) e il `seed` non gira;
+- **mai** in produzione: nessuna rotta lo accetta, `yano app env` rifiuta un `seed` con effetto su
+  production;
+- nessun dump né segreto di production in development (§G1 + §D: la copia va solo produzione →
+  staging).
+
+### G3. Copia e anonimizzazione
+
+- solo dal broker, solo produzione → staging, solo se `liveNow` è vero (§A): un'app **adottata** o
+  **rilasciata da yano** ha dati reali, quindi la copia è obbligatoria; un'app **greenfield** non ha
+  dati da copiare e usa il `seed` finché la prima promozione non crea il record. Mai letta dagli
+  agenti, mai verso development, mai su disco del task;
+- **classificazione completa**: per ogni tabella del catalogo di produzione, ogni colonna deve
+  comparire in `columns` (con trasformazione) o in `noPersonal`. Una tabella non elencata o una
+  colonna non classificata → `424 ANON_RULES_MISSING` **prima** del dump, zero comandi di copia.
+  (Caso tipico: production aggiunge `users.tax_code` a una tabella già nota.)
+- verifica del marcatore su tutte le colonne testuali, non solo quelle dichiarate;
+- log, diario, registro, `releases.json`: solo `app`, `commit`, `digest`, `backup`, esito,
+  protezioni, note umane. Nessun contenuto di riga, mai.
+
+## H. Consegna all'umano
+
+`engine.releaseText(task, { app, commit, digest, stagingUrl, protections })` — deterministico, la
+checklist la deriva dal task (titolo, passi eseguiti, file toccati, tipo di frontend):
+
+```
+Task t42 — <titolo>: versione pronta in staging.
+App sito, versione def5678 (sha256:…), dati anonimizzati, protezioni verificate.
+Prova: https://staging.example.internal
+Cosa provare: <titolo>; file toccati: …; frontend: app.
+Poi decidi: yano release approve t42 | yano release reject t42 --note "…"
+Da Telegram: /rilascio ok t42 | /rilascio no t42 <nota>
+```
+
+Per un'app **adottata** la prima consegna dice anche cosa c'era prima (`label` di §A) e che questa è
+la prima versione rilasciata da yano: serve a chi prova in staging e a chi decide su production.
+`yano release` mostra lo stesso: `production: v1.4.2 (fuori yano)` finché non c'è un record, poi
+`production: def5678 (yano)`.
+
+Consegnato da `announceRelease(task)` (come `announceReview`, `src/daemon.mjs:668-676`): avviso
+locale `herdr.alert` + `deliver(text)` (Telegram) + `notify {event:"release_pending"}`. `yano
+status`/`yano release` mostrano lo stesso testo sul Mac (URL compreso: serve all'utente). Gli agenti
+vedono solo `environments: { staging: commit, production: commit, pending: bool }`, **senza URL**.
+Durante `release_pending` il task è sospeso (§E2.1): nessun agente, nessuna tab.
+
+## I. Criteri di accettazione e test
+
+Nuovi: `test/apps.test.mjs`, `test/release-engine.test.mjs`, `test/release-cli.test.mjs`,
+`test/telegram-release.test.mjs`, `broker/test/release.test.mjs`, `test/readme.test.mjs`.
+Da aggiornare: `test/engine-gates.test.mjs`, `test/engine-review.test.mjs`,
+`test/daemon-review.test.mjs`, `test/flow.test.mjs`, `test/daemon-queue.test.mjs`,
+`test/daemon-selfupdate.test.mjs`, `test/orchestrator-tools.test.mjs`,
+`test/daemon-credentials.test.mjs`, `test/approve.test.mjs`, `test/engine.test.mjs`,
+`test/queue.test.mjs`.
+
+| # | criterio | test |
+|---|---|---|
+| 1 | `feature.json` (`app:true`) rilascia; `build.json`/`diagnose.json` no; playbook `app:true` senza progetto configurato → errore; playbook con `merge` senza flag su progetto-app → errore; playbook `app:true` senza `merge` → errore | `test/apps.test.mjs`, `test/flow.test.mjs` |
+| 2 | remediation: `incident-code` (`app:true`) rilascia; `incident` su progetto-app rifiutato; `incident` su server/progetto non-app invariato | `test/release-engine.test.mjs`, `test/flow.test.mjs` |
+| 3 | `apps.json`: mancanze rifiutate senza default, `0600`, staging pubblico/`live` rifiutati, stesso server rifiutato, progetto doppio rifiutato, `staging.env`/`staging.egressAllow`/target production obbligatori anche senza versione in linea | `test/apps.test.mjs` |
+| 4 | **transizione completa**: merge ok → `staging` `releasing` → `release_pending` (+ `suspend`, nessun dispatch) → approve → `release` → task `done`; merge non `blocked`; niente `task_review`; `yano ok` rifiutato | `test/release-engine.test.mjs` |
+| 5 | QA fallita + security chiusa + approvazione non raggiunta → `gateRelease` agisce subito, `backend.round` cresce, nessun deadlock | `test/engine-gates.test.mjs`, `test/release-engine.test.mjs` |
+| 6 | rifiuto: `resetDownstream` da backend/frontend (controlli, merge, staging, approve, release `pending`), produzione invariata, nota nel brief; **frontend saltato non viene creato**; caso backend-only | `test/release-engine.test.mjs` |
+| 7 | `yano close` in `release_pending`/`releasing` chiude tab e processi; nessun agente vivo in attesa | `test/release-engine.test.mjs` |
+| 8 | nessun agente approva: `TEAM_OPS` invariato, nessun tool, `/v1/release/*` `403 HOST_ONLY` | `test/release-engine.test.mjs`, `broker/test/release.test.mjs` |
+| 9 | promozione: senza approvazione `403`; seconda volta `409 APPROVAL_USED`; commit/digest diversi dallo staging sano → `409 VERSION_MISMATCH`, produzione non toccata | `broker/test/release.test.mjs` |
+| 10 | preflight: colonna nuova in tabella nota → `424 ANON_RULES_MISSING` con **zero** comandi di copia; tabella non elencata idem; marcatore cercato in tutte le colonne testuali | `broker/test/release.test.mjs` |
+| 11 | protezioni **indipendenti dall'app**, tutte prima della copia: accesso pubblico `200` → `424`; egress **default-deny** (un host qualunque non in allowlist, `api.stripe.com` e il DB di production non in allowlist → connessioni che falliscono; regola finale `drop` presente) → un host che passa → `424`; timer fuori pattern (`backup-nightly.timer` di un altro utente) e voce di `/etc/cron.d` non fermabili → `501`; `/health/environments` assente o diverso → `501` (non si copia) | `broker/test/release.test.mjs` |
+| 12 | ordine: staging spento/inaccessibile prima del restore; protezioni provate prima del dump; riaccensione solo dopo anonimizzazione e marcatore pulito | `broker/test/release.test.mjs` |
+| 13 | anonimizzazione deterministica (due esecuzioni → stessi valori) e completa su tutte le colonne dichiarate | `broker/test/release.test.mjs` |
+| 14 | **greenfield** (`live:false`, nessun record): zero comandi di copia, `dataMode:"fake"`, `seed` in staging; prima promozione con backup `backupKind:"initial"` scritto **prima** del deploy (`502` se il DB non risponde: nessun rilascio); rollback `initial` → servizio fermo, `environments.production` rimosso; `seed` mai in produzione | `broker/test/release.test.mjs` |
+| 14b | **app adottata** (`live:true`, nessun `releases.json`): `dataMode:"anonymized"` e copia eseguita al primo task; promozione con `backupKind:"adopted"` (DB reale + artefatto in linea) prima del deploy; rollback `adopted` → produzione torna `origin:"adopted"`, non "mai rilasciata" | `broker/test/release.test.mjs`, `test/release-engine.test.mjs` |
+| 14c | versione rilasciata da yano: `dataMode:"anonymized"`, backup `backupKind:"version"`; `seed` solo in development | `broker/test/release.test.mjs` |
+| 29 | transizione sulla **stessa app**: greenfield → promozione riuscita (record `origin:"yano"`, `apps.json` resta `live:false`) → preflight della seconda release **senza** `missing` e `/release/staging` con `dataMode:"anonymized"` (copia eseguita) → rollback `initial` (record rimosso) → release successiva di nuovo `dataMode:"fake"` con `seed`; in nessun passaggio compare `production risulta in linea ma la configurazione dice live: false` | `broker/test/release.test.mjs`, `test/apps.test.mjs` |
+| 15 | backup **prima** del deploy; backup fallito → `502`, nessuna promozione; rollback un comando; `404` senza backup | `broker/test/release.test.mjs` |
+| 16 | seconda release: staging `def5678` con production `aaa1111` va bene; promozione solo contro lo staging approvato; rollback a versione ≠ staging | `broker/test/release.test.mjs` |
+| 17 | development: grant preesistente `["*"]` → task rifiutato con `yano vault deny`; credenziale di production dichiarata → rifiutata; `envFor` non inietta nomi protetti; credenziale `kind: db` non passa da `missingCredentials` ma dal preflight (`yano vault edit`) | `test/daemon-credentials.test.mjs`, `test/release-engine.test.mjs` |
+| 18 | consegna: avviso locale + Telegram con URL, checklist, comandi; agenti senza URL; nessun dispatch durante `release_pending` | `test/release-engine.test.mjs`, `test/telegram-release.test.mjs` |
+| 19 | Telegram: `/rilascio ok|no` dal codice, mai inoltrati; nota mancante rifiutata; chat estranea ignorata | `test/telegram-release.test.mjs` |
+| 20 | `yano release` mostra app e versione nei tre ambienti, con `label` e `(fuori yano)` per un'app adottata e `(yano)` quando il record esiste; nessun dato in log/diario/registro/`releases.json` | `test/release-cli.test.mjs`, `broker/test/release.test.mjs` |
+| 21 | `yano_app_environments` in `ORCHESTRATOR_TOOLS`, in `extension/yano.ts` e nel MCP; salva solo nomi validati | `test/orchestrator-tools.test.mjs`, `test/apps.test.mjs` |
+| 22 | README: tre ambienti, chi approva, backup/rollback, limiti | `test/readme.test.mjs` (nuovo) |
+| 23 | rifiuto su `incident-code`: `releaseFixes` = `["repair"]`, nessun `TypeError`, `sendBack` a `repair`, `resetDownstream` riapre `verify` e merge, diagnosi conservata; playbook `app:true` senza `fixes` → errore di validazione | `test/release-engine.test.mjs`, `test/apps.test.mjs` |
+| 24 | rifiuto su `feature` con frontend saltato: nessun `sendBack` a `frontend`, `backend` riparte; caso backend-only | `test/release-engine.test.mjs` |
+| 25 | nessun provider fuori allowlist raggiungibile: prova con un endpoint reale **non elencato** (`api.stripe.com`) e con un DB di production; inventario job con un timer di un altro utente → `501` e zero copie | `broker/test/release.test.mjs` |
+| 26 | `production.live` obbligatorio: `yano app add` senza → errore; `live:true` senza `label` → errore; `liveNow` falso (nessun record, `live:false`) con URL/DB di production vivi → `missing` con la remediation; caso opposto (`live:true`, nessun record, nulla in linea) → remediation opposta; **con un record presente non si segnala nulla** | `test/apps.test.mjs`, `broker/test/release.test.mjs` |
+| 27 | `date` → `1990-01-01T00:00:00Z` e `<n>` da `ROW_NUMBER() OVER (ORDER BY <chiave primaria>)`: due esecuzioni su righe inserite in ordine diverso danno gli stessi valori; tabella senza chiave primaria → `424 ANON_RULES_MISSING`, zero copie | `broker/test/release.test.mjs` |
+| 28 | app live senza sandbox/egress ammessi: **nessuna** copia e **nessun** `dataMode:"fake"` — il task si ferma e chiede (`501`), staging non consegnato | `broker/test/release.test.mjs`, `test/release-engine.test.mjs` |
+
+Tutti i test usano `YANO_HOME` in `mkdtemp` e il finto server SSH (`broker/test/helpers/fakessh.mjs`)
+o un finto HTTP locale: mai `~/.yano`/`~/.ssh` reali, chiavi finte costruite a pezzi.
+
+## J. File previsti
+
+Nuovi: `src/apps.mjs`, `broker/lib/broker/release.mjs`, i sei file di test nuovi.
+Modificati: `src/config.mjs`, `src/engine.mjs`, `src/daemon.mjs`, `src/mcp.mjs`, `src/telegram.mjs`,
+`src/herdr.mjs`, `src/vault.mjs`, `src/env.mjs`, `src/queue.mjs`, `extension/yano.ts`,
+`broker/lib/broker/server.mjs`, `broker/lib/broker/deploy.mjs` (comandi ammessi),
+`broker/lib/broker/http.mjs`, `bin/yano.mjs`, `playbooks/feature.json`,
+`consegne/remediation.yano-team.json` (playbook `incident-code`), i test esistenti di §I,
+`README.md`, questo contratto.
+
+## K. Limiti dichiarati
+
+- **Nessuna interfaccia web**: stato e decisione via CLI (`yano release`) e Telegram.
+- L'anonimizzazione è **dichiarata** colonna per colonna: il broker applica trasformazioni, non
+  indovina quali colonne contengono dati personali. Una colonna non classificata ferma la copia.
+- Le protezioni richiedono un server dove il broker può usare `systemctl`, `crontab`, `ss` e il
+  firewall (`nft` o `ufw`) con i comandi del profilo deploy: dove non può
+  (`501 PROTECTION_UNVERIFIABLE`) **la copia non si fa** e si chiede. L'app deve esporre
+  `GET /health/environments`: senza, non c'è prova delle integrazioni → `501`, nessuna copia.
+  `dataMode:"fake"` **non** è una scorciatoia per protezioni non verificabili: vale solo per un'app
+  greenfield (`production.live: false`, nessun dato da copiare), e non c'è nessun input che lo
+  scelga.
+- Il default-deny di egress richiede che l'app staging parli con l'esterno solo per le destinazioni
+  in `staging.egressAllow` (servizi sandbox). Un'app **live** che ha bisogno di un provider reale per
+  funzionare non può usare la copia: **nessuna copia** e **nessun `dataMode:"fake"`**, la consegna
+  in staging non avviene e il task si ferma chiedendo un sandbox o una destinazione ammessa. I dati
+  finti valgono solo per un'app greenfield, che non ha nulla da copiare.
+- Copia solo **Postgres**; altri motori → `424 STAGING_PREFLIGHT`.
+- Backup/rollback coprono DB e archivio/immagine, non volumi esterni o servizi terzi.
+- `docker` in produzione dipende dal gruppo `docker` del server (contratto v29).
+- Un solo `staging` e una sola `production` per app (`409 STAGING_BUSY`).
+- `release_pending` non scade: la sospensione a tempo v29 (`reviewHours`) resta solo per
+  `review_pending`; qui il task è già sospeso e aspetta una decisione (o `yano close`).
+
+### Nota di implementazione (backend t67)
+
+Aggiunte dichiarate, nessun cambio di comportamento del contratto:
+
+- `releases/<app>.json` ha in più `backups`: `[{ id, kind, at, prev }]`, e ogni dump sta in
+  `releases/<app>/<id>.dump` (0600). Serve al rollback: `backup` nella risposta è l'`id`.
+- La copia usa `COPY … TO STDOUT` sul driver già connesso, non `pg_dump`: il broker non ha i binari
+  di Postgres nel PATH garantito. Stesso risultato (produzione → staging, nessun file intermedio),
+  da rivedere quando i binari sono garantiti.
+- §E1 punto 1 è imposto quando almeno un'app è configurata (`enforceApp`): senza nessuna app in
+  `apps.json` yano non può sapere che un progetto è un'app. Il primo `yano app add` attiva il rifiuto.
+
+# Contratto v35 — meno consulenze, solo dove serve (task t75)
+
+Versione: **35** (task t75, fase piano). Le v1–v34 restano **vincolanti e invariate** dove non
+toccate. Nessuna rotta HTTP nuova, nessun messaggio MQTT nuovo, nessun file di dati nuovo: cambiano il
+comportamento del motore (`src/daemon.mjs`) e due limiti in `playbooks/feature.json`.
+Frontend: **nessuno** (lavoro sul motore e sui playbook, nessuna pagina toccata).
+
+Misura che motiva il cambio: 145 consulenze su 51 task — 59 per «il task dura troppo», 41 per il
+limite di tempo del passo, 31 dopo bocciature, 14 dal watchdog (12 fallite per 429/402). Il tetto
+`maxPerStep: 2` / `maxPerTask: 5` si consumava sul tempo.
+
+## A. Quando il motore chiama l'advisor
+
+| motivo | prima (v1–v34) | ora (v35) |
+|---|---|---|
+| tempo del passo (`limitMin`) | due consulenze, a 1× e 2× il limite, contando l'orologio dell'incarico | **una sola**, oltre **2×** il limite, contando solo il lavoro vero dell'agente |
+| tempo del task (`taskLimitMin`) | una consulenza al superamento (segno `overtime` per incarico, quindi di nuovo a ogni passo) | **nessuna**: il campo resta nei playbook ma **non chiama l'advisor** |
+| stallo del watchdog (ultimo richiamo) | invariato | invariato |
+| dopo due bocciature (`step.advise` nell'incarico) | invariato | invariato |
+| richiesta dell'agente (`yano_advisor`, op `consult`) | invariata | invariata |
+
+**Lavoro vero** = tick della guardia in cui: lo stato dell'agente è `working` (`agentStatus`), il
+motore **non** sta eseguendo test/scansione/QA visuale per quel task (`task.engineBusy`), il task non
+è in attesa dell'utente (`task.pending`: credenziali, eccezioni alla scansione), il task è `running`.
+
+**Pausa = cronometro azzerato.** `assignment.since` è l'inizio dell'attuale tratto di lavoro:
+- al primo tick non-lavorativo (`idle`, `blocked`, `missing`, `unknown`, motore occupato, attesa
+  utente) `assignment.working` torna `false` («pausa»);
+- l'agente **non collegato** non arriva al tick: la presenza `online: false` lo mette in pausa subito
+  (stessa pausa, `since` azzerato), così un agente caduto o riavviato non accumula tempo;
+- alla ripresa (`working` dopo una pausa) `assignment.since = now` e il task si salva: il tempo della
+  pausa non entra mai nel conteggio;
+- `dispatch` imposta `since = now` e `working = true` quando manda un nuovo incarico (dopo
+  l'eventuale suite dei passi di controllo);
+- all'avvio del motore, per i task `running`, ogni incarico riparte «in pausa» (`working: false`):
+  un riavvio del motore è una pausa.
+
+**Una volta sola**: `step.timeConsulted = true` quando la consulenza per il tempo del passo parte.
+Non si ripete per quel passo nemmeno su un incarico nuovo (giro di correzione o riavvio).
+Il segno `assignment.overtime` e il contatore `assignment.timeConsults` **spariscono**.
+
+Messaggio invariato nella forma, aggiornato nel testo: `tempo: passo al lavoro da <N> min, limite <L>`
+(l'orologio del passo, non quello del task).
+
+**Chi ha chiesto la consulenza** (`consult.origin`): `advise()` scrive sull'incarico
+`assignment.adviseOrigin = { origin: "time" | "stall", reason }` **prima** di spedire il messaggio;
+l'operazione `consult` consuma quel segno solo se il `reason` che riceve è **identico**, e scrive
+`origin` nel record (`"time"`, `"stall"`); in ogni altro caso `origin: "agent"` (consulenza chiesta
+dall'agente, compresa quella dopo le bocciature). Il segno viene cancellato appena consumato o
+sovrascritto dalla consulenza successiva: nessun residuo che possa etichettare la consulenza sbagliata.
+
+## B. Consulenza fallita (429 / 402 / rete)
+
+Resta quanto in v25 §D: `ok: false` **non** consuma `maxPerStep` / `maxPerTask`, non aggiunge modelli
+al passo e non lascia lezioni in memoria; l'agente non si ferma (prosegue da solo, il messaggio
+`advise` senza `fallback` non gli chiede niente). In più:
+
+1. `task.advisorDown = { error, at }` scritto da `consulted` con `ok: false`, cancellato da una
+   consulenza riuscita.
+2. `advise()` (le sole consulenze chieste dal motore: tempo del passo e stallo) **non spedisce**
+   mentre `now - Date.parse(advisorDown.at) < 10 minuti`: nessuna ripetizione ravvicinata verso lo
+   stesso errore. Passati i 10 minuti, se il passo è ancora oltre la soglia, si ritenta una volta.
+3. Un tentativo fallito **non spende** il «una volta sola», ma solo se era **quella** consulenza:
+   `consulted` con `ok: false` toglie `step.timeConsulted` **soltanto** quando il record ha
+   `origin: "time"` e `consult.step` è il passo che lo aveva posto. Il fallimento di una consulenza
+   distinta (chiesta dall'agente, `origin: "agent"`, o di stallo, `origin: "stall"`) **non
+   riabilita** mai quella temporale: dopo una temporale riuscita il passo non la richiede più.
+   `step.timeConsulted` resta quindi l'unico stato della «una volta sola», e non viene toccato dal
+   resto.
+4. Le consulenze **chieste dall'agente** (op `consult`, `yano_advisor`) e quelle **dopo le
+   bocciature** (`step.advise` dentro l'incarico) non passano da `advise()` e non sono toccate: né
+   nel cooldown del punto 2, né nello stato del punto 3.
+
+## C. Limiti dei playbook
+
+`playbooks/feature.json`: `backend` **20 → 30** min, `security` **20 → 25** min. Gli altri passi
+restano come sono (`plan` 10, `frontend` 20, `visual` 10, `qa` 15, `scan` 5).
+`teams/team-and-agent-builder/playbooks/build.json`: **non si tocca** — non ha passi `backend` né
+`security` e `taskLimitMin` resta un campo (da v35 non chiama più l'advisor).
+
+## D. Operazioni MQTT (firma invariata)
+
+`consult` e `consulted` non cambiano input, output né errori rispetto alla v25: nessun client nuovo,
+nessun campo obbligatorio nuovo. `task.json` guadagna solo campi interni del motore
+(`assignment.since`, `assignment.working`, `assignment.adviseOrigin`, `step.timeConsulted`,
+`task.advisorDown`, `task.consults[].origin`), tutti opzionali e ignorati da chi li legge (diario,
+analista, CLI: leggono `step`, `role`, `reason`, `ok`, `advice`).
+
+## E. Criteri di accettazione verificabili
+
+1. Task con `log[0].at` di 3 giorni prima, ripreso e con l'agente al lavoro: **nessun** `advise`.
+2. Due passi consecutivi con oltre 60 minuti totali di task (`taskLimitMin: 60`): **nessuna**
+   consulenza.
+3. Passo sotto 2× il limite: nessuna consulenza; oltre 2× (lavoro vero): **una**; altri tick sopra
+   soglia: **nessuna** seconda.
+4. Agente fermo (`idle`), in attesa dell'utente (`task.pending`), con il motore che esegue i test
+   (`task.engineBusy`) o incarico in pausa: nessuna consulenza e `since` riazzerato alla ripresa.
+5. Consulenza fallita (`429`): l'agente prosegue, il tetto non si consuma, nessun nuovo `advise`
+   entro 10 minuti, ritentativo dopo.
+6. Dopo due bocciature `step.advise` e le consulenze chieste dall'agente restano invariati.
+7. **Il fallimento di una consulenza diversa non riabilita quella temporale**: consulenza temporale
+   riuscita (`origin: "time"`, `step.timeConsulted = true`), poi una consulenza chiesta dall'agente
+   (`origin: "agent"`) fallisce con `429` → `step.timeConsulted` resta `true` e nessun tick, anche
+   oltre 2× il limite, spedisce una seconda consulenza temporale. Idem se a fallire è quella di
+   stallo (`origin: "stall"`).
+
+## F. File toccati (implementazione)
+
+`src/daemon.mjs` (`deadlines`, `advise`, `exhausted` invariato, `dispatch`, `testsStep`,
+`scanStep`, `visualStep`, `engineBusy`, caricamento dei task all'avvio, presenza `online: false`,
+`consult` per `origin`, `consulted` per `advisorDown` e il reset selettivo),
+`playbooks/feature.json`, `test/stall.test.mjs` (aggiornato, nessun test rimosso o saltato),
+`docs/api-contract.md`, `README.md`.
+
+## G. Limiti dichiarati
+
+- Un passo con molte pause non arriva mai a 2× il limite: il cronometro riparte da zero a ogni
+  pausa, non si somma. È il comportamento chiesto («solo il tempo di lavoro vero»), e la
+  conseguenza è che la consulenza per il tempo è rara — che è il punto.
+- Il cooldown di 10 minuti vale **per task**, non per errore distinto: due errori diversi ravvicinati
+  aspettano lo stesso. Non c'è modo di conoscere l'errore prima di ritentare.
+- `consult.origin` è affidato al `reason` dell'ultimo `advise`: se l'agente rigira al motore un testo
+  diverso da quello ricevuto, la consulenza si legge come `"agent"`. Assume il caso peggiore (non
+  riabilita la temporale), quindi sbaglia per difetto, non per eccesso.
+- `taskLimitMin` resta nei playbook e nel piano dell'analista, ma da v35 non produce più consulenze:
+  un task che dura troppo si vede solo nel diario e nel rapporto dell'analista.
+
+
+# Contratto v36 — supporto al refactoring: inventario, congelamento, parità (task t68)
+
+Supporto nel motore a un team di refactoring (il team nasce dopo con `team-builder`, questo task
+consegna solo il motore e il playbook). **Nessuna rotta HTTP nuova, nessun comando che parli con
+l'esterno, nessuna interfaccia.** Le superfici toccate sono quattro: il playbook, gli effetti
+interni del motore, i file JSON di stato sotto `~/.yano` (sola scrittura del motore), la CLI `yano`.
+Frontend: **nessuna** (progetto senza UI: il playbook non ha passi di interfaccia e il tipo
+dichiarato nel piano è `nessuna`).
+
+Le regole di sicurezza della v1 valgono invariate: nessun valore di segreto entra nel motore, nel
+diario o nei file di questo contratto; nessun task tocca `~/.yano` reale né `~/.ssh` reali (nei test
+`HOME` è una cartella usa e getta sotto `TMPDIR`).
+
+## A. Playbook `refactoring`
+
+File nuovo `playbooks/refactoring.json` (radice del repo, come `feature.json`). Un team creato dopo
+lo dichiara in `team.json` (`"playbooks": ["refactoring"]`) e deve avere i ruoli elencati in A2.
+`escalateTo: "cto"`, `maxRounds: 3`, `taskLimitMin: 120`, `"app": true` (il rilascio lo fa il broker, t67: i passi `staging`/`approve`/`release` li aggiunge `withRelease`, non stanno nel file).
+
+### A1. Passi
+
+| # | `id` | tipo / campo | ruolo | `needs` | cosa fa |
+|---|---|---|---|---|---|
+| 1 | `inventory` | `type: "inventory"` (motore) | — | — | inventario completo del progetto; se è incompleto il task si ferma qui (C) |
+| 2 | `proposal` | work, `allowSkip: true`, `review: "cto"`, `approveAfter: "proposal"` | architect | inventory | scrive `consegne/refactoring/proposta.md` e `consegne/refactoring/blocchi.json`; dichiara `paths` |
+| 3 | `baseline` | work, `review: "reviewer"` | tester | proposal | scrive la suite e2e sulla **vecchia** app, `refactor/parity.config.json` e `refactor/coverage.json`; elenca in `oldBugs` i bug trovati nella vecchia app |
+| 4 | `stability` | `type: "stability"` (motore) | — | baseline | copia la suite in uno snapshot neutro, la esegue **due volte** sulla vecchia app, confronta, congela |
+| 5 | `rewrite` | work, `perBlock: true`, `review: "reviewer"` | refactorer | stability | riscrive **un blocco per incarico** |
+| 6 | `blockqa` | work, `perBlock: true`, `independent: true` | qa | stability | QA del blocco appena riscritto, con modelli diversi da chi scrive |
+| 7 | `parity` | `type: "parity"`, `kind: "gate"`, `fixes: ["rewrite", "blockqa"]` | — | blockqa | gate di parità deterministico vecchia ↔ nuova |
+| 8 | `scan` | `type: "scan"`, `fixes: ["rewrite"]` | — | blockqa | scansione deterministica (v6), invariata |
+| 9 | `security` | `kind: "gate"`, `fixes: ["rewrite"]` | security | scan | revisione di sicurezza, invariata |
+| 10 | `migration` | work, `review: "cto"` | deployer | parity | piano di migrazione dati e di rollback (`consegne/refactoring/migrazione.md`, `rollback.md`); senza questi file lo staging non parte (I2) |
+| 11 | `merge` | `type: "merge"`, `review: "refactorer"` | — | security, migration | invariato (v1/v29), ma con `app: true` è intermedio: apre la versione in staging, non la verifica umana |
+| 12 | `staging` | `type: "release"`, `phase: "staging"` | — (broker) | merge | deploy in staging via broker, poi `approve` in attesa umana (t67, E2) |
+| 13 | `approve` | `type: "approval"`, `fixes: ["rewrite", "blockqa"]` | — | staging | staging pronto: il task si sospende, la produzione aspetta `yano release approve` |
+| 14 | `release` | `type: "release"`, `phase: "production"` | — (broker) | approve | deploy in produzione via broker; il task si chiude |
+
+`playbook.blocks = ["rewrite", "blockqa"]` è l'ordine dei passi per blocco (meccanica in F). Il passo
+`inventory` è il primo della catena: la proposta non può partire prima che l'inventario sia
+**completo** (C), e `stability` non congela un inventario incompleto o diverso da quello congelato.
+
+### A2. Ruoli richiesti al team
+
+`architect`, `tester`, `refactorer`, `qa`, `reviewer`, `security`, `deployer`, `cto` (`escalateTo`).
+Un team che non li ha tutti non può usare il playbook: `validateTeam` lo rifiuta con l'elenco dei
+ruoli mancanti (A3).
+
+### A3. Validazione del playbook (`src/pack.mjs`, `src/teams.mjs`)
+
+Le regole v30 restano, con due eccezioni necessarie e una nuova:
+
+1. i passi con `type` fra `scan`, `visual`, `inventory`, `stability`, `parity` **non** richiedono
+   `role` né `goal` (li esegue il motore) e non hanno `review`; oggi `pack.mjs` li rifiuterebbe;
+2. `reachesMerge` (simulazione di `pack.mjs`, riga ~30-43) oggi simula solo incarichi e merge: con i
+   nuovi passi si ferma su `if (!role) return false`, perché `scan`/`visual`/`inventory`/`stability`/
+   `parity` non producono incarichi e `approveAfter`/`pauseBefore` fermano il task in `approval` senza
+   assegnatario. Va esteso, nell'ordine:
+   a. **consegne valide** (rilievo 4-bis): `submit` di un passo `work` con `allowSkip` **esige**
+      `paths` (`src/engine.mjs` ~313-323: `normalizeMany(undefined)` risponde «il piano deve
+      dichiarare in paths i file e le cartelle che il task toccherà», verificato sul motore). La
+      simulazione passa quindi `paths: ["src/"]` (validi per `paths.mjs`: relativi, senza `..`) e,
+      quando `task.design?.types` esiste, `frontend: "nessuna"`; per `migration` passa i due `files`
+      finti (c). Senza questo `reachesMerge` si ferma **prima** di ogni approvazione e K1 resta
+      irraggiungibile;
+   a-bis. se `task.pending` esiste (`proposal`) →
+      `engine.decisionAwait(task, {kind: "proposal", ok: true, by: "sim", blocks})`, controllando
+      `r.ok` (un prerequisito non soddisfatto deve far fallire la simulazione, non essere ignorato);
+      la simulazione passa un elenco di blocchi già valido per l'inventario simulato
+      (`proposalBlocks`, D2): un blocco solo che copre tutti gli id;
+   b. se un passo è in `scanning`/`visual_qa`/`inventory`/`stability`/`parity` → l'esito
+      corrispondente con esito positivo (`scanResult`, `visualResult`, `inventoryResult`,
+      `stabilityResult`, `parityResult`);
+   c. alla consegna di `migration` la simulazione passa `files: ["consegne/refactoring/migrazione.md",
+      "consegne/refactoring/rollback.md"]`, perché il `merge` li pretende prima di aprire lo staging
+      (I1); i prerequisiti sono calcolati sui dati del task (hash e `files`), non su file su disco;
+   d. se un passo `work`/`perBlock` è in `queued` la simulazione consegna `done` come oggi, ma per i
+      passi con `perBlock` il ciclo dei blocchi va percorso fino all'ultimo (`task.cursor`), altrimenti
+      il passo non arriva mai a `done` e il merge non è raggiunto.
+   `resolveTeam` (collegamento autore↔controllore) salta già `scan`/`visual`/`kind: gate`: aggiungere
+   `inventory`, `stability`, `parity` alla stessa lista, altrimenti collega `undefined`;
+3. nuovo errore: un playbook con `blocks` deve avere ogni id in `blocks` presente in `steps`, con
+   `perBlock: true`, ruoli distinti, e `needs` che non puntino a un altro passo di `blocks`
+   (l'ordine lo dà `blocks`). `escalateTo` deve esistere, e ogni ruolo usato deve esistere.
+
+## B. Dati persistenti sul task (`task.json`)
+
+Campi nuovi, tutti opzionali finché il playbook non li usa. Nessuna migrazione: i task vecchi non li
+hanno e il motore li tratta come assenti.
+
+| campo | forma | chi scrive |
+|---|---|---|
+| `inventory` | `{at, hash, count, file, complete}` — scritto **solo** con `complete: true` | motore |
+| `proposal` | `{ok, by, at}` dentro `decisions` | solo `approve` (utente) |
+| `blocks` | `{at, hash, list: [{id, title, inventory: [entryId], paths: [path]}]}` | motore, leggendo `consegne/refactoring/blocchi.json` |
+| `baseline` | `{at, runs: 2, resultsHash, ok}` | motore |
+| `frozen` | `{at, by, dir, files: [path], repoFiles: [path], hash, inventoryHash, blocksHash}` (`files` = dentro lo snapshot, `repoFiles` = copia nel worktree; `hash` = snapshot intero) | motore |
+| `differences` | `[{id, kind: "bug", decision: "copy"|"fix", by, at, test, note, user: true}]` (`user: true` = decisa dall'utente per provenienza; `by` resta chi ha approvato) | solo `approve` (utente) |
+| `decisions` | `{proposal?}` (`{ok, by, at}`) più, con `app: true`, il rilascio t67 | solo `approve` (utente) |
+| `pending` | `{kind: "proposal"|"bugs", ...}` — **uno solo per volta**, come v13 | motore |
+| `cursor` | `{block, at}` per i passi `perBlock` | motore |
+| `parity` | `{at, verdict, coverage: {entries, covered, missing}, report}` (referto intero su file) | motore |
+| `unfrozen` | `[{at, by, why, files}]` | solo `approve --unfreeze` |
+
+Tipi nuovi nel diario (`record`): `inventory`, `proposal`, `approval`, `freeze`, `unfreeze`, `block`,
+`bug`, `difference`, `parity`, `deploy`.
+
+## C. Inventario deterministico — `src/inventory.mjs` (nuovo)
+
+Nessun LLM, nessun token. **O è completo, o il task non prosegue** (rilievo 1 della review t68-6):
+non esiste successo parziale con «note», e non esiste una deroga: l'inventario autorevole si produce
+solo quando ogni costrutto visto è classificato.
+
+- **Ingresso**: `inventory(projectRoot) → {version: 1, project, at, complete, hash, entries, unrecognized}`.
+- **Voci** (`entries[]`), ognuna `{id, kind, name, source, meta}` con `id` **stabile**:
+  `<kind>:<percorso o nome>[:<nome interno>]`, es. `page:/app/(marketing)/prezzi/page.tsx`,
+  `api:POST /api/ordini`, `job:expire-sessions`, `db:table:orders`, `env:STRIPE_KEY`,
+  `integration:stripe`, `route:/dashboard`.
+  `kind ∈ {page, route, api, job, db-table, db-column, integration, env}`.
+- **Estrazione**: pagine e rotte dai file del router (Next `app/`/`pages/`, express/fastify
+  `router.get|post|…`, `app.route`), API = rotte HTTP + metodo; job dai cron e dalle code
+  (croner/node-cron/bull/`setInterval` in `jobs/`); schema DB da `prisma/schema.prisma`, `*.sql`,
+  knex/sequelize/drizzle; integrazioni da `package.json` + `import` di SDK noti e dai client HTTP;
+  variabili da `process.env.X`, `.env.example`, README del progetto. Nessun valore di variabile:
+  **solo nomi**.
+- **Completezza (regola dura, fail-closed)**: ogni costrutto che appartiene a una delle sette famiglie
+  e che il motore **vede** (file del perimetro) ma non sa classificare finisce in
+  `unrecognized: [{source, reason}]` (`source` = `file:riga`, `reason` = cosa non è stato capito).
+  `complete = unrecognized.length === 0`. Se `complete` è falso l'esito **non è un inventario**: `hash:
+  null`, nessun `task.inventory` scritto, nessuna voce autorevole. La correzione è una sola: estendere
+  i riconoscitori, oppure dichiarare un'esclusione esplicita (sotto) e farla approvare.
+  Le «estensioni non riconosciute» non sono più una nota: sono un errore.
+- **Perimetro dichiarato**: `.refactor/inventory.json` nella radice del progetto,
+  `{version: 1, exclude: ["dist/", "vendor/", "coverage/"]}`. Le esclusioni si applicano **prima**
+  dell'analisi, sono elencate nel referto con il conteggio dei file esclusi per glob, e sono congelate
+  con la suite: cambiarle richiede un nuovo giro e un nuovo ok. Nessuna esclusione implicita
+  (`node_modules/`, `.git/`, `.yano/` sono sempre fuori, non si dichiarano).
+- **`hash`**: `sha256` del JSON canonico (`entries` ordinate per `id`, `excluded` ordinate), `null` se
+  `complete` è falso. È il valore che `stability`/`freeze` confrontano con quello congelato.
+- **CLI** `yano inventory <progetto|task> [--json]`: elenco leggibile o JSON su stdout.
+  Uscite: `0` completo; `1` percorso inesistente o non è un progetto (`inventario: <p> non è un
+  progetto (manca package.json)`); **`2` incompleto**, con diagnostica su stderr
+  (`inventario incompleto: <n> costrutti non riconosciuti` + prime 10 righe `file:riga: motivo`) e
+  nessun `hash`.
+- **Nel motore** (`inventoryResult`): `complete === true` ⇒ `task.inventory = {at, hash, count, file}`
+  e passo `done`; altrimenti `step.status = "blocked"`, `blockReason` con l'elenco dei costrutti non
+  riconosciuti e `record({type: "inventory", verdict: "incomplete"})`. Poiché `proposal` ha
+  `needs: ["inventory"]`, **la proposta non parte**: inventario incompleto ⇒ niente proposta, niente
+  congelamento, niente parità.
+
+## D. Proposta e approvazione umana obbligatoria
+
+1. `proposal` lavora come un passo normale (review `cto`, giri di correzione invariati).
+2. Alla consegna del lavoro scritto, `src/engine.mjs` valida `consegne/refactoring/blocchi.json`:
+   `{version: 1, blocks: [{id, title, inventory: [entryId], paths: [path]}]}`; regole: `id` unici e
+   non vuoti; `paths` relativi, non vuoti, normalizzati con `paths.normalizeMany`; ogni voce
+   dell'inventario compare in **esattamente un** blocco (`100%` di copertura, `missing`/`extra`
+   elencati nell'errore), contro `task.inventory` (che deve essere `complete: true`, con il suo `hash`);
+   l'unione dei `paths` dei blocchi non esce da `task.paths`. Un errore qui è un difetto del passo
+   (torna indietro come una review bocciata), non un blocco. Per restare senza I/O il motore non
+   legge il file: lo legge `src/daemon.mjs` e lo passa a `engine.proposalBlocks(task, {list})`, che
+   valida e restituisce `task.blocks`. È questa funzione pura che la simulazione di `pack.mjs` chiama
+   con un elenco valido (A3.2 a-bis).
+3. Review `cto` approvata → il motore **non** chiude il passo: `step.status = "approval"`,
+   `task.pending = {kind: "proposal", step: "proposal", label, at}`, effetto
+   `{type: "notify", event: "approval", step: "proposal"}`. Nessun passo a valle è schedulato finché
+   il passo non è `done`, quindi **senza ok non si riscrive nulla**: non è una convenzione, è
+   l'ordine delle dipendenze.
+4. `yano approve <task>` (o MCP `approve`) → `engine.decisionAwait(task, {kind: "proposal", ok: true, by})`:
+   `task.decisions.proposal = {ok: true, by, at}`, `task.blocks = {at, hash, list}` dal file validato,
+   `step.status = "pending"` → la schedulazione riparte da `baseline`. Con `--no`: il passo torna
+   `queued` in correzione con la nota dell'utente nei `feedback` (come una review bocciata), nessun
+   blocco del task.
+5. Chi riscrive non può aggirare l'ok per un'altra via: `submit` di un passo con `needs` a monte non
+   soddisfatti è già rifiutato (`incarico non attivo`).
+
+## E. Baseline e2e, doppia esecuzione, congelamento
+
+1. `baseline` (tester) scrive **nel worktree del task**, come qualunque file consegnato (quindi
+   visibile in `git diff` e nella review): `e2e/…`, `refactor/parity.config.json`,
+   `refactor/coverage.json`, `refactor/suite.json` (elenco dei test, H1), e li elenca in `files`. La review `reviewer` controlla che la mappa di
+   copertura sia completa (G2). In questo momento la vecchia app è quella viva nel worktree: i test
+   sono scritti **sulla vecchia app**, come chiede il punto 3 del brief.
+2. `stability` (motore, nessun agente) **copre il difetto della vecchia app** (rilievo 2): la vecchia
+   app gira su `task.base` in un worktree separato e non contiene né può contenere la suite. Quindi,
+   prima di eseguire, il motore **copia** suite, config e mappa in uno snapshot neutro
+   `<radice>/.yano/refactor/<task>/suite/` (fuori da entrambi i worktree, `.yano/` già escluso dai
+   commit) e da lì in poi **la suite è lo snapshot**: lo stesso file per old e new, non due copie da
+   I `file` elencati in `refactor/suite.json` sono percorsi **relativi dentro il progetto**: un percorso
+   assoluto, con `..` o che (anche via symlink) esce dal worktree è un difetto e `stability` si blocca
+   con il motivo, senza copiare nulla.
+   La copia è fedele (hash del contenuto) e lo snapshot è quello che si congela: modificare
+   la copia nel worktree dopo il freeze non cambia niente.
+3. **Input di ogni esecuzione** (rilievo 2): i comandi non indovinano il lato. Il motore esporta
+   sempre `TARGET_SIDE` (`old`|`new`), `TARGET_URL` (`http://127.0.0.1:<porta>`), `PORT`,
+   `DATABASE_URL` (`yano_<task>_old` | `yano_<task>`), `APP_ROOT` (worktree del lato) e `SUITE_DIR`
+   (lo snapshot). `start` gira con `cwd = APP_ROOT`; `suite` e `db` girano con `cwd = SUITE_DIR` e
+   vedono le stesse variabili. Lati: `old` = worktree su `task.base`, porta `task.port + 20` (3120),
+   DB `yano_<task>_old`; `new` = `task.worktree`, porta 3121, DB `yano_<task>`. Un comando che esce
+   senza che `TARGET_URL` risponda è `failed`: non è mai «superato».
+4. Due esecuzioni **sulla vecchia app** con gli stessi input, confronto degli esiti normalizzati:
+   - uguali → `task.baseline = {at, runs: 2, resultsHash, ok: true, failures: [testId]}` (i test
+     falliti in **entrambe** le esecuzioni: è l'elenco su cui H1 valida i bug e su cui G4 calcola
+     `wanted`),
+     `task.frozen = {at, by: "motore", dir, files, repoFiles, hash, inventoryHash, blocksHash}` (dove
+     `files` sono i percorsi dentro lo snapshot, `repoFiles` la copia nel worktree, e `hash` copre
+     **l'intero snapshot**: percorsi e contenuti, ordinati); effetto `{type: "freeze"}`;
+     `record({type: "freeze"})`; passo `done`.
+   - diversi → **ramo dedicato, non `gateRelease`** (rilievo 4-bis): `stability` non ha
+     `kind: "gate"`, e `gateRelease` considera solo i passi gate (`src/engine.mjs` ~196-210): metterlo
+     in `gate_failed` lascerebbe il task fermo, perché nessun gate fallito viene trovato e i difetti
+     non tornano a nessuno. `stabilityResult` usa quindi la stessa meccanica interna di `sendBack`:
+     `step.status = "pending"` e `sendBack(task, "baseline", "test instabile: <id> (esito A ≠ B)")`
+     dopo `resetDownstream(task, ["baseline"])`, così `baseline` riparte con il difetto nei `feedback`
+     e tutti i passi a valle tornano `pending`. Nessun `defects`, nessuna barriera: non c'è un fratello
+     da aspettare.
+   - `task.inventory.complete !== true`, `hash` mancante/diverso o snapshot illeggibile ⇒ il motore
+     **non** congela: `blocked` con motivo. Il congelamento è rifiutato anche se `coverage.json` non
+     copre il 100% delle voci (G2).
+5. **Il congelamento è un fatto del motore** e vale su due piani:
+   - *snapshot* (suite, config, mappa, blocchi): il motore ricalcola `hash` a ogni consegna di un passo
+     `perBlock`, prima di `stability` e prima di ogni run di parità. Se differisce: `step.status =
+     "blocked"`, `blockReason: "file congelati modificati: <elenco>"`, nessun commit, nessun referto.
+     Vale per chiunque, anche per chi ha scritto la suite.
+   - *repository*: la copia nel worktree (`frozen.repoFiles`) è congelata come lo snapshot.
+     `submit` rifiuta `overlap(files, task.frozen.repoFiles)` dai ruoli diversi da chi ha scritto la
+     baseline (`error: "file congelati: …"`) e il daemon confronta il `git diff --name-status` del
+     worktree con la stessa lista: un file toccato ma non elencato porta il passo in `blocked` e il
+     commit è rifiutato. Autoritativa resta comunque la copia nello snapshot: modificare quella del
+     worktree non cambia ciò che la parità esegue.
+6. **Sblocco solo umano**: `yano approve <task> --unfreeze "<motivo>"` →
+   `engine.unfreeze(task, {by, why})`: aggiunge `{at, by, why, files}` a `task.unfrozen`, toglie i file
+   indicati, azzera `baseline`/`parity`/`frozen` e riporta `baseline` a `queued` (la suite va rifatta,
+   ricopiata e ricongelata). `why` è obbligatorio; nessun agente ha un campo per farlo.
+
+## F. Riscrittura a blocchi: review e QA per blocco, modelli diversi
+
+1. Un passo con `perBlock: true` riceve **un blocco per incarico**: il brief contiene
+   `Blocco i/N: <title> (voci dell'inventario: …; percorsi: …)`. Lo stato del blocco sta in
+   `step.blocks[i] = {id, status, round, at}`; il passo è `done` **solo dopo l'ultimo blocco**.
+2. Ordine dato da `playbook.blocks = ["rewrite", "blockqa"]` e da `task.cursor`: `rewrite` (blocco i) →
+   review `reviewer` → `blockqa` (blocco i) → `rewrite` (blocco i+1) … Il `needs` dei passi `perBlock`
+   non può puntare a un altro passo `perBlock` (A3).
+3. Review e QA **con modelli diversi da chi scrive**: per la review vale `independent()` di v29 (già
+   attivo: chi controlla non può essere l'autore né il suo advisor), per `blockqa` il campo
+   `independent: true` estende la stessa funzione ai passi di lavoro: se i modelli di `blockqa`
+   coincidono con gli `authorModels` di `rewrite` per quel blocco, l'incarico è rifiutato e il task
+   si ferma con il messaggio di v29 (cambiare modello con `yano model set` e riprendere).
+4. Un blocco bocciato consuma un giro **del blocco** (`blockRounds`), non dell'intero passo: gli altri
+   blocchi non ripartono da zero. Esauriti i giri, `escalateTo`/`blocked` come oggi.
+
+## G. Gate di parità deterministico
+
+### G1. `refactor/parity.config.json` — comandi, lati, normalizzazione
+
+```json
+{
+  "version": 1,
+  "start": "npm ci && npm run start -- --port $PORT",
+  "ready": "$TARGET_URL/",
+  "suite": "npm run test:e2e -- --reporter=json",
+  "db": { "reset": "node scripts/db-reset.mjs", "dump": "pg_dump --data-only --inserts $DATABASE_URL" },
+  "normalize": { "drop": ["^id$", "^createdAt$", "^updatedAt$", "^etag$"], "sortBy": "id" },
+  "api": { "timeoutMs": 10000 },
+  "probes": [
+    { "id": "test:prezzi", "kind": "test", "ref": "prezzi: mostra i tre piani" },
+    { "id": "http:ordini", "kind": "http", "method": "POST", "path": "/api/ordini", "body": {} },
+    { "id": "db:orders",  "kind": "db", "ref": "orders" }
+  ]
+}
+```
+
+`start` con `cwd = APP_ROOT`; `suite`, `db` e le `probes` con `cwd = SUITE_DIR`. Nessun comando ha la
+porta o l'URL scritti fissi: solo `$PORT`/`$TARGET_URL`, così lo stesso comando prova i due lati.
+Nessun `mirror`.
+
+**Ambiente dei comandi**: i comandi di `start`/`suite`/`db` sono scritti dall'agente tester, quindi
+partono con un'**allowlist** (`PATH`, `HOME`, `TMPDIR`/`TMP`/`TEMP`, `LANG`/`LC_*`, `TZ`, `CI`,
+`NO_COLOR`, `FORCE_COLOR`) più gli input del gate (`TARGET_SIDE`, `TARGET_URL`, `PORT`,
+`DATABASE_URL`, `APP_ROOT`, `SUITE_DIR`). Mai `process.env` intero: un comando non vede
+`YANO_MQTT_*`, la passphrase della cassaforte né altre variabili del daemon. Anche `normalize.drop` è
+un dato dell'agente: le regex sono validate al congelamento e a ogni lato; un pattern invalido è un
+errore (`normalize.drop non valida: <pattern>`), mai un'eccezione che ferma il motore.
+
+### G2. `refactor/coverage.json` — la mappa che rende calcolabile il 100% (rilievo 3)
+
+```json
+{ "version": 1,
+  "map": {
+    "api:POST /api/ordini": "http:ordini",
+    "page:/app/prezzi/page.tsx": "test:prezzi",
+    "db:table:orders": "db:orders",
+    "job:expire-sessions": "test:job-sessioni",
+    "env:STRIPE_KEY": "test:senza-stripe",
+    "integration:stripe": "test:stripe-finto"
+  } }
+```
+
+Validazione **al congelamento** (un errore è un difetto di `baseline`, non un avviso):
+- le chiavi di `map` sono **esattamente** gli id dell'inventario: nessuna mancante, nessuna in più
+  (`missing`/`extra` elencate nell'errore);
+- ogni valore esiste in `config.probes`; ogni probe è riferita almeno una volta (niente probe morte);
+- la forma della prova è coerente con il tipo di voce: `api`→`http`; `db-table`/`db-column`→`db`;
+  `page`/`route`/`job`/`integration`/`env`→`test`;
+- per `kind: "test"` il `ref` è l'id di un test che la suite contiene davvero.
+
+**Copertura calcolata, mai dichiarata**: `covered` = voci la cui prova ha prodotto un record di
+confronto **su entrambi i lati** (test presente nei risultati con esito non `skip`; richiesta `http`
+eseguita; tabella/colonna presente nel dump). `missing` = voci senza riga, con probe inesistente, o
+con prova non eseguita su un lato. `coverage.entries` = numero di voci dell'inventario,
+`coverage.covered` e `coverage.missing` derivati dal referto. Una voce elencata ma non provata resta
+`missing`: non c'è modo di dichiararla coperta.
+
+### G3. Esecuzione (`src/parity.mjs`, nuovo; nessun LLM)
+
+Lato per lato, in ordine fisso (`old` poi `new`), con gli input di E3:
+1. `db.reset`, `db.dump` iniziale (impronta dello stato di partenza);
+2. avvio app, attesa di `ready` (timeout 60 s di default);
+3. `suite` → risultati normalizzati `[{test, status, outputHash}]` ordinati per `test`;
+4. **probe** di `config.probes`: `http` → richiesta (status + hash del corpo normalizzato); `db` →
+   presenza di tabella/colonna e hash dei dati dopo lo scenario; `test` → riga nei risultati;
+4-bis. **differenza voluta `fix`: nessun test nuovo.** Un bug della vecchia app è, per costruzione, un
+   test della suite che **fallisce** sulla vecchia app (E4 registra gli esiti in
+   `baseline.failures`). La decisione `fix` autorizza una sola divergenza per quel test: da `failed`
+   (old) a `passed` (new). Il controllo è di **direzione** e usa il test originale già nella suite:
+   quindi dopo il congelamento non serve aggiungere niente, e non c'è nessun file da sbloccare (H6);
+5. `db.dump` finale: righe normalizzate (tabelle ordinate, righe per chiave primaria) e `sha256` per
+   tabella e complessivo;
+6. stop dell'app e reset del database.
+
+### G4. Referto `.yano/parity/<task>-<step>.json` (scritto dal motore)
+
+```json
+{
+  "version": 1, "task": "t68", "at": "…",
+  "frozenHash": "…", "inventoryHash": "…", "blocksHash": "…",
+  "old": { "results": [], "probes": [], "db": {} },
+  "new": { "results": [], "probes": [], "db": {} },
+  "compare": { "results": [], "probes": [], "db": [] },
+  "different": ["test:checkout", "probe:http:ordini"],
+  "expected": [{ "test": "bug-12", "from": "failed", "to": "passed", "decision": "fix" }],
+  "proof": [{ "test": "bug-12", "old": "failed", "new": "passed", "ok": true }],
+  "coverage": { "entries": 42, "covered": 42, "missing": [] },
+  "verdict": "equal",
+  "mismatches": []
+}
+```
+
+Formula, unica e verificabile (rilievo 4-bis):
+
+```
+wanted     = { test : ∃ differences[id] con decision "fix", user = true, test ∈ baseline.failures }
+             (per i task vecchi senza `user`, vale `by = "utente"`)
+expected   = { t ∈ wanted : esito(old) = "failed" ∧ esito(new) = "passed" }
+different  = { test ∈ suite : esito(old) ≠ esito(new) } ∪ { probe, db }
+mismatches = different − expected
+copies     = { differences[id].test : decision = "copy" }
+proof      = [ {test, old, new, ok: old = "failed" ∧ new = "passed"} per ogni t ∈ wanted ]
+ok = mismatches = ∅ ∧ coverage.missing = ∅ ∧ coverage.covered = coverage.entries
+     ∧ frozenHash/inventoryHash/blocksHash = quelli di task.frozen
+     ∧ pending.kind ≠ "bugs" ∧ ∀ copies: esito(old) = esito(new) ∧ ∀ p ∈ proof: p.ok
+```
+
+`verdict = "equal"` se e solo se `ok`. Qualsiasi altra combinazione è `"diff"`; il referto mostra
+`mismatches` (le differenze vere), `expected` (solo le direzioni `fix` volute dall'utente) e `proof`
+(la direzione osservata per ogni bug deciso `fix`, con `ok`). Tre casi, tutti verificabili:
+`copy` che diverge ⇒ `mismatches` (la correzione non richiesta è un difetto); `fix` che diverge nella
+direzione voluta ⇒ `expected`, e `proof.ok` vero; `fix` che **non** diverge (il test continua a
+fallire sulla nuova app) ⇒ nessun mismatch ma `proof.ok` falso ⇒ `diff` con il motivo. Nessuna
+esclusione generica: `expected` nasce solo da decisioni `fix` dell'utente su test che fallivano
+davvero sulla vecchia app.
+
+### G5. Esito nel motore (`engine.parityResult`)
+
+- uguale → `step.status = "done"`, `task.parity = {at, verdict: "equal", coverage, report}`,
+  `record({type: "parity"})`, effetto `{type: "commit", step: "parity", files: [referto]}`.
+- diverso → `step.status = "gate_failed"`, un difetto per mismatch a `rewrite`/`blockqa`, distribuiti
+  in **un solo giro** da `gateRelease` (v30). Il task non arriva a `migration`/`staging`/`production`/
+  `merge`: **non si chiude finché non coincidono**.
+- referto assente/illeggibile o hash del congelato diversi → `blocked` con motivo (mai «superato»).
+
+## H. Differenze volute: `copy` conserva, `fix` corregge (rilievi 4 e 5)
+
+1. **Chi segnala**: `baseline`/`stability`/`rewrite`/`blockqa` consegnano
+   `oldBugs: [{id, title, test, observed, expected}]`. Il campo va aggiunto **anche**
+   all'estensione (`extension/yano.ts`, `yano_submit`, righe ~630-642): senza, il canale ufficiale non
+   può trasportarlo (rilievo 5). **Ordine dei controlli** (rilievo 4-bis): al momento della consegna
+   di `baseline` lo snapshot non esiste ancora — lo crea `stability` — quindi il motore valida contro
+   la **suite candidata**: `baseline` scrive `refactor/suite.json` (`{version: 1, tests: [{id, file}]}`,
+   l'elenco dei test che la suite contiene) e il motore verifica che `oldBugs[].test` sia uno di quegli
+   id. Al congelamento (E4) il motore **riverifica** ogni bug deciso o aperto contro lo snapshot
+   (`frozen.files` + suite manifest copiato): un test sparito o rinominato è un difetto di `stability`,
+   non un bug ignorato. Regole di consegna: `id` unici e non già decisi, `observed`/`expected` non
+   vuoti, `test` presente in `suite.json`. Al congelamento il motore registra in `baseline.failures` i
+   test **falliti** nelle due esecuzioni sulla vecchia app e verifica che ogni `oldBugs[].test`
+   appartenga a quell'elenco: un test che passa sulla vecchia app non è un bug e la consegna è
+   rifiutata con `bug <id>: il test <t> passa sulla vecchia app, non è un bug`.
+2. Bug nuovi si **accodano** in `task.pending = {kind: "bugs", bugs: [...]}` (`record({type: "bug"})`).
+   Il pending **non ferma** i blocchi non coinvolti: il cursore continua; è solo il calcolo della
+   parità a essere trattenuto.
+3. Decisione caso per caso, solo dall'utente: `yano approve <task> --decide <bug>=copy|fix`. Ogni
+   decisione scrive **una** voce in `task.differences`
+   `{id, kind: "bug", decision, by, at, test, note, user: true}` + `record({type: "difference"})`; quando tutti i
+   bug del pending sono decisi, `task.pending` sparisce. `differences` non esiste in `yano_submit`
+   (rifiutato: «solo l'utente può aggiungere differenze volute»).
+4. **Le due scelte non sono la stessa cosa**:
+   - **`copy`** — la vecchia app si copia: il comportamento buggy **resta**. Il test del bug (`test`)
+     non entra in `expected`: resta nel confronto e deve dare esito **uguale** su old e new. Una nuova
+     app che lo corregge produce `diff` (la correzione non richiesta è un difetto), e il difetto dice
+     quale test e con quali esiti.
+   - **`fix`** — si corregge, e basta il test che c'è: quel test passa da `failed` (old) a `passed`
+     (new). La divergenza va in `expected` con `{from: "failed", to: "passed"}` e `proof` riporta la
+     direzione osservata (`ok` vero solo in quella direzione). Nessun test da aggiungere, nessun file
+     da sbloccare, anche se il bug è stato scoperto **dopo** il congelamento (H6).
+   - `expected` si costruisce **solo** da `differences` con `decision: "fix"` e `by` = utente: nessun
+     campo dell'agente può aggiungerlo, nessuna esclusione generica.
+5. Annullare una differenza: una nuova decisione dell'utente sullo stesso `id` (resta nel diario).
+   Senza decisione (bug ancora in `pending`) la parità non è calcolabile: `diff`, non «equal».
+6. **Bug scoperto dopo il congelamento** (rilievo 5): `rewrite`/`blockqa` non toccano la suite e non
+   devono. Possono segnalare solo un test **già nella suite congelata e già fallito sulla vecchia app**
+   (`baseline.failures`): il motore rifiuta ogni altro riferimento (`bug <id>: <t> non fa parte della
+   suite congelata` / `passa sulla vecchia app, non è un bug`). La decisione `copy|fix` non modifica
+   né sblocca alcun file: cambia solo il modo in cui il gate legge quel test (G3 4-bis, G4), quindi
+   `--decide` non riporta il task a `baseline` e non serve `--unfreeze`. Un bug che richiederebbe un
+   test nuovo è fuori perimetro: si gestisce come una nuova richiesta di lavoro, non dentro questo
+   gate (limite dichiarato in N).
+
+## I. Staging, produzione, migrazione, rollback
+
+Il playbook dichiara `"app": true`: staging e produzione non sono passi work del `deployer`
+ma la catena `staging`/`approve`/`release` che `withRelease` accoda dopo il `merge` (t67, E2).
+Il deploy lo esegue il broker, mai un agente.
+
+1. Il `merge` è intermedio: un merge riuscito con `task.app` apre la versione in staging
+   (`task.release`) e schedula il passo `release` di staging, senza verifica umana con `yano ok`
+   (quella vale solo senza `app`). Prima di aprire lo staging il motore verifica il piano di
+   migrazione: se il playbook ha un passo `migration`, i file
+   `consegne/refactoring/migrazione.md` e `rollback.md` devono essere nei `files` del passo,
+   altrimenti il `merge` va in `blocked` (`staging fermo: manca …`) e nessuna versione parte.
+2. Staging pronto e produzione restano come in t67: il passo `approve` sospende il task
+   (`release_pending`) e solo `yano release approve|reject` (decisione umana) fa partire
+   la produzione o rimanda i passi correggibili a `rewrite`/`blockqa`. La parità `equal` con
+   copertura completa è già garantita dal gate prima del `merge`: senza, il task non ci arriva.
+3. `migration` scrive piano dati e piano di rollback; la review `cto` li controlla. Il motore non
+   esegue migrazioni né deploy: non ne ha i mezzi e non deve fingere di averli (**limite dichiarato**).
+4. Rollback: se il broker non riesce a preparare staging o produzione, il passo va in `blocked`
+   (`releaseFailed`) e si chiede all'umano; un rollback non eseguito è un difetto del passo,
+   non un successo.
+
+## J. Superfici operative (metodo, percorso, input, output, errori)
+
+Nessuna rotta HTTP nuova. Le superfici esterne sono la CLI (locale, `127.0.0.1` — l'unico trasporto
+esistente) e il server MCP (`yano mcp`, Tailscale). Gli "endpoint" interni sono gli effetti del
+motore, elencati perché il daemon deve eseguirli.
+
+| metodo / comando | percorso / attore | input | output | errori |
+|---|---|---|---|---|
+| `POST` tool MCP `approve` | MCP, chiave del richiedente | `{taskId, ok}` | `{suppressions?, approved}` oggi; con v36 `{kind, decided, differences?}` | `task sconosciuto`, `il task non ha nulla da autorizzare`, `produzione: <motivo>`, `bug sconosciuto: <id>` |
+| CLI `yano approve <task> [--no]` | terminale, `by = <owner> da terminale` | `taskId`, `ok` | come MCP | come sopra (solo proposta: staging/produzione passano da `yano release approve`, t67) |
+| CLI `yano approve <task> --decide <bug>=copy\|fix [--decide …]` | terminale, solo utente | `taskId`, elenco decisioni | `{decided: [id], pending: null\|…}`; **nessuno sblocco di file e nessun ritorno a `baseline`** (H6) | `nessun bug in attesa`, `bug sconosciuto: <id>`, `decisione non valida: <x> (copy, fix)`, `bug <id>: <t> non fa parte della suite congelata`, `bug <id>: il test <t> passa sulla vecchia app, non è un bug` |
+| CLI `yano approve <task> --unfreeze "<motivo>"` | terminale, solo utente | `taskId`, `why` | `{unfrozen: [file], baseline: "queued"}` | `manca il motivo`, `nessun file congelato`, `motivo troppo lungo (max 120)` |
+| CLI `yano inventory <progetto\|task> [--json]` | terminale | percorso o `t<id>` | elenco leggibile o JSON, con `complete`, `hash`, `unrecognized` | `inventario: <p> non è un progetto (manca package.json)` (exit 1); **`inventario incompleto: <n> costrutti non riconosciuti`** (exit 2: nessun `hash`, nessun inventario autorevole, passo `blocked`) |
+| CLI `yano parity <task> [--json]` | terminale | `taskId` | referto G4 (riassunto, o JSON) | `parità: baseline non congelata`, `parità: inventario incompleto`, `parità: coverage.json non copre <n> voci (<primi id>)`, `parità: snapshot congelato modificato` (exit 1) |
+| `yano status <task>` | terminale/MCP | `taskId` | `summarize()` + `inventory{hash,count}`, `frozen{files,at}`, `parity{verdict,coverage}`, `decisions`, `differences`, `pending{kind,label}` | invariati |
+| effetto motore `inventory` | daemon | `task` | scrive `.yano/refactor/<task>/inventory.json` e `task.inventory`, **solo se `complete`** | `unrecognized` non vuoto → passo `blocked`, nessun file autorevole (C) |
+| effetto motore `stability` | daemon | `task`, `step` | copia lo snapshot (E2), `baseline`+`frozen`, `step.done` | suite assente, inventario incompleto, matching incompleto (G2) o esiti diversi → difetti/blocco |
+| effetto motore `parity` | daemon | `task`, `step` | referto + `parityResult` | referto assente → `blocked` |
+| effetto motore `freeze` / `unfreeze` | daemon | `files`, `hashes` | `task.frozen` / `task.unfrozen` | hash diversi → rifiuto |
+| `POST` tool `yano_submit` (estensione `extension/yano.ts`) | agente, incarico attivo | campo nuovo `oldBugs: [{id,title,test,observed,expected}]` | inoltrato immutato in `result` a `engine.submit`, che valida (H1) | `oldBugs` malformato o test inesistente → consegna rifiutata con il motivo |
+| effetto motore `commit` | daemon | `step`, `files` | commit con identità della repo (v33) | invariati, più il controllo dei congelati |
+
+File di stato (scrittura **solo motore**, lettura da CLI/script): `~/.yano/tasks/<id>.json` (stato,
+file piatto come i task di oggi) e, nella **radice del progetto**, `.yano/refactor/<task>/`
+(`inventory.json`, `suite/` = snapshot congelato, `coverage.json`, `blocks.json`, `bugs.json`) e
+`.yano/parity/<task>-<step>.json`. Il perimetro dell'inventario è invece **versionato nel progetto**:
+`.refactor/inventory.json` (`exclude`), scritto a mano dall'utente o dall'architect e congelato con la
+suite. Stessa cartella e stesso trattamento dei rapporti di scansione
+(`<root>/.yano/scan/<step>.json`, v6): `.yano/` è già escluso dai commit (`git.mjs` lo scrive in
+`.git/info/exclude`, `.gitignore` del progetto), quindi questi file non entrano nelle consegne.
+Nessuno di questi file è raggiungibile da un container di agente: la regola v1 resta.
+
+Due punti del daemon da non dimenticare in implementazione (verificati sul codice):
+
+1. `startDaemon` considera «pending aperto» solo `task.pending.command`, `.names` o `.entries`
+   (`src/daemon.mjs`, ~riga 1587): senza aggiungere `proposal`/`bugs`/`staging`/`production` a quella
+   condizione, una richiesta di autorizzazione di comando sostituirebbe in silenzio l'approvazione in
+   attesa. Il `pending` nuovo è un oggetto con `label`, quindi va aggiunto allo stesso filtro.
+2. `bin/yano.mjs` dispatcha `approve` confrontando l'argomento con `"--no"`: `--decide` e `--unfreeze`
+   vanno letti in `src/cliargs.mjs` (dove `approve` ha oggi solo il flag `--no`) e passati all'operazione
+   `approve` del daemon, altrimenti sono ignorati in silenzio.
+
+## K. Criteri di accettazione verificabili
+
+1. `playbooks/refactoring.json` esiste e passa `validateTeam` su un team di prova con i ruoli di A2:
+   la simulazione di `reachesMerge` consegna `paths` validi al passo `allowSkip`, `frontend: "nessuna"`
+   se c'è `design.types`, i blocchi simulati (`proposalBlocks`), i `files` finti di `migration` e
+   percorre il ciclo dei blocchi fino all'ultimo; con un ruolo mancante il controllo fallisce
+   citandolo, con `blocks` verso un passo inesistente pure, e un `decisionAwait` rifiutato fa fallire
+   la simulazione (non passa in silenzio).
+2. Inventario completo o blocco: `yano inventory` su una fixture con un costrutto non riconosciuto
+   esce **2**, `complete: false`, `hash: null`, `unrecognized` con `file:riga` e motivo; il task ha
+   `inventory` in `blocked` e **`proposal` non è mai schedulato** (nessun incarico). Sulla fixture
+   completa: exit 0, `entries` ordinate per `id`, `hash` stabile fra due esecuzioni, voci `page`,
+   `api`, `route`, `db-table`, `job`, `env`, `integration` attese; cambiare una rotta cambia `hash`.
+3. Esclusioni esplicite: un costrutto non riconosciuto coperto da `.refactor/inventory.json` esce dal
+   perimetro solo se la glob è dichiarata, conta in `excluded` con il numero di file e entra
+   nell'hash congelato; nessuna esclusione implicita è accettata.
+4. Congelamento rifiutato con inventario incompleto o `hash` diverso: `stability` non produce
+   `frozen` e il passo resta bloccato con motivo (fail-closed, non «nota»).
+5. La vecchia app non contiene la suite: `stability` copia `e2e/`, `parity.config.json`,
+   `coverage.json` nello snapshot `.yano/refactor/<task>/suite/` e **entrambe** le esecuzioni girano
+   da lì con `TARGET_SIDE`, `TARGET_URL`, `PORT`, `DATABASE_URL`, `APP_ROOT`, `SUITE_DIR`; sulla
+   vecchia app il worktree su `task.base` non contiene nessun file della suite e i test passano
+   comunque (prova sul campo con `fixtures`, non solo unit test).
+6. Due giri uguali ⇒ freeze con `runs: 2` e `record`; diversi ⇒ **nessun freeze** e `baseline`
+   riparte con il difetto nei `feedback` tramite `resetDownstream`+`sendBack` (non `gate_failed`, non
+   `gateRelease`: `stability` non è un gate e la barriera lo lascerebbe fermo — prova con
+   `{pendingEffects:0, settledEffects:0}`), stato atteso `baseline: queued`, `stability: pending`;
+   un comando che non risponde su `TARGET_URL` dà `failed`, mai «superato».
+7. Congelamento efficace: modifica allo snapshot (anche da chi ha scritto la suite) ⇒ hash diverso ⇒
+   `blocked` e nessun commit; `submit` di un ruolo diverso da `baseline` che elenca un file congelato
+   è rifiutato; un diff git che lo tocca senza elencarlo porta il passo in `blocked`.
+8. `yano approve --unfreeze "<motivo>"` sblocca, azzera `baseline`/`parity`/`frozen` e rimette
+   `baseline` in `queued`; senza motivo è un errore; senza `--unfreeze` nessun agente può sbloccare
+   (`differences`/`unfreeze` rifiutati in `yano_submit`).
+9. Copertura calcolabile: `coverage.json` con una voce mancante, una in più o un `probe` inesistente è
+   un difetto di `baseline` al congelamento (id mancanti/extra elencati); a runtime, una voce la cui
+   prova non gira su **entrambi** i lati finisce in `coverage.missing` e il verdetto è `diff`, anche
+   se il file di mappa la elenca.
+10. Blocchi: con 3 blocchi la sequenza degli incarichi è `rewrite(1)`, review, `blockqa(1)`,
+    `rewrite(2)` … `blockqa(3)`; `rewrite` è `done` solo dopo il terzo; una review bocciata su un
+    blocco non azzera gli altri.
+11. Modelli: `blockqa` con modelli uguali a `rewrite` è rifiutato e il task si ferma col messaggio
+    v29 (modelli finti nel test).
+12. Parità: referto uguale ⇒ `parity` `done`; un mismatch su un test, su una probe `http` e su una
+    tabella DB produce tre difetti a `rewrite` in un solo giro e il task **non** arriva a `merge`;
+    copertura 39/42 ⇒ `diff` con `coverage.missing` di 3 voci; referto mancante o hash diverso ⇒
+    `blocked`.
+13. `copy` e `fix` sono diversi, e la formula di §G4 è rispettata sui tre casi:
+    `copy` che diverge ⇒ test in `mismatches` e `diff` (correzione non richiesta);
+    `fix` con direzione `failed→passed` ⇒ test in `expected`, `proof.ok` vero e `verdict` `equal` se
+    il resto passa; `fix` che **non** diverge (resta `failed` su new) ⇒ fuori da `mismatches` ma
+    `proof.ok` falso ⇒ `diff`. Nessun test nuovo richiesto in nessun caso: un `fix:<id>` citato dal
+    piano o dal codice è un difetto dell'implementazione (il ramo `fix` non aggiunge test).
+14. Bug: un `oldBugs` con `test` presente in `refactor/suite.json` è accettato **alla consegna di
+    `baseline`** (nessuno snapshot ancora), uno con `test` sconosciuto è rifiutato con il motivo; al
+    freeze il test viene riverificato nello snapshot e un test sparito è un difetto di `stability`. Il
+    bug apre `pending.kind = "bugs"` senza fermare i blocchi non coinvolti; `--decide` per ogni bug
+    riempie `differences` con `by` = utente; con un bug ancora indeciso la parità è `diff`, non
+    `equal`.
+15. Canale dei bug: `extension/yano.ts` espone `oldBugs` nello schema di `yano_submit` e lo inoltra
+    immutato; `test/orchestrator-tools.test.mjs` verifica il campo sul tool vero (non solo
+    sull'engine).
+16. Staging/produzione (catena broker, t67): il playbook non ha passi work di deploy; con
+    `app: true` il `merge` apre lo staging solo se `migration` ha consegnato `migrazione.md` e
+    `rollback.md`, altrimenti va in `blocked` (`staging fermo: manca …`) e nessuna versione parte;
+    la produzione parte solo con `yano release approve` dopo lo staging provato. La parità `equal`
+    con copertura completa è prerequisito del `merge` (criterio 17).
+17. Un task refactoring non arriva a `merge`/`done` con `parity` non `equal`: prova con `summarize()`
+    e col rifiuto di `merged` (passi non finiti).
+18. Isolamento: nessun test scrive in `~/.yano` reale né in `~/.ssh` (`YANO_HOME` con `mkdtemp` sotto
+    `os.tmpdir()`, che con `TMPDIR=/work/tmp/t68` cade lì); porta 3100 per il task, 3120/3121 per i
+    lati della parità; database `yano_t68`; chiavi finte costruite a pezzi (v33 D).
+19. README: sezione «Refactoring di una app» con playbook, ruoli, comandi (`inventory`, `parity`,
+    `approve --decide/--unfreeze`), cosa il motore garantisce e i limiti di N.
+20. QA visuale: solo desktop. Non c'è interfaccia: la QA del task prova i criteri con script, comandi
+    e chiamate API (come v8 prevede per i task senza UI), portando i casi qui elencati.
+
+## L. Test che saranno scritti (passo backend)
+
+| file | cosa prova |
+|---|---|
+| `test/inventory.test.mjs` | estrazione per tipo, id stabili, ordine, hash stabile/diverso, progetto non valido, **costrutto non riconosciuto ⇒ `complete:false`, exit 2, nessun hash**, esclusioni dichiarate contate e nell'hash, nessun valore di env |
+| `test/refactor-playbook.test.mjs` | JSON del playbook: passi, `blocks`, ruoli, `app: true` senza passi di rilascio nel file; `validateTeam` verde con la simulazione che consegna `paths`/`frontend`/blocchi/`files` finti, percorre i blocchi fino all'ultimo e approva il pending; rossa per ruolo mancante, `needs` verso passo inesistente, blocco verso passo inesistente, `decisionAwait` rifiutato |
+| `test/engine-refactor.test.mjs` | macchina a stati: `inventory` incompleto blocca `proposal`; `proposal` → `approval`; `decisionAwait` ok/no; catena broker su `app` (`staging`/`approve`/`release` accodati, `fixes` derivati); `merge` bloccato senza `migrazione.md`/`rollback.md`; `blocks`/`cursor`; `summarize()` |
+| `test/engine-freeze.test.mjs` | `freeze`/`unfreeze`, rifiuto di consegne su file congelati, hash dello snapshot che cambia per mano di chiunque, freeze rifiutato con inventario incompleto |
+| `test/engine-stability.test.mjs` | snapshot copiato prima dei due giri, stessi input per old e new, due giri uguali ⇒ freeze; diversi ⇒ `baseline` riparte via `resetDownstream`+`sendBack` con i passi a valle `pending` e **nessun** `gate_failed`; riverifica di `oldBugs[].test` nello snapshot; comando che non risponde ⇒ `failed` |
+| `test/engine-parity.test.mjs` | `verdict` da `mismatches`+`coverage`+hash; mismatch per test/probe http/tabella; `coverage.missing` da mappa e da prova non eseguita; `defects` a `rewrite`/`blockqa`; referto assente ⇒ `blocked` |
+| `test/parity-coverage.test.mjs` | `coverage.json` validato al congelamento (voce mancante/extra/probe inesistente), probe morte rifiutate, `covered` calcolato dai record di confronto |
+| `test/engine-differences.test.mjs` | `oldBugs` con `test` in `refactor/suite.json` accettato alla consegna, con test sconosciuto rifiutato; al freeze il test deve stare in `baseline.failures` (uno che passa sulla vecchia app ⇒ consegna rifiutata); `decisionBugs` per caso, solo utente; `copy` che diverge ⇒ `diff`; `fix` `failed→passed` ⇒ `expected` + `proof.ok` ⇒ `equal`; `fix` che resta `failed` ⇒ `diff`; **bug segnalato dopo il freeze senza toccare la suite** (caso del rilievo 5) gestito con la sola decisione, nessun `unfreeze`, nessun ritorno a `baseline` |
+| `test/daemon-refactor.test.mjs` | effetti `inventory`/`stability`/`parity`/`freeze` eseguiti dal daemon con `YANO_HOME` usa e getta; `approve` per proposta/bug; filtro «pending aperto» esteso |
+| `test/parity-config.test.mjs` | normalizzazione (`drop`, ordinamenti), hash dei corpi, nessun valore nel referto, `$TARGET_URL`/`$PORT` unici input dei comandi |
+| `test/orchestrator-tools.test.mjs` (aggiornato) | `yano_submit` dell'estensione dichiara `oldBugs` una volta sola e il campo arriva al motore |
+
+I test dei file toccati si eseguono nel passo (regola v33 E8); la suite intera la esegue il motore.
+
+## M. File toccati (passo backend)
+
+Nuovi: `playbooks/refactoring.json`, `src/inventory.mjs`, `src/parity.mjs`,
+`test/inventory.test.mjs`, `test/refactor-playbook.test.mjs`, `test/engine-refactor.test.mjs`,
+`test/engine-freeze.test.mjs`, `test/engine-stability.test.mjs`, `test/engine-parity.test.mjs`,
+`test/parity-coverage.test.mjs`, `test/engine-differences.test.mjs`, `test/daemon-refactor.test.mjs`,
+`test/parity-config.test.mjs`.
+
+Modificati: `src/engine.mjs` (tipi `inventory`/`stability`/`parity`, `perBlock`, `merged` con blocco senza piano di migrazione su `app`, `decisionAwait`,
+`decisionBugs`, `unfreeze`, `parityResult`, `stabilityResult`, `inventoryResult`, `submit`,
+`summarize`, `brief`), `src/apps.mjs` (`withRelease` rifiuta passi con gli id del rilascio), `src/daemon.mjs` (effetti, `approve`, filtro del pending aperto, guardia dei
+congelati nel commit, `yano inventory`/`parity`), `src/pack.mjs` e `src/teams.mjs` (validazione A3,
+`reachesMerge` con le approvazioni simulate), `src/cliargs.mjs` (`approve --decide`, `--unfreeze`,
+`inventory`, `parity`), `bin/yano.mjs` (dispatch e USAGE), **`extension/yano.ts`** (campo `oldBugs`
+in `yano_submit`), `test/orchestrator-tools.test.mjs`, `README.md`.
+
+## N. Limiti dichiarati
+
+- **Il motore non scrive piani né li esegue**: verifica ordine, approvazioni e presenza dei file;
+  con `"app": true` il deploy lo esegue il broker sui server (t67), il piano di migrazione resta
+  del `deployer` e lo staging non parte senza. Per questo restano le approvazioni umane obbligatorie.
+- **L'inventario è statico ma non tollera buchi**: i riconoscitori coprono convenzioni note e ogni
+  costrutto visto e non classificato **blocca** il task (exit 2, nessun hash); la correzione è
+  estendere i riconoscitori o dichiarare un'esclusione esplicita (approvata, visibile, congelata). Non
+  esiste l'inventario parziale «con note»: la copertura del 100% è il 100% del perimetro dichiarato,
+  non di un sottoinsieme silenzioso.
+- **La parità è forte sui casi provati, non totale**: confronta test, probe (`http`, `db`) e stato DB
+  dello stesso scenario. Una voce dell'inventario è coperta solo se la sua probe gira su entrambi i
+  lati e produce un record di confronto; una voce non mappata o non eseguita è `missing` e il verdetto
+  è `diff`. Resta fuori la semantica non riducibile a una prova: il gate dimostra l'assenza di
+  differenze osservabili su ciò che è dichiarato e provato, non l'equivalenza.
+- **La suite è un artefatto di yano, non del repository**: vive in `.yano/refactor/<task>/suite/`
+  (snapshot) perché la vecchia app non può contenerla; quindi non passa dalla review come codice del
+  progetto. In compenso non è modificabile dagli agenti: l'hash la controlla a ogni consegna e a ogni
+  run, e cambiarla richiede `--unfreeze` dell'utente.
+- **`normalize.drop` è potente**: un `drop` troppo largo può nascondere una differenza vera. È
+  congelato insieme alla suite e ne risponde l'utente che lo approva; il referto mostra gli id esclusi.
+- **Un solo `pending` per task** (v13): due bug in contemporanea si accodano, e un `approve` decide un
+  gruppo per volta.
+- **Il gate verifica la direzione, non la bontà della correzione**: con `fix` controlla che il test del
+  bug passi da `failed` a `passed`; *come* la nuova app si comporti è materia della review e della QA
+  del blocco, non del gate. Un bug che richiederebbe un test nuovo dopo il congelamento non si gestisce
+  qui: la suite è congelata e il gate rifiuta il riferimento (H6).
+- **Blocchi sequenziali**: `blocks` non parallelizza i blocchi (il worktree è uno). Il parallelismo
+  resta quello dei task (v17), non dei blocchi.
+- Porta 3100 riservata al task: la parità usa 3120 e 3121 (e `portFor` per i gate), quindi due task
+  refactoring sullo stesso progetto non possono girare insieme (il gate dei percorsi lo impedisce già).
+
+## O. Cosa NON cambia
+
+- Trasporto, broker, cassaforte, `approvals.json`: nessuna rotta, nessun campo, nessun permesso nuovo.
+- Il flusso `feature` e i suoi passi; la barriera dei gate, i giri di correzione, l'indipendenza dei
+  modelli, i ritocchi (v29), il merge con verifica umana (v29).
+- La regola delle chiavi finte nei test (v33 D), l'assenza di valori nei diari e nei referti, i limiti
+  di `~/.yano` e `~/.ssh`.
+
+---
+
+# Contratto v37 — tipi di sviluppo: veloce, medio, approfondito (task t70)
+
+Versione: **37** (task t70, piano rivisto dopo la review t70-3). Le v1–v36 restano **vincolanti e
+invariate** dove non toccate; questa revisione corregge i tre difetti contestati (default del tipo
+assente, filtro del classificatore, diff sensibile in file dal nome neutro). Nessuna rotta HTTP,
+nessun messaggio MQTT e nessun file di dati nuovo: cambiano la creazione del task, il playbook
+`feature` del team `dev` e il brief dell'orchestratore. Frontend: **nessuno** (il prodotto è il motore
+CLI; qui «frontend» è il passo del playbook, non una pagina).
+
+## A. Scelta e trasporto del tipo
+
+Il tipo di sviluppo è una **scelta dell'utente**, chiesta nell'intervista iniziale. Il motore non lo
+deduce dal testo della richiesta: lo riceve e lo valida.
+
+- Valori ammessi: `veloce`, `medio`, `approfondito`. Solo minuscolo, nessun sinonimo.
+- Non valido → il task **non nasce**: `tipo di sviluppo non valido: <valore> (veloce, medio,
+  approfondito)`; nessun worktree, nessuna voce di coda, nessuna cartella registrata.
+- Assente (solo percorsi senza intervista: MCP `create_task`, CLI, coda) → `medio`, con
+  `chosenBy: "predefinito"`. L'orchestratore invece **deve** chiederlo; se l'utente non sceglie,
+  propone `medio` e lo dichiara nel brief. La scelta finisce in `task.development.type` e non cambia più.
+- Il tipo è congelato nel task: modificare `team.json` o il playbook non tocca i task già creati.
+
+Trasporto del campo `development`:
+
+| ingresso | forma |
+|---|---|
+| `yano_create_task` / MCP `create_task` | stringa facoltativa `development` |
+| `yano_queue add` / `queue.add` | stringa facoltativa `development`, salvata sulla voce |
+| `yano task` | `--dev` con valore `veloce`, `medio` o `approfondito` |
+| `yano queue add` | `--dev` con valore `veloce`, `medio` o `approfondito` |
+| motore (`op: "create"`, `op: "queue" action: "add"`) | stringa facoltativa `development` |
+
+`queue` conserva `item.development` e la passa a `create` quando la voce parte, come già fa per
+`design`, `images` e `playbook`. Una voce senza il campo parte come `medio`.
+
+## B. «Solo backend» deciso dai file del progetto
+
+Calcolato **dal motore alla creazione**, mai dalla dichiarazione dell'agente. Stanno in
+`task.development.backendOnly` (booleano) e `task.development.evidence` (elenco breve dei file o delle
+dipendenze che hanno deciso).
+
+1. Elenco file: `git ls-files --cached --others --exclude-standard -z` nella radice del progetto.
+   Errore di git o `package.json` illeggibile → task non creato, nessun ripiego.
+2. C'è interfaccia se almeno una condizione vale:
+   - un file che rispetta il regex già usato da `visualApplicable`
+     (`^(app|pages|src)/.+\.(tsx|jsx|vue|svelte|astro|html)$`, `\.(css|scss|sass|less)$`, `^public/`);
+   - un `index.html` o un `*.html` nella radice;
+   - `package.json` con una dipendenza (o devDependency) fra: `react`, `react-dom`, `next`, `vue`,
+     `nuxt`, `svelte`, `@sveltejs/kit`, `astro`, `vite`, `@angular/core`, `solid-js`, `preact`.
+3. `backendOnly = !interfaccia`.
+
+Il brief del passo di piano riporta il valore calcolato. Il campo `frontend` che il piano dichiara in
+`yano_submit` resta obbligatorio per la skill di design, ma **non** cambia `backendOnly`. Un piano che
+dichiara `frontend: app` su un progetto senza interfaccia è un piano da bocciare in review, non un
+modo per aggiungere passi.
+
+## C. Ricette deterministiche (chi lavora, chi controlla)
+
+Il motore materializza i passi dal playbook `feature` in base a `type × backendOnly`. Gli agenti
+elencati sono quelli che lavorano; il CTO è **in aggiunta** in medio e approfondito. In veloce il CTO
+non c'è e `escalateTo` è chi controlla (QA o reviewer), così un'escalation non chiama un agente che il
+task non ha.
+
+| tipo | interfaccia | agenti | passi attivi (chi → chi controlla) |
+|---|---|---|---|
+| veloce | sì | fullstack, qa | plan (fullstack→qa), sviluppo (fullstack→qa), visual, qa gate, scan, merge (review fullstack) |
+| veloce | no | fullstack, reviewer | plan (fullstack→reviewer), sviluppo (fullstack→reviewer), scan, merge (review fullstack) |
+| medio | sì | cto, frontend, backend, qa | plan (cto→qa), frontend (→qa), backend (→qa), visual, qa gate, scan, merge (review qa) |
+| medio | no | cto, backend, reviewer | plan (cto→reviewer), backend (→reviewer), scan, merge (review reviewer) |
+| approfondito | sì | cto, frontend, backend, reviewer, qa | plan (cto→reviewer), frontend (→reviewer), backend (→reviewer), visual, qa gate, scan, security gate, merge (review reviewer) |
+| approfondito | no | cto, backend, reviewer, qa | plan (cto→reviewer), backend (→reviewer), scan, qa gate (script/API), security gate, merge (review reviewer) |
+
+Regole della tabella, vincolanti:
+
+- `backend` e `frontend` sono `optional` come oggi (il piano può saltarne uno); in veloce il passo
+  unico `fullstack` non è saltabile. La regola vera è **dopo gli skip deve restare almeno un passo di
+  sviluppo attivo** nella ricetta materializzata, non «uno tra backend e frontend»: in medio e
+  approfondito backend-only l'unico passo è `backend`, quindi `skip: ["backend"]` è rifiutato; nelle
+  ricette con due passi saltarne uno resta valido. La validazione guarda gli id dei passi della ricetta
+  (`fullstack`, `backend`, `frontend`), non il nome del team.
+- Il piano dichiara **sempre** `frontend` (anche in veloce, dove il passo si chiama `fullstack`): il
+  controllo del motore guarda il blocco `development` del playbook, non l'id del passo, così la skill
+  di design viene imposta anche al fullstack.
+- `visual` esiste solo se c'è interfaccia; in backend-only è assente (non «saltato»).
+- `qa` in backend-only verifica i criteri con script, comandi o API, senza browser: è il comportamen-
+  to già scritto nel suo `goal`, non una variante nuova.
+- Approfondito backend-only **non** elimina reviewer e QA: il frontend non c'è, i controlli sì.
+- La scansione deterministica c'è **sempre** e non è saltabile in nessun tipo.
+- Il passo `security` (revisione di sicurezza con agente) è attivo **sempre** in approfondito; in
+  veloce e medio solo dopo l'escalation del §D.
+- Il piano lo fa il fullstack in veloce; in medio e approfondito lo fa sempre il CTO, che resta anche
+  `escalateTo` (supervisione).
+- La review del `merge` non è mai di `escalateTo`: pulizia e conflitti li esegue lui (kind
+  `cleanup`/`conflict`), quindi li controlla un altro ruolo (il fullstack in veloce, QA o reviewer
+  altrove). Così `modelRuleErrors` non trova due ruoli con lo stesso modello.
+
+## D. Escalation deterministica per diff sensibile
+
+Deciso dall'utente: se il diff tocca **autenticazione, segreti, pagamenti, dati personali o
+permessi**, il motore aggiunge reviewer e security anche in veloce e medio. In approfondito security
+c'è già: l'escalation cambia solo `sensitive`, non i passi.
+
+Classificazione pura e deterministica, senza LLM (`src/development.mjs`), su percorsi normalizzati e
+sulle righe aggiunte/rimosse del diff. I percorsi si confrontano per **token**, non per sottostringa
+(split su `/`, `.`, `-`, `_` e camelCase, minuscolo): `src/auth/session.ts` sì, `src/author.ts` no,
+`src/authors.md` no. La documentazione è esclusa dal confronto lessicale (`*.md`, `*.mdx`, `*.rst`,
+`*.txt`, `*.adoc`); `.env`, chiavi, certificati e `migrations/` restano controllati comunque, anche se
+il file sta in una cartella di documentazione.
+
+- token del percorso, senza distinzione di maiuscole: `auth`, `login`, `logout`,
+  `session`, `oauth`, `oidc`, `saml`, `jwt`, `password`, `passwd`, `secret`, `secrets`, `credential`,
+  `credentials`, `crypto`, `apikey`, `payment`, `payments`, `billing`, `invoice`,
+  `checkout`, `stripe`, `paypal`, `wallet`, `refund`, `permission`, `permissions`, `permessi`,
+  `role`, `roles`, `rbac`, `acl`, `policy`, `policies`, `admin`, `authorization`, `authorize`,
+  `tenant`, `tenants`, `user`, `users`, `profile`, `profiles`, `customer`, `customers`, `privacy`,
+  `gdpr`, `consent`, `personal`, `anagrafica`;
+- file `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `secrets.*`, `credentials.*`;
+- percorsi sotto `migrations/` o `migrate/`;
+- **riga aggiunta o rimossa** con un segnale forte riconosciuto per token dell'identificatore
+  (split su separatori e camelCase, minuscolo: `verifyJwt` → `jwt`, `passwordHash` → `password`,
+  `controller` non è `role`) o come sigla composta: `password`, `passwd`, `bcrypt`, `argon2`, `jwt`,
+  `jose`, `oauth`, `oidc`, `saml`, `csrf`, `secret`, `private_key`, `api_key`, `access_token`,
+  `refresh_token`, `authenticate`, `authentication`, `authorization`, `authorize`, `signin`, `signup`,
+  `login`, `payment`, `charge`, `refund`, `invoice`, `checkout`, `stripe`, `paypal`, `paddle`, `email`,
+  `phone`, `tax_id`, `iban`, `ssn`, `birth`, `gdpr`, `consent`, `role`, `permission`, `rbac`, `acl`,
+  `is_admin`, `tenant`.
+
+Il controllo del contenuto legge il diff completo (`git diff -U0 <base>...HEAD`, non quello troncato
+per il brief), esclude le intestazioni `+++`/`---` e i file binari, e considera sia le righe aggiunte
+sia quelle rimosse. Per ogni riga riporta solo file, numero di riga e categoria: mai il testo della
+riga, mai il valore del segreto. Un `.md` che nomina `JWT` non conta. Quando scatta (idempotente):
+
+1. `task.development.sensitive = true` e `task.development.escalatedAt`; una riga nel log e nel diario.
+2. Si aggiungono i passi latenti **prima di `merge`** e si aggiorna `merge.needs`:
+   - `reviewer` (kind gate, role `reviewer`, needs `[scan]`, fixes i passi di sviluppo attivi):
+     controllo del diff, verdetto `passed`/`failed`;
+   - `security` (kind gate, role `security`, needs `[scan]`, fixes gli stessi passi): revisione di
+     sicurezza.
+   Se il reviewer è già agente del task (medio backend-only o approfondito) si aggiunge solo ciò che
+   manca; se security c'è già non si aggiunge niente.
+3. Il motore riprende la schedulazione. Entrambi i gate passano dalla barriera dei gate già esistente:
+   i difetti tornano agli sviluppatori in **un solo giro**.
+
+Quando si controlla: (a) all'approvazione del piano, sui `paths` dichiarati; (b) subito prima di
+avviare **ogni** scansione, sui percorsi e sulle righe del diff rispetto a `base` (`git diff
+--name-only`, `git diff -U0`); (c) subito prima di avviare il merge, sull'ultimo diff. Se tra (b) e (c)
+il diff sensibile è cambiato, la scansione torna `pending` e si rifà: il merge non parte mai con una
+valutazione vecchia. Il punto (b) è la garanzia: la scansione non parte mai senza l'escalation decisa.
+Il piano non può dichiarare `sensitive: false`: il campo lo scrive solo il motore.
+
+Senza gate security attivo, le segnalazioni gravi ripetute della scansione sono giudicate dal
+gate `reviewer` se presente, altrimenti da chi controlla la ricetta (QA o reviewer); `judgmentRole`
+non cade più su un ruolo `security` assente.
+
+## E. Dati e API del motore
+
+Nuovo modulo puro `src/development.mjs` (nessun I/O):
+
+```js
+export const TYPES = ["veloce", "medio", "approfondito"];
+export const DEFAULT_TYPE = "medio";
+export function normalizeType(value);                    // → type | Error
+export function backendOnlyOf(files, pkg);                // → { backendOnly, evidence }
+export function sensitivePaths(paths);                    // → [{ file, category }] (niente altro)
+export function sensitiveDiff(diff);                      // → [{ file, line, category }] da righe + e - (niente testo)
+export function recipe(playbook, { type, backendOnly });  // → playbook materializzato (steps attivi, escalateTo)
+export function potential(playbook, development);         // → playbook unione (attivi + latenti) per modelli e regole
+export function escalate(task, { paths, diff });          // → { ok, added: string[], effects }
+```
+
+`task.development` (salvato in `~/.yano/tasks/<id>.json` e restituito da `status`):
+
+```json
+{
+  "type": "medio",
+  "backendOnly": false,
+  "evidence": ["package.json: next", "app/page.tsx"],
+  "sensitive": false,
+  "escalatedAt": null,
+  "chosenBy": "utente"
+}
+```
+
+- `chosenBy`: `utente` se il tipo è arrivato dall'intervista/CLI/MCP, `predefinito` se è stato applicato
+  il default. Non è un'inferenza del motore.
+- `status` aggiunge `development` e mostra solo i passi attivi; i passi latenti non compaiono finché
+  l'escalation non li attiva.
+- Il diario del progetto riporta `tipo di sviluppo: <type> (<solo backend|con interfaccia>)` e, se
+  avvenuta, l'escalation con i percorsi che l'hanno causata.
+- `yano_teams` espone per il team `dev` i tipi ammessi, così l'orchestratore li può proporre senza
+  indovinare.
+
+## F. Modelli: chi controlla non è chi scrive
+
+- `resolveTeam` e `snapshotModels` lavorano sul playbook **potenziale** della ricetta (attivi +
+  latenti): i modelli di `reviewer` e `security` sono assegnati e congelati alla creazione, così
+  un'escalation a metà task non può violare la regola.
+- `modelRuleErrors` valida **tutte** le ricette del playbook (3 tipi × 2 forme × escalation) e non il
+  solo template: un team senza modelli sufficienti non nasce. Con i due lavoratori di partenza le
+  ricette della tabella sono soddisfacibili (autori su un modello, controllori sull'altro); se non lo
+  sono, l'errore dice quali ruoli mancano, come oggi.
+- Il controllo a runtime resta `independent()`: chi consegna una review/gate deve dichiarare modelli
+  diversi da quelli degli autori. In veloce `escalateTo` è il controllore, quindi l'escalation non
+  usa un CTO non presente.
+
+## G. Orchestratore, intervista e CLI
+
+`teams/orchestrator.md` aggiunge, nell'intervista iniziale, la domanda sul tipo con le tre opzioni e
+il costo (2, 3, 4 agenti); ricorda che il motore può aggiungere reviewer e security da solo e che la
+scansione resta sempre. Non deve dedurre il tipo dalla dimensione della richiesta.
+
+- `yano task ... --dev veloce` e `yano queue add ... --dev medio`: stesso parser `splitArgs`, flag
+  dichiarato in `SPECS` e in `USAGE`; flag presente senza valore o tipo ignoto → errore `uso:`/`tipo ...`.
+- `yano_create_task` e `yano_queue` (estensione) hanno `development` come enum facoltativo con la
+  descrizione delle tre opzioni; MCP `create_task` lo accetta e lo passa al motore.
+
+## H. File toccati e test
+
+Nuovi: `src/development.mjs`, `teams/dev/prompts/fullstack.md`, `test/development.test.mjs`,
+`test/engine-development.test.mjs`, `test/daemon-development.test.mjs`.
+
+Modificati: `src/engine.mjs`, `src/daemon.mjs`, `src/config.mjs`, `src/queue.mjs`, `src/cliargs.mjs`,
+`src/git.mjs` (elenco file del progetto), `src/mcp.mjs`, `extension/yano.ts`, `src/summary.mjs`,
+`src/diary.mjs`, `bin/yano.mjs`, `playbooks/feature.json`, `teams/dev/team.json`,
+`teams/dev/prompts/{cto,backend,frontend,qa,reviewer,security}.md`, `teams/orchestrator.md`,
+`README.md`, `docs/api-contract.md`, e i test esistenti dei file toccati
+(`test/{models,cli-args,queue,engine,engine-scan,summary,diary}.test.mjs`).
+
+Test che saranno scritti (elenco vincolante):
+
+1. `development.test.mjs`: normalizzazione e default `medio`; tipo non valido; `backendOnlyOf` con file e
+   `package.json` (UI e solo backend); `sensitivePaths` per ognuna delle cinque categorie e per il filtro
+   token/documentazione (`src/auth/session.ts` sì, `src/author.ts` no, `src/authors.md` no,
+   `docs/authorization.md` no); `sensitiveDiff` su un file neutro (`src/handler.ts` con `verifyJwt` /
+   `passwordHash` → sì; le stesse parole in un `.md` → no; una riga rimossa sensibile → sì; le
+   intestazioni `+++`/`---` → no);
+   `recipe` per le sei combinazioni (ruoli, `needs`, `escalateTo`, passi latenti); `escalate`
+   idempotente, con `merge.needs` aggiornato e la scansione riaperta se il diff sensibile cambia.
+2. `engine-development.test.mjs`: `createTask` per ogni tipo/forma crea solo i passi attivi; piano a
+   fullstack in veloce e a CTO altrove; visual assente in backend-only; scanner sempre presente;
+   escalation aggiunge i gate una volta sola e la barriera li rilascia in un giro; senza security il
+   giudizio della scansione va al controllore; `skip` valido solo se resta almeno un passo di sviluppo:
+   in backend-only `skip: ["backend"]` è rifiutato, con due passi `skip: ["frontend"]` è accettato e
+   in veloce non esiste uno skip che lasci zero sviluppatori.
+3. `daemon-development.test.mjs`: `create` rifiuta un tipo ignoto **prima** del worktree; salva
+   `development` e `backendOnly` calcolato dai file, non dal piano; la coda conserva e ripassa il tipo;
+   un diff su `src/auth/session.ts` aggiunge reviewer e security prima della scansione; un diff con
+   login/JWT in `src/api/handler.ts` (percorso neutro) fa lo stesso e blocca il merge; una riga rimossa
+   sensibile fa scattare gli stessi gate; un diff senza segnali in un file neutro (solo formattazione) non
+   aggiunge nessun gate; nessuna scrittura fuori da `YANO_HOME`/`TMPDIR` del test (niente `~/.yano` né
+   `~/.ssh` veri).
+4. `models.test.mjs`: le regole valgono per tutte le ricette e per il potenziale; lo snapshot contiene
+   i ruoli latenti; con due lavoratori le sei ricette passano.
+5. `cli-args.test.mjs`: `--dev` su task e queue; assente → `medio` con `chosenBy: "predefinito"`;
+   `--dev` senza valore → `uso:`; valore ignoto → `tipo di sviluppo non valido`; `queue add` conserva
+   il campo.
+6. `queue.test.mjs`: `development` salvato, ripassato a `create`, voce senza campo → `medio`.
+7. `engine-scan.test.mjs`: scansione sempre schedulata; nessun percorso che arrivi al merge senza
+   `scan`; giudizio senza gate security.
+8. `summary`/`diary`: `development` in status, riga del tipo nel diario.
+
+## I. Criteri di accettazione (verificabili)
+
+1. `yano task <progetto> "t" "brief" --dev veloce` genera un task con `development.type: "veloce"`
+   e due soli ruoli che lavorano (fullstack + QA, o fullstack + reviewer se backend-only); `status`
+   mostra tipo e forma.
+2. Progetto senza file di interfaccia: `backendOnly: true` anche se il piano dichiara `frontend: app`;
+   nessun passo `visual`, nessun QA browser; il QA (se previsto) prova i criteri con script/API.
+3. Progetto con `next` in `package.json`: `backendOnly: false` e passi frontend/visual attivi secondo
+   la tabella.
+4. Medio con interfaccia: piano a CTO, frontend, backend e QA; security assente finché il diff non è
+   sensibile. Approfondito: security sempre presente, anche backend-only.
+5. Diff su autenticazione, segreti, pagamenti, dati personali o permessi — anche in un file dal nome
+   neutro (`src/api/handler.ts` con `verifyJwt` / `passwordHash`) — in veloce/medio: reviewer e security
+   compaiono **una volta**, prima della scansione; l'escalation è rivalutata sul diff prima del merge e,
+   se il diff sensibile è cambiato dopo l'ultima scansione, la scansione si rifà; il merge non parte
+   finché i due gate non sono `done`; i difetti tornano in un solo giro.
+6. Con i due modelli lavoratori di partenza tutte le ricette passano `modelRuleErrors`; chi controlla
+   usa un modello diverso dagli autori, anche per i ruoli latenti.
+7. La scansione deterministica è attiva in tutte le ricette e non esiste un percorso di merge che la
+   salti; `security` non è saltabile in approfondito e non è saltabile quando il diff è sensibile.
+8. Tipo assente su CLI, coda o MCP → `medio` con `chosenBy: "predefinito"`; `--dev` presente senza
+   valore → errore `uso: --dev vuole un valore`; valore presente ma ignoto → errore `tipo di sviluppo
+   non valido: <valore> (veloce, medio, approfondito)`. In ogni caso di errore nessun worktree, voce o
+   file scritto a metà.
+9. Il tipo sopravvive al riavvio del motore e alla coda (`queue add` → `start` → task).
+10. Nei test nessuna chiave finta intera e nessun accesso a `~/.yano` o `~/.ssh` reali: solo
+    `YANO_HOME`/`TMPDIR` temporanei e chiavi finte costruite a pezzi.
+11. Uno `skip` che lascia **zero** passi di sviluppo è rifiutato in ogni ricetta: in medio e
+    approfondito backend-only `skip: ["backend"]` non si accetta; nelle ricette con due passi di
+    sviluppo lo skip di uno resta valido; in veloce `fullstack` non è saltabile.
+
+## J. Limiti dichiarati
+
+- Il riconoscimento del «solo backend» è euristico sui file e sulle dipendenze: un progetto con una
+  UI generata a runtime senza framework noti può risultare backend-only. In quel caso il piano lo
+  segnala in review; il motore non chiede all'agente di correggere il dato.
+- La classificazione del diff sensibile è deterministica ma euristica: token dei percorsi e righe
+  aggiunte/rimosse con segnali forti (auth, token, password, pagamenti, dati personali, permessi).
+  Un cambio sensibile senza nessuno di questi segnali può sfuggire; in approfondito security c'è
+  comunque e il revisore può bocciare. I falsi positivi aggiungono security: costano tempo, non rischio.
+- Il QA in backend-only non ha browser: prova con script, comandi e API, e lo dichiara nel rapporto.
+- Il tipo non si cambia a task in corso: per un altro tipo serve un task nuovo (la scelta è
+  dell'utente e resta nel task).
+- Nessuna nuova rotta HTTP o comando MQTT: il campo viaggia nelle op esistenti.
+# Contratto v38 — sbloccare un task quando il controllo non è più indipendente (task t73)
+
+Vale per il motore e la CLI. **Nessuna rotta HTTP nuova, nessun argomento MQTT nuovo**: l'operazione
+`modelTask` sta nelle `ops` del daemon come `retry`/`resume`, quindi **solo il coordinatore** la può
+eseguire (`TEAM_OPS` non cambia: un container non la vede). Nessun frontend.
+
+## A. Il caso che si sblocca
+
+Un task congela alla creazione i modelli di ogni ruolo (`task.models`, contratto v32 §B-bis); spawn,
+retry, resume e riavvio leggono **quello snapshot**. Se la storia degli autori contiene un modello che
+lo snapshot usa per un ruolo di controllo, ogni consegna di quel controllo viene rifiutata da
+`independent()` e il passo resta `blocked` — per sempre, perché `yano model set` cambia solo i livelli
+globali dei task **futuri**.
+
+Caso reale t59: autori storici `muse-spark-1.3-contributor` e `deepseek-v4.1-flash`; snapshot con
+`reviewer`, `qa` e `security` = `muse-spark-1.3-contributor`. Ogni retry ripete lo stesso conflitto.
+
+**Vale anche per i task già bloccati da questa versione** (t59 compreso): hanno solo `blockReason` e la
+voce `blocked` in `history`, **senza** il marker nuovo `blockedBy` (§D). Il recupero deve funzionare su
+quelli, senza riscrivere la storia.
+
+## B. Rapporto: chi ha lavorato, chi controlla, dove si sovrappone
+
+Operazione (sola lettura):
+
+```json
+{ "op": "modelTask", "taskId": "t59" }
+```
+
+### B.1 Cosa sono `checks` (la definizione che conta)
+
+- **review** (passo di lavoro o `type: "merge"`): `checks = [<passo revisionato>]`, cioè l'id del passo
+  il cui `review` è quel ruolo.
+- **gate** (`kind: "gate"`): `checks = gate.fixes.filter((id) => !task.steps[id]?.skipped)`, **non** il
+  gate stesso. È esattamente ciò che fa `engine.submit` (`const checked = (a.kind === "gate" ? d.fixes : [id]).filter((c) => !task.steps[c].skipped)`).
+  In `feature` i gate sono `qa` e `security`, entrambi con `fixes: ["backend", "frontend"]`: i loro
+  conflitti si calcolano dagli autori di `backend` e `frontend`. Un `fixes` saltato non entra nei
+  `checks`; se sono saltati tutti, `checks` e `conflicts` sono vuoti e quel controllo non ha nulla da
+  confrontare.
+- `conflicts` = unione, sui `checks`, dei modelli (`bareModel`) presenti sia in
+  `task.steps[check].authorModels` sia nello snapshot del ruolo; `advisorConflicts` l'analogo con
+  `advisorModels` (che `independent()` confronta tranne per `escalateTo`). I `checks` servono **solo** a
+  questo, agli advisor e a `independent()`.
+- **Ambito diverso per il rifiuto del modello (requisito 2).** Il divieto di §C.1 #9 e il filtro dei
+  `candidates` usano l'**unione di `task.steps[*].authorModels` di tutto il task**, non i soli
+  `checks`: il modello scelto deve essere diverso da **tutti** gli autori storici. Un modello che ha
+  lavorato soltanto in un passo fuori dai `checks` di quel ruolo è comunque rifiutato, sia nella forma
+  per ruolo sia nel bulk, senza scrivere niente. I `checks` restano la base dei conflitti del ruolo.
+- Il marker di riavvio (§C.3) usa invece il **passo da dispatchare**: il passo revisionato per una
+  review, l'**id del gate** (`qa`, `security`) per un gate.
+
+### B.2 Fixture di riferimento t59 (brief, senza backend in conflitto)
+
+```json
+{
+  "taskId": "t59",
+  "state": "running",
+  "frozen": true,
+  "managers": ["cto"],
+  "authors": [
+    { "model": "muse-spark-1.3-contributor", "steps": ["backend", "merge"], "roles": ["backend"] },
+    { "model": "deepseek-v4.1-flash", "steps": ["backend", "frontend"], "roles": ["backend", "frontend"] }
+  ],
+  "advisors": [],
+  "controls": [
+    { "role": "cto", "kind": "review", "manager": true, "model": "group:kimi-k3.1-pro", "checks": ["plan"], "conflicts": [], "advisorConflicts": [] },
+    { "role": "reviewer", "kind": "review", "manager": false, "model": "muse-spark-1.3-contributor", "checks": ["backend", "frontend"], "conflicts": ["muse-spark-1.3-contributor"], "advisorConflicts": [] },
+    { "role": "qa", "kind": "gate", "manager": false, "model": "muse-spark-1.3-contributor", "checks": ["backend", "frontend"], "conflicts": ["muse-spark-1.3-contributor"], "advisorConflicts": [] },
+    { "role": "security", "kind": "gate", "manager": false, "model": "muse-spark-1.3-contributor", "checks": ["backend", "frontend"], "conflicts": ["muse-spark-1.3-contributor"], "advisorConflicts": [] },
+    { "role": "backend", "kind": "review", "manager": false, "model": "deepseek-v4.1-flash", "checks": ["merge"], "conflicts": [], "advisorConflicts": [] }
+  ],
+  "independent": false,
+  "candidates": [
+    { "model": "group:kimi-k3.1-pro", "per": ["cto", "reviewer", "qa", "security", "backend"] },
+    { "model": "group:altro-controllore", "per": ["cto", "reviewer", "qa", "security", "backend"] }
+  ],
+  "changed": [],
+  "restart": []
+}
+```
+
+- `backend` è **dual-use** (autore e controllore del merge) ma qui **non** è in conflitto: `merge` ha
+  `authorModels: ["muse-spark-1.3-contributor"]` e il suo modello è `deepseek-v4.1-flash`. Dual-use non
+  significa conflitto.
+- L'**advisor è assente** (`advisors: []`): con un advisor `kimi-k3.1-pro` quel candidato sarebbe
+  legittimamente rifiutato da `independent()` per `reviewer`/`qa`/`security`.
+- `candidates` è un array di **oggetti** `{ model, per }`: `per` elenca i ruoli di controllo per cui
+  quel modello passa i controlli individuali #8/#9/#12. #9 si misura sull'**unione di tutti gli
+  `authorModels` del task** (requisito 2), non sui soli `checks`: un modello usato una volta da un
+  autore qualsiasi non compare in `candidates` per nessun ruolo. Le collisioni fra coppie
+  autore↔controllore dipendono dall'insieme, e le giudica §C.2 al momento dell'applicazione.
+- `managers`: ruoli con livello `manager` del team più `playbook.escalateTo` (li calcola il daemon con
+  `loadTeam`, il motore resta puro). `manager: true` sulla voce corrispondente.
+- `state` diverso da `running` non impedisce il rapporto; impedisce solo la scrittura (§C.1).
+- `frozen` è `true` quando il task ha lo snapshot (`task.models`); un task legacy viene risolto e salvato
+  una volta dall'operazione, prima del rapporto, come fa lo spawn.
+
+### B.3 Fixture sintetica "merge" (solo per il dual-use)
+
+Stessa forma, con `merge.authorModels: ["muse-spark-1.3-contributor", "deepseek-v4.1-flash"]`: qui
+`backend` è **in conflitto** su `checks: ["merge"]` e il retry resta rifiutato finché non si cambia
+anche lui (§C.2, §G.5). Non è la fixture di t59: sono due casi distinti e i test non li mescolano.
+
+## C. Applicare: un solo snapshot, un solo file, nessun processo toccato
+
+```json
+{ "op": "modelTask", "taskId": "t59", "model": "<modello>", "by": "coordinatore" }
+{ "op": "modelTask", "taskId": "t59", "role": "reviewer", "model": "<modello>", "by": "coordinatore" }
+```
+
+- **Senza `role`**: si cambiano, in un colpo solo, **tutti e soli** i ruoli di controllo in conflitto.
+- **Con `role`**: si cambia solo quel ruolo, che deve essere un ruolo di controllo **e** in conflitto.
+
+### C.1 Validazione (niente scritto finché non passano tutte)
+
+| # | caso | errore (prefisso stabile, verificato dai test) |
+|---|---|---|
+| 1 | task non in corso | `il task <id> non è in corso (stato: <stato>)` |
+| 2 | ruolo non di controllo | `ruolo non di controllo: <r> (controllori: <elenco derivato dal playbook>)` |
+| 3 | ruolo di controllo ma senza conflitto | `ruolo <r> non è in conflitto su <id>: niente da cambiare` |
+| 4 | nessun controllo in conflitto (forma senza `role`) | `nessun controllo in conflitto su <id>: niente da cambiare` |
+| 5 | modello assente/ambiguo | `modello non disponibile: <x> (vedi yano model)` / `nome ambiguo: a, b` |
+| 6 | lista modelli illeggibile | `lista dei modelli non leggibile: …` |
+| 7 | il modello non risponde | `il modello non risponde come richiesto: <dettaglio>` |
+| 8 | modello gratuito per un ruolo manager | `il modello <m> è gratuito: orchestratore, manager e advisor vogliono un modello più capace` (stesso testo di `setModel`/`freeOversightErrors`) |
+| 9 | modello nella storia degli autori del task (unione di `task.steps[*].authorModels`, **non** solo i `checks`) | `il modello <m> ha lavorato in questo task (<passi>): serve un modello che non compaia nella storia degli autori` |
+| 10 | nessun candidato indipendente (rapporto) | `nessun modello indipendente fra quelli serviti: <n> modelli nella storia degli autori` |
+| 11 | il cambio romperebbe il controllo incrociato | `il cambio romperebbe il controllo incrociato: <autore> e <controllore> usano lo stesso modello (<modello>)` |
+| 12 | dopo il cambio un controllo resterebbe non indipendente | `controllo non indipendente: …` |
+
+I `:free` sono vietati **solo** per `escalateTo` e per ogni ruolo dichiarato `level: "manager"`, con lo
+stesso errore già usato da `yano model set` e da `freeOversightErrors`: un controllo `:free` su un
+lavoratore resta ammesso, come oggi.
+
+#9 vale **per entrambe le forme** (per ruolo e `--control`) e guarda l'intero task: se un autore ha
+usato quel modello in un passo che il ruolo non controlla, il cambio è rifiutato lo stesso e non
+scrive `task.json`, `levels.json` né `team.json`. Lo stesso insieme alimenta il filtro dei
+`candidates`.
+
+### C.2 Validazione dello snapshot risultante (non solo della storia)
+
+Prima di scrivere, il motore costruisce un **clone** di `task.models` con i ruoli nuovi e ci applica
+`snapshotRuleErrors(task, clone)` (nuova funzione pura in `src/engine.mjs`): le stesse coppie
+autore↔controllore di `modelRuleErrors` (`src/config.mjs:277-311`) — `s.role`/`s.review` di ogni passo
+di lavoro, `escalateTo`/`s.review` per il merge, `s.role`/`g.role` per ogni gate che elenca il passo in
+`fixes` — confrontate con `bareModel`. **Nessuna regola advisor in più** (`modelRuleErrors` resta
+l'unico posto di quelle). Si rifiutano solo le coppie **introdotte dal cambio** (uguali dopo, diverse
+prima), così uno snapshot già coerente non viene bocciato per coppie che non c'entrano.
+
+- Sulla **fixture t59** (§B.2) il bulk `--control group:kimi-k3.1-pro` **riesce**: cambia solo
+  `reviewer`, `qa`, `security` (gli unici in conflitto) e `backend` resta `deepseek-v4.1-flash`, quindi
+  nessuna coppia diventa uguale.
+- Sulla **fixture merge** (§B.3) lo stesso bulk è **rifiutato** (#11): porterebbe anche `backend` su
+  `group:kimi-k3.1-pro`, e `backend` (autore) ↔ `reviewer`/`qa`/`security` (controllori) diventerebbero
+  la stessa coppia; alla prima ripresa di `backend` il task si ri-bloccherebbe.
+
+### C.3 Scrittura: snapshot + audit + marker di riavvio
+
+1. `task.models.agents[role] = <modello risolto>` per i soli ruoli cambiati; `levels`, `manager`,
+   `advisor` dello snapshot restano identici;
+2. una voce di diario per ruolo cambiato: `record(task, { type: "models", role, text: "<role>: <da> -> <a> (solo questo task, richiesto da <by>)" })`
+   più una riga di `log()`;
+3. un **marker** per ruolo, che non tocca processi:
+   `task.pendingModels[role] = { model: <nuovo>, step: <passo da dispatchare>, at, by }`
+   (`step` = passo revisionato per una review, **id del gate** per un gate);
+4. `save(task)` (temp + rename) del **solo** `~/.yano/tasks/<id>.json`.
+
+**L'operazione non rilancia nessun agente.** Dopo un blocco per indipendenza l'incarico del
+controllore è già cancellato (`delete task.assignments[role]`), quindi una `relaunch` immediata
+arriverebbe a `spawnAgent` con `assignment.step` indefinito (`sessionId` `…-idle`) e la tab verrebbe
+riaperta due volte; e un ruolo in conflitto **può** avere un incarico attivo su un altro passo.
+La risposta riporta `restart: [{ role, step }]`, non un riavvio avvenuto.
+
+### C.4 Rilancio differito nel dispatch (una sola riapertura)
+
+In `dispatch(task, role)` (`src/daemon.mjs`), prima del ramo `!ref` e prima di ogni brief:
+
+```js
+const parked = task.pendingModels?.[role];
+if (parked && task.assignments[role]?.step === parked.step) {
+  delete task.pendingModels[role];              // niente doppie riaperture
+  try { await relaunch(agentId(task, role)); save(task); return; }
+  catch (err) { task.pendingModels[role] = parked; save(task); log(...); return; }
+}
+```
+
+- parte **solo** con un effetto `dispatch` reale e un incarico attivo su **quel** passo: `a.step`
+  esiste, quindi `relaunch` → `spawnAgent` usa `assignment.step` e `sessionId` resta quello del passo
+  (nessun `…-idle`);
+- se il ruolo è occupato su un **altro** passo, il marker resta pendente e il dispatch prosegue
+  normale: nessun incarico sano interrotto, nessun processo toccato;
+- il marker si cancella **prima** del rilancio: la presenza che rientra non lo trova e riceve il brief,
+  con **una sola** riapertura;
+- se `relaunch` fallisce, snapshot e marker restano su file e si riprova al dispatch successivo;
+- il nuovo `--model` arriva al processo perché `spawnAgent` legge `modelsOf(task).agents[role]`, cioè
+  lo snapshot appena scritto.
+
+`--session-id` è per agente **e passo** (`herdr.sessionId(id, step)`), quindi la conversazione continua.
+Nessun incarico nasce qui: il riavvio non riesegue lavoro.
+
+**Nessun altro file**: né `levels.json` né `team.json`, nessun effetto git, nessun file di progetto,
+nessun comando shell.
+
+## D. Retry: riprende dal controllo, non dal lavoro
+
+Blocco nuovo: la consegna rifiutata per non indipendenza registra sul passo controllato
+
+```json
+"blockedBy": { "kind": "independence", "control": "review", "role": "reviewer", "at": "<iso>" }
+```
+
+**Task già bloccati (t59 e i precedenti a questa versione) non hanno `blockedBy`.** Il motore li
+riconosce dallo stato persistito senza toccare la storia: passo `blocked` con `blockReason` che inizia
+per `controllo non indipendente`, oppure ultima voce `history` di tipo `blocked` con lo stesso
+prefisso. Il passo controllato si deduce dal playbook: `kind: "gate"` → gate, altrimenti review.
+
+`engine.retry` cambia solo per questi passi:
+
+- conflitto **ancora presente** con lo snapshot attuale → `{ ok: false }` con
+  `controllo non indipendente su <id>, <passo>: …; per questo task: yano model task <id>` e
+  **nessun passo viene toccato** (nemmeno gli altri bloccati: o tutti o niente);
+- conflitto **risolto** → il passo torna a `review_queued` (controllo `review`) o `pending`
+  (controllo `gate`), e `blockedBy`/`blockReason` si cancellano. Il lavoro consegnato resta (`summary`,
+  `files`, `authorModels` invariati): **non si riesegue il lavoro, non si tocca un file, nessun effetto
+  `commit`**. Gli altri passi bloccati si riprendono come oggi;
+- il dispatch di quel passo consuma `pendingModels` e rilancia il controllore (§C.4).
+
+`independent()` **non cambia**: qualunque modello presente nella storia degli autori continua a
+essere rifiutato, anche se è il manager o l'advisor; non esistono eccezioni implicite né un'eccezione
+"utente".
+
+## E. Il messaggio del blocco
+
+`engine.submit`, ramo non indipendente, sostituisce il testo attuale (che suggeriva solo
+`yano model set`) con uno che indichi il comando per **questo** task:
+
+```
+controllo non indipendente: chi controlla ha usato [<modelli>], chi ha lavorato [<autori>].
+Per questo task: "yano model task <id>" mostra autori, controllori e candidati;
+"yano model task <id> --control <modello>" cambia i controlli in conflitto di questo task.
+Un "yano model set" vale per i task nuovi, non sblocca questo.
+```
+
+## F. CLI `yano model task`
+
+```
+yano model task <task>                       rapporto (§B)
+yano model task <task> --control <modello>   tutti i ruoli di controllo in conflitto, o niente (§C.2)
+yano model task <task> <ruolo> <modello>     un solo ruolo di controllo
+```
+
+Percorso per t59 (funziona su tutta la fixture §B.2, senza toccare `backend`):
+
+```
+yano model task t59
+yano model task t59 --control group:kimi-k3.1-pro
+yano retry t59
+```
+
+Forma esplicita, equivalente e più stretta (solo i tre controllori):
+
+```
+yano model task t59 reviewer group:kimi-k3.1-pro
+yano model task t59 qa group:kimi-k3.1-pro
+yano model task t59 security group:kimi-k3.1-pro
+yano retry t59
+```
+
+Se il rapporto segnala anche `backend` (fixture merge §B.3, caso diverso da t59), il bulk è rifiutato:
+si sblocca con un modello diverso da quello dei controllori, per esempio
+`yano model task t59 backend group:altro-controllore`, e poi `yano retry t59`.
+
+`--control` è l'unico flag nuovo: va dichiarato nella riga di `USAGE` di `bin/yano.mjs` **e** in
+`SPECS.model.flags` di `src/cliargs.mjs` (la guardia di `test/cli-args.test.mjs` confronta i due e
+fallisce se divergono), con il caso corrispondente in `CASES.model`; il parsing resta in
+`modelCommand`. Il resto di `yano model` non cambia. `yano retry <task>` resta l'unico modo di
+riprendere; non esiste un `retry --force` che scavalchi l'indipendenza.
+
+## G. Criteri di accettazione (verificabili)
+
+1. Riprodotto il caso t59: snapshot con reviewer/qa/security = modello di un autore, livelli globali
+   cambiati dopo la creazione, `retry` rifiutato con il comando `yano model task <id>` nel testo.
+2. **Legacy**: fixture bloccata **senza** `blockedBy` (solo `blockReason` + voce `history`) dopo il
+   cambio di ruolo torna a `review_queued` (o `pending` per un gate) e conserva `summary`, `files` e
+   `authorModels`.
+3. **Checks dei gate**: `qa` e `security` riportano entrambi `checks: ["backend", "frontend"]` e il
+   conflitto `muse-spark-1.3-contributor`; un `fixes` saltato non compare nei `checks`; il marker di
+   riavvio per un gate usa l'id del gate (`qa`/`security`). `modelTask qa …` e `modelTask security …`
+   sono accettati (non rifiutati dal #3).
+4. **Applicazione**: cambio atomico, una voce di diario per ruolo, **solo**
+   `~/.yano/tasks/<id>.json`; `levels.json` e `team.json` byte per byte identici; nessun processo
+   toccato dall'operazione (`restart[]` riportato, `relaunched` assente).
+5. **Dual-use**: sulla fixture merge il retry dopo i soli reviewer/QA/security è rifiutato
+   atomicamente (nessun passo toccato) per il conflitto residuo di `backend`; dopo
+   `modelTask backend group:altro-controllore` riesce. Sulla fixture merge il bulk
+   `--control group:kimi-k3.1-pro` è rifiutato (#11) **senza scritture**; dopo la configurazione per
+   ruolo, resume o nuova consegna di `backend` non ri-blocca i controllori.
+6. **Riavvio differito**: nessun rilancio nella risposta; al primo dispatch del passo, **una sola**
+   riapertura con `--model <nuovo>` e lo **stesso** `--session-id` del passo, nessun processo `…-idle`;
+   un ruolo con incarico su un altro passo non viene interrotto e il marker resta pendente; dopo il
+   rilancio il marker sparisce; se fallisce, snapshot e marker restano.
+7. `candidates` è `[{ model, per }]`, con `per` coerente con i controlli individuali; modello non
+   servito, non rispondente, già autore, `:free` su ruolo manager, ruolo non di controllo, ruolo senza
+   conflitto, nessun conflitto e nessun candidato danno gli errori di §C **senza scrivere niente**.
+   **Test esplicito dell'ambito #9**: un autore presente **solo fuori** dai `checks` del ruolo (per
+   esempio `frontend` quando si cambia `reviewer` che controlla solo `backend`) rende quel modello
+   rifiutato sia con `modelTask <ruolo> <modello>` sia con `--control <modello>`, e lo esclude dai
+   `candidates`; in entrambi i casi nessuna scrittura (`task.json`, `levels.json`, `team.json`) e
+   nessun marker.
+8. Dopo l'aggiornamento `retry` riporta il passo bloccato al controllo (`review_queued`/`pending`),
+   senza dispatch di lavoro e senza effetti `commit`; `status` non mostra più `blocked`.
+9. **Resume**: task con snapshot creato prima del cambio dei livelli, aggiornato con `modelTask`,
+   riesumato: il nuovo spawn legge lo snapshot modificato (script con il modello nuovo) e
+   reviewer/QA/security restano indipendenti; la semantica normale di `resume` non cambia.
+10. Riavvio del daemon (task riletto da file): snapshot nuovo **e marker pendente** restano; il marker
+    è consumato dal primo dispatch utile.
+11. **End-to-end della documentazione**: sulla fixture §B.2 la sequenza di §F (rapporto, `--control`
+    `group:kimi-k3.1-pro`, `retry`) riesce **senza** cambiare `backend`; anche la forma per ruolo
+    riesce; `candidates` non contiene il modello di un advisor (advisor assente).
+12. Conflitto sul merge mostrato nel rapporto (fixture §B.3) e correggibile con la forma per ruolo, con
+    un modello diverso da quello dei controllori.
+13. `independent()` rifiuta ancora qualunque modello della storia degli autori, manager e advisor
+    compresi; nessuna eccezione nuova. I task senza conflitto e il congelamento dei task nuovi non
+    cambiano.
+
+## H. File toccati e test
+
+`src/engine.mjs` (rapporto con `checks` dei gate = `fixes` non saltati e ruoli derivati dal playbook,
+`candidates` `{model, per}`, `snapshotRuleErrors`, apply puro con divieto `:free` per i manager e
+marker `pendingModels`, `blockedBy` + recupero legacy, retry, messaggio), `src/config.mjs` (risoluzione
+del nome modello estratta da `setModel`, stessi testi), `src/daemon.mjs` (op `modelTask` con
+`health.listModels`/`probeModel` iniettabili, `loadTeam` per i manager, rilancio differito nel
+`dispatch`), `src/cliargs.mjs` (`--control` in `SPECS.model`), `bin/yano.mjs` (routing, `--control`,
+`USAGE`), `README.md`, `docs/CHEATSHEET.md`, `docs/api-contract.md`.
+
+Test nuovi:
+- `test/model-task.test.mjs` (puro): caso t59 (§B.2) con gate su `fixes`; legacy senza `blockedBy`;
+  errori di §C; `:free` manager; autore presente **solo fuori dai `checks`** rifiutato da entrambe le
+  forme e assente dai `candidates`, senza scritture; fixture merge (§B.3) con retry rifiutato poi
+  riuscito dopo `backend`;
+  bulk dual-use rifiutato atomicamente e nessuna ri-collisione dopo resume/nuova consegna; `candidates`
+  `{model, per}`; retry; persistenza; resume; messaggio; sequenza di §F sulla fixture §B.2.
+- `test/daemon-model-task.test.mjs` (op vera su broker locale, `health`/`herdr` finti): nessun rilancio
+  nella risposta; al dispatch una sola riapertura con `--model` nuovo e `--session-id` del passo;
+  nessun `…-idle`; ruolo occupato altrove non toccato; marker consumato/conservato; fallimento del
+  rilancio che conserva marker e snapshot; riavvio del daemon con marker pendente; nessun dispatch di
+  lavoro.
+- `test/cli-args.test.mjs`: flag `--control` in `SPECS.model`/`USAGE`/`CASES.model`.
+
+## I. Confine di sicurezza
+
+L'operazione è del coordinatore (non in `TEAM_OPS`): un agente di un team non può chiamarla, e anche
+se ci riuscisse il motore ricalcola l'indipendenza dalla storia, non da un campo dichiarato. Nessun
+modello si sceglie "fidandosi": serve nella lista servita, nella sonda, non nella storia degli autori
+del task (unione di tutti i passi, non solo i `checks`), per i ruoli manager non è `:free` (parità con
+v32 §E4) e non deve introdurre coppie
+autore↔controllore uguali nello snapshot (§C.2). Il rapporto e il diario contengono nomi di modello
+(configurazione, non segreti). L'operazione non esegue shell, non tocca git, non scrive fuori da
+`~/.yano/tasks/<id>.json`; il rilancio differito passa dalla `relaunch` esistente e solo per il ruolo e
+il passo interessati.
