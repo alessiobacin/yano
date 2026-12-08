@@ -1691,9 +1691,10 @@ try {
   else if (cmd === "close") await engine({ op: "close", taskId: a });
   // `yano app` ha due funzioni diverse: ambienti (t67: list|add|env) e comando di avvio della
   // QA visuale (t77: <task> [--remove] -- <argv>, mai passato da una shell). Gli id dei task
-  // (t66…) non sono mai list/add/env, quindi la prima parola basta a distinguerle.
+  // (t66…) non sono mai list/add/env, quindi la prima parola basta a distinguerle; senza
+  // argomenti vale come `list`, come su main.
   else if (cmd === "app") {
-    if (["list", "add", "env"].includes(a)) await appCommand(a, b, ...args.slice(2));
+    if (!a || ["list", "add", "env"].includes(a)) await appCommand(a ?? "list", b, ...args.slice(2));
     else {
       const r = parseApp(args);
       await engine({ op: "app", taskId: r.taskId, argv: r.argv, remove: r.remove, by: `${env.owner()} da terminale` });

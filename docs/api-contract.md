@@ -8962,12 +8962,14 @@ motore, estensione e test. Nessuna API HTTP nuova.
 `$YANO_HOME/tasks/<id>.json`:
 
 ```json
-"app": { "argv": ["node","bin/yano.mjs","page","serve","--host","127.0.0.1","--port","{port}"], "by": "…", "at": "ISO-8601" }
+"appCommand": { "argv": ["node","bin/yano.mjs","page","serve","--host","127.0.0.1","--port","{port}"], "by": "…", "at": "ISO-8601" }
 ```
 
 - `argv` è **argv**, mai una stringa di shell. `{port}` viene sostituito dalla porta riservata del task.
 - Chiave assente = nessun comando dichiarato (ripiego sugli script npm).
 - `summarize()` (e quindi `yano status`) espone `app: string[] | null`.
+- Il campo si chiama `appCommand` perché `task.app` è già il NOME dell'app in modalità rilascio
+  (stringa, t67, §E): i due non si toccano, e `--remove` non cancella la modalità rilascio.
 
 ## B. Operazione MQTT `op:"app"`
 
@@ -8991,11 +8993,14 @@ yano app <task> [--remove] -- <comando…>
 yano app <task> --remove
 ```
 
-`--remove` è l'unico flag di yano. Tutto ciò che segue `--` è il comando del task e **non** passa da
+`--remove` è l'unico flag di yano della forma `<task>`. Tutto ciò che segue `--` è il comando del task e **non** passa da
 `splitArgs`: i suoi flag (`--port`, `--host`) non sono interpretati da yano. Senza `--` o senza
-comando: `uso: yano app <task> [--remove] -- <comando…>`. Tool orchestratore: `yano_app({taskId,
+comando: `uso: yano app <task> [--remove] -- <comando…>`. Le altre righe `yano app` (`list`, `add`,
+`env`: ambienti di sviluppo/staging/production, t67) usano `--config/--live/--no-live/--label` e
+non c'entrano con la QA visuale: il dispatcher sceglie dalla prima parola (`list|add|env` →
+ambienti, altrimenti `<task>` → comando di avvio; senza argomenti vale `list`). Tool orchestratore: `yano_app({taskId,
 argv?, remove?})`, stessa op; poi `yano_retry` per riprendere. `yano_app` è in
-`ORCHESTRATOR_TOOLS` (17) e quindi davvero passato con `--tools`.
+`ORCHESTRATOR_TOOLS` (18) e quindi davvero passato con `--tools`.
 
 ## D. Validazione (fail-closed, pura, in `src/engine.mjs`)
 
@@ -9063,13 +9068,14 @@ argv?, remove?})`, stessa op; poi `yano_retry` per riprendere. `yano_app` è in
    l'ambiente confinato, il log porta il marcatore, `stop()` chiude la porta; `runVisual` arriva a
    `status:"ok"` con 3 misure desktop + 6 mobile `passed` (pagine e modelli finti, nessun browser);
    fail-closed (`sh -c`, `/etc/passwd`, `../x`, `-e`, `[]`, non stringhe); engine
-   scrive/sostituisce/rimuove `task.app` e `summarize().app`.
+   scrive/sostituisce/rimuove `task.appCommand` e `summarize().app`; il comando non tocca `task.app`
+   (nome dell'app in modalità rilascio, t67).
 2. `test/cli-args.test.mjs`: `SPECS.app`, `CASES.app`, `parseApp` con il taglio su `--`, i flag del
    comando non interpretati, `--remove`, task mancante; guardia SPECS/dispatch/USAGE verde.
-3. `test/daemon-visual.test.mjs`: `op:"app"` persiste `task.app` nel file del task, un argv non valido
+3. `test/daemon-visual.test.mjs`: `op:"app"` persiste `task.appCommand` nel file del task, un argv non valido
    è rifiutato e il file resta identico.
-4. `test/orchestrator-tools.test.mjs`: `yano_app` in `ORCHESTRATOR_TOOLS` (17), script di lancio con
-   17 strumenti nel pty, estensione che registra `yano_app` e manda `op:"app"`.
+4. `test/orchestrator-tools.test.mjs`: `yano_app` in `ORCHESTRATOR_TOOLS` (18), script di lancio con
+   18 strumenti nel pty, estensione che registra `yano_app` e manda `op:"app"`.
 5. `test/orchestrator-isolation.test.mjs`, `test/visual.test.mjs`, `test/visual-dom.test.mjs`:
    rieseguiti (elenco orchestratore e runner toccati).
 

@@ -77,7 +77,7 @@ test("QA visuale non eseguita: rapporto scritto, diario not_run, notifica, QA as
   const appArgv = ["node", "bin/yano.mjs", "page", "serve", "--host", "127.0.0.1", "--port", "{port}"];
   assert.deepEqual((await call({ op: "app", taskId: task.id, argv: appArgv })).app, appArgv);
   const taskFile = path.join(process.env.YANO_HOME, "tasks", `${task.id}.json`);
-  assert.deepEqual(JSON.parse(fs.readFileSync(taskFile, "utf8")).app.argv, appArgv);
+  assert.deepEqual(JSON.parse(fs.readFileSync(taskFile, "utf8")).appCommand.argv, appArgv);
   const saved = fs.readFileSync(taskFile, "utf8");
   await assert.rejects(() => call({ op: "app", taskId: task.id, argv: ["sh", "-c", "x"] }), /non ammesso/);
   assert.equal(fs.readFileSync(taskFile, "utf8"), saved, "un comando non valido non scrive niente");

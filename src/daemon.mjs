@@ -854,7 +854,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const remaining = Math.max(0, loadModels().maxCalls - (task.steps[step].calls ?? 0));
     const plan = task.steps.plan?.summary ?? "";
     // Comando di avvio dichiarato nel task (già validato dall'op `app`), oppure ripiego npm.
-    const app = task.app?.argv ?? null;
+    // `appCommand`: `task.app` è il nome dell'app in modalità rilascio (t67), non si tocca.
+    const app = task.appCommand?.argv ?? null;
     // Il passo è già girato (correzioni dopo un rilievo): si rifà tutto il desktop per le regressioni.
     const recheck = (task.history ?? []).some((h) => h.type === "deliver" && h.kind === "visual" && h.verdict !== "skipped");
     if (!task.box) return runVisual({ dir, port: task.port, plan, remaining, recheck, app });

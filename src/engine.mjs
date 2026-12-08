@@ -1624,18 +1624,18 @@ export function startCommandError(argv) {
 
 export function setStartCommand(task, argv, { by = "utente", remove = false } = {}) {
   if (remove) {
-    if (!task.app) return { ok: false, error: "il task non dichiara un comando di avvio", app: null };
-    delete task.app;
+    if (!task.appCommand) return { ok: false, error: "il task non dichiara un comando di avvio", app: null };
+    delete task.appCommand;
     log(task, "comando di avvio rimosso");
     record(task, { type: "app", text: "Comando di avvio rimosso", by });
     return { ok: true, app: null };
   }
   const error = startCommandError(argv);
-  if (error) return { ok: false, error, app: task.app?.argv ?? null };
-  task.app = { argv: [...argv], by, at: new Date().toISOString() };
-  log(task, `comando di avvio dichiarato: ${task.app.argv.join(" ")}`);
-  record(task, { type: "app", argv: task.app.argv, text: `Comando di avvio dichiarato: ${task.app.argv.join(" ")}`, by });
-  return { ok: true, app: task.app.argv };
+  if (error) return { ok: false, error, app: task.appCommand?.argv ?? null };
+  task.appCommand = { argv: [...argv], by, at: new Date().toISOString() };
+  log(task, `comando di avvio dichiarato: ${task.appCommand.argv.join(" ")}`);
+  record(task, { type: "app", argv: task.appCommand.argv, text: `Comando di avvio dichiarato: ${task.appCommand.argv.join(" ")}`, by });
+  return { ok: true, app: task.appCommand.argv };
 }
 
 // Il consumo di ogni passo che ne ha uno, per `yano status`.
@@ -1706,7 +1706,8 @@ export function summarize(task) {
     ...(task.box ? { container: `yano-${task.team}`, project: task.root } : {}),
     port: task.port,
     // Il comando di avvio dichiarato per la QA visuale (null = ripiego sugli script npm).
-    app: task.app?.argv ?? null,
+    // Campo `appCommand`: `task.app` è il nome dell'app in modalità rilascio (t67).
+    app: task.appCommand?.argv ?? null,
     ...(task.paths ? { paths: task.paths } : {}),
     ...(task.paused ? { paused: task.paused } : {}),
     ...(task.inventory ? { inventory: { hash: task.inventory.hash, count: task.inventory.count } } : {}),

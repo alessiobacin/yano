@@ -92,13 +92,13 @@ test("engine: setStartCommand scrive, sostituisce, rimuove e summarize lo mostra
   const task = { id: "t1", log: [], history: [], playbook: { steps: [{ id: "s1" }] }, steps: { s1: { status: "queued" } } };
   assert.equal(summarize(task).app, null);
   assert.ok(setStartCommand(task, ["sh", "-c", "x"], {}).error, "comando non valido rifiutato");
-  assert.equal(task.app, undefined, "un comando non valido non scrive niente");
+  assert.equal(task.appCommand, undefined, "un comando non valido non scrive niente");
 
   const one = setStartCommand(task, ["node", "server.mjs", "--port", "{port}"], { by: "utente" });
   assert.deepEqual(one.app, ["node", "server.mjs", "--port", "{port}"]);
-  assert.deepEqual(task.app.argv, ["node", "server.mjs", "--port", "{port}"]);
-  assert.equal(task.app.by, "utente");
-  assert.ok(task.app.at);
+  assert.deepEqual(task.appCommand.argv, ["node", "server.mjs", "--port", "{port}"]);
+  assert.equal(task.appCommand.by, "utente");
+  assert.ok(task.appCommand.at);
   assert.deepEqual(summarize(task).app, ["node", "server.mjs", "--port", "{port}"]);
   assert.ok(task.history.some((h) => h.type === "app"), "la dichiarazione resta nel diario");
 
@@ -107,8 +107,22 @@ test("engine: setStartCommand scrive, sostituisce, rimuove e summarize lo mostra
 
   const none = setStartCommand(task, [], { remove: true });
   assert.equal(none.app, null);
-  assert.equal(task.app, undefined);
+  assert.equal(task.appCommand, undefined);
   assert.equal(summarize(task).app, null);
+});
+
+test("engine: il comando di avvio non tocca il nome dell'app in modalità rilascio", () => {
+  // t67 scrive in `task.app` il NOME dell'app in rilascio (stringa); t77 usa `task.appCommand`:
+  // dichiarare o rimuovere il comando non deve rompere né il gate né la promozione.
+  const task = { id: "t9", app: "sito", log: [], history: [], playbook: { steps: [{ id: "s1" }] }, steps: { s1: { status: "queued" } } };
+  const one = setStartCommand(task, ["node", "server.mjs", "--port", "{port}"], { by: "utente" });
+  assert.deepEqual(one.app, ["node", "server.mjs", "--port", "{port}"]);
+  assert.equal(task.app, "sito", "il nome dell'app resta una stringa");
+  assert.deepEqual(task.appCommand.argv, ["node", "server.mjs", "--port", "{port}"]);
+  const none = setStartCommand(task, [], { remove: true });
+  assert.equal(none.app, null);
+  assert.equal(task.app, "sito", "--remove non cancella la modalità rilascio");
+  assert.equal(task.appCommand, undefined);
 });
 
 // Le misure passano con pagine e modelli finti: qui conta che il runner usi il comando dichiarato.
