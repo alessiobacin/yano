@@ -43,13 +43,23 @@ export const loadPlaybook = (name, team) => {
 };
 export const teamPlaybooks = (team) => (team.playbooks ?? [team.playbook]).map((p) => loadPlaybook(p, team.name));
 // Le regole si controllano sulla vista risolta (contratto v32, B-bis): con i livelli il team non scrive i modelli.
+// Eccezione una tantum, solo dell'utente: ~/.yano/eccezione-advisor.json {"fino": ISO, "motivo": "...", "da": "..."}.
+// Copre soltanto "advisor uguale a chi controlla" e scade da sola; ogni altra regola resta intera.
+export const advisorExceptionActive = (file = path.join(HOME, "eccezione-advisor.json"), now = Date.now()) => {
+  try {
+    const e = JSON.parse(fs.readFileSync(file, "utf8"));
+    return Boolean(e.motivo && e.da && Date.parse(e.fino) > now);
+  } catch {
+    return false;
+  }
+};
 export const teamRuleErrors = (team, levels = loadLevels()) => [...new Set(teamPlaybooks(team).flatMap((p) => {
   try {
     return modelRuleErrors(resolveTeam(team, p, levels), p);
   } catch (err) {
     return [err.message];
   }
-}))];
+}))].filter((e) => !(advisorExceptionActive() && /^advisor e .* \(che controlla\) usano lo stesso modello/.test(e)));
 export const AUTO_MODEL = "llmproxy";
 // Lo stesso modello può arrivare come "x", "group:x" o "x@account": si confronta il nome.
 export const bareModel = (id) => id?.replace(/^[^:\/]+:/, "").replace(/@[^@]*$/, "");
