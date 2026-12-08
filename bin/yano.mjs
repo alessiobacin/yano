@@ -16,6 +16,7 @@ import * as recurring from "../src/recurring.mjs";
 import * as analyst from "../src/analyst.mjs";
 import * as queueFile from "../src/queue.mjs";
 import * as notify from "../src/notify.mjs";
+import * as whatsapp from "../src/whatsapp.mjs";
 import * as mcp from "../src/mcp.mjs";
 import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
@@ -29,7 +30,7 @@ import * as memory from "../src/memory.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
 import * as design from "../src/design.mjs";
-import { parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask, parseApprove, parseInventory, parseParity } from "../src/cliargs.mjs";
+import { splitArgs, SPECS, parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask, parseApprove, parseInventory, parseParity } from "../src/cliargs.mjs";
 import { inventory } from "../src/inventory.mjs";
 import readline from "node:readline";
 
@@ -96,6 +97,13 @@ yano cron edit <id> [--when "…"] [--text "…"] [--on|--off]
 yano cron rm <id>            elimina
 yano cron run <id>           la esegue subito
 yano telegram setup|status|test|off|after <minuti>   avvisi e risposte via Telegram
+yano whatsapp setup <progetto> --channel evolution|cloud --secret <nome> [--base-url url] [--instance nome] [--phone-number-id id] [--interval n] [--cap n]
+yano whatsapp status|list [<progetto>] [--all]   coda e limiti degli invii WhatsApp
+yano whatsapp consent <progetto> --phone +39… --source "<come>" [--name …]
+yano whatsapp optout <progetto> --phone +39…
+yano whatsapp send <progetto> --to +39… --text "…" [--key <chiave>]
+yano whatsapp approve <progetto> <id|--all> --by "<chi>" [--code 123456]   il codice arriva su Telegram
+yano whatsapp cancel <progetto> <id> | off <progetto>
 yano team                    team installati
 yano team list [sorgente]    team o agenti disponibili in una cartella o pacchetto
 yano team import <file|sorgente> [nome…] [--all] [--as <nome>] [--no-build] [--yes]
@@ -501,6 +509,73 @@ async function updateCommand(...rest) {
 }
 
 // La coda: umile tabella, una riga per voce, nell'ordine degli id.
+async function whatsappCommand(...args) {
+  const [action = "status", ...more] = args;
+  // Gli stessi flag dichiarati in SPECS.whatsapp (la guardia di test/cli-args.test.mjs li confronta
+  // con la riga di USAGE). `splitArgs` conserva i trattini: le chiavi sono `--phone`, `--by`, …
+  const { values: flags, positional: rest } = splitArgs(more, SPECS.whatsapp);
+  const need = (value, usage) => {
+    if (value === undefined || value === true || value === "") throw new Error(`uso: ${usage}`);
+    return value;
+  };
+  if (action === "setup") {
+    const project = need(rest[0], "yano whatsapp setup <progetto> --channel evolution|cloud --secret <nome> [--base-url url]");
+    const r = await whatsapp.setup(project, {
+      channel: flags["--channel"], secret: flags["--secret"], baseUrl: flags["--base-url"], instance: flags["--instance"],
+      phoneNumberId: flags["--phone-number-id"], interval: flags["--interval"], cap: flags["--cap"],
+    });
+    return console.log(r.line);
+  }
+  if (action === "status") {
+    const lines = whatsapp.status(rest[0]);
+    if (!lines.length) return console.log("WhatsApp non configurato (yano whatsapp setup <progetto> --channel evolution --secret <nome>)");
+    for (const line of lines) console.log(line);
+    return;
+  }
+  if (action === "list") {
+    const lines = whatsapp.list(rest[0], { all: !!flags["--all"] });
+    if (!lines.length) return console.log("la coda WhatsApp è vuota");
+    for (const line of lines) console.log(line);
+    return;
+  }
+  if (action === "consent") {
+    const project = need(rest[0], 'yano whatsapp consent <progetto> --phone +39… --source "<come>"');
+    const r = await whatsapp.consent(project, need(flags["--phone"], `yano whatsapp consent <progetto> --phone +39… --source "<come>"`), { name: flags["--name"], source: flags["--source"] });
+    return console.log(r.line);
+  }
+  if (action === "optout") {
+    const project = need(rest[0], "yano whatsapp optout <progetto> --phone +39…");
+    const r = await whatsapp.optout(project, need(flags["--phone"], "yano whatsapp optout <progetto> --phone +39…"));
+    return console.log(r.line);
+  }
+  if (action === "send") {
+    const project = need(rest[0], 'yano whatsapp send <progetto> --to +39… --text "…"');
+    const r = await whatsapp.enqueue(project, {
+      to: need(flags["--to"], 'yano whatsapp send <progetto> --to +39… --text "…"'),
+      text: need(flags["--text"], 'yano whatsapp send <progetto> --to +39… --text "…"'),
+      key: flags["--key"],
+    });
+    return console.log(r.line);
+  }
+  if (action === "approve") {
+    const project = need(rest[0], 'yano whatsapp approve <progetto> <id|--all> --by "<chi>" [--code 123456]');
+    const target = flags["--all"] ? "--all" : need(rest[1], 'yano whatsapp approve <progetto> <id|--all> --by "<chi>" [--code 123456]');
+    // Il codice parte SOLO su Telegram: la consegna è `notify.send`, mai stdout, log o audit.
+    const r = await whatsapp.approve(project, target, { by: need(flags["--by"], 'serve --by "<chi>"'), code: flags["--code"] }, { deliver: notify.send });
+    return console.log(r.line);
+  }
+  if (action === "cancel") {
+    const project = need(rest[0], "yano whatsapp cancel <progetto> <id>");
+    const r = await whatsapp.cancel(project, need(rest[1], "yano whatsapp cancel <progetto> <id>"));
+    return console.log(r.line);
+  }
+  if (action === "off") {
+    const project = need(rest[0], "yano whatsapp off <progetto>");
+    return console.log(whatsapp.off(project).line);
+  }
+  throw new Error("uso: yano whatsapp setup|status|list|consent|optout|send|approve|cancel|off");
+}
+
 async function queueCommand(...rest) {
   const all = rest.includes("--all");
   const [action = "list", ...more] = rest.filter((a) => a !== "--all");
@@ -1629,6 +1704,7 @@ try {
     }
   } else if (cmd === "cron") cron(...args);
   else if (cmd === "telegram") await telegramCommand(a, b);
+  else if (cmd === "whatsapp") await whatsappCommand(...args);
   else if (cmd === "team" || cmd === "teams") await teamCommand(...args);
   else if (cmd === "agent") agentCommand(...args);
   else if (cmd === "env" || cmd === "secret" || cmd === "secrets") {
