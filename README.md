@@ -1288,11 +1288,10 @@ npm test            # motore, MQTT e git veri; agenti e Herdr simulati
 container di yano i test userebbero altrimenti i topic e le credenziali dell'agente. Lo stesso
 preload, che gira per ogni file, dà a ciascuno **HOME, TMPDIR e `YANO_HOME`/`YANO_WORK` propri**, sotto
 il TMPDIR della suite: mai la `~/.yano` o la `~/.ssh` vera. I file girano quindi **in parallelo**
-(`--test-concurrency=3`) e ognuno ascolta su **porte effimere** (il servizio binda `0` e la porta si
-legge dal socket; `test/ports.mjs` serve a chi deve saperla prima dell'avvio). La concorrenza è scelta
-per la stabilità: i test del motore avviano daemon veri e browser, e su un container con 6 CPU e 8 GB
-di memoria una concorrenza più alta fa scattare il limite di memoria o i timeout dei file pesanti. La
-durata dipende quindi dal carico dell'host. Per il debug:
+(`--test-concurrency=6`, quante sono le CPU del container) e ognuno ascolta su **porte effimere**
+(il servizio binda `0` e la porta si legge dal socket; `test/ports.mjs` serve a chi deve saperla prima
+dell'avvio). I test del motore avviano daemon veri e browser: se l'host è molto carico o la memoria
+scarseggia, abbassa la concorrenza (`--test-concurrency=3`) invece di alzare i timeout. Per il debug:
 `npm test -- --test-concurrency=1` (un file alla volta) e
 `node --import ./test/scrub-env.mjs --test test/<file>.test.mjs` per un solo file.
 

@@ -227,8 +227,11 @@ test("la suite del task gira con TMPDIR della sua cartella temporanea", async ()
   await submit(t, "cto", { assignmentId: t.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/t/"], models: ["a"] });
   // Il revisore si ricollega sulla sessione del passo: adesso il motore esegue la suite del task.
   await agent.send(T.presence(`${t.id}.reviewer`), { online: true }, { retain: true });
-  for (const end = Date.now() + 5000; !fs.existsSync(path.join(t.worktree, "suite-tmpdir.txt")) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
-  assert.equal(fs.readFileSync(path.join(t.worktree, "suite-tmpdir.txt"), "utf8").trim(), t.tmp);
+  // writeFileSync crea il file prima di scriverlo: si aspetta il contenuto, non solo l'esistenza.
+  const suiteTmp = path.join(t.worktree, "suite-tmpdir.txt");
+  const readTmp = () => { try { return fs.readFileSync(suiteTmp, "utf8").trim(); } catch { return ""; } };
+  for (const end = Date.now() + 5000; !readTmp() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(readTmp(), t.tmp);
 });
 
 test("una modifica non committata a un file dichiarato da un altro ferma il secondo, senza perdere niente", async () => {
