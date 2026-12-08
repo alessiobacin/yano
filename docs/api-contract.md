@@ -8976,8 +8976,10 @@ Tutto sotto `~/.yano/whatsapp/`, creato da `yano whatsapp setup`, sempre `0600`,
   Le date dei lock usano il tempo reale (`Date.now`), non l'orologio iniettato: l'orologio finto serve
   agli intervalli e alla scadenza degli stati, non a far scadere un lock vivo.
 - `approvals.json`: `{ "version": 1, "items": [ { "id", "project", "all", "ids", "by", "salt",
-  "hash", "createdAt", "expiresAt", "usedAt" } ] }` — i codici di approvazione, **solo come hash**
-  (sha256 con salt), scadenza 5 minuti, uso singolo; mai il codice in chiaro.
+  "hash", "createdAt", "expiresAt", "usedAt", "attempts" } ] }` — i codici di approvazione, **solo
+  come hash** (sha256 con salt), scadenza 5 minuti, uso singolo, tentativi contati; mai il codice in
+  chiaro. Il codice è un token CSPRNG da **64 bit** (8 byte `base64url`, ~11 caratteri), non un PIN a
+  6 cifre: il file è leggibile dallo stesso uid, quindi 6 cifre si crackerebbero offline in un attimo.
 - `<key>/audit.jsonl`: una riga JSON per transizione: `{ "at", "project", "id", "event", "phone",
   "reason"? }`. **`phone` mascherato** (`+39***1234`), mai il testo, mai un token, mai un URL.
 
@@ -9195,9 +9197,9 @@ modo: non c'è un flag per superarlo, solo il canale ufficiale o un tetto divers
 - **La prova è un codice a uso singolo, non il terminale.** Il terminale non è più una prova: si aggira
   con un pty, anche rinominato o allocato da codice (Python `pty`, `script` copiato). Quindi:
   1. `yano whatsapp approve <progetto> <id|--all> --by "<chi>"` **senza `--code`** genera un codice di
-     6 cifre, lo salva **solo come hash** (`$YANO_HOME/whatsapp/approvals.json`, `0600`) con scadenza
-     **5 minuti** e le voci coperte, e lo manda **soltanto su Telegram** all'utente (chat già
-     configurata con `yano telegram setup`). Il comando stampa solo
+     un token casuale di 64 bit (~11 caratteri `base64url`), lo salva **solo come hash**
+     (`$YANO_HOME/whatsapp/approvals.json`, `0600`) con scadenza **5 minuti** e le voci coperte, e lo
+     manda **soltanto su Telegram** all'utente (chat già configurata con `yano telegram setup`). Il comando stampa solo
      `codice inviato su Telegram: rilancia con --code <codice> (scade fra 5 minuti)`: il codice non
      compare mai in stdout, nei log, in chat dell'agente o in `audit.jsonl`.
   2. l'utente scrive il codice nel terminale:
@@ -9205,7 +9207,8 @@ modo: non c'è un flag per superarlo, solo il canale ufficiale o un tetto divers
   3. il codice si verifica in tempo costante (`timingSafeEqual` su sha256 con salt), deve essere dello
      stesso progetto, stesso `--by` e stesso insieme di voci (`--all` o l'id), e si **consuma**: un
      secondo uso è `codice non valido o scaduto`. Scaduto vale lo stesso. Un codice di un altro progetto
-     non vale.
+     non vale. Dopo **5 tentativi sbagliati** il record si invalida (`troppi tentativi sbagliati: il
+     codice è annullato, richiedine uno nuovo`), così nemmeno il codice giusto vale più.
 - Se Telegram non è configurato o la consegna fallisce, il codice viene scartato e il comando dà
   `codice non inviato (Telegram): …`: senza canale non si approva, e non si ritenta in ciclo.
 - Un agente **non può leggere** il codice (non passa da chat, log o file in chiaro) e quindi non può
@@ -9228,7 +9231,7 @@ Tutti gli errori sono `Error` con messaggio in italiano, exit 1 (come gli altri 
 | `yano whatsapp optout <progetto> --phone +39…` | numero E.164 | `<phone> in opt-out; annullate n voci in coda` |
 | `yano whatsapp send <progetto> --to +39… --text "…" [--key <chiave>]` | testo 1..4096 | `accodato <wN> per <phone>: aspetta la tua approvazione (yano whatsapp approve <progetto> wN)`; con `--key` già vista: `già accodato <wN> …` |
 | `yano whatsapp approve <progetto> <id\|--all> --by "<chi>"` senza `--code` | — | `codice inviato su Telegram: rilancia con --code <codice> (scade fra 5 minuti)`; senza Telegram: `codice non inviato (Telegram): …` |
-| `yano whatsapp approve <progetto> <id\|--all> --by "<chi>" --code <6 cifre>` | codice ricevuto su Telegram | `approvate n voci: <id,…>`; codice errato/scaduto/riusato: `codice non valido o scaduto (richiedine uno nuovo)` |
+| `yano whatsapp approve <progetto> <id\|--all> --by "<chi>" --code <token>` | token ricevuto su Telegram | `approvate n voci: <id,…>`; errato/scaduto/riusato: `codice non valido o scaduto (richiedine uno nuovo)`; 5 errori: `troppi tentativi sbagliati: il codice è annullato` |
 | `yano whatsapp list [<progetto>] [--all]` | — | `w1  queued     +39***1234  2026-12-04 10:00  invio 10:01` / `pending_approval` con `aspetta te: yano whatsapp approve …`; `--all` include `sent`/`cancelled` |
 | `yano whatsapp cancel <progetto> <id>` | — | `annullata <id>`; errore se `sending`/`sent` |
 | `yano whatsapp off <progetto>` | — | `WhatsApp per <progetto>: spento (coda intatta)` |

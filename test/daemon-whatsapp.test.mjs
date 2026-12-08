@@ -55,7 +55,7 @@ async function queued(project, text) {
   const { id } = await wa.enqueue(project, { to: phone, text }, { secrets });
   let telegram = "";
   await wa.approve(project, id, { by: "tizio" }, { deliver: async (t) => { telegram = t; } });
-  const code = telegram.match(/(?<!\d)(\d{6})(?!\d)/)?.[1];
+  const code = telegram.match(/codice ([A-Za-z0-9_-]{8,32}) per approvare/)?.[1];
   await wa.approve(project, id, { by: "tizio", code }, { secrets });
   return id;
 }

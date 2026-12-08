@@ -63,7 +63,7 @@ async function requestCode(project, target, opts = { by: "tizio" }, clock) {
   let telegram = "";
   const deliver = async (text) => { telegram = text; };
   const res = await wa.approve(project, target, opts, { deliver, now: clock?.now ?? Date.now });
-  const code = telegram.match(/(?<!\d)(\d{6})(?!\d)/)?.[1];
+  const code = telegram.match(/codice ([A-Za-z0-9_-]{8,32}) per approvare/)?.[1];
   return { res, telegram, code, deliver, clock };
 }
 async function confirmCode(project, target, code, opts = { by: "tizio" }, clock) {
@@ -545,6 +545,9 @@ test("approve: il codice arriva solo su Telegram, mai nell'output né in chiaro 
   assert.ok(code, `codice nel messaggio Telegram: ${telegram}`);
   assert.ok(!res.line.includes(code), "il codice non è nell'output del comando");
   assert.ok(!/\d{6}/.test(res.line), "nessuna cifra del codice nello stdout");
+  // 64 bit di entropia: non è un PIN a 6 cifre craccabile offline da `approvals.json`.
+  assert.ok(code.length >= 11, `codice lungo (${code.length}): ${code}`);
+  assert.ok(!/^\d+$/.test(code), "il codice non è solo cifre");
   assert.match(telegram, /Telegram|WhatsApp/, "messaggio per l'utente");
   // Niente in chiaro nei file: solo hash e scadenza.
   const approvals = fs.readFileSync(path.join(process.env.YANO_HOME, "whatsapp", "approvals.json"), "utf8");
@@ -560,7 +563,7 @@ test("approve: codice giusto approva; sbagliato, scaduto, riusato o di un altro 
   const { project, key, phone } = await ready("code-check");
   const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
   // sbagliato
-  await assert.rejects(confirmCode(project, id, "000000"), /non valido o scaduto/);
+  await assert.rejects(confirmCode(project, id, "AAAAAAAAAAA"), /non valido o scaduto|troppi tentativi/);
   assert.equal(queueOf(key).items[0].status, "pending_approval");
   // scaduto
   const clock = clockFrom("2026-12-04T10:00:00");
@@ -583,6 +586,25 @@ test("approve: codice giusto approva; sbagliato, scaduto, riusato o di un altro 
   await assert.rejects(confirmCode(first.project, firstId, otherCode), /non valido o scaduto/);
 });
 
+test("approve: 5 tentativi sbagliati annullano il codice, anche quello giusto poi non vale", async () => {
+  const { project, key, phone } = await ready("code-lockout");
+  const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
+  const { code } = await requestCode(project, id);
+  for (let i = 0; i < 5; i++) {
+    await assert.rejects(confirmCode(project, id, `sbagliato${i}xx`), /non valido o scaduto|troppi tentativi/);
+  }
+  // Il record è stato annullato: nemmeno il codice giusto vale più.
+  await assert.rejects(confirmCode(project, id, code), /troppi tentativi|non valido o scaduto/);
+  assert.equal(queueOf(key).items[0].status, "pending_approval");
+  const store = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, "whatsapp", "approvals.json"), "utf8"));
+  assert.equal(store.items.filter((i) => i.project === key).length, 0, "record bruciato dopo i tentativi");
+  // Un codice nuovo, richiesto dopo, funziona.
+  const fresh = await requestCode(project, id);
+  const ok = await confirmCode(project, id, fresh.code);
+  assert.deepEqual(ok.ids, [id]);
+  assert.equal(queueOf(key).items[0].status, "queued");
+});
+
 test("approve: se Telegram non consegna, il codice non resta valido e nulla è approvato", async () => {
   const { project, key, phone } = await ready("code-nodeliver");
   await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
@@ -602,7 +624,7 @@ test("approve: senza il codice nessuna approvazione, nemmeno con pty rinominato 
   const poc = path.join(tmp, "poc-guess.mjs");
   fs.writeFileSync(poc, [
     `import * as wa from ${me};`,
-    `wa.approve(${JSON.stringify(project)}, ${JSON.stringify(id)}, { by: "agente", code: process.argv[2] ?? "000000" })`,
+    `wa.approve(${JSON.stringify(project)}, ${JSON.stringify(id)}, { by: "agente", code: process.argv[2] ?? "AAAAAAAAAAA" })`,
     `  .then((r) => { console.log("APPROVATA", r.ids.join(",")); process.exit(0); },`,
     `        (e) => { console.error("no:", e.message); process.exit(3); });`,
     "",
@@ -615,7 +637,7 @@ test("approve: senza il codice nessuna approvazione, nemmeno con pty rinominato 
     fs.chmodSync(renamed, 0o755);
     const viaRenamed = spawnSync(renamed, ["-qec", `${shellQuote(process.execPath)} ${shellQuote(poc)}`, "/dev/null"], { input: "sì\n", env, encoding: "utf8", timeout: 30_000 });
     assert.notEqual(viaRenamed.status, 0, `${viaRenamed.stdout}${viaRenamed.stderr}`);
-    assert.match(`${viaRenamed.stdout}${viaRenamed.stderr}`, /non valido o scaduto/);
+    assert.match(`${viaRenamed.stdout}${viaRenamed.stderr}`, /codice non valido|non valido o scaduto|troppi tentativi/);
   }
   // 2) pty allocato da codice Python (modulo pty), PATH diverso.
   const py = spawnSync("python3", ["--version"], { encoding: "utf8" });
@@ -623,18 +645,18 @@ test("approve: senza il codice nessuna approvazione, nemmeno con pty rinominato 
     const pyPoc = path.join(tmp, "pypty.py");
     fs.writeFileSync(pyPoc, [
       "import pty, sys",
-      `pty.spawn([${JSON.stringify(process.execPath)}, ${JSON.stringify(poc)}, "000000"])`,
+      `pty.spawn([${JSON.stringify(process.execPath)}, ${JSON.stringify(poc)}, "AAAAAAAAAAA"])`,
       "sys.exit(0)",
       "",
     ].join("\n"));
     const viaPython = spawnSync("python3", [pyPoc], { env: { ...env, PATH: "/usr/bin:/bin" }, encoding: "utf8", timeout: 30_000 });
-    assert.match(`${viaPython.stdout}${viaPython.stderr}`, /non valido o scaduto/);
+    assert.match(`${viaPython.stdout}${viaPython.stderr}`, /codice non valido|non valido o scaduto|troppi tentativi/);
   }
   // 3) richiesta senza codice: non approva, chiede il codice e non lo mostra.
   let telegram = "";
   const requested = await wa.approve(project, id, { by: "agente" }, { deliver: async (t) => { telegram = t; } });
   assert.equal(requested.requested, true);
-  assert.ok(!requested.line.includes(telegram.match(/\d{6}/)?.[0] ?? "impossibile"));
+  assert.ok(!requested.line.includes(telegram.match(/codice ([A-Za-z0-9_-]{8,32})/)?.[1] ?? "impossibile"));
   assert.equal(queueOf(key).items[0].status, "pending_approval", "dopo tutti i tentativi la voce aspetta ancora");
 });
 

@@ -1085,11 +1085,12 @@ yano whatsapp optout <progetto> --phone +393331234567
 **Regole che non si aggirano.**
 
 - Ogni `send` nasce `pending_approval`: senza `approve` dal terminale non parte nessuna richiesta.
-  `approve` non si basa sul terminale (un pty lo aggira): yano manda un **codice a uso singolo di 6
-  cifre solo sul tuo Telegram**, che scade in 5 minuti e vale per le voci indicate; tu lo scrivi con
-  `--code`. Il codice non passa da stdout, log o chat degli agenti e in `approvals.json` sta solo come
-  hash, quindi un agente — con qualunque pty, PATH o wrapper — non può approvare; senza Telegram
-  configurato non si approva affatto. Il `guard` blocca comunque `yano whatsapp …` agli agenti.
+  `approve` non si basa sul terminale (un pty lo aggira): yano manda un **token a uso singolo di 64 bit
+  (~11 caratteri) solo sul tuo Telegram**, che scade in 5 minuti e vale per le voci indicate; tu lo
+  scrivi con `--code`. Il token non passa da stdout, log o chat degli agenti e in `approvals.json` sta
+  solo come hash; non è un PIN a 6 cifre (si crackerebbe offline), e dopo 5 tentativi sbagliati il
+  codice si annulla. Quindi un agente — con qualunque pty, PATH o wrapper — non può approvare; senza
+  Telegram configurato non si approva affatto. Il `guard` blocca comunque `yano whatsapp …` agli agenti.
 - Solo destinatari con **consenso registrato** (`consent`); l'**opt-out** è immediato e definitivo:
   annulla le voci in coda di quel numero e resta valido finché non c'è un nuovo consenso esplicito
   (`--source "ri-consenso: …"`). Il worker ricontrolla il consenso sotto il lock, appena prima di inviare.

@@ -2,7 +2,7 @@
 // consenso/opt-out e approvazione umana. Nessun jitter, nessuna casualità (contratto t71, E).
 import fs from "node:fs";
 import path from "node:path";
-import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { HOME } from "./config.mjs";
 import * as projectsApi from "./projects.mjs";
 
@@ -376,7 +376,12 @@ export async function enqueue(project, input = {}, deps = {}) {
 // codice a uso singolo che yano manda SOLO su Telegram all'utente. L'agente non lo legge, quindi non
 // può approvare, qualunque cosa faccia con pty, PATH o wrapper.
 const CODE_TTL_MS = 5 * 60_000;
-const CODE_FORMAT = /^\d{6}$/;
+// Il codice è un token casuale a 64 bit, non 6 cifre: `approvals.json` è leggibile dallo stesso uid,
+// quindi un hash di 6 cifre si cracca offline in un attimo. Con 64 bit non si cracca, e dopo
+// MAX_CODE_ATTEMPTS tentativi sbagliati il record si invalida (lockout).
+const CODE_BYTES = 8;
+const CODE_FORMAT = /^[A-Za-z0-9_-]{8,32}$/;
+const MAX_CODE_ATTEMPTS = 5;
 
 const approvalsFile = () => path.join(dir(), "approvals.json");
 const loadApprovals = () => {
@@ -419,11 +424,11 @@ export async function approve(project, target, opts = {}, deps = {}) {
   if (!code) {
     const targets = approvableTargets(key, all, target, now);
     const at = nowMs(now);
-    const value = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    const value = randomBytes(CODE_BYTES).toString("base64url");
     const salt = randomBytes(16).toString("hex");
     const record = {
       id: randomBytes(8).toString("hex"), project: key, all, ids: targets.map((i) => i.id), by,
-      salt, hash: hashCode(salt, value), createdAt: iso(at), expiresAt: iso(at + CODE_TTL_MS), usedAt: null,
+      salt, hash: hashCode(salt, value), createdAt: iso(at), expiresAt: iso(at + CODE_TTL_MS), usedAt: null, attempts: 0,
     };
     const store = loadApprovals();
     pruneApprovals(store, at);
@@ -450,18 +455,28 @@ export async function approve(project, target, opts = {}, deps = {}) {
     return { requested: true, ids: record.ids, line: "codice inviato su Telegram: rilancia con --code <codice> (scade fra 5 minuti)" };
   }
 
-  if (!CODE_FORMAT.test(code)) throw new Error("codice non valido: sono 6 cifre");
+  if (!CODE_FORMAT.test(code)) throw new Error("codice non valido: copia il codice dal messaggio Telegram");
   const at = nowMs(now);
   const store = loadApprovals();
   pruneApprovals(store, at);
+  const candidates = store.items.filter((i) => i.project === key && i.all === all && i.by === by);
   let record = null;
-  for (const candidate of store.items) {
-    if (candidate.project !== key || candidate.all !== all || candidate.by !== by) continue;
+  for (const candidate of candidates) {
     const expected = Buffer.from(candidate.hash, "hex");
     const given = Buffer.from(hashCode(candidate.salt, code), "hex");
     if (expected.length === given.length && timingSafeEqual(expected, given)) { record = candidate; break; }
   }
-  if (!record) throw new Error("codice non valido o scaduto (richiedine uno nuovo)");
+  if (!record) {
+    // Lockout: dopo N tentativi sbagliati il codice non vale più (tentativi online e offline non
+    // ripagano, e il record sparisce dal file).
+    for (const candidate of candidates) candidate.attempts = (candidate.attempts ?? 0) + 1;
+    const burned = candidates.filter((c) => c.attempts >= MAX_CODE_ATTEMPTS).map((c) => c.id);
+    if (burned.length) store.items = store.items.filter((i) => !burned.includes(i.id));
+    saveApprovals(store);
+    throw new Error(candidates.some((c) => c.attempts >= MAX_CODE_ATTEMPTS)
+      ? `troppi tentativi sbagliati: il codice è annullato, richiedine uno nuovo`
+      : "codice non valido o scaduto (richiedine uno nuovo)");
+  }
   const q = loadQueue(key, now);
   const r = loadRecipients(key);
   for (const id of record.ids) {
