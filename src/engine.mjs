@@ -894,6 +894,70 @@ export function retry(task, note) {
   return { ok: true, effects: schedule(task) };
 }
 
+// Comando di avvio della QA visuale quando l'app non ha script npm dev/start. Arriva solo da
+// un'op autenticata (CLI `yano app`, tool orchestratore), mai dal piano o dal worktree: contenuto
+// non fidato. Validazione fail-closed: allowlist di runtime, niente shell, niente percorsi esterni.
+// `npx` non c'è: scarica ed esegue pacchetti remoti, cioè codice scelto dagli argomenti.
+export const START_RUNTIMES = ["node", "npm", "pnpm", "yarn", "bun", "deno", "python", "python3", "ruby", "php", "dotnet"];
+const START_ARG_MAX = 200;
+const START_ARGS_MAX = 16;
+// Flag del runtime ammessi PRIMA del programma/comando (quelli dopo sono argomenti dell'app).
+// Il resto è rifiutato: così le forme che eseguono codice preso dagli argomenti — `--eval=…`,
+// `--print=…`, `--import data:…`, `--require`/`-r`, `-e`/`-c`/`-p` anche attaccate al codice, e
+// quelle che verranno — non entrano senza toccare questa tabella.
+const RUNTIME_FLAGS = {
+  node: [], npm: [], pnpm: [], yarn: [], bun: [], deno: [], dotnet: [],
+  php: ["-S", "-t"], ruby: ["-w"], python: ["-u", "-B", "-O", "-m"], python3: ["-u", "-B", "-O", "-m"],
+};
+// Chi ha sottocomandi: il primo argomento non-flag deve essere in questa tabella. Fuori restano i
+// lanciatori — `npm exec`, `npm x`, `pnpm dlx`, `yarn dlx`, `bun x`, `deno eval` — che eseguono un
+// programma o un pacchetto scelto dagli argomenti (verificato: `npm exec -- node -e …` esegue).
+const RUNTIME_SUBCOMMANDS = {
+  npm: ["run", "start", "test"], pnpm: ["run", "start", "test"], yarn: ["run", "start", "test"],
+  bun: ["run"], deno: ["run"], dotnet: ["run"],
+};
+
+export function startCommandError(argv) {
+  if (!Array.isArray(argv) || !argv.length) return "il comando di avvio deve essere un elenco di argomenti non vuoto";
+  if (argv.length > START_ARGS_MAX) return `il comando di avvio ha troppi argomenti (massimo ${START_ARGS_MAX})`;
+  for (const a of argv) {
+    if (typeof a !== "string" || !a.trim()) return "ogni argomento del comando di avvio deve essere una stringa non vuota";
+    if (a.length > START_ARG_MAX) return `argomento del comando di avvio troppo lungo (massimo ${START_ARG_MAX} caratteri)`;
+    if (/[\0\r\n]/.test(a)) return "argomento del comando di avvio con caratteri di controllo";
+    if (a.startsWith("/") || a === ".." || a.startsWith("../") || a.includes("/../") || a.endsWith("/..")) return `percorso non ammesso nel comando di avvio: ${a}`;
+  }
+  const [bin] = argv;
+  if (bin.includes("/") || bin.includes("\\")) return `comando di avvio con percorso, non ammesso: ${bin}`;
+  if (!START_RUNTIMES.includes(bin)) return `comando di avvio non ammesso: ${bin} (ammessi: ${START_RUNTIMES.join(", ")})`;
+  const rest = argv.slice(1);
+  const first = rest.findIndex((a) => !a.startsWith("-"));
+  const allowed = RUNTIME_FLAGS[bin] ?? [];
+  for (const a of first < 0 ? rest : rest.slice(0, first)) {
+    if (!allowed.includes(a)) return `flag del runtime non ammesso prima del comando: ${a} (ammessi per ${bin}: ${allowed.join(", ") || "nessuno"})`;
+  }
+  const subcommands = RUNTIME_SUBCOMMANDS[bin];
+  if (subcommands && first >= 0 && !subcommands.includes(rest[first])) {
+    return `sottocomando non ammesso: ${rest[first]} (ammessi per ${bin}: ${subcommands.join(", ")})`;
+  }
+  return null;
+}
+
+export function setStartCommand(task, argv, { by = "utente", remove = false } = {}) {
+  if (remove) {
+    if (!task.app) return { ok: false, error: "il task non dichiara un comando di avvio", app: null };
+    delete task.app;
+    log(task, "comando di avvio rimosso");
+    record(task, { type: "app", text: "Comando di avvio rimosso", by });
+    return { ok: true, app: null };
+  }
+  const error = startCommandError(argv);
+  if (error) return { ok: false, error, app: task.app?.argv ?? null };
+  task.app = { argv: [...argv], by, at: new Date().toISOString() };
+  log(task, `comando di avvio dichiarato: ${task.app.argv.join(" ")}`);
+  record(task, { type: "app", argv: task.app.argv, text: `Comando di avvio dichiarato: ${task.app.argv.join(" ")}`, by });
+  return { ok: true, app: task.app.argv };
+}
+
 // Il consumo di ogni passo che ne ha uno, per `yano status`.
 export const usages = (task) => Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.usage).map(([id, s]) => [id, s.usage]));
 
@@ -957,6 +1021,8 @@ export function summarize(task) {
     worktree: task.worktree,
     ...(task.box ? { container: `yano-${task.team}`, project: task.root } : {}),
     port: task.port,
+    // Il comando di avvio dichiarato per la QA visuale (null = ripiego sugli script npm).
+    app: task.app?.argv ?? null,
     ...(task.paths ? { paths: task.paths } : {}),
     ...(task.paused ? { paused: task.paused } : {}),
     ...(task.review ? { review: { ...task.review, ...(task.approved ? { approved: task.approved } : {}) } } : {}),

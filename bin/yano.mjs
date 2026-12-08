@@ -28,7 +28,7 @@ import * as memory from "../src/memory.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
 import * as design from "../src/design.mjs";
-import { parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory } from "../src/cliargs.mjs";
+import { parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp } from "../src/cliargs.mjs";
 import readline from "node:readline";
 
 const [cmd, ...args] = process.argv.slice(2);
@@ -67,6 +67,7 @@ yano ok <task>               conferma la verifica e chiude il task
 yano no <task> "cosa cambiare"   rifiuta: riapre il team con la nota (come resume)
 yano resume <task> [ruolo] "cosa cambiare"   riesuma un agente o il team, anche a task chiuso
 yano close <task>            chiude gli agenti del task
+yano app <task> [--remove] -- <comando…>   comando di avvio per la QA visuale (quando mancano gli script npm)
 yano model                   livelli, modelli risolti di ogni team e modelli disponibili
 yano model set orchestrator|manager|advisor <modello>   il livello: vale per tutti i team
 yano model set workers <controllori> [<autori> ...]     chi controlla parte dal primo
@@ -1487,6 +1488,11 @@ try {
     await engine({ op: "resume", taskId: r.taskId, roles: r.roles, note: r.note, by: `${env.owner()} da terminale` });
   }
   else if (cmd === "close") await engine({ op: "close", taskId: a });
+  // Comando di avvio della QA visuale: il resto dopo `--` è l'argv, mai passato da una shell.
+  else if (cmd === "app") {
+    const r = parseApp(args);
+    await engine({ op: "app", taskId: r.taskId, argv: r.argv, remove: r.remove, by: `${env.owner()} da terminale` });
+  }
   else if (cmd) throw new Error(`comando sconosciuto: ${cmd} (yano --help)`);
   else console.log(USAGE);
 } catch (e) {

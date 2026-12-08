@@ -18,11 +18,11 @@ const daemon = await import("../src/daemon.mjs");
 const EXPECTED = [
   "yano_teams", "yano_status", "yano_queue", "yano_health", "yano_create_task", "yano_choice", "yano_retry",
   "yano_approve", "yano_close", "yano_recurring", "yano_projects", "yano_git", "yano_service", "yano_logs",
-  "yano_design", "yano_team_import",
+  "yano_design", "yano_team_import", "yano_app",
 ];
 const BASE = ["read", "bash", "edit", "write", "grep", "find", "ls", "codemode", "tool_search"];
 
-test("elenco unico: i 16 strumenti ammessi, nessun base, nessun doppione", () => {
+test("elenco unico: i 17 strumenti ammessi, nessun base, nessun doppione", () => {
   assert.deepEqual([...herdr.ORCHESTRATOR_TOOLS].sort(), [...EXPECTED].sort());
   assert.equal(new Set(herdr.ORCHESTRATOR_TOOLS).size, herdr.ORCHESTRATOR_TOOLS.length);
   for (const b of BASE) assert.ok(!herdr.ORCHESTRATOR_TOOLS.includes(b), `${b} non è ammesso`);
@@ -70,6 +70,16 @@ test("estensione: yano_team_import non promette parametri che il motore ignora",
   for (const name of ["source:", "names:", "all:", "into:"]) assert.match(block, new RegExp(`\\b${name}`), `manca ${name}`);
 });
 
+test("estensione: yano_app è registrato e manda op app (nessuna deriva con l'elenco)", () => {
+  const src = fs.readFileSync(new URL("../extension/yano.ts", import.meta.url), "utf8");
+  const start = src.indexOf('tool("yano_app"');
+  assert.ok(start > 0, "yano_app non è registrato nell'estensione");
+  const block = src.slice(start, src.indexOf("\n", start));
+  assert.match(block, /op:\s*"app"/, "yano_app non manda op:app");
+  for (const name of ["taskId:", "argv:", "remove:"]) assert.match(block, new RegExp(`\\b${name}`), `manca ${name}`);
+  assert.ok(herdr.ORCHESTRATOR_TOOLS.includes("yano_app"), "yano_app non è nell'elenco passato con --tools");
+});
+
 // --- prova in un pty vero, con un modello finto in locale ---
 // Ogni evento SSE si chiude con una riga vuota: senza, il client legge il corpo come errore.
 const SSE = (text) => [
@@ -83,7 +93,7 @@ const SSE = (text) => [
 
 const ANSWER = "RISPOSTA-DEL-MODELLO-FINTO";
 
-test("pty vero: parte, resta vivo, risponde, e il modello vede solo i 16 strumenti", { timeout: 90_000 }, async () => {
+test("pty vero: parte, resta vivo, risponde, e il modello vede solo i 17 strumenti", { timeout: 90_000 }, async () => {
   const tools = [];
   const server = http.createServer((req, res) => {
     let body = "";

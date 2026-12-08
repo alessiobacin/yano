@@ -8932,3 +8932,148 @@ file toccati (solo `await`), `docs/api-contract.md`, `README.md`.
   lo logga. Servirebbe una cancellazione cooperativa, che non c'è.
 - La coda ha una corsia propria: è un cambio rispetto alla catena unica della v12. Non apre nuove
   rotte HTTP, nuovi messaggi MQTT o nuovi comandi `yano`.
+
+---
+
+# Contratto — QA visuale: comando di avvio dichiarato (task t77)
+
+Il runner della QA visuale sapeva avviare solo app con `scripts.dev`/`scripts.start`. Ora il task può
+**dichiarare** il suo comando di avvio: nessuno script fittizio in `package.json`, nessun comando
+arbitrario letto da contenuti non fidati (piano, worktree, `package.json`). Vincolante per CLI,
+motore, estensione e test. Nessuna API HTTP nuova.
+
+## A. Dato persistito nel task
+
+`$YANO_HOME/tasks/<id>.json`:
+
+```json
+"app": { "argv": ["node","bin/yano.mjs","page","serve","--host","127.0.0.1","--port","{port}"], "by": "…", "at": "ISO-8601" }
+```
+
+- `argv` è **argv**, mai una stringa di shell. `{port}` viene sostituito dalla porta riservata del task.
+- Chiave assente = nessun comando dichiarato (ripiego sugli script npm).
+- `summarize()` (e quindi `yano status`) espone `app: string[] | null`.
+
+## B. Operazione MQTT `op:"app"`
+
+**Non è in `TEAM_OPS`**: un team in container non la legge né la comanda. `owns` limita ai team.
+
+| campo | tipo | note |
+|---|---|---|
+| `taskId` | string | obbligatorio |
+| `argv` | string[]? | il comando (omesso con `remove`) |
+| `remove` | boolean? | toglie il comando dichiarato |
+| `by` | string? | chi lo dichiara (default `env.owner()`) |
+
+Risposta `{app: string[]|null}`. Errori `{ok:false,error}`: task sconosciuto; comando mancante o non
+valido (il messaggio nomina la regola violata); `QA visuale in corso su <task>` (un passo in
+`visual_qa`); `il task non dichiara un comando di avvio` (remove senza comando).
+
+## C. CLI `yano app`
+
+```
+yano app <task> [--remove] -- <comando…>
+yano app <task> --remove
+```
+
+`--remove` è l'unico flag di yano. Tutto ciò che segue `--` è il comando del task e **non** passa da
+`splitArgs`: i suoi flag (`--port`, `--host`) non sono interpretati da yano. Senza `--` o senza
+comando: `uso: yano app <task> [--remove] -- <comando…>`. Tool orchestratore: `yano_app({taskId,
+argv?, remove?})`, stessa op; poi `yano_retry` per riprendere. `yano_app` è in
+`ORCHESTRATOR_TOOLS` (17) e quindi davvero passato con `--tools`.
+
+## D. Validazione (fail-closed, pura, in `src/engine.mjs`)
+
+- `argv` array di 1–16 stringhe non vuote, massimo 200 caratteri ciascuna, senza NUL/CR/LF.
+- `argv[0]` in allowlist, **senza separatori di percorso**: `node`, `npm`, `pnpm`, `yarn`, `bun`,
+  `deno`, `python`, `python3`, `ruby`, `php`, `dotnet`. **`npx` non c'è**: scarica ed esegue
+  pacchetti remoti, cioè codice scelto dagli argomenti (rifiutato e documentato).
+- Nessun argomento con percorso assoluto o segmento `..`.
+- **Flag del runtime: allowlist per posizione, non blacklist.** Gli argomenti che iniziano con `-`
+  prima del primo argomento che non è un flag (il programma, o il sottocomando come `run`) sono
+  ammessi solo se nella tabella `RUNTIME_FLAGS` del runtime: `[]` per node, npm, pnpm, yarn, bun,
+  deno, dotnet; `-S/-t` per php; `-w` per ruby; `-u/-B/-O/-m` per python e python3. Tutto il resto
+  è rifiutato. Così le forme che eseguono codice preso dagli argomenti (`--eval=…`, `--print=…`,
+  `--import data:…`, `--require`/`-r`, `-e`/`-c`/`-p` anche attaccate al codice come `-e1` e
+  `-cprint(1)`) non passano, e non ne entra una nuova senza toccare la tabella. I flag **dopo** il
+  programma sono argomenti dell'app (es. `--port`), non del runtime.
+- **Sottocomandi: allowlist (`RUNTIME_SUBCOMMANDS`).** npm, pnpm e yarn: `run`, `start`, `test`;
+  bun, deno e dotnet: `run`. Fuori restano i **lanciatori** che eseguono un programma o un pacchetto
+  scelto dagli argomenti: `npm exec` (`npm exec -- node -e …` esegue davvero), `npm x`, `pnpm dlx`,
+  `pnpm exec`, `yarn dlx`, `bun x`, `deno eval`, `bun eval`. Un runtime senza tabella (node, python,
+  ruby, php) ha il programma come primo argomento non-flag e tutto il resto sono argomenti dell'app.
+- `spawn(comando, argv, …)` con array: **mai** `sh -c`. La validazione si ripete nel runner (il
+  daemon non è l'unico ingresso). Un comando non valido non scrive e non esegue niente.
+- Forme ammesse dalla tabella, provate nei test: `node bin/yano.mjs page serve --host 127.0.0.1
+  --port {port}`, `npm run dev -- --port {port}`, `npm start`, `pnpm run dev`, `yarn run dev`,
+  `bun run main.ts`, `dotnet run --urls http://127.0.0.1:{port}`, `python3 -m http.server {port}`,
+  `php -S 127.0.0.1:{port}`, `deno run --allow-net main.ts`.
+- **Limite dichiarato**: un flag o sottocomando utile ma fuori tabella (es. `node
+  --enable-source-maps`, `yarn dev` senza `run`, `php -d`, `npx`) viene rifiutato con un messaggio
+  che nomina l'argomento e ciò che è ammesso: si allarga la tabella in `src/engine.mjs`, non si
+  aggira nel task.
+
+## E. Runner (`src/visual/checks.mjs`, `src/visual.mjs`, `src/daemon.mjs`)
+
+- **Precedenza**: comando dichiarato nel task → `npm run dev` → `npm start` → errore.
+- **Ambiente isolato**: `cwd = task.worktree ?? task.root`; `HOME`, `YANO_HOME`, `YANO_WORK`, `TMPDIR`
+  dentro `<cartella>/.yano/`; le `YANO_*` ereditate dal motore (es. `YANO_TEAM_TOKEN`) **non**
+  passano al figlio; `PORT=<task.port>` e `HOST=127.0.0.1`.
+- **Porta**: `{port}` ↔ `task.port`; si sonda sempre `http://127.0.0.1:<task.port>/`. Un comando che
+  non usa `{port}` deve ascoltare la stessa porta, altrimenti la QA fallisce con log e motivo.
+- **Log**: stdout+stderr in `<cartella>/.yano/visual/app.log`, fuori da git, troncato a ogni giro. Nel
+  rapporto solo il percorso relativo e il motivo (spawn/HTTP), mai il contenuto.
+- **Stop**: `spawn` detached, `SIGTERM` al gruppo, `SIGKILL` dopo 3 s (timer non referenziato).
+- **Nel container** il comando arriva come argv di `docker exec` (`--app-json '<json>'`), mai come
+  file del worktree.
+- **Senza comando né script**: `nessun comando di avvio: in package.json mancano scripts.dev e
+  scripts.start e il task non dichiara un comando; dichiaralo con "yano app <task> -- node <script>
+  --port {port}" (log: .yano/visual/app.log)`. Le misure restano `not_run` + `notTried`, stato
+  `failed`: niente auto-retry, il coordinatore corregge e riprende con `retry`.
+
+## F. QA, chiave e URL di prova
+
+- URL sempre `http://127.0.0.1:<task.port>/`: nessun URL esterno.
+- Chiave dei modelli: `YANO_VISUAL_LLM` + `YANO_TEAM_TOKEN` (box/gateway) oppure
+  `~/.pi/agent/models.json` sul Mac. `YANO_VISUAL_MODELS`, `YANO_VISUAL_MAX_CALLS`,
+  `YANO_VISUAL_TIMEOUT_MS` invariati.
+- Screenshot inviati solo se URL locale, `NODE_ENV !== "production"` e `YANO_VISUAL !== "off"`.
+  Nessuna chiave né valore nel rapporto o nel log.
+- Nei test le chiavi finte si costruiscono a pezzi (`["sk","finta",tag].join("-")`).
+
+## G. Criteri di accettazione e test
+
+1. `test/visual-app.test.mjs`: app Node senza script npm; PRIMA l'errore nomina `package.json` e
+   `yano app`, DOPO la dichiarazione la fixture risponde 200 su `127.0.0.1:3110`, `/env` mostra
+   l'ambiente confinato, il log porta il marcatore, `stop()` chiude la porta; `runVisual` arriva a
+   `status:"ok"` con 3 misure desktop + 6 mobile `passed` (pagine e modelli finti, nessun browser);
+   fail-closed (`sh -c`, `/etc/passwd`, `../x`, `-e`, `[]`, non stringhe); engine
+   scrive/sostituisce/rimuove `task.app` e `summarize().app`.
+2. `test/cli-args.test.mjs`: `SPECS.app`, `CASES.app`, `parseApp` con il taglio su `--`, i flag del
+   comando non interpretati, `--remove`, task mancante; guardia SPECS/dispatch/USAGE verde.
+3. `test/daemon-visual.test.mjs`: `op:"app"` persiste `task.app` nel file del task, un argv non valido
+   è rifiutato e il file resta identico.
+4. `test/orchestrator-tools.test.mjs`: `yano_app` in `ORCHESTRATOR_TOOLS` (17), script di lancio con
+   17 strumenti nel pty, estensione che registra `yano_app` e manda `op:"app"`.
+5. `test/orchestrator-isolation.test.mjs`, `test/visual.test.mjs`, `test/visual-dom.test.mjs`:
+   rieseguiti (elenco orchestratore e runner toccati).
+
+## H. Ripresa di un task già esistente (t66)
+
+Nessuna modifica al worktree o al branch del task:
+
+```
+yano app t66 -- node bin/yano.mjs page serve --host 127.0.0.1 --port 3100
+yano retry t66 "comando di avvio dichiarato per la pagina di stato: riprova la QA visuale"
+```
+
+Se la porta riservata è diversa: `--port {port}`, che il runner sostituisce con `task.port`.
+
+## I. Limiti dichiarati
+
+- Il comando esegue codice del worktree (`node bin/yano.mjs`): attendibile quanto il task approvato dal
+  coordinatore, non di più. L'allowlist evita shell e percorsi esterni, **non è una sandbox**.
+- `HOME` isolato: chi cerca una configurazione globale nella home non la trova (scelta di sicurezza).
+- Il ripiego npm resta invariato (esegue script del worktree): confine preesistente, non introdotto qui.
+- L'estensione TS non ha test unitari: il cablaggio è coperto dall'assert statico e dal pty; l'op dal
+  test MQTT.

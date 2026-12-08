@@ -605,13 +605,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const dir = task.worktree ?? task.root;
     const remaining = Math.max(0, loadModels().maxCalls - (task.steps[step].calls ?? 0));
     const plan = task.steps.plan?.summary ?? "";
+    // Comando di avvio dichiarato nel task (già validato dall'op `app`), oppure ripiego npm.
+    const app = task.app?.argv ?? null;
     // Il passo è già girato (correzioni dopo un rilievo): si rifà tutto il desktop per le regressioni.
     const recheck = (task.history ?? []).some((h) => h.type === "deliver" && h.kind === "visual" && h.verdict !== "skipped");
-    if (!task.box) return runVisual({ dir, port: task.port, plan, remaining, recheck });
+    if (!task.box) return runVisual({ dir, port: task.port, plan, remaining, recheck, app });
     // Nel container gira la stessa CLI e stampa il rapporto in JSON; anche un'uscita 2 porta il rapporto.
     const planFile = path.join(dir, ".yano", "visual", "plan.txt");
     await boxes.writeFile(task.team, planFile, plan);
-    const args = ["node", path.join(boxes.APP, "src", "visual.mjs"), dir, String(task.port), "--json", "--plan", planFile, "--remaining", String(remaining), ...(recheck ? ["--recheck"] : [])];
+    // Il comando arriva come argv di docker exec: mai un file del worktree.
+    const appArg = app ? ["--app-json", JSON.stringify(app)] : [];
+    const args = ["node", path.join(boxes.APP, "src", "visual.mjs"), dir, String(task.port), "--json", "--plan", planFile, "--remaining", String(remaining), ...(recheck ? ["--recheck"] : []), ...appArg];
     try { return JSON.parse(await boxes.exec(task.team, args)); }
     catch (err) { if (err.stdout) { try { return JSON.parse(err.stdout); } catch {} } throw err; }
   }
@@ -1707,6 +1711,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (!taskId) return [...tasks.values()].map(engine.summarize);
       const task = need(taskId);
       return { ...engine.summarize(task), requestedBy: task.requestedBy, diary: diaryFile(task), pending: task.pending, usage: engine.usages(task), consults: (task.consults ?? []).map((c) => ({ ...c, stepStatus: task.steps[c.step].status })), agents: Object.fromEntries(Object.entries(watchdog.snapshot()).filter(([k]) => k.startsWith(`${task.id}.`))), blockReasons: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.status === "blocked").map(([k, s]) => [k, s.blockReason])), results: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.summary).map(([k, s]) => [k, s.summary])), log: task.log.slice(-15), online: [...online].filter((a) => a.startsWith(`${task.id}.`)) };
+    },
+    // Comando di avvio della QA visuale quando l'app non ha script npm run dev/start (es. una
+    // pagina server-rendered). Lo dichiara il coordinatore; non è in TEAM_OPS: un team in
+    // container non lo comanda. La validazione è del motore (pura), qui si salva e basta.
+    async app({ taskId, argv, remove = false, by = env.owner() } = {}) {
+      const task = need(taskId);
+      if (Object.values(task.steps ?? {}).some((s) => s.status === "visual_qa")) throw new Error(`QA visuale in corso su ${taskId}: il comando di avvio si cambia dopo`);
+      const r = engine.setStartCommand(task, argv, { by, remove });
+      if (!r.ok) throw new Error(r.error);
+      save(task);
+      return { app: r.app };
     },
     async close({ taskId }) {
       const task = need(taskId);
