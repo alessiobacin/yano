@@ -2,10 +2,7 @@
 // consenso/opt-out e approvazione umana. Nessun jitter, nessuna casualità (contratto t71, E).
 import fs from "node:fs";
 import path from "node:path";
-import readline from "node:readline";
-import tty from "node:tty";
-import { execFileSync } from "node:child_process";
-import { presence } from "./notify.mjs";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { HOME } from "./config.mjs";
 import * as projectsApi from "./projects.mjs";
 
@@ -375,102 +372,122 @@ export async function enqueue(project, input = {}, deps = {}) {
   });
 }
 
-const TTY_APPROVE = "l'approvazione si dà dal terminale, non da uno script né da un agente";
-// I seam di test (`confirm`, `presence`) valgono solo con questa variabile: in produzione sono
-// ignorati, così importare il modulo e passare una conferma non approva niente (era la backdoor).
-const testSeams = () => process.env.YANO_TESTS === "1";
+// L'approvazione umana non si basa sul terminale (si aggira con un pty, anche rinominato): serve un
+// codice a uso singolo che yano manda SOLO su Telegram all'utente. L'agente non lo legge, quindi non
+// può approvare, qualunque cosa faccia con pty, PATH o wrapper.
+const CODE_TTL_MS = 5 * 60_000;
+const CODE_FORMAT = /^\d{6}$/;
 
-// Un pty non è un terminale umano: `script(1)`, `expect`, `unbuffer` creano uno pseudo-terminale
-// e ci rilanciano il comando, quindi il "sì" può arrivare da una pipe. Si guarda la catena dei padri.
-const PTY_WRAPPERS = ["script", "expect", "unbuffer"];
+const approvalsFile = () => path.join(dir(), "approvals.json");
+const loadApprovals = () => {
+  const store = readJsonFile(approvalsFile(), null) ?? { version: 1, items: [] };
+  store.items ??= [];
+  return store;
+};
+const saveApprovals = (store) => writeJsonFile(approvalsFile(), store);
+const hashCode = (salt, code) => createHash("sha256").update(`${salt}:${code}`).digest("hex");
 
-function processName(pid) {
-  try { return fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim(); } catch {}
-  try { return String(execFileSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 })).trim(); } catch {}
-  return "";
+// Il codice scade e si consuma: i record vecchi o usati non si tengono.
+function pruneApprovals(store, at) {
+  store.items = store.items.filter((i) => !i.usedAt && Date.parse(i.expiresAt) > at);
 }
 
-function parentOf(pid) {
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-    const rest = stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/);
-    return Number(rest[1]); // stato, ppid, …
-  } catch {}
-  try { return Number(String(execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 })).trim()); } catch {}
-  return 0;
-}
-
-function approvalWrapper() {
-  let pid = process.ppid;
-  for (let i = 0; i < 6 && pid > 1; i++) {
-    const base = processName(pid).replace(/^.*\//, "");
-    if (PTY_WRAPPERS.includes(base)) return base;
-    pid = parentOf(pid);
+// Le voci che il codice copre, già validate: si chiede il codice solo per qualcosa che può partire.
+function approvableTargets(key, all, target, now = Date.now) {
+  const q = loadQueue(key, now);
+  const r = loadRecipients(key);
+  const targets = all ? q.items.filter((i) => i.status === "pending_approval") : q.items.filter((i) => i.id === target);
+  if (!targets.length) throw new Error(all ? "nessuna voce in attesa di approvazione" : `id sconosciuto: ${target}`);
+  for (const item of targets) {
+    // L'opt-out viene prima: una voce annullata dall'opt-out resta rifiutata per il motivo giusto.
+    if (r.items[item.to]?.optedOutAt) throw new Error("destinatario in opt-out");
+    if (item.status !== "pending_approval") throw new Error(`la voce ${item.id} non aspetta l'approvazione`);
   }
-  return null;
+  return targets;
 }
 
-// La risposta si legge dal terminale controllante (`/dev/tty`), non dallo stdin: una pipe non è
-// un umano che scrive.
-function askOnTTY(question) {
-  let fd;
-  try { fd = fs.openSync("/dev/tty", "r"); } catch { throw new Error(`${TTY_APPROVE} (manca /dev/tty)`); }
-  const input = new tty.ReadStream(fd);
-  const rl = readline.createInterface({ input, output: process.stdout, terminal: true });
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (value) => {
-      if (done) return;
-      done = true;
-      rl.close();
-      try { input.destroy(); } catch {}
-      resolve(String(value ?? ""));
-    };
-    rl.on("close", () => finish(""));
-    rl.question(question, finish);
-  });
-}
-
-// Approvazione umana: terminale vero (stdin **e** stdout TTY), nessun wrapper pty nella catena dei
-// padri, utente presente al Mac, e un "sì" scritto sul terminale. Niente di tutto questo si può
-// fornire da codice in produzione: `isTTY` e `confirm` del chiamante sono ignorati senza YANO_TESTS.
+// Due passi: senza `--code` si chiede il codice (va SOLO su Telegram, mai su stdout, log o audit);
+// con `--code` lo si verifica e si approvano esattamente le voci che quel codice copriva.
 export async function approve(project, target, opts = {}, deps = {}) {
   const by = String(opts.by ?? "").trim();
   if (!by) throw new Error('serve --by "<chi>"');
-  const seams = testSeams();
-  const confirm = seams ? (deps.confirm ?? opts.confirm) : null;
-  const presenceFn = (seams && deps.presence) || presence;
-  const interactive = !!(process.stdin.isTTY && process.stdout.isTTY);
-  if (!interactive && !confirm) throw new Error(TTY_APPROVE);
-  const wrapper = seams ? null : approvalWrapper();
-  if (wrapper) throw new Error(`l'approvazione non si dà attraverso ${wrapper}(1): serve un terminale umano`);
-  const where = presenceFn();
-  if (where?.away) throw new Error("sei assente: l'approvazione si dà dal terminale quando sei al Mac");
   const { key } = configured(project);
+  const now = deps.now ?? Date.now;
   const all = target === "--all" || target === true;
-  const preview = loadQueue(key, deps.now ?? Date.now);
-  const ids = all ? preview.items.filter((i) => i.status === "pending_approval").map((i) => i.id) : [target];
-  if (!ids.length) throw new Error(all ? "nessuna voce in attesa di approvazione" : `id sconosciuto: ${target}`);
-  const question = `Approvare ${ids.length === 1 ? `la voce ${ids[0]}` : `${ids.length} voci (${ids.join(",")})`} di WhatsApp per ${key}? Scrivi "sì": `;
-  const answer = await (confirm ?? askOnTTY)(question);
-  if (!/^(s[iì]|yes)$/i.test(String(answer ?? "").trim())) throw new Error("approvazione annullata: serve un sì scritto da te");
+  const code = String(opts.code ?? "").trim();
+
+  if (!code) {
+    const targets = approvableTargets(key, all, target, now);
+    const at = nowMs(now);
+    const value = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    const salt = randomBytes(16).toString("hex");
+    const record = {
+      id: randomBytes(8).toString("hex"), project: key, all, ids: targets.map((i) => i.id), by,
+      salt, hash: hashCode(salt, value), createdAt: iso(at), expiresAt: iso(at + CODE_TTL_MS), usedAt: null,
+    };
+    const store = loadApprovals();
+    pruneApprovals(store, at);
+    store.items.push(record);
+    saveApprovals(store);
+    const discard = () => {
+      const again = loadApprovals();
+      again.items = again.items.filter((i) => i.id !== record.id);
+      saveApprovals(again);
+    };
+    if (typeof deps.deliver !== "function") {
+      discard();
+      throw new Error("il codice arriva solo su Telegram: configura gli avvisi con yano telegram setup");
+    }
+    const what = record.ids.length === 1 ? `la voce ${record.ids[0]}` : `${record.ids.length} voci (${record.ids.join(",")})`;
+    const text = `yano: codice ${value} per approvare ${what} WhatsApp di ${key}. Scade alle ${hhmm(record.expiresAt)} `
+      + `(5 minuti). Scrivilo con: yano whatsapp approve ${key} ${all ? "--all" : record.ids[0]} --by "${by}" --code ${value}`;
+    try {
+      await deps.deliver(text);
+    } catch (err) {
+      discard();
+      throw new Error(`codice non inviato (Telegram): ${err.message}`);
+    }
+    return { requested: true, ids: record.ids, line: "codice inviato su Telegram: rilancia con --code <codice> (scade fra 5 minuti)" };
+  }
+
+  if (!CODE_FORMAT.test(code)) throw new Error("codice non valido: sono 6 cifre");
+  const at = nowMs(now);
+  const store = loadApprovals();
+  pruneApprovals(store, at);
+  let record = null;
+  for (const candidate of store.items) {
+    if (candidate.project !== key || candidate.all !== all || candidate.by !== by) continue;
+    const expected = Buffer.from(candidate.hash, "hex");
+    const given = Buffer.from(hashCode(candidate.salt, code), "hex");
+    if (expected.length === given.length && timingSafeEqual(expected, given)) { record = candidate; break; }
+  }
+  if (!record) throw new Error("codice non valido o scaduto (richiedine uno nuovo)");
+  const q = loadQueue(key, now);
+  const r = loadRecipients(key);
+  for (const id of record.ids) {
+    const item = q.items.find((i) => i.id === id);
+    if (!item) throw new Error(`id sconosciuto: ${id}`);
+    if (r.items[item.to]?.optedOutAt) throw new Error("destinatario in opt-out");
+    if (item.status !== "pending_approval") throw new Error(`la voce ${id} non aspetta l'approvazione`);
+  }
+  record.usedAt = iso(at);
+  saveApprovals(store);
   return withSendLock(key, deps, 30_000, () => {
-    const now = deps.now ?? Date.now;
-    const q = loadQueue(key, now);
-    const r = loadRecipients(key);
-    const targets = all ? q.items.filter((i) => i.status === "pending_approval") : q.items.filter((i) => i.id === target);
-    if (!targets.length) throw new Error(all ? "nessuna voce in attesa di approvazione" : `id sconosciuto: ${target}`);
-    for (const item of targets) {
-      // L'opt-out viene prima: una voce annullata dall'opt-out resta rifiutata per il motivo giusto.
-      if (r.items[item.to]?.optedOutAt) throw new Error("destinatario in opt-out");
-      if (item.status !== "pending_approval") throw new Error(`la voce ${item.id} non aspetta l'approvazione`);
+    const current = loadQueue(key, now);
+    const recipients = loadRecipients(key);
+    for (const id of record.ids) {
+      const item = current.items.find((i) => i.id === id);
+      // Fra la verifica e il lock un opt-out può aver annullato la voce: si ricontrolla qui.
+      if (!item) throw new Error(`id sconosciuto: ${id}`);
+      if (recipients.items[item.to]?.optedOutAt) throw new Error("destinatario in opt-out");
+      if (item.status !== "pending_approval") throw new Error(`la voce ${id} non aspetta l'approvazione`);
       item.status = "queued";
       item.approvedAt = iso(nowMs(now));
       item.approvedBy = by;
       audit(key, { id: item.id, event: "approved", phone: item.to, reason: by });
     }
-    saveQueue(key, q);
-    return { ids: targets.map((i) => i.id), line: `approvate ${targets.length} voci: ${targets.map((i) => i.id).join(",")}` };
+    saveQueue(key, current);
+    return { ids: record.ids, line: `approvate ${record.ids.length} voci: ${record.ids.join(",")}` };
   });
 }
 

@@ -8975,6 +8975,9 @@ Tutto sotto `~/.yano/whatsapp/`, creato da `yano whatsapp setup`, sempre `0600`,
   e preso da `optout`/`consent`/`approve`/`cancel` (D, E). Contenuto `{ pid, at }` e heartbeat.
   Le date dei lock usano il tempo reale (`Date.now`), non l'orologio iniettato: l'orologio finto serve
   agli intervalli e alla scadenza degli stati, non a far scadere un lock vivo.
+- `approvals.json`: `{ "version": 1, "items": [ { "id", "project", "all", "ids", "by", "salt",
+  "hash", "createdAt", "expiresAt", "usedAt" } ] }` — i codici di approvazione, **solo come hash**
+  (sha256 con salt), scadenza 5 minuti, uso singolo; mai il codice in chiaro.
 - `<key>/audit.jsonl`: una riga JSON per transizione: `{ "at", "project", "id", "event", "phone",
   "reason"? }`. **`phone` mascherato** (`+39***1234`), mai il testo, mai un token, mai un URL.
 
@@ -9185,24 +9188,32 @@ coda` di `yano whatsapp status` e `list`, che mostra anche lo stato dell'avviso 
 Le voci non si perdono: restano `queued` e ripartono il giorno dopo. Il tetto non si aggira in nessun
 modo: non c'è un flag per superarlo, solo il canale ufficiale o un tetto diverso scelto dall'utente.
 
-## H. Approvazione umana (obbligatoria)
+## H. Approvazione umana (obbligatoria, con codice su Telegram)
 
-- Ogni `send` nasce `pending_approval`. Solo `yano whatsapp approve <progetto> <id|--all> --by "<chi>"`
-  la porta `queued` (registra `approvedBy`/`approvedAt` e una riga di audit `approved`).
-- **Solo dal terminale interattivo, con un sì scritto**: `approve` richiede `process.stdin.isTTY` **e**
-  `process.stdout.isTTY`, rifiuta un pty finto nella catena dei padri (`script(1)`, `expect`,
-  `unbuffer`: `l'approvazione non si dà attraverso script(1): serve un terminale umano`), richiede che
-  tu sia al Mac (`presence().away` falso: `sei assente: l'approvazione si dà dal terminale quando sei
-  al Mac`), legge la risposta dal terminale controllante (`/dev/tty`, non dallo stdin) e accetta solo un
-  `sì` digitato (senza risposta: `approvazione annullata: serve un sì scritto da te`).
-  `isTTY` e `confirm` passati dal chiamante sono **ignorati**: i seam `confirm`/`presence` esistono solo
-  con `YANO_TESTS=1`, che il `guard` non lascia impostare agli agenti. L'orchestratore non ha un
-  percorso per approvare — nessuno strumento nuovo, nessuna shell — e lo stesso vale per i team.
-- Gli agenti non possono approvare né inviare: `src/guard.mjs` blocca `yano whatsapp …` nel bash degli
-  agenti («invii WhatsApp e approvazioni passano dall'utente»).
+- Ogni `send` nasce `pending_approval`. Solo `yano whatsapp approve <progetto> <id|--all> --by "<chi>"
+  --code <codice>` la porta `queued` (registra `approvedBy`/`approvedAt` e una riga di audit `approved`).
+- **La prova è un codice a uso singolo, non il terminale.** Il terminale non è più una prova: si aggira
+  con un pty, anche rinominato o allocato da codice (Python `pty`, `script` copiato). Quindi:
+  1. `yano whatsapp approve <progetto> <id|--all> --by "<chi>"` **senza `--code`** genera un codice di
+     6 cifre, lo salva **solo come hash** (`$YANO_HOME/whatsapp/approvals.json`, `0600`) con scadenza
+     **5 minuti** e le voci coperte, e lo manda **soltanto su Telegram** all'utente (chat già
+     configurata con `yano telegram setup`). Il comando stampa solo
+     `codice inviato su Telegram: rilancia con --code <codice> (scade fra 5 minuti)`: il codice non
+     compare mai in stdout, nei log, in chat dell'agente o in `audit.jsonl`.
+  2. l'utente scrive il codice nel terminale:
+     `yano whatsapp approve <progetto> <id|--all> --by "<chi>" --code 123456`.
+  3. il codice si verifica in tempo costante (`timingSafeEqual` su sha256 con salt), deve essere dello
+     stesso progetto, stesso `--by` e stesso insieme di voci (`--all` o l'id), e si **consuma**: un
+     secondo uso è `codice non valido o scaduto`. Scaduto vale lo stesso. Un codice di un altro progetto
+     non vale.
+- Se Telegram non è configurato o la consegna fallisce, il codice viene scartato e il comando dà
+  `codice non inviato (Telegram): …`: senza canale non si approva, e non si ritenta in ciclo.
+- Un agente **non può leggere** il codice (non passa da chat, log o file in chiaro) e quindi non può
+  approvare: qualunque pty, PATH o wrapper usi, senza `--code` ottiene solo una richiesta. Resta vietato
+  anche l'accesso diretto: `src/guard.mjs` blocca `yano whatsapp …` e `YANO_TESTS=1` nel bash degli
+  agenti. L'orchestratore non ha un percorso per approvare — nessuno strumento nuovo, nessuna shell.
 - Chat e Telegram possono solo **avvisare**: la notifica di un invio in attesa contiene il comando
-  esatto da lanciare (`yano whatsapp approve <progetto> w7 --by "<tuo nome>"`). Non esiste un codice o
-  una frase in chat che valga come approvazione.
+  esatto da lanciare (`yano whatsapp approve <progetto> w7 --by "<tuo nome>"`).
 - Nessun flag `--yes`/`--now`: non esiste un percorso che salti l'approvazione.
 
 ## I. CLI `yano whatsapp`, input, output, errori
@@ -9216,7 +9227,8 @@ Tutti gli errori sono `Error` con messaggio in italiano, exit 1 (come gli altri 
 | `yano whatsapp consent <progetto> --phone +39… --source "<come>" [--name …]` | numero E.164 | `<phone> con consenso (fonte: <source>)` |
 | `yano whatsapp optout <progetto> --phone +39…` | numero E.164 | `<phone> in opt-out; annullate n voci in coda` |
 | `yano whatsapp send <progetto> --to +39… --text "…" [--key <chiave>]` | testo 1..4096 | `accodato <wN> per <phone>: aspetta la tua approvazione (yano whatsapp approve <progetto> wN)`; con `--key` già vista: `già accodato <wN> …` |
-| `yano whatsapp approve <progetto> <id\|--all> --by "<chi>"` | solo terminale (TTY) | `approvate n voci: <id,…>`; senza TTY: `l'approvazione si dà dal terminale, non da uno script né da un agente` |
+| `yano whatsapp approve <progetto> <id\|--all> --by "<chi>"` senza `--code` | — | `codice inviato su Telegram: rilancia con --code <codice> (scade fra 5 minuti)`; senza Telegram: `codice non inviato (Telegram): …` |
+| `yano whatsapp approve <progetto> <id\|--all> --by "<chi>" --code <6 cifre>` | codice ricevuto su Telegram | `approvate n voci: <id,…>`; codice errato/scaduto/riusato: `codice non valido o scaduto (richiedine uno nuovo)` |
 | `yano whatsapp list [<progetto>] [--all]` | — | `w1  queued     +39***1234  2026-12-04 10:00  invio 10:01` / `pending_approval` con `aspetta te: yano whatsapp approve …`; `--all` include `sent`/`cancelled` |
 | `yano whatsapp cancel <progetto> <id>` | — | `annullata <id>`; errore se `sending`/`sent` |
 | `yano whatsapp off <progetto>` | — | `WhatsApp per <progetto>: spento (coda intatta)` |
@@ -9329,11 +9341,12 @@ più nulla).
 - **Perimetro progetti**: destinatari, coda e audit stanno sotto `$YANO_HOME/whatsapp/<key>`, `0600`,
   raggiunti solo con un progetto registrato e con nome derivato dal percorso (nessun `..`, nessun
   percorso libero).
-- **Approvazione umana**: nessun percorso che invii senza `approve`; `approve` richiede un terminale
-  vero (stdin e stdout TTY) e un sì scritto, e gli agenti sono esclusi da `yano whatsapp` dal `guard`,
-  che blocca anche i pty finti (`script(1)`, `expect`, `unbuffer`, anche con prefissi `env`/`VAR=…`/
-  `nohup`), le chiamate a `whatsapp`/`src/whatsapp.mjs` da un interprete e `YANO_TESTS=1`.
-  L'orchestratore non ha strumenti né shell per approvare: al massimo riporta il comando all'utente.
+- **Approvazione umana**: nessun percorso che invii senza `approve`, e approvare richiede un codice a
+  uso singolo che arriva **solo** sul Telegram dell'utente (hash su disco, scadenza 5 minuti, uso
+  singolo): il terminale non è più una prova e non conta se è un pty vero o finto. Gli agenti sono
+  esclusi da `yano whatsapp …` dal `guard`; non possono leggere
+  il codice, quindi non possono approvare. L'orchestratore non ha strumenti né shell per approvare: al
+  massimo riporta il comando all'utente.
 - **Nessuna elusione**: intervallo fisso dichiarato, nessun ritardo casuale, nessuna variazione per
   sembrare umani; il tetto giornaliero è un limite duro e il superamento produce un avviso che invita
   al canale ufficiale, non un aggiramento.
@@ -9352,11 +9365,11 @@ più nulla).
 - Nessuna UI: chi non usa il terminale riceve l'avviso con il comando da lanciare. L'approvazione non
   si delega, nemmeno all'orchestratore: è una scelta dell'utente, dal suo terminale.
 - La guardia è un'euristica sul bash degli agenti, come il resto di `src/guard.mjs`: un processo locale
-  che importa il modulo **e** imposta da sé `YANO_TESTS=1` non è fermato a runtime (i seam servono ai
-  test). Il riconoscimento dei pty si basa sulla catena dei processi padri (`script`/`expect`/
-  `unbuffer`): un wrapper con un altro nome non è riconosciuto. `presence()` è affidabile su macOS
-  (`ioreg`); altrove risponde "presente", quindi lì il gate è il terminale + conferma. La via reale
-  resta il terminale; l'orchestratore non ha shell per approvare.
+  che importa il modulo può al massimo **chiedere** un codice (che va su Telegram dell'utente), non
+  approvare: il codice è la prova e non è leggibile da codice.
+  Il codice richiede Telegram configurato: senza canale gli invii restano `pending_approval` (limite
+  dichiarato, non un aggiramento). Il codice viaggia in un messaggio Telegram: chi legge quella chat
+  legge il codice — è l'utente.
 - Il ramo `whatsapp_limit` dell'estensione è solo testo mostrato all'orchestratore: non ha un test
   automatico (l'estensione si prova a mano in un pty, come gli altri rami `notify`); la parte
   verificabile — evento MQTT con i campi giusti, `limitWarn` `none`→`pending`→`delivered`, `away` e

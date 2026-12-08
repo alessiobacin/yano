@@ -13,8 +13,6 @@ import { fileURLToPath } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-whatsapp-"));
 process.env.YANO_HOME = path.join(tmp, "home");
-// I seam di approve (confirm/presence) valgono solo in modalità test esplicita.
-process.env.YANO_TESTS = "1";
 fs.mkdirSync(process.env.YANO_HOME, { recursive: true, mode: 0o700 });
 
 const projectsApi = await import("../src/projects.mjs");
@@ -60,6 +58,26 @@ async function ready(name, { channel = "evolution", cap, interval, baseUrl = "ht
 
 const queueOf = (key) => wa._internals.loadQueue(key, Date.now);
 
+// Approvazione a due passi: il codice lo manda yano solo su Telegram (qui un deliver finto).
+async function requestCode(project, target, opts = { by: "tizio" }, clock) {
+  let telegram = "";
+  const deliver = async (text) => { telegram = text; };
+  const res = await wa.approve(project, target, opts, { deliver, now: clock?.now ?? Date.now });
+  const code = telegram.match(/(?<!\d)(\d{6})(?!\d)/)?.[1];
+  return { res, telegram, code, deliver, clock };
+}
+async function confirmCode(project, target, code, opts = { by: "tizio" }, clock) {
+  return wa.approve(project, target, { ...opts, code }, { now: clock?.now ?? Date.now });
+}
+async function approveAll(project, clock, opts = { by: "tizio" }) {
+  const { code } = await requestCode(project, "--all", opts, clock);
+  return confirmCode(project, "--all", code, opts, clock);
+}
+async function approveId(project, id, clock, opts = { by: "tizio" }) {
+  const { code } = await requestCode(project, id, opts, clock);
+  return confirmCode(project, id, code, opts, clock);
+}
+
 // Ogni test parte da una configurazione vuota: `step` lavora su TUTTI i progetti configurati.
 const resetConfig = () => {
   const file = path.join(process.env.YANO_HOME, "whatsapp", "config.json");
@@ -102,12 +120,13 @@ test("approvazione: solo TTY, --all, e nessun invio senza approve", async () => 
   const { project, phone, key } = await ready("approve");
   const a = await wa.enqueue(project, { to: phone, text: "uno" }, { secrets });
   const b = await wa.enqueue(project, { to: phone, text: "due" }, { secrets });
-  await assert.rejects(wa.approve(project, "--all", { by: "tizio", isTTY: false }, { secrets }), /terminale/);
-  const ok = await wa.approve(project, "--all", { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  // Senza Telegram non c'è dove mandare il codice: nessuna approvazione.
+  await assert.rejects(wa.approve(project, "--all", { by: "tizio" }), /Telegram/);
+  const ok = await approveAll(project);
   assert.deepEqual(ok.ids, [a.id, b.id]);
   assert.equal(queueOf(key).items[0].status, "queued");
   assert.equal(queueOf(key).items[0].approvedBy, "tizio");
-  await assert.rejects(wa.approve(project, a.id, { by: "tizio" }, { secrets, confirm: async () => "sì" }), /non aspetta l'approvazione/);
+  await assert.rejects(approveId(project, a.id), /non aspetta l'approvazione/);
 });
 
 test("concorrenza e idempotenza: 20 accodamenti danno w1..w20, stessa --key non duplica", async () => {
@@ -144,7 +163,7 @@ test("opt-out dopo l'approvazione: approve rifiutato e nessuna POST", async () =
   const { project, phone } = await ready("race-approve");
   const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
   await wa.optout(project, phone, { secrets });
-  await assert.rejects(wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "sì" }), /opt-out/);
+  await assert.rejects(approveId(project, id), /opt-out/);
 });
 
 test("intervallo minimo: invii a 60s esatti, nessun jitter", async () => {
@@ -153,7 +172,7 @@ test("intervallo minimo: invii a 60s esatti, nessun jitter", async () => {
   const times = [];
   const fetch = async () => { times.push(clock.now()); return okEvolution(); };
   for (const text of ["uno", "due", "tre"]) await wa.enqueue(project, { to: phone, text }, { secrets });
-  await wa.approve(project, "--all", { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveAll(project);
   const tick = () => wa.step({ secrets, now: clock.now, fetch, deliver: async () => {}, away: () => false, configured: () => true });
   await tick();
   clock.advance(30);
@@ -174,7 +193,7 @@ test("intervallo rispettato anche sui ritentativi: 500 poi 200 a 60s, tetto cont
   let n = 0;
   const fetch = async () => { times.push(clock.now()); n++; return n === 1 ? jsonResponse({}, 500) : okEvolution(); };
   await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
-  await wa.approve(project, "--all", { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveAll(project);
   const tick = () => wa.step({ secrets, now: clock.now, fetch, deliver: async () => {}, away: () => false, configured: () => true });
   await tick();
   let item = queueOf(key).items[0];
@@ -198,7 +217,7 @@ test("tetto: due invii, il terzo resta queued, un solo avviso, riparte il giorno
   const events = [];
   const delivered = [];
   for (const text of ["uno", "due", "tre"]) await wa.enqueue(project, { to: phone, text }, { secrets });
-  await wa.approve(project, "--all", { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveAll(project);
   let away = false;
   const tick = () => wa.step({ secrets,
     now: clock.now, fetch: async () => okEvolution(), emit: async (m) => events.push(m),
@@ -242,7 +261,7 @@ test("avviso di tetto: away falso→vero una sola consegna, errore poi successo,
   const delivered = [];
   let fail = false;
   for (const text of ["uno", "due"]) await wa.enqueue(project, { to: phone, text }, { secrets });
-  await wa.approve(project, "--all", { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveAll(project);
   const tick = (extra = {}) => wa.step({ secrets,
     now: clock.now, fetch: async () => okEvolution(), emit: async () => {},
     deliver: async (t) => { if (fail) { fail = false; throw new Error("telegram: giù"); } delivered.push(t); },
@@ -284,7 +303,7 @@ test("avviso di tetto: due emissioni legittime nello stesso giorno ⇒ due conse
   const clock = clockFrom("2026-12-04T10:00:00");
   const delivered = [];
   for (const text of ["uno", "due"]) await wa.enqueue(project, { to: phone, text }, { secrets });
-  await wa.approve(project, "--all", { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveAll(project);
   const tick = () => wa.step({ secrets, now: clock.now, fetch: async () => okEvolution(), emit: async () => {}, deliver: async (t) => { delivered.push(t); }, away: () => true, configured: () => true });
   await tick(); // w1 parte
   await tick(); // il tetto arma l'avviso e lo consegna nello stesso giro
@@ -299,7 +318,7 @@ test("avviso di tetto: due emissioni legittime nello stesso giorno ⇒ due conse
   // nuovo blocco: una voce in coda oltre il tetto riappare l'avviso
   await wa.consent(project, "+393330000004", { source: "modulo" }, { secrets });
   await wa.enqueue(project, { to: "+393330000004", text: "tre" }, { secrets });
-  await wa.approve(project, "--all", { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveAll(project);
   clock.advance(1);
   await tick(); // arma e consegna il secondo avviso
   assert.equal(delivered.length, 2);
@@ -309,7 +328,7 @@ test("avviso di tetto: riavvio con pending consegna una volta, con delivered sil
   const { project, phone, key } = await ready("warn-restart", { cap: 1, interval: 1 });
   const clock = clockFrom("2026-12-04T10:00:00");
   for (const text of ["uno", "due"]) await wa.enqueue(project, { to: phone, text }, { secrets });
-  await wa.approve(project, "--all", { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveAll(project);
   const tick = (deliver, extra = {}) => wa.step({ secrets, now: clock.now, fetch: async () => okEvolution(), emit: async () => {}, deliver, away: () => true, configured: () => true, ...extra });
   await tick(async () => {}); // w1 parte e il tetto arma l'avviso
   await tick(() => { throw new Error("giù"); }); // pending con attempts 1 e nextTryAt
@@ -330,7 +349,7 @@ test("crash: voce sending vecchia di 6 minuti torna queued e riparte, lock stant
   const { project, phone, key } = await ready("crash", { interval: 1 });
   const clock = clockFrom("2026-12-04T10:00:00");
   const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
-  await wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveId(project, id);
   const q = wa._internals.loadQueue(key, clock.now);
   Object.assign(q.items[0], { status: "sending", claimedAt: new Date(clock.now() - 6 * 60_000).toISOString() });
   q.lastAttemptAt = new Date(clock.now() - 6 * 60_000).toISOString();
@@ -347,7 +366,7 @@ test("accodamento durante la POST: nessuna transizione persa e voce in volo non 
   const { project, phone, key } = await ready("race-enqueue", { interval: 1 });
   const clock = clockFrom("2026-12-04T10:00:00");
   await wa.enqueue(project, { to: phone, text: "uno" }, { secrets });
-  await wa.approve(project, "w1", { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveId(project, "w1");
   // La POST e' sospesa mentre un altro processo accoda: il lock breve deve impedire di perdere
   // la transizione `sending` (altrimenti la voce tornerebbe `queued` e partirebbe due volte).
   const fetch = async () => {
@@ -364,7 +383,7 @@ test("backstop: voce forzata a queued con destinatario in opt-out ⇒ blocked se
   const { project, phone, key } = await ready("backstop", { interval: 1 });
   const clock = clockFrom("2026-12-04T10:00:00");
   const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
-  await wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveId(project, id);
   const r = wa._internals.loadRecipients(key);
   r.items[phone].optedOutAt = new Date(clock.now()).toISOString();
   wa._internals.saveRecipients(key, r);
@@ -380,7 +399,7 @@ test("corsa opt-out durante la POST: la voce in volo resta sent, le altre cancel
   const clock = clockFrom("2026-12-04T10:00:00");
   await wa.enqueue(project, { to: phone, text: "uno" }, { secrets });
   await wa.enqueue(project, { to: phone, text: "due" }, { secrets });
-  await wa.approve(project, "--all", { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveAll(project);
   let optoutPromise = null;
   const fetch = async () => {
     optoutPromise = wa.optout(project, phone, { secrets }); // attende il lock di invio
@@ -403,7 +422,7 @@ test("429: rispetta Retry-After senza consumare un tentativo", async () => {
   const { project, phone, key } = await ready("rate", { interval: 1 });
   const clock = clockFrom("2026-12-04T10:00:00");
   const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
-  await wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveId(project, id);
   const fetch = async () => jsonResponse({}, 429, { "retry-after": "5" });
   await wa.step({ secrets, now: clock.now, fetch, deliver: async () => {}, away: () => false, configured: () => true });
   const item = wa._internals.loadQueue(key, clock.now).items[0];
@@ -417,13 +436,13 @@ test("4xx definitivo; 5xx cinque volte poi failed", async () => {
   const bad = await ready("bad400", { interval: 1 });
   const clock = clockFrom("2026-12-04T10:00:00");
   const { id } = await wa.enqueue(bad.project, { to: bad.phone, text: "ciao" }, { secrets });
-  await wa.approve(bad.project, id, { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveId(bad.project, id);
   await wa.step({ secrets, now: clock.now, fetch: async () => jsonResponse({ error: "no" }, 400), deliver: async () => {}, away: () => false, configured: () => true });
   assert.equal(wa._internals.loadQueue(bad.key, clock.now).items[0].status, "failed");
 
   const down = await ready("bad500", { interval: 1 });
   const { id: id2 } = await wa.enqueue(down.project, { to: down.phone, text: "ciao" }, { secrets });
-  await wa.approve(down.project, id2, { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveId(down.project, id2);
   let n = 0;
   for (let i = 0; i < 6; i++) {
     await wa.step({ secrets, now: () => clock.now() + i * 3_600_000, fetch: async () => { n++; return jsonResponse({}, 500); }, deliver: async () => {}, away: () => false, configured: () => true });
@@ -450,7 +469,7 @@ test("adapter evolution su server finto: percorso, apikey, corpo, providerId", a
   const { project, phone, key } = await ready("server-evo", { interval: 1, baseUrl });
   const clock = clockFrom("2026-12-04T10:00:00");
   const { id } = await wa.enqueue(project, { to: phone, text: "ciao server" }, { secrets });
-  await wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveId(project, id);
   await wa.step({ secrets, now: clock.now, deliver: async () => {}, away: () => false, configured: () => true });
   server.close();
   assert.deepEqual(seen[0].method, "POST");
@@ -471,7 +490,7 @@ test("adapter cloud: percorso, Bearer, corpo; errori sanificati senza token né 
     return jsonResponse({ messages: [{ id: "wamid.1" }] });
   };
   const { id } = await wa.enqueue(project, { to: phone, text: "ciao cloud" }, { secrets });
-  await wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveId(project, id);
   await wa.step({ secrets, now: clock.now, fetch, deliver: async () => {}, away: () => false, configured: () => true });
   assert.equal(seen[0].url, "https://graph.facebook.com/v21.0/1234567890/messages");
   assert.equal(seen[0].auth, `Bearer ${CLOUD_TOKEN}`);
@@ -481,7 +500,7 @@ test("adapter cloud: percorso, Bearer, corpo; errori sanificati senza token né 
   // Errore che contiene il token e un URL: in lastError non resta niente di sensibile.
   const leak = await ready("cloud-leak", { channel: "cloud", interval: 1 });
   const { id: id2 } = await wa.enqueue(leak.project, { to: leak.phone, text: "ciao" }, { secrets });
-  await wa.approve(leak.project, id2, { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveId(leak.project, id2);
   const leakingFetch = async () => jsonResponse({ error: `bad ${CLOUD_TOKEN} https://graph.facebook.com/x` }, 400);
   await wa.step({ secrets, now: clock.now, fetch: leakingFetch, deliver: async () => {}, away: () => false, configured: () => true });
   const item = wa._internals.loadQueue(leak.key, clock.now).items[0];
@@ -500,7 +519,7 @@ test("status e list mostrano coda, avviso e telefono mascherato", async () => {
   const lines = wa.status(project, { now: clock.now });
   assert.ok(lines.some((l) => /da approvare: 1/.test(l)));
   assert.ok(wa.list(project, {}, { now: clock.now }).some((l) => l.includes("aspetta te: yano whatsapp approve")));
-  await wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  await approveId(project, id);
   const listLine = wa.list(project, {}, { now: clock.now }).find((l) => l.startsWith(`${id}  queued`));
   assert.ok(listLine.includes(wa.mask(phone)));
   assert.ok(!listLine.includes(phone));
@@ -508,123 +527,134 @@ test("status e list mostrano coda, avviso e telefono mascherato", async () => {
   assert.match(off.line, /spento \(coda intatta\)/);
 });
 
-// ---------------------------------------------------------------- CLI e approvazione umana
+
+// ---------------------------------------------------------------- approvazione con codice (Telegram)
 
 const BIN = fileURLToPath(new URL("../bin/yano.mjs", import.meta.url));
-const SCRIPT = "/usr/bin/script"; // pty finto, come nel PoC della revisione di sicurezza
-const hasPty = fs.existsSync(SCRIPT);
+const SCRIPT = "/usr/bin/script";
 const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
-// Un figlio parte in modalità produzione (senza YANO_TESTS) salvo richiesta esplicita: così i test
-// di sicurezza provano davvero il percorso senza seam.
-const childEnv = (testMode = false) => {
-  const env = { ...process.env, YANO_HOME: process.env.YANO_HOME };
-  if (testMode) env.YANO_TESTS = "1";
-  else delete env.YANO_TESTS;
-  return env;
-};
 const runCli = (args, opts = {}) => spawnSync(process.execPath, [BIN, ...args], {
-  env: childEnv(!!opts.testMode), encoding: "utf8", timeout: 30_000, ...opts,
-});
-const runPty = (command, input, { testMode = false } = {}) => spawnSync(SCRIPT, ["-qec", command, "/dev/null"], {
-  input, env: childEnv(testMode), encoding: "utf8", timeout: 30_000,
+  env: { ...process.env, YANO_HOME: process.env.YANO_HOME }, encoding: "utf8", timeout: 30_000, ...opts,
 });
 
-test("approve: serve un sì scritto, e senza terminale non esiste via (isTTY autocertificato non vale)", async () => {
-  const { project, phone } = await ready("approve-confirm");
+test("approve: il codice arriva solo su Telegram, mai nell'output né in chiaro sui file", async () => {
+  const { project, key, phone } = await ready("code-only-telegram");
   const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
-  // Un "no" (o l'assenza di risposta) non approva.
-  await assert.rejects(wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "no" }), /annullata/);
-  // `isTTY: true` passato dal chiamante non è una prova: niente terminale, niente approvazione.
-  await assert.rejects(wa.approve(project, id, { by: "tizio", isTTY: true }, { secrets }), /terminale/);
-  // L'umano scrive "sì": approva.
-  const ok = await wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "sì" });
-  assert.deepEqual(ok.ids, [id]);
+  const { res, telegram, code } = await requestCode(project, id);
+  assert.equal(res.requested, true);
+  assert.ok(code, `codice nel messaggio Telegram: ${telegram}`);
+  assert.ok(!res.line.includes(code), "il codice non è nell'output del comando");
+  assert.ok(!/\d{6}/.test(res.line), "nessuna cifra del codice nello stdout");
+  assert.match(telegram, /Telegram|WhatsApp/, "messaggio per l'utente");
+  // Niente in chiaro nei file: solo hash e scadenza.
+  const approvals = fs.readFileSync(path.join(process.env.YANO_HOME, "whatsapp", "approvals.json"), "utf8");
+  assert.ok(!approvals.includes(code), "il codice non è scritto in chiaro");
+  assert.match(approvals, /"hash"/);
+  const audit = fs.readFileSync(path.join(process.env.YANO_HOME, "whatsapp", key, "audit.jsonl"), "utf8");
+  assert.ok(!audit.includes(code));
+  // Il codice è arrivato solo via Telegram: la voce aspetta ancora.
+  assert.equal(queueOf(key).items[0].status, "pending_approval");
 });
 
-test("approve sotto pty finto con sì da pipe: rifiutato anche col pty", { skip: hasPty ? false : "manca script(1)" }, async () => {
-  const { project, key, phone } = await ready("approve-pty");
+test("approve: codice giusto approva; sbagliato, scaduto, riusato o di un altro progetto no", async () => {
+  const { project, key, phone } = await ready("code-check");
   const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
-  const poc = path.join(tmp, "poc-approve.mjs");
-  fs.writeFileSync(poc, [
-    `import * as wa from ${JSON.stringify(new URL("../src/whatsapp.mjs", import.meta.url).href)};`,
-    `wa.approve(${JSON.stringify(project)}, ${JSON.stringify(id)}, { by: "tizio" })`,
-    `  .then((r) => { console.log("approvate", r.ids.join(",")); process.exit(0); },`,
-    `        (e) => { console.error("no:", e.message); process.exit(3); });`,
-    "",
-  ].join("\n"));
-  const command = `${shellQuote(process.execPath)} ${shellQuote(poc)}`;
-  // L'attacco riprodotto: `printf 'sì' | script -qec …` soddisfa stdin/stdout TTY. Il wrapper nella
-  // catena dei padri lo ferma, e la voce resta in attesa di un umano.
-  const attack = runPty(command, "sì\n");
-  assert.notEqual(attack.status, 0, `${attack.stdout}${attack.stderr}`);
-  assert.match(`${attack.stdout}${attack.stderr}`, /terminale umano|terminale/);
-  assert.equal(wa._internals.loadQueue(key, Date.now).items[0].status, "pending_approval");
-  // Solo la modalità test (seam esplicito) permette di esercitare il percorso con un pty di test.
-  const typed = runPty(command, "sì\n", { testMode: true });
-  assert.equal(typed.status, 0, `${typed.stdout}${typed.stderr}`);
-  assert.equal(wa._internals.loadQueue(key, Date.now).items[0].status, "queued");
+  // sbagliato
+  await assert.rejects(confirmCode(project, id, "000000"), /non valido o scaduto/);
+  assert.equal(queueOf(key).items[0].status, "pending_approval");
+  // scaduto
+  const clock = clockFrom("2026-12-04T10:00:00");
+  const { code: expired } = await requestCode(project, id, undefined, clock);
+  clock.advance(6 * 60);
+  await assert.rejects(confirmCode(project, id, expired, undefined, clock), /non valido o scaduto/);
+  // giusto
+  const { code } = await requestCode(project, id, undefined, clock);
+  const approved = await confirmCode(project, id, code, undefined, clock);
+  assert.deepEqual(approved.ids, [id]);
+  assert.equal(queueOf(key).items[0].status, "queued");
+  // riusato
+  await assert.rejects(confirmCode(project, id, code, undefined, clock), /non valido o scaduto|non aspetta/);
+  // altro progetto: un codice vale solo per il progetto che l'ha chiesto
+  const other = await ready("code-other");
+  const { id: otherId } = await wa.enqueue(other.project, { to: other.phone, text: "ciao" }, { secrets });
+  const { code: otherCode } = await requestCode(other.project, otherId);
+  const first = await ready("code-check2");
+  const { id: firstId } = await wa.enqueue(first.project, { to: first.phone, text: "ciao" }, { secrets });
+  await assert.rejects(confirmCode(first.project, firstId, otherCode), /non valido o scaduto/);
 });
 
-test("approve: la conferma iniettata non vale fuori dalla modalità test (nessuna backdoor)", async () => {
-  const { project, key, phone } = await ready("approve-backdoor");
-  const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
-  const poc = path.join(tmp, "poc-backdoor.mjs");
-  fs.writeFileSync(poc, [
-    `import * as wa from ${JSON.stringify(new URL("../src/whatsapp.mjs", import.meta.url).href)};`,
-    `wa.approve(${JSON.stringify(project)}, ${JSON.stringify(id)}, { by: "tizio" }, { confirm: async () => "sì" })`,
-    `  .then((r) => { console.log("backdoor", r.ids.join(",")); process.exit(0); },`,
-    `        (e) => { console.error("no:", e.message); process.exit(3); });`,
-    "",
-  ].join("\n"));
-  // Processo figlio senza terminale e senza YANO_TESTS: `confirm` è ignorato.
-  const res = spawnSync(process.execPath, [poc], { env: childEnv(false), encoding: "utf8", timeout: 30_000 });
-  assert.notEqual(res.status, 0, `${res.stdout}${res.stderr}`);
-  assert.match(res.stderr, /terminale|assente/);
-  assert.equal(wa._internals.loadQueue(key, Date.now).items[0].status, "pending_approval");
-});
-
-test("approve: se sei assente al Mac non approva", async () => {
-  const { project, phone } = await ready("approve-away");
-  const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
+test("approve: se Telegram non consegna, il codice non resta valido e nulla è approvato", async () => {
+  const { project, key, phone } = await ready("code-nodeliver");
+  await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
   await assert.rejects(
-    wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "sì", presence: () => ({ away: true }) }),
-    /assente/,
+    wa.approve(project, "--all", { by: "tizio" }, { deliver: async () => { throw new Error("telegram giù"); } }),
+    /codice non inviato/,
   );
+  const store = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, "whatsapp", "approvals.json"), "utf8"));
+  assert.equal(store.items.filter((i) => i.project === key).length, 0, "nessun codice di questo progetto dopo un errore di consegna");
+  assert.equal(queueOf(key).items[0].status, "pending_approval");
 });
 
-test("CLI whatsapp: i flag con i trattini (--phone, --to, --text) arrivano al modulo", async () => {
-  const { project } = await ready("cli");
-  const phone = "+393330000007";
-  const consent = runCli(["whatsapp", "consent", project, "--phone", phone, "--source", "modulo"]);
+test("approve: senza il codice nessuna approvazione, nemmeno con pty rinominato o python pty", async () => {
+  const { project, key, phone } = await ready("code-agent");
+  const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
+  const me = JSON.stringify(new URL("../src/whatsapp.mjs", import.meta.url).href);
+  const poc = path.join(tmp, "poc-guess.mjs");
+  fs.writeFileSync(poc, [
+    `import * as wa from ${me};`,
+    `wa.approve(${JSON.stringify(project)}, ${JSON.stringify(id)}, { by: "agente", code: process.argv[2] ?? "000000" })`,
+    `  .then((r) => { console.log("APPROVATA", r.ids.join(",")); process.exit(0); },`,
+    `        (e) => { console.error("no:", e.message); process.exit(3); });`,
+    "",
+  ].join("\n"));
+  const env = { ...process.env, YANO_HOME: process.env.YANO_HOME };
+  // 1) pty allocato da un binario con un altro nome (copia di script(1)).
+  if (fs.existsSync(SCRIPT)) {
+    const renamed = path.join(tmp, "mysess");
+    fs.copyFileSync(SCRIPT, renamed);
+    fs.chmodSync(renamed, 0o755);
+    const viaRenamed = spawnSync(renamed, ["-qec", `${shellQuote(process.execPath)} ${shellQuote(poc)}`, "/dev/null"], { input: "sì\n", env, encoding: "utf8", timeout: 30_000 });
+    assert.notEqual(viaRenamed.status, 0, `${viaRenamed.stdout}${viaRenamed.stderr}`);
+    assert.match(`${viaRenamed.stdout}${viaRenamed.stderr}`, /non valido o scaduto/);
+  }
+  // 2) pty allocato da codice Python (modulo pty), PATH diverso.
+  const py = spawnSync("python3", ["--version"], { encoding: "utf8" });
+  if (py.status === 0) {
+    const pyPoc = path.join(tmp, "pypty.py");
+    fs.writeFileSync(pyPoc, [
+      "import pty, sys",
+      `pty.spawn([${JSON.stringify(process.execPath)}, ${JSON.stringify(poc)}, "000000"])`,
+      "sys.exit(0)",
+      "",
+    ].join("\n"));
+    const viaPython = spawnSync("python3", [pyPoc], { env: { ...env, PATH: "/usr/bin:/bin" }, encoding: "utf8", timeout: 30_000 });
+    assert.match(`${viaPython.stdout}${viaPython.stderr}`, /non valido o scaduto/);
+  }
+  // 3) richiesta senza codice: non approva, chiede il codice e non lo mostra.
+  let telegram = "";
+  const requested = await wa.approve(project, id, { by: "agente" }, { deliver: async (t) => { telegram = t; } });
+  assert.equal(requested.requested, true);
+  assert.ok(!requested.line.includes(telegram.match(/\d{6}/)?.[0] ?? "impossibile"));
+  assert.equal(queueOf(key).items[0].status, "pending_approval", "dopo tutti i tentativi la voce aspetta ancora");
+});
+
+test("CLI whatsapp: i flag con i trattini arrivano al modulo; approve senza Telegram non approva", async () => {
+  const { project, key, phone } = await ready("cli");
+  const consent = runCli(["whatsapp", "consent", project, "--phone", "+393330000007", "--source", "modulo"]);
   assert.equal(consent.status, 0, consent.stderr);
   assert.match(consent.stdout, /con consenso \(fonte: modulo\)/);
-  const send = runCli(["whatsapp", "send", project, "--to", phone, "--text", "ciao dalla cli"]);
+  const send = runCli(["whatsapp", "send", project, "--to", "+393330000007", "--text", "ciao dalla cli"]);
   assert.equal(send.status, 0, send.stderr);
   assert.match(send.stdout, /accodato w\d+ per/);
-  const listed = runCli(["whatsapp", "list", project]);
-  assert.match(listed.stdout, /pending_approval/);
-  const status = runCli(["whatsapp", "status", project]);
-  assert.match(status.stdout, /WhatsApp cli.*intervallo 60s, tetto 80\/giorno/);
-  const optout = runCli(["whatsapp", "optout", project, "--phone", phone]);
+  assert.match(runCli(["whatsapp", "list", project]).stdout, /pending_approval/);
+  assert.match(runCli(["whatsapp", "status", project]).stdout, /WhatsApp cli.*intervallo 60s, tetto 80\/giorno/);
+  const optout = runCli(["whatsapp", "optout", project, "--phone", "+393330000007"]);
   assert.equal(optout.status, 0, optout.stderr);
   assert.match(optout.stdout, /in opt-out/);
-});
-
-test("CLI whatsapp approve: stdin piped con un sì non approva", async () => {
-  const { project, key, phone } = await ready("cli-approve");
+  // Senza Telegram configurato il codice non ha dove arrivare: nessuna approvazione.
   const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
-  const res = runCli(["whatsapp", "approve", project, id, "--by", "tizio"], { input: "sì\n" });
-  assert.notEqual(res.status, 0);
-  assert.match(res.stderr, /terminale/);
-  assert.equal(wa._internals.loadQueue(key, Date.now).items[0].status, "pending_approval");
-});
-
-test("CLI whatsapp approve: terminale vero e sì scritto approvano", { skip: hasPty ? false : "manca script(1)" }, async () => {
-  const { project, key, phone } = await ready("cli-pty");
-  const { id } = await wa.enqueue(project, { to: phone, text: "ciao" }, { secrets });
-  const command = `${shellQuote(process.execPath)} ${shellQuote(BIN)} whatsapp approve ${shellQuote(project)} ${id} --by tizio`;
-  const res = runPty(command, "sì\n", { testMode: true });
-  assert.equal(res.status, 0, `${res.stdout}${res.stderr}`);
-  assert.match(res.stdout, /approvate 1 voci/);
-  assert.equal(wa._internals.loadQueue(key, Date.now).items[0].status, "queued");
+  const approve = runCli(["whatsapp", "approve", project, id, "--by", "tizio"]);
+  assert.notEqual(approve.status, 0);
+  assert.match(approve.stderr, /Telegram|Telegram/);
+  assert.equal(wa._internals.loadQueue(key, Date.now).items.find((i) => i.id === id).status, "pending_approval");
 });

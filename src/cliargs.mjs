@@ -99,7 +99,7 @@ const MEMORY = { flags: { "--ns": true, "--task": true, "--limit": true, "--json
 const WHATSAPP = { flags: {
   "--channel": true, "--secret": true, "--base-url": true, "--instance": true, "--phone-number-id": true,
   "--interval": true, "--cap": true, "--all": false, "--phone": true, "--source": true, "--name": true,
-  "--to": true, "--text": true, "--key": true, "--by": true,
+  "--to": true, "--text": true, "--key": true, "--by": true, "--code": true,
 } };
 
 export function parseMemory(argv) {

@@ -12,8 +12,6 @@ import { createServer } from "node:net";
 delete process.env.YANO_TOPICS;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-daemon-whatsapp-"));
 process.env.YANO_HOME = path.join(tmp, "home");
-// I seam di approve (confirm/presence) valgono solo in modalità test esplicita.
-process.env.YANO_TESTS = "1";
 fs.mkdirSync(process.env.YANO_HOME, { recursive: true, mode: 0o700 });
 
 const { Aedes } = await import("aedes");
@@ -55,7 +53,10 @@ const okEvolution = () => new Response(JSON.stringify({ key: { id: "prov-1" } })
 async function queued(project, text) {
   await wa.consent(project, phone, { source: "modulo" }, { secrets });
   const { id } = await wa.enqueue(project, { to: phone, text }, { secrets });
-  await wa.approve(project, id, { by: "tizio" }, { secrets, confirm: async () => "sì" });
+  let telegram = "";
+  await wa.approve(project, id, { by: "tizio" }, { deliver: async (t) => { telegram = t; } });
+  const code = telegram.match(/(?<!\d)(\d{6})(?!\d)/)?.[1];
+  await wa.approve(project, id, { by: "tizio", code }, { secrets });
   return id;
 }
 

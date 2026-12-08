@@ -1076,7 +1076,8 @@ yano whatsapp setup <progetto> --channel cloud --secret whatsapp-cloud --phone-n
 yano whatsapp status [<progetto>]     # canale, intervallo, tetto, inviati oggi, coda, opt-out, avviso
 yano whatsapp consent <progetto> --phone +393331234567 --source "modulo del sito"
 yano whatsapp send <progetto> --to +393331234567 --text "ciao"
-yano whatsapp approve <progetto> w1 --by "il tuo nome"   # solo dal terminale
+yano whatsapp approve <progetto> w1 --by "il tuo nome"             # ti manda un codice su Telegram
+yano whatsapp approve <progetto> w1 --by "il tuo nome" --code 123456   # scrivi il codice ricevuto
 yano whatsapp list [<progetto>] [--all] | cancel <progetto> <id> | off <progetto>
 yano whatsapp optout <progetto> --phone +393331234567
 ```
@@ -1084,11 +1085,11 @@ yano whatsapp optout <progetto> --phone +393331234567
 **Regole che non si aggirano.**
 
 - Ogni `send` nasce `pending_approval`: senza `approve` dal terminale non parte nessuna richiesta.
-  `approve` chiede un **sì scritto** su un terminale vero (stdin e stdout TTY), rifiuta i pty finti
-  (`script`, `expect`, `unbuffer`), vuole che tu sia al Mac e legge la risposta da `/dev/tty`:
-  `isTTY` o una conferma passata da codice non valgono (i seam esistono solo con `YANO_TESTS=1`, che
-  gli agenti non possono impostare) e non esiste un flag per saltarla. Gli agenti sono bloccati dal
-  `guard`, anche quando provano un pty, una CLI rinominata o il modulo direttamente.
+  `approve` non si basa sul terminale (un pty lo aggira): yano manda un **codice a uso singolo di 6
+  cifre solo sul tuo Telegram**, che scade in 5 minuti e vale per le voci indicate; tu lo scrivi con
+  `--code`. Il codice non passa da stdout, log o chat degli agenti e in `approvals.json` sta solo come
+  hash, quindi un agente — con qualunque pty, PATH o wrapper — non può approvare; senza Telegram
+  configurato non si approva affatto. Il `guard` blocca comunque `yano whatsapp …` agli agenti.
 - Solo destinatari con **consenso registrato** (`consent`); l'**opt-out** è immediato e definitivo:
   annulla le voci in coda di quel numero e resta valido finché non c'è un nuovo consenso esplicito
   (`--source "ri-consenso: …"`). Il worker ricontrolla il consenso sotto il lock, appena prima di inviare.

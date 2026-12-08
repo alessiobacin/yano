@@ -89,7 +89,7 @@ yano whatsapp status|list [<progetto>] [--all]   coda e limiti degli invii Whats
 yano whatsapp consent <progetto> --phone +39… --source "<come>" [--name …]
 yano whatsapp optout <progetto> --phone +39…
 yano whatsapp send <progetto> --to +39… --text "…" [--key <chiave>]
-yano whatsapp approve <progetto> <id|--all> --by "<chi>"   solo dal terminale
+yano whatsapp approve <progetto> <id|--all> --by "<chi>" [--code 123456]   il codice arriva su Telegram
 yano whatsapp cancel <progetto> <id> | off <progetto>
 yano team                    team installati
 yano team list [sorgente]    team o agenti disponibili in una cartella o pacchetto
@@ -542,9 +542,10 @@ async function whatsappCommand(...args) {
     return console.log(r.line);
   }
   if (action === "approve") {
-    const project = need(rest[0], 'yano whatsapp approve <progetto> <id|--all> --by "<chi>"');
-    const target = flags["--all"] ? "--all" : need(rest[1], 'yano whatsapp approve <progetto> <id|--all> --by "<chi>"');
-    const r = await whatsapp.approve(project, target, { by: need(flags["--by"], 'serve --by "<chi>"') });
+    const project = need(rest[0], 'yano whatsapp approve <progetto> <id|--all> --by "<chi>" [--code 123456]');
+    const target = flags["--all"] ? "--all" : need(rest[1], 'yano whatsapp approve <progetto> <id|--all> --by "<chi>" [--code 123456]');
+    // Il codice parte SOLO su Telegram: la consegna è `notify.send`, mai stdout, log o audit.
+    const r = await whatsapp.approve(project, target, { by: need(flags["--by"], 'serve --by "<chi>"'), code: flags["--code"] }, { deliver: notify.send });
     return console.log(r.line);
   }
   if (action === "cancel") {

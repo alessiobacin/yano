@@ -52,8 +52,8 @@ const CASES = {
   memory: { argv: ["search", "testo", "--ns", "utente", "--limit", "5", "--json"], values: { "--ns": "utente", "--limit": "5", "--json": true }, positional: ["search", "testo"] },
   // Le chiavi finte si compongono a pezzi: qui è solo un nome di segreto.
   whatsapp: {
-    argv: ["setup", "/tmp/p", "--channel", "evolution", "--secret", ["whatsapp", "finta", "nome"].join("-"), "--base-url", "https://example.test", "--instance", "yano", "--interval", "60", "--cap", "80", "--all"],
-    values: { "--channel": "evolution", "--secret": ["whatsapp", "finta", "nome"].join("-"), "--base-url": "https://example.test", "--instance": "yano", "--interval": "60", "--cap": "80", "--all": true },
+    argv: ["setup", "/tmp/p", "--channel", "evolution", "--secret", ["whatsapp", "finta", "nome"].join("-"), "--base-url", "https://example.test", "--instance", "yano", "--interval", "60", "--cap", "80", "--all", "--code", "123456"],
+    values: { "--channel": "evolution", "--secret": ["whatsapp", "finta", "nome"].join("-"), "--base-url": "https://example.test", "--instance": "yano", "--interval": "60", "--cap": "80", "--all": true, "--code": "123456" },
     positional: ["setup", "/tmp/p"],
   },
   down: { argv: [], values: {}, positional: [] },
