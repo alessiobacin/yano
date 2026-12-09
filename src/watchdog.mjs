@@ -34,7 +34,15 @@ export const DEFAULTS = {
   // Dopo un unstick si aspetta che l'agente riparta, poi si riavvia.
   unstickGraceMs: env("YANO_WATCH_UNSTICK_GRACE_MS", 120_000),
   maxUnsticks: env("YANO_WATCH_MAX_UNSTICKS", 1),
+  // Fornitore del modello giù (429, 402, 5xx): richiamare l'agente rimanda tutto il contesto e paga
+  // token per niente. Si aspetta, poi un solo tentativo; dopo troppe attese si blocca il passo.
+  providerWaitMs: env("YANO_WATCH_PROVIDER_WAIT_MS", 10 * 60_000),
+  maxProviderWaits: env("YANO_WATCH_MAX_PROVIDER_WAITS", 3),
 };
+
+// Errori del fornitore, non dell'agente: limiti, credito, servizio a monte giù.
+const PROVIDER_ERROR = /\b(429|402|500|502|503|504|529)\b|rate.?limit|too many requests|overloaded|quota|insufficient.?(credit|balance)|servizio a monte|upstream|retry failed after/i;
+export const isProviderError = (text) => typeof text === "string" && PROVIDER_ERROR.test(text);
 
 // Lo stato dell'agente: il battito dell'estensione conta più di quello che vede Herdr.
 export function agentStatus(pane, beat, panesKnown) {
@@ -73,6 +81,7 @@ export function createWatchdog({ now = Date.now, cfg = {} } = {}) {
     restarts: 0,
     graceUntil: 0,
     unstuck: null,
+    provider: null,
     last: { status: "unknown", kind: "ok", idleForMs: 0, action: "none", reason: "" },
   });
 
@@ -146,6 +155,18 @@ export function createWatchdog({ now = Date.now, cfg = {} } = {}) {
     // Con la data dell'ultima attività si sa da quanto è fermo davvero; altrimenti da quando lo vediamo fermo.
     const idleFor = hasActivity ? activityAge : t - s.idleSince;
     if (idleFor < c.idleMs) return done("none", "idle_short", "", idleFor);
+
+    // Fermo per un errore del fornitore: niente richiami né riavvii (rimandano il contesto intero).
+    // Si aspetta providerWaitMs, poi un solo "riprova"; dopo maxProviderWaits attese il passo si blocca.
+    if (!waitingInput && isProviderError(o.error)) {
+      const p = s.provider ?? (s.provider = { since: t, waits: 0, lastTry: t });
+      if (t - p.lastTry < c.providerWaitMs) return done("none", "provider", `errore del fornitore: attendo (${o.error.slice(0, 120)})`, idleFor);
+      if (p.waits >= c.maxProviderWaits) return done("block", "provider", `errore del fornitore da ${mins(t - p.since)}, ${p.waits} tentativi falliti: serve un altro modello (${o.error.slice(0, 160)})`, idleFor);
+      p.waits += 1;
+      p.lastTry = t;
+      return done("retry", "provider", `errore del fornitore: nuovo tentativo ${p.waits}/${c.maxProviderWaits} dopo ${mins(c.providerWaitMs)}`, idleFor);
+    }
+    s.provider = null;
 
     if (waitingInput) {
       return done("block", "waiting_input", `l'agente è in attesa di input da ${mins(idleFor)}: serve una decisione, non un richiamo`, idleFor);

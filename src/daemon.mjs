@@ -28,13 +28,15 @@ import { spawn } from "node:child_process";
 import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
-import { ensureReport, reportPath, readReport, writeReport, labelTriage } from "./tests.mjs";
+import { ensureReport, reportPath, readReport, writeReport, labelTriage, newFailures } from "./tests.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
 import * as analystApi from "./analyst.mjs";
 import * as analystRun from "./analystrun.mjs";
 import * as healthApi from "./health.mjs";
+import { effectiveLevels, swapText } from "./fallback.mjs";
+import { loadDeclaredLevels, levelsRuleErrors, levelsErrors, writeActive, readActive, levelsHash } from "./config.mjs";
 import * as teamsApi from "./teams.mjs";
 import * as projectsApi from "./projects.mjs";
 import { install as installDeps } from "./deps.mjs";
@@ -134,7 +136,7 @@ export function prepareOrchestrator({ runtime, promptSource, owner = "", model, 
   return { script, promptFile, agentDir, env: envMap };
 }
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {} } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -891,9 +893,23 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // la eseguirebbe, e un test mai eseguito non è superato.
     await testsStep(task, { step, role: task.playbook.escalateTo });
     if (task.tests?.status === "failed") {
-      log(`[${task.id}] merge fermo: la suite fallisce sull'ultimo commit`);
-      await run(task, engine.merged(task, step, { ok: false, kind: "user", detail: "la suite fallisce sull'ultimo commit: correggi prima del merge" }).effects);
-      return;
+      // Confronto con la base: se il rapporto della base c'è (stesso commit = stesso rapporto) e i test
+      // rossi sono gli stessi, il task non ha rotto niente e il merge procede segnalandolo.
+      const verdict = (() => {
+        try {
+          const g = task.box ? wtGit(task) : (...a) => git(task.worktree ?? task.root, ...a);
+          const baseSha = g("merge-base", task.base ?? "HEAD", "HEAD");
+          return newFailures(readReport(task.root, task.tests.commit), readReport(task.root, baseSha));
+        } catch { return { blocking: true, fresh: [], preexisting: [] }; }
+      })();
+      if (verdict.blocking) {
+        const which = verdict.fresh.length ? `: ${verdict.fresh.slice(0, 5).join("; ")}${verdict.fresh.length > 5 ? ` (+${verdict.fresh.length - 5})` : ""}` : "";
+        log(`[${task.id}] merge fermo: la suite fallisce sull'ultimo commit${which}`);
+        await run(task, engine.merged(task, step, { ok: false, kind: "user", detail: `la suite fallisce sull'ultimo commit${which}: correggi prima del merge` }).effects);
+        return;
+      }
+      engine.record(task, { type: "tests", status: "preexisting", text: `Suite rossa solo per test già rossi sulla base (${verdict.preexisting.length}): il merge procede` });
+      log(`[${task.id}] merge con test già rossi sulla base: ${verdict.preexisting.slice(0, 5).join("; ")}`);
     }
     let result;
     const from = (() => { try { return head(task.root); } catch { return null; } })();
@@ -1256,7 +1272,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         const ref = task.tabs?.[role];
         const beat = beats.get(id);
         const status = agentStatus(paneOf(list, ref), beat, list.length > 0);
-        const r = watchdog.observe(id, { assignmentId: a.id, status, activityAt: beat?.at ?? null, toolName: beat?.toolName, toolSince: beat?.toolSince });
+        const r = watchdog.observe(id, { assignmentId: a.id, status, activityAt: beat?.at ?? null, toolName: beat?.toolName, toolSince: beat?.toolSince, error: beat?.error });
         // Solo quando Herdr non sa dire niente: in ombra, nessuna azione cambia.
         if (status === "unknown") {
           const p = celeris.shadow("watchdog", `Agente ${id} del passo ${a.step}: Herdr non sa dire lo stato, ultima attività ${beat?.at ?? "mai"}.`, { project: task.root ?? task.worktree });
@@ -1282,6 +1298,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           // Stessa consulenza del motore, in ombra: la review successiva dà l'etichetta.
           celeris.shadowOn(task.steps[a.step], "advisor", `Consulenza di stallo (${role} sul passo ${a.step}): ${r.reason}${beat?.error ? `. Ultimo errore: ${beat.error}` : ""}`, { project: task.root ?? task.worktree });
           await advise(task, role, a, `${r.reason}${beat?.error ? `. Ultimo errore: ${beat.error}` : ""}`, nudgeText(a.id), "stall");
+        } else if (r.action === "retry") {
+          // Fornitore tornato forse disponibile: un solo messaggio breve, senza richiamo né advisor.
+          note(task, `${role}: ${r.reason}`);
+          await client.send(inbox(id), { type: "nudge", assignmentId: a.id, taskId: task.id, text: `Il modello aveva risposto con un errore del fornitore. Riprova adesso l'ultima azione; se l'incarico è finito chiama yano_submit con assignmentId="${a.id}".`, brief: engine.brief(task, a) });
         } else if (r.action === "nudge") {
           note(task, `${role}: ${r.reason}`);
           await client.send(inbox(id), { type: "nudge", assignmentId: a.id, taskId: task.id, text: nudgeText(a.id), brief: engine.brief(task, a) });
@@ -1361,6 +1381,46 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       herdr.alert(`yano: ${c.name} non funziona`, c.detail);
       if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "service_down", reason: `${c.name}: ${c.detail}` });
     }
+  }
+
+  // Fallback dei modelli (ex q85): ogni tanto si prova chi risponde (prova leggera, nessuna chiave) e si
+  // calcola la configurazione valida più vicina ai livelli dichiarati. Si scrive in levels-active.json,
+  // che loadLevels usa al posto di levels.json finché vale; si torna da solo al preferito. Avviso sempre.
+  const probe = fallback.probe ?? (typeof health.probeModel === "function" ? (m) => health.probeModel(m) : null);
+  const probeCache = new Map();
+  const PROBE_TTL = fallback.ttlMs ?? 10 * 60_000;
+  async function modelUp(model) {
+    const hit = probeCache.get(model);
+    if (hit && Date.now() - hit.at < PROBE_TTL) return hit.ok;
+    let ok = false;
+    try { ok = !!(await probe(model))?.ok; } catch { ok = false; }
+    probeCache.set(model, { at: Date.now(), ok });
+    return ok;
+  }
+  async function modelFallback() {
+    if (!probe) return null;
+    let declared;
+    try { declared = loadDeclaredLevels(); } catch (err) { log(`fallback: ${err.message}`); return null; }
+    const models = [...new Set([declared.orchestrator, declared.manager, declared.advisor, ...declared.workers, ...(declared.reserve ?? [])])];
+    const status = new Map();
+    for (const m of models) status.set(m, await modelUp(m));
+    const rules = (lv) => [...levelsErrors(lv), ...levelsRuleErrors(lv)];
+    const r = effectiveLevels(declared, (m) => status.get(m) === true, rules);
+    const before = readActive();
+    const was = before && before.base === levelsHash() ? swapText(before.swaps) : "";
+    if (r.error) {
+      log(`fallback: ${r.error}`);
+      notifier.raise("models:fallback", `yano: ${r.error}. Il lavoro resta fermo finché un modello torna.`);
+      return r;
+    }
+    writeActive(r);
+    const now = swapText(r.swaps);
+    if (now !== was) {
+      log(now ? `fallback modelli: ${now}` : "fallback modelli: si torna ai livelli dichiarati");
+      notifier.clear("models:fallback");
+      notifier.raise("models:fallback", now ? `yano: modelli sostituiti perché non rispondono: ${now}` : "yano: i modelli dichiarati rispondono di nuovo, fallback tolto");
+    }
+    return r;
   }
 
   // Cosa ha detto l'orchestratore: serve per gli avvisi e per chi lo segue via MCP.
@@ -1870,6 +1930,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         development: { type: devType, backendOnly: shape.backendOnly, evidence: shape.evidence, sensitive: false, escalatedAt: null, chosenBy: developmentApi.chosenByOf(development) },
         // I modelli si congelano qui: un cambio di livello vale per i task nuovi, non per questo (v32, B-bis).
         models: snapshotModels(team, potential, levels), manager: { role: active.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...(target ? { app: target.name, project } : {}), ...(appConfigured ? { enforceApp: true } : {}), ...wt });
+      // Controllo preliminare a costo zero: un passo visual senza script dev/start si scopriva solo a
+      // lavoro finito (q61). Lo si dice subito, così il coordinatore dichiara `yano app` per tempo.
+      const scripts = readPackage(project)?.scripts ?? {};
+      const warnings = active.steps.some((s) => s.id === "visual") && !scripts.dev && !scripts.start
+        ? ["la QA visuale non ha uno script npm run dev/start: dichiara il comando di avvio con `yano app " + id + " -- <comando>` prima del passo visual"] : [];
+      for (const w of warnings) { engine.record(task, { type: "preflight", text: w }); task.log.push({ at: new Date().toISOString(), text: `preflight ${w}` }); }
       tasks.set(id, task);
       save(task);
       // Il registro si aggiorna solo a task nato: un errore dopo non lascia una cartella registrata.
@@ -1877,7 +1943,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (!team.onDemand) for (const role of Object.keys(team.agents)) await spawnAgent(task, role);
       save(task);
       await run(task, effects);
-      return { ...engine.summarize(task), diary: diaryFile(task) };
+      return { ...engine.summarize(task), diary: diaryFile(task), ...(warnings.length ? { warnings } : {}) };
     },
     async submit({ taskId, role, result }) {
       const task = need(taskId);
@@ -2653,9 +2719,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 10 * 60_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), analystTick, whatsappTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, analystTick, whatsappTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

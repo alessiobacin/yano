@@ -107,6 +107,29 @@ export async function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, 
   return { ...base, isolation: out.isolation, status, exitCode: status === "passed" ? 0 : r.status ?? null, durationMs, counts: parseCounts(raw), errors, truncated };
 }
 
+// Nomi dei test falliti, solo se l'uscita li dice in un formato noto: insieme vuoto = non si sa.
+// node --test (spec e TAP), jest, pytest. Serve a distinguere i fallimenti nuovi da quelli preesistenti.
+export function failingTests(text) {
+  const out = new Set();
+  const t = String(text ?? "");
+  for (const m of t.matchAll(/^\s*not ok \d+ - (.+?)\s*(#.*)?$/gm)) out.add(m[1].trim());
+  for (const m of t.matchAll(/^\s*\u2716 (.+?)(?: \([\d.]+m?s\))?\s*$/gm)) if (!/^failing tests:?$/i.test(m[1].trim())) out.add(m[1].trim());
+  for (const m of t.matchAll(/^\s*\u25cf (.+)$/gm)) out.add(m[1].trim());
+  for (const m of t.matchAll(/^FAILED (\S+)/gm)) out.add(m[1].trim());
+  return [...out];
+}
+
+// Il merge si ferma solo per i fallimenti nuovi: quelli che c'erano già sulla base non sono colpa del
+// task (q67, q81 bloccati a fine lavoro). Senza nomi certi su entrambi i lati si resta prudenti.
+export function newFailures(report, baseline) {
+  if (report?.status !== "failed") return { blocking: false, fresh: [], preexisting: [] };
+  const now = failingTests(report.errors);
+  const before = baseline?.status === "failed" ? new Set(failingTests(baseline.errors)) : null;
+  if (!now.length || !before?.size) return { blocking: true, fresh: now, preexisting: [] };
+  const fresh = now.filter((n) => !before.has(n));
+  return { blocking: fresh.length > 0, fresh, preexisting: now.filter((n) => before.has(n)) };
+}
+
 export const reportPath = (root, sha) => path.join(root, ".yano", "tests", `${sha}.json`);
 
 // L'etichetta vera del triage, dall'esito della suite dopo (contratto §E): stessa firma = difetto

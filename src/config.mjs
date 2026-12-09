@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { TYPES, recipe } from "./development.mjs";
 
@@ -94,7 +95,40 @@ export function loadLevels(file = levelsFile) {
   }
   if (raw?.version !== 1) throw new Error(`levels.json: version ${raw?.version ?? "assente"} non supportata (serve 1)`);
   const pick = (k) => raw[k] ?? DEFAULT_LEVELS[k];
-  return { orchestrator: pick("orchestrator"), manager: pick("manager"), workers: Array.isArray(raw.workers) ? [...raw.workers] : [...DEFAULT_LEVELS.workers], advisor: pick("advisor") };
+  const declared = { orchestrator: pick("orchestrator"), manager: pick("manager"), workers: Array.isArray(raw.workers) ? [...raw.workers] : [...DEFAULT_LEVELS.workers], advisor: pick("advisor"), ...(Array.isArray(raw.reserve) ? { reserve: [...raw.reserve] } : {}) };
+  // Fallback attivo (src/fallback.mjs): vale solo se è stato calcolato su questo stesso levels.json.
+  // Un cambio fatto dall'utente al file annulla il fallback, che il motore ricalcola se serve.
+  if (file === levelsFile && !declaredOnly) {
+    const active = readActive();
+    if (active && active.base === levelsHash(file)) return { ...active.levels, ...(declared.reserve ? { reserve: declared.reserve } : {}) };
+  }
+  return declared;
+}
+
+// I livelli come li ha scritti l'utente, senza il fallback: servono a chi lo calcola e a `yano model`.
+let declaredOnly = false;
+export function loadDeclaredLevels(file = levelsFile) {
+  declaredOnly = true;
+  try { return loadLevels(file); } finally { declaredOnly = false; }
+}
+export const activeLevelsFile = path.join(HOME, "levels-active.json");
+export const levelsHash = (file = levelsFile) => {
+  try { return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex").slice(0, 16); } catch { return "assente"; }
+};
+export function readActive(file = activeLevelsFile) {
+  try {
+    const a = readJson(file);
+    return a?.version === 1 && a.levels ? a : null;
+  } catch { return null; }
+}
+// Scrive o toglie il fallback attivo (atomico, 0600). `swaps` vuoto = si torna ai livelli dichiarati.
+export function writeActive({ levels, swaps }, { file = activeLevelsFile, base = levelsHash(), now = new Date() } = {}) {
+  if (!swaps?.length) { try { fs.unlinkSync(file); } catch { /* già assente */ } return null; }
+  const data = { version: 1, base, since: now.toISOString(), swaps, levels: { orchestrator: levels.orchestrator, manager: levels.manager, workers: [...levels.workers], advisor: levels.advisor } };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+  fs.renameSync(`${file}.tmp`, file);
+  return data;
 }
 
 // Solo id di modello: 0600 come gli altri file di yano, e la scrittura è atomica.
@@ -114,6 +148,7 @@ export function levelsErrors(levels) {
     else if (isFreeModel(m)) errors.push(freeModelError(m));
   }
   const workers = levels.workers ?? [];
+  if ((levels.reserve ?? []).some((m) => !validModelId(m))) errors.push("reserve: modello non valido");
   if (!workers.length || workers.length > 8 || workers.some((m) => !validModelId(m)) || new Set(workers.map(bareModel)).size !== workers.length)
     errors.push("servono almeno un modello lavoratore, senza doppioni");
   return errors;
@@ -196,7 +231,7 @@ export function levelsRuleErrors(levels) {
  * solo — `levels.json` per un livello, `team.json` per l'eccezione. Lista e sonda sono iniettabili:
  * i test non chiamano la rete e senza lista non si cambia niente.
  */
-export async function setModel(args, { listModels, probeModel, levels = loadLevels() } = {}) {
+export async function setModel(args, { listModels, probeModel, levels = loadDeclaredLevels() } = {}) {
   const LEVELS = ["orchestrator", "manager", "workers", "advisor"];
   const [what, ...rest] = args;
   if (!what) throw new Error("uso: yano model set orchestrator|manager|advisor|workers <modello> | <team> <ruolo> <modello|off>");

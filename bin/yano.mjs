@@ -3,7 +3,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, HOME, BROKER, OUTSIDE_TEAMS, existsTeam, listTeams, loadPlaybook, loadTeam, teamRuleErrors, loadLevels, levelsFile, resolveTeam, seedLevels, setModel, teamDir, writeJson, readJson } from "../src/config.mjs";
+import { ROOT, HOME, BROKER, OUTSIDE_TEAMS, existsTeam, listTeams, loadPlaybook, loadTeam, teamRuleErrors, loadLevels, levelsFile, readActive, levelsHash, resolveTeam, seedLevels, setModel, teamDir, writeJson, readJson } from "../src/config.mjs";
 import * as health from "../src/health.mjs";
 import { compactTokens, compactionFor, effectiveThreshold, readModels } from "../src/context.mjs";
 import { connect, request } from "../src/bus.mjs";
@@ -733,6 +733,8 @@ async function modelCommand(sub, ...rest) {
   }
   const levels = loadLevels();
   console.log(`livelli: ${fs.existsSync(levelsFile) ? levelsFile : "valori di partenza, nessun file"}`);
+  const active = readActive();
+  if (active && active.base === levelsHash()) console.log(`  FALLBACK ATTIVO dal ${active.since}: ${active.swaps.map((x) => `${x.level} ${x.from} → ${x.to}`).join("; ")} (si torna da solo quando i modelli rispondono)`);
   console.log(`  ${"orchestrator".padEnd(13)}${levels.orchestrator}`);
   console.log(`  ${"manager".padEnd(13)}${levels.manager}`);
   console.log(`  ${"workers".padEnd(13)}${levels.workers[0] ?? "-"} (controllori), ${levels.workers.slice(1).join(", ") || "-"} (autori)`);
