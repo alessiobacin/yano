@@ -1208,6 +1208,12 @@ Rapporto in `.yano/visual/<passo>.json` (versione 2: `scope`, `recheck`, `measur
 
 Serve `playwright-cli` dove gira il motore (c'è nell'immagine base dei container; sul Mac va installato).
 
+Ogni comando `playwright-cli` ha **120 s** e **un solo nuovo tentativo** quando scade: sotto carico un
+comando può essere lento e un timeout transitorio non deve far fallire il giro. Il secondo timeout, o
+qualunque altro errore (browser, exit status), si propaga subito come errore vero, senza essere
+mascherato. Il test DOM reale (`test/visual-dom.test.mjs`) ha un timeout proprio di **300 s**,
+dimensionato su due tentativi più gli altri controlli; il timeout globale della suite resta 60 s.
+
 Variabili: `YANO_VISUAL_MODELS`, `YANO_VISUAL_MAX_CALLS` (16), `YANO_VISUAL_TIMEOUT_MS` (30000), `YANO_VISUAL=off` (nessuno screenshot inviato), `YANO_VISUAL_LLM` (base finta, solo test), `YANO_VISUAL_AXE`.
 
 I test usano un finto server del modello su `127.0.0.1:3300`: nessuna chiamata reale.

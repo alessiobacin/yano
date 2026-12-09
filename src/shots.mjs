@@ -7,9 +7,16 @@ import path from "node:path";
 import { MEASURES, SAMPLE } from "./visual/measures.mjs";
 
 // Una sessione playwright-cli in cui si apre il browser: la riusano QA visuale e screenshot.
+// Sotto carico un comando può essere lento: 120 s e un solo nuovo tentativo, solo sul timeout.
+const PW_TIMEOUT_MS = 120_000;
+
 export function createPw(cwd, url, { mobile = false, exec = execFileSync } = {}) {
   const session = `-s=yano-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-  const pw = (...args) => exec("playwright-cli", [session, ...args], { cwd, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
+  const once = (...args) => exec("playwright-cli", [session, ...args], { cwd, encoding: "utf8", timeout: PW_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+  // Un timeout può essere transitorio; un errore vero (browser, exit status) si rilancia subito.
+  const pw = (...args) => {
+    try { return once(...args); } catch (e) { if (e?.code !== "ETIMEDOUT") throw e; return once(...args); }
+  };
   return { pw, open: () => (mobile ? pw("open", "--mobile", url) : pw("open", url)), close: () => pw("close") };
 }
 

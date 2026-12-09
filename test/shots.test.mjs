@@ -19,6 +19,46 @@ test("createPw prepara una sessione playwright-cli, touch solo se richiesto", ()
   assert.deepEqual(calls[1].slice(1), ["open", "--mobile", "http://127.0.0.1:1/"]);
 });
 
+// Un errore di execFileSync con il codice dato: come node lo costruisce al timeout.
+const fail = (code) => Object.assign(new Error(`exec ${code}`), { code });
+
+test("createPw dà 120 s a ogni comando playwright-cli e un solo nuovo tentativo sul timeout", () => {
+  const calls = [];
+  const exec = (_cmd, args, opts) => { calls.push({ args, opts }); return "ok"; };
+  const p = createPw(os.tmpdir(), "http://127.0.0.1:1/", { exec });
+  assert.equal(p.open(), "ok");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].opts.timeout, 120_000);
+  assert.deepEqual(calls[0].args.slice(1), ["open", "http://127.0.0.1:1/"]);
+});
+
+test("createPw ritenta una volta dopo ETIMEDOUT e restituisce l'esito del secondo tentativo", () => {
+  const calls = [];
+  const exec = (_cmd, args) => {
+    calls.push(args);
+    if (calls.length === 1) throw fail("ETIMEDOUT");
+    return "tardi ma buono";
+  };
+  assert.equal(createPw(os.tmpdir(), "http://127.0.0.1:1/", { exec }).open(), "tardi ma buono");
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+});
+
+test("createPw rilancia il secondo ETIMEDOUT: due tentativi, nessun falso successo", () => {
+  let n = 0;
+  const exec = () => { n += 1; throw fail("ETIMEDOUT"); };
+  assert.throws(() => createPw(os.tmpdir(), "http://127.0.0.1:1/", { exec }).open(), { code: "ETIMEDOUT" });
+  assert.equal(n, 2);
+});
+
+test("createPw non ritenta un errore vero: una chiamata, stesso errore", () => {
+  const boom = Object.assign(new Error("exit 1"), { code: 1, status: 1 });
+  let n = 0;
+  const exec = () => { n += 1; throw boom; };
+  assert.throws(() => createPw(os.tmpdir(), "http://127.0.0.1:1/", { exec }).open(), (e) => e === boom);
+  assert.equal(n, 1);
+});
+
 test("shotsWith fa uno screenshot per misura e tema, ridimensionando la finestra", () => {
   const calls = [];
   const pw = (action, ...args) => { calls.push([action, ...args]); return ""; };
