@@ -2,7 +2,7 @@
 // valida più vicina a quella dichiarata usando solo modelli che rispondono. Puro: niente rete né file.
 // La regola d'indipendenza non si allenta: una candidata passa solo se `rules` non trova errori; se
 // nessuna passa, si resta fermi con un messaggio chiaro (mai un ripiego che violi le regole).
-import { bareModel, isFreeModel } from "./config.mjs";
+import { bareModel, isFreeModel, loadDeclaredLevels, levelsErrors, levelsRuleErrors, writeActive } from "./config.mjs";
 
 const SINGLE = ["orchestrator", "manager", "advisor"];
 
@@ -55,3 +55,14 @@ function* product(lists, acc = []) {
 
 // Testo dell'avviso: nessun cambio di modello silenzioso.
 export const swapText = (swaps) => swaps.map((s) => `${s.level}: ${s.from} → ${s.to}`).join("; ");
+
+// Una passata completa: prova i modelli (prova iniettata), calcola e scrive levels-active.json.
+// La usa `yano up` prima dei controlli, così con un modello esaurito parte in modalità degradata.
+export async function applyFallback({ probe, levels = loadDeclaredLevels(), rules = (lv) => [...levelsErrors(lv), ...levelsRuleErrors(lv)] } = {}) {
+  const models = [...new Set([levels.orchestrator, levels.manager, levels.advisor, ...levels.workers, ...(levels.reserve ?? [])])];
+  const status = new Map();
+  await Promise.all(models.map(async (m) => { try { status.set(m, !!(await probe(m))?.ok); } catch { status.set(m, false); } }));
+  const r = effectiveLevels(levels, (m) => status.get(m) === true, rules);
+  if (!r.error) writeActive(r);
+  return r;
+}

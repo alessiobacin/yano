@@ -3,6 +3,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { applyFallback, swapText } from "../src/fallback.mjs";
 import { ROOT, HOME, BROKER, OUTSIDE_TEAMS, existsTeam, listTeams, loadPlaybook, loadTeam, teamRuleErrors, loadLevels, levelsFile, readActive, levelsHash, resolveTeam, seedLevels, setModel, teamDir, writeJson, readJson } from "../src/config.mjs";
 import * as health from "../src/health.mjs";
 import { compactTokens, compactionFor, effectiveThreshold, readModels } from "../src/context.mjs";
@@ -218,6 +219,12 @@ async function up({ foreground = false } = {}) {
   for (const team of resident()) await box.ensureBox(team);
   // Le immagini dei team già usati si aggiornano adesso: dentro il motore la build fermerebbe tutto.
   for (const team of box.boxTeams()) if (loadTeam(team).onDemand && spawnSync("docker", ["container", "inspect", box.boxName(team)], { stdio: "ignore" }).status === 0) await box.buildImage(team);
+  // Modelli esauriti: prima di decidere se partire si calcola il fallback (modalità degradata, ex q86).
+  try {
+    const fb = await applyFallback({ probe: (m) => health.probeModel(m) });
+    if (fb.error) console.log(`modelli: ${fb.error}`);
+    else if (fb.swaps.length) console.log(`modelli: FALLBACK ATTIVO, ${swapText(fb.swaps)} (modalità degradata)`);
+  } catch (err) { console.log(`modelli: fallback non calcolato (${err.message})`); }
   // I team in container si controllano dopo: il loro gateway parte col motore.
   const checks = await check({ boxes: false });
   const vital = health.vitalFails(checks);
