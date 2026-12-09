@@ -23,3 +23,10 @@ process.env.GIT_CONFIG_SYSTEM = "/dev/null";
 
 process.env.YANO_HOME = path.join(dir, "home-yano");
 process.env.YANO_WORK = path.join(dir, "work");
+
+// Il motore esegue la suite con un ambiente minimo che non passa PLAYWRIGHT_BROWSERS_PATH: senza,
+// i browser della QA visuale non si trovano e il test fallisce. Se il bundle è dove lo installa yano,
+// lo puntiamo qui (per-file, così vale per ogni processo di test).
+if (!process.env.PLAYWRIGHT_BROWSERS_PATH && fs.existsSync("/opt/ms-playwright")) {
+  process.env.PLAYWRIGHT_BROWSERS_PATH = "/opt/ms-playwright";
+}
