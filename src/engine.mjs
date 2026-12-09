@@ -213,6 +213,9 @@ function keepTouchups(task, role, id, texts) {
   }
 }
 
+// File di test riconoscibili dal nome o dalla cartella, in qualunque linguaggio comune.
+export const TEST_FILE = /(^|\/)(tests?|__tests__|spec|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$/;
+
 function sendBack(task, id, feedback) {
   const step = task.steps[id];
   // I ritocchi non hanno un giro dedicato: si applicano alla prima volta che il passo torna
@@ -539,7 +542,10 @@ export function gateRelease(task) {
   }
   const effects = resetDownstream(task, [...byStep.keys()]);
   // Un solo sendBack per passo da correggere, con il testo di ogni controllo.
-  for (const [target, texts] of byStep) effects.push(...sendBack(task, target, texts.join("; ")));
+  for (const [target, texts] of byStep) {
+    effects.push(...sendBack(task, target, texts.join("; ")));
+    task.steps[target].needsCheck = true;
+  }
   log(task, `difetti dei gate in un solo giro: ${failed.map((g) => g.id).join(", ")}`);
   return memo.length && task.memory?.enabled === true ? [{ type: "memory", entries: memo }, ...effects] : effects;
 }
@@ -767,6 +773,16 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     const baselineRole = task.playbook.steps.find((s) => s.id === "baseline")?.role;
     const common = overlap(files, task.frozen.repoFiles);
     if (role !== baselineRole && common.length) return { ok: false, error: `file congelati: ${common.join(", ")}`, effects: [] };
+  }
+  // Correzione dopo un difetto trovato da un controllo: la consegna deve portare il controllo che lo
+  // ripescherebbe (un test o una voce di yano-checks.json), non solo la correzione. Se davvero non si
+  // può, si dichiara con CONTROLLO NON POSSIBILE: e il motivo, che resta nel diario e lo legge chi controlla.
+  if (a.kind === "work" && step.needsCheck && verdict === "done") {
+    const hasCheck = files.some((f) => TEST_FILE.test(f) || f === "yano-checks.json");
+    if (!hasCheck && !/CONTROLLO NON POSSIBILE:\s*\S/.test(summary)) {
+      return { ok: false, error: "questa è la correzione di un difetto trovato da un controllo: aggiungi un test che fallirebbe se il difetto tornasse (o una voce in yano-checks.json) ed elencalo in files. Se davvero non si può, scrivi in summary CONTROLLO NON POSSIBILE: e il motivo", effects: [] };
+    }
+    step.needsCheck = false;
   }
   if (verdict === "stalled") {
     count();
@@ -998,6 +1014,8 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
       memo.push(...memoryEntries.reviewFailed(task, { step: id, role: def(task, id).role, summary }));
       // Un solo giro: insieme ai bloccanti l'autore applica anche i ritocchi di questo controllo.
       effects.push(...sendBack(task, id, reviewText));
+      // Un difetto vero (rilievo bloccante classificato) deve diventare un controllo automatico (regola 5).
+      if (notes?.some((n) => n?.blocking === true)) task.steps[id].needsCheck = true;
     }
   } else if (a.kind === "gate") {
     step.summary = summary;
@@ -1809,13 +1827,15 @@ export function brief(task, a, pkg, mems = []) {
     task.app ? `App ${task.app} (ambienti: development, staging, production).` : "",
     task.tmp ? `Cartella temporanea del task (TMPDIR della suite): ${task.tmp}. Database di prova: yano_${task.id}.` : ``,
     task.paths ? `Percorsi dichiarati dal piano: ${task.paths.join(", ")}.` : ``,
+    a.kind === "work" && ["frontend", "backend"].includes(a.step) && task.development && task.development.backendOnly === false ? `Feature map: per ogni funzione visibile all'utente che aggiungi o cambi, aggiorna yano-features.json nel progetto ({"features":[{"id","title","steps":[{"goto":"/percorso"},{"fill":{"label","value"}},{"click":"testo"}],"expect":[{"text":"..."}]}]}). La QA visuale la riesegue a ogni giro senza modelli; ciò che non è nella mappa lo deve indovinare un modello.` : ``,
+    a.kind === "work" && task.steps[a.step]?.needsCheck ? `Un controllo ha trovato un difetto in questo passo. Correggilo e trasforma la correzione in un controllo automatico che fallirebbe se il difetto tornasse: un test nella suite oppure una voce in yano-checks.json ({"checks":[{"id","command":[...],"reason"}]}). Una regola scritta o un commento non bastano. Elenca il file del controllo in files.` : ``,
     a.kind === "work" && def(task, a.step).perBlock && task.cursor
       ? `Blocco ${task.cursor.block + 1}/${task.blocks?.list?.length ?? "?"}: ${task.blocks?.list?.[task.cursor.block]?.title ?? ""} (voci dell'inventario: ${(task.blocks?.list?.[task.cursor.block]?.inventory ?? []).join(", ")}; percorsi: ${(task.blocks?.list?.[task.cursor.block]?.paths ?? []).join(", ")}).`
       : "",
     task.pending?.kind === "bugs" ? `Bug della vecchia app in attesa di decisione: ${task.pending.bugs.map((b) => b.id).join(", ")}.` : "",
     a.kind === "cleanup" ? `Prima del merge nel worktree ci sono file non committati:\n${step.fix.detail}\nOccupatene tu: i file che servono al progetto elencali in files (li committa yano); gli altri cancellali oppure aggiungili a .gitignore (ed elenca .gitignore in files). Ciò che sta in consegne/ sono risultati del task: non si cancella mai, anche se si può rigenerare.`
     : a.kind === "conflict" ? `Il merge di ${task.base} nel branch del task va in conflitto:\n${step.fix.detail}\nNel worktree esegui "git merge ${task.base}", risolvi i conflitti, verifica e chiudi il merge con git commit (solo in questo caso il commit lo fai tu).`
-    : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", `Classifica ogni rilievo in findings di yano_submit: [{text, blocking}]. blocking true (bloccante) solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato, e allora il verdetto è changes_requested. Ogni altro rilievo è blocking false (ritocco): resta nel diario e non rimanda indietro il passo (si applica al giro successivo, se c'è), e con soli ritocchi il verdetto è approved.`, step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Consegna: ${step.summary}`].filter(Boolean).join("\n") : d.goal,
+    : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", `Classifica ogni rilievo in findings di yano_submit: [{text, blocking}]. blocking true (bloccante) solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato, e allora il verdetto è changes_requested. Ogni altro rilievo è blocking false (ritocco): resta nel diario e non rimanda indietro il passo (si applica al giro successivo, se c'è), e con soli ritocchi il verdetto è approved.`, step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Consegna (dichiarazione dell'autore, non è una prova: verificala sul diff e sui test): ${step.summary}`].filter(Boolean).join("\n") : d.goal,
     a.kind === "escalation" ? `Il passo non passa la review. Scrivi indicazioni precise per chi lo realizza.` : "",
   ];
   if (task.credentials?.length) lines.push(`Credenziali richieste e verificate: ${task.credentials.join(", ")}.`);

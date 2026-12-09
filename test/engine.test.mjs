@@ -76,7 +76,7 @@ test("il QA parte solo a review superate e riapre solo il responsabile", () => {
   assert.equal(t.steps.backend.status, "working");
   assert.equal(t.steps.frontend.status, "done");
   assert.equal(t.steps.qa.status, "pending");
-  send(t, "backend", "done");
+  send(t, "backend", "done", { files: ["test/delete.test.mjs"] });
   send(t, "reviewer", "approved");
   visualDone(t);
   send(t, "qa", "passed");
@@ -345,7 +345,7 @@ test("se il QA torna indietro il passo saltato non riceve incarico e il merge as
   assert.deepEqual([t.steps.security.status, t.steps.security.skipped], ["done", true]);
   assert.equal(t.assignments.security, undefined);
   assert.equal(t.steps.merge.status, "pending");
-  send(t, "backend", "done");
+  send(t, "backend", "done", { files: ["test/delete.test.mjs"] });
   send(t, "reviewer", "approved");
   visualDone(t);
   send(t, "qa", "passed");
@@ -710,4 +710,43 @@ test("manager: la consegna vera del capo conta una volta sola, e il diario lo di
   const { manager } = engine.summarize(t);
   assert.deepEqual([manager.role, manager.calls, manager.usage.input, manager.usage.output], ["cto", 1, 1200, 80]);
   assert.match(diary.render(t), /## Manager\nmanager: cto \(group:kimi-k3\.1-pro\) — 1 interventi, 1 200 token in, 80 out/);
+});
+
+test("regola 5: la correzione di un difetto trovato dalla QA porta un controllo, o lo dichiara impossibile", () => {
+  const t = toBuild();
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "frontend", "done");
+  send(t, "reviewer", "approved");
+  visualDone(t);
+  send(t, "qa", "failed", { defects: [{ step: "backend", text: "delete rotto" }] });
+  scanned(t);
+  send(t, "security", "passed");
+  assert.match(engine.brief(t, t.assignments.backend), /controllo automatico che fallirebbe/);
+  const a = t.assignments.backend;
+  const r = engine.submit(t, "backend", { assignmentId: a.id, verdict: "done", summary: "corretto", models: ["autore"], files: ["src/delete.mjs"] });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /aggiungi un test/);
+  assert.ok(engine.submit(t, "backend", { assignmentId: a.id, verdict: "done", summary: "corretto", models: ["autore"], files: ["src/delete.mjs", "test/delete.test.mjs"] }).ok);
+  assert.equal(t.steps.backend.needsCheck, false);
+});
+
+test("regola 5: CONTROLLO NON POSSIBILE con un motivo è accettato e resta nella consegna", () => {
+  const t = toBuild();
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "frontend", "done");
+  send(t, "reviewer", "approved");
+  visualDone(t);
+  send(t, "qa", "failed", { defects: [{ step: "frontend", text: "testo del bottone sbagliato" }] });
+  scanned(t);
+  send(t, "security", "passed");
+  const a = t.assignments.frontend;
+  assert.ok(engine.submit(t, "frontend", { assignmentId: a.id, verdict: "done", summary: "CONTROLLO NON POSSIBILE: è solo un testo", models: ["autore"], files: ["src/Button.jsx"] }).ok);
+});
+
+test("il revisore legge la consegna come dichiarazione dell'autore, non come prova", () => {
+  const t = toBuild();
+  send(t, "backend", "done", { summary: "tutto funziona" });
+  assert.match(engine.brief(t, t.assignments.reviewer), /dichiarazione dell'autore, non è una prova/);
 });

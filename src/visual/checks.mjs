@@ -55,6 +55,10 @@ export function createPage(pw, { mobile = false } = {}) {
     async hitTest(x, y) {
       return runCode(pw, code.hit(x, y));
     },
+    // Una funzione della feature map: il codice lo costruisce features.mjs con soli letterali JSON.
+    async flow(snippet) {
+      return runCode(pw, snippet);
+    },
   };
 }
 

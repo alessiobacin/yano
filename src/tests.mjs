@@ -104,7 +104,51 @@ export async function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, 
   const timedOut = r.error?.code === "ETIMEDOUT";
   const status = r.error?.code === "ENOENT" ? "not_run" : timedOut ? "timeout" : r.status === 0 ? "passed" : "failed";
   // Ucciso da un segnale non ha codice di uscita: null, non un numero inventato.
-  return { ...base, isolation: out.isolation, status, exitCode: status === "passed" ? 0 : r.status ?? null, durationMs, counts: parseCounts(raw), errors, truncated };
+  const report = { ...base, isolation: out.isolation, status, exitCode: status === "passed" ? 0 : r.status ?? null, durationMs, counts: parseCounts(raw), errors, truncated };
+  return withChecks(report, await runChecks(suiteDir, { sandbox, projectRoot, env: runEnv, limit }));
+}
+
+// Controlli del progetto (yano-checks.json, versionato nel repo): ogni correzione diventa un controllo
+// che gira sempre insieme alla suite, non una riga in un prompt che si può saltare. Niente shell: il
+// comando è una lista di argomenti. Un controllo rosso rende rossa la suite, con un nome riconoscibile.
+export const CHECKS_FILE = "yano-checks.json";
+export function readChecks(dir) {
+  let raw;
+  try { raw = JSON.parse(fs.readFileSync(path.join(dir, CHECKS_FILE), "utf8")); } catch (err) {
+    if (err.code === "ENOENT") return { checks: [], error: null };
+    return { checks: [], error: `${CHECKS_FILE} non leggibile: ${err.message}` };
+  }
+  const list = Array.isArray(raw) ? raw : raw?.checks;
+  if (!Array.isArray(list)) return { checks: [], error: `${CHECKS_FILE}: serve una lista "checks"` };
+  const bad = list.find((c) => !c || typeof c.id !== "string" || !/^[\w.-]{1,80}$/.test(c.id) || !(Array.isArray(c.command) ? c.command.length && c.command.every((x) => typeof x === "string") : typeof c.command === "string" && c.command.trim()));
+  if (bad) return { checks: [], error: `${CHECKS_FILE}: voce non valida (${JSON.stringify(bad).slice(0, 120)}): servono id e command` };
+  return { checks: list.map((c) => ({ id: c.id, command: Array.isArray(c.command) ? c.command : c.command.trim().split(/\s+/), reason: String(c.reason ?? "") })), error: null };
+}
+
+async function runChecks(dir, { sandbox, projectRoot, env, limit }) {
+  const { checks, error } = readChecks(dir);
+  if (error) return [{ id: CHECKS_FILE, ok: false, output: error }];
+  const out = [];
+  for (const c of checks) {
+    const res = sandbox === false
+      ? await runLocal({ command: c.command, cwd: dir, env, timeoutMs: limit })
+      : (await runIsolated({ command: c.command, projectRoot, suiteDir: dir, env, timeoutMs: limit })).r;
+    out.push({ id: c.id, ok: res.status === 0 && !res.error, output: redact(`${res.stdout ?? ""}${res.stderr ?? ""}`).slice(-2000) });
+  }
+  return out;
+}
+
+export function withChecks(report, checks) {
+  if (!checks.length) return report;
+  const failed = checks.filter((c) => !c.ok);
+  const lines = checks.map((c) => `${c.ok ? "\u2714" : "\u2716"} check:${c.id}`).join("\n");
+  const detail = failed.map((c) => `--- check:${c.id} ---\n${c.output}`).join("\n");
+  return {
+    ...report,
+    checks: checks.map((c) => ({ id: c.id, ok: c.ok })),
+    status: failed.length && report.status === "passed" ? "failed" : report.status,
+    errors: `${report.errors}\n${lines}${detail ? `\n${detail}` : ""}`.slice(0, MAX_OUTPUT),
+  };
 }
 
 // Nomi dei test falliti, solo se l'uscita li dice in un formato noto: insieme vuoto = non si sa.
