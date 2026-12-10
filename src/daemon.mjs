@@ -1493,8 +1493,28 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
   // Un cambio per convenienza aspetta che nessun task giri: a metà lavoro si perderebbe la cache.
   let pendingUpgrade = false;
+  // Anche senza nuovi eventi (il passo che falliva può essere fermo in attesa del watchdog): ogni minuto
+  // i modelli congelati nei task in corso si provano, e uno che non risponde entra nel failover.
+  let lastTaskProbe = 0;
+  async function probeTaskModels(now = Date.now()) {
+    if (!probe || now - lastTaskProbe < 60_000) return;
+    lastTaskProbe = now;
+    const seen = new Set();
+    for (const task of tasks.values()) {
+      if (task.status !== "running" || !task.models?.agents) continue;
+      for (const m of [...Object.values(task.models.agents), task.models.advisor, task.models.manager].filter(Boolean)) {
+        if (seen.has(leafOf(m))) continue;
+        seen.add(leafOf(m));
+        if (failedRecently.has(leafOf(m))) continue;
+        let up = true;
+        try { up = await modelUp(m); } catch {}
+        if (!up) failedRecently.set(leafOf(m), { at: now, model: m });
+      }
+    }
+  }
   const liveTick = async () => {
     await liveFailures();
+    await probeTaskModels();
     if (failedRecently.size) await failoverTasks();
     if (pendingUpgrade && ![...tasks.values()].some((t) => t.status === "running")) await modelFallback();
   };
