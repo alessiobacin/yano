@@ -18,15 +18,15 @@ export function candidates(levels) {
  * levels: livelli dichiarati; up(model) → true/false (disponibilità misurata); rules(candidate) → errori.
  * Ritorna { levels, swaps, error }: swaps vuoto = tutto come dichiarato.
  */
-export function effectiveLevels(levels, up, rules = () => []) {
+export function effectiveLevels(levels, up, rules = () => [], fit = null) {
   // Controllore diverso dallo sviluppatore = regola dinamica: dipende da quanti modelli rispondono.
   // 3 o più: ruoli come dichiarati (o scambiati). 2: si va avanti senza advisor. 1: lo stesso per tutti.
   const live = candidates(levels).filter(up);
-  if (live.length === 1 || live.length === 2) return degraded(levels, live, rules);
-  return full(levels, up, rules);
+  if (live.length === 1 || live.length === 2) return degraded(levels, live, rules, fit);
+  return full(levels, up, rules, fit);
 }
 
-function degraded(levels, live, rules) {
+function degraded(levels, live, rules, fit) {
   const text = (lv) => [["orchestrator", lv.orchestrator], ["manager", lv.manager], ["advisor", lv.advisor ?? "(spento)"]];
   const swapsOf = (lv) => [...text(lv).filter(([k, v]) => v !== levels[k]).map(([k, v]) => ({ level: k, from: levels[k], to: v })),
     ...lv.workers.map((w, i) => ({ level: `workers[${i}]`, from: levels.workers?.[i], to: w })).filter((s) => s.from !== s.to)];
@@ -35,14 +35,18 @@ function degraded(levels, live, rules) {
     const lv = { ...levels, orchestrator: a, manager: a, advisor: null, workers: [a, a] };
     return { levels: lv, swaps: swapsOf(lv), mode: "solo", models: live, error: null };
   }
-  for (const [a, b] of [[live[0], live[1]], [live[1], live[0]]]) {
-    const lv = { ...levels, orchestrator: a, manager: a, advisor: null, workers: [b, a], mode: "no-advisor" };
-    if (!rules(lv).length) { const { mode, ...clean } = lv; return { levels: clean, swaps: swapsOf(clean), mode, models: live, error: null }; }
+  const pairs = [[live[0], live[1]], [live[1], live[0]]];
+  const worth = (lv) => (fit ? fit("orchestrator", lv.orchestrator) + fit("manager", lv.manager) + lv.workers.reduce((n, w) => n + fit("worker", w), 0) : 0);
+  const ok = pairs.map(([a, b]) => ({ ...levels, orchestrator: a, manager: a, advisor: null, workers: [b, a], mode: "no-advisor" })).filter((lv) => !rules(lv).length);
+  if (ok.length) {
+    const lv = fit ? ok.reduce((best, x) => (worth(x) > worth(best) ? x : best)) : ok[0];
+    const { mode, ...clean } = lv;
+    return { levels: clean, swaps: swapsOf(clean), mode, models: live, error: null };
   }
   return { levels, swaps: [], error: `con due modelli (${live.join(", ")}) nessuna assegnazione rispetta le regole`, models: live };
 }
 
-function full(levels, up, rules) {
+function full(levels, up, rules, fit) {
   const slots = [...SINGLE.map((k) => ({ k })), ...(levels.workers ?? []).map((_, i) => ({ k: "workers", i }))];
   const get = (lv, s) => (s.k === "workers" ? lv.workers[s.i] : lv[s.k]);
   const down = slots.filter((s) => !up(get(levels, s)));
@@ -51,6 +55,7 @@ function full(levels, up, rules) {
   if (!pool.length) return { levels, swaps: [], error: "nessun modello dei livelli risponde" };
   // Si cambiano prima solo i posti giù; se le regole non passano si permette di cambiare un posto in
   // più (es. advisor che coinciderebbe con il nuovo controllore), poi due. Vince il minor numero di cambi.
+  const found = [];
   for (let extra = 0; extra <= 2; extra++) {
     for (const free of combos(slots.filter((s) => !down.includes(s)), extra)) {
       const open = [...down, ...free];
@@ -61,8 +66,14 @@ function full(levels, up, rules) {
         if (open.some((s, j) => bareModel(pick[j]) === bareModel(get(levels, s)))) continue;
         if (rules(lv).length) continue;
         const swaps = open.map((s, j) => ({ level: s.k === "workers" ? `workers[${s.i}]` : s.k, from: get(levels, s), to: pick[j] }));
-        return { levels: lv, swaps, mode: null, error: null };
+        if (!fit) return { levels: lv, swaps, mode: null, error: null };
+        found.push({ levels: lv, swaps, mode: null, error: null, score: totalFit(lv, fit) });
       }
+    }
+    // Con un punteggio si guardano tutte le sostituzioni valide con lo stesso numero di cambi.
+    if (found.length) {
+      found.sort((a, b) => b.score - a.score);
+      return { ...found[0], options: found.slice(0, 4) };
     }
   }
   return { levels, swaps: [], error: `nessuna sostituzione rispetta le regole (giù: ${down.map((s) => get(levels, s)).join(", ")})` };
@@ -96,4 +107,53 @@ export async function applyFallback({ probe, levels = loadDeclaredLevels(), rule
   const r = effectiveLevels(levels, (m) => status.get(m) === true, rules);
   if (!r.error) writeActive(r);
   return r;
+}
+
+// Punteggio totale di un'assegnazione, con la stessa funzione di idoneità dei ruoli (profiles.fit).
+export function totalFit(lv, fit) {
+  let n = fit("orchestrator", lv.orchestrator) + fit("manager", lv.manager);
+  if (lv.advisor) n += fit("advisor", lv.advisor);
+  for (const w of lv.workers ?? []) n += fit("worker", w);
+  return n;
+}
+
+/**
+ * Un'assegnazione migliore, anche se nessun modello è giù: stessa regola d'indipendenza, stessi modelli vivi.
+ * Serve il vantaggio minimo `margin`, così non si rimbalza per differenze piccole. `pins` blocca i ruoli
+ * scelti a mano. Ritorna { levels, swaps, gain, from, to } oppure null.
+ */
+export function improve(levels, up, rules, fit, { margin = 1.5, pins = {} } = {}) {
+  if (levels.mode || !levels.advisor) return null;
+  const pool = candidates(levels).filter(up);
+  if (pool.length < 2) return null;
+  const slots = [...SINGLE.map((k) => ({ k })), ...(levels.workers ?? []).map((_, i) => ({ k: "workers", i }))];
+  const get = (lv, s) => (s.k === "workers" ? lv.workers[s.i] : lv[s.k]);
+  const choices = slots.map((s) => {
+    const pin = s.k === "workers" ? pins.workers : pins[s.k];
+    const pinned = Array.isArray(pin) ? pin[s.i] : s.k === "workers" ? null : pin;
+    return pinned ? [pinned] : pool;
+  });
+  const base = totalFit(levels, fit);
+  let best = null;
+  const all = [];
+  for (const pick of product(choices)) {
+    const lv = { ...levels, workers: [...levels.workers] };
+    slots.forEach((s, j) => (s.k === "workers" ? (lv.workers[s.i] = pick[j]) : (lv[s.k] = pick[j])));
+    if (new Set(lv.workers.map(bareModel)).size !== lv.workers.length) continue;
+    if (rules(lv).length) continue;
+    const score = totalFit(lv, fit);
+    const changes = slots.filter((s, j) => bareModel(pick[j]) !== bareModel(get(levels, s))).length;
+    all.push({ lv, score, changes });
+    if (!best || score > best.score + 1e-9 || (Math.abs(score - best.score) < 1e-9 && changes < best.changes)) best = { lv, score, changes };
+  }
+  if (!best || best.score - base < margin) return null;
+  const swaps = slots.map((s) => ({ level: s.k === "workers" ? `workers[${s.i}]` : s.k, from: get(levels, s), to: get(best.lv, s) })).filter((x) => bareModel(x.from) !== bareModel(x.to));
+  if (!swaps.length) return null;
+  const swapsFor = (lv) => slots.map((s) => ({ level: s.k === "workers" ? `workers[${s.i}]` : s.k, from: get(levels, s), to: get(lv, s) })).filter((x) => bareModel(x.from) !== bareModel(x.to));
+  // Le prime alternative davvero migliori (e diverse tra loro): è tra queste che può scegliere Celeris.
+  const seen = new Set();
+  const options = all.filter((x) => x.score - base >= margin).sort((a, b) => b.score - a.score || a.changes - b.changes)
+    .filter((x) => { const k = JSON.stringify([x.lv.orchestrator, x.lv.manager, x.lv.advisor, x.lv.workers]); return !seen.has(k) && seen.add(k); })
+    .slice(0, 4).map((x) => ({ levels: x.lv, swaps: swapsFor(x.lv), mode: null, error: null, score: x.score, upgrade: true }));
+  return { levels: best.lv, swaps, mode: null, error: null, gain: Number((best.score - base).toFixed(2)), upgrade: true, options };
 }

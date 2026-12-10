@@ -95,7 +95,7 @@ test("nessun modulo di controllo importa celeris", () => {
     assert.doesNotMatch(text, /from ["']\.\/celeris\.mjs["']|require\(["']\.\/celeris\.mjs["']\)|ask\(|shadow\(|evaluate\(/, `${file} non può usare Celeris`);
   }
   // Il set degli usi è chiuso: nessun altro punto può chiamarlo.
-  assert.deepEqual(Object.keys(celeris.USES).sort(), ["advisor", "route", "toolout", "triage", "watchdog"]);
+  assert.deepEqual(Object.keys(celeris.USES).sort(), ["advisor", "assign", "route", "toolout", "triage", "watchdog"]);
 });
 
 test("la chiave non arriva all'orchestratore né ai team", () => {

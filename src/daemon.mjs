@@ -36,7 +36,9 @@ import * as queueApi from "./queue.mjs";
 import * as analystApi from "./analyst.mjs";
 import * as analystRun from "./analystrun.mjs";
 import * as healthApi from "./health.mjs";
-import { effectiveLevels, swapText, modeText, stateKey } from "./fallback.mjs";
+import { effectiveLevels, improve, swapText, modeText, stateKey } from "./fallback.mjs";
+import * as profiles from "./profiles.mjs";
+import { availabilityFile } from "./gateway.mjs";
 import { loadDeclaredLevels, levelsRuleErrors, levelsErrors, writeActive, readActive, levelsHash } from "./config.mjs";
 import * as teamsApi from "./teams.mjs";
 import * as projectsApi from "./projects.mjs";
@@ -1390,14 +1392,80 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const probe = fallback.probe ?? (typeof health.probeModel === "function" ? (m) => health.probeModel(m) : null);
   const probeCache = new Map();
   const PROBE_TTL = fallback.ttlMs ?? 10 * 60_000;
+  // Un modello giù si riprova presto (il credito può tornare), uno su ogni 10 minuti.
+  const DOWN_TTL = fallback.downTtlMs ?? 2 * 60_000;
   async function modelUp(model) {
     const hit = probeCache.get(model);
-    if (hit && Date.now() - hit.at < PROBE_TTL) return hit.ok;
+    if (hit && Date.now() - hit.at < (hit.ok ? PROBE_TTL : DOWN_TTL)) return hit.ok;
     let ok = false;
     try { ok = !!(await probe(model))?.ok; } catch { ok = false; }
     probeCache.set(model, { at: Date.now(), ok });
     return ok;
   }
+
+  // Guasti visti dal gateway durante il lavoro (src/gateway.mjs scrive ~/.yano/availability.jsonl):
+  // 402 = credito finito, subito giù; 429 o errori del provider, giù al terzo in 5 minuti.
+  const availFile = fallback.availabilityFile ?? availabilityFile();
+  let availOffset = (() => { try { return fs.statSync(availFile).size; } catch { return 0; } })();
+  const failTimes = new Map();
+  const sameModel = (a, b) => { const l = (m) => String(m ?? "").replace(/^[^:/]+:/, "").replace(/@[^@]*$/, "").split("/").pop(); return l(a) === l(b); };
+  async function liveFailures(now = Date.now()) {
+    let data;
+    try { data = fs.readFileSync(availFile); } catch { return false; }
+    if (data.length < availOffset) availOffset = 0;
+    if (data.length === availOffset) return false;
+    const text = data.subarray(availOffset).toString("utf8");
+    availOffset = data.length;
+    let declared;
+    try { declared = loadDeclaredLevels(); } catch { return false; }
+    const known = [...new Set([declared.orchestrator, declared.manager, declared.advisor, ...declared.workers, ...(declared.reserve ?? [])].filter(Boolean))];
+    const downed = new Set();
+    for (const line of text.split("\n")) {
+      let ev; try { ev = JSON.parse(line); } catch { continue; }
+      if (!ev?.model || !["credit", "rate", "server"].includes(ev.kind) || now - ev.at > 10 * 60_000) continue;
+      for (const m of known.filter((k) => sameModel(k, ev.model))) {
+        if (ev.kind === "credit") downed.add(m);
+        else {
+          const list = [...(failTimes.get(m) ?? []).filter((t) => now - t < 5 * 60_000), ev.at];
+          failTimes.set(m, list);
+          if (list.length >= 3) downed.add(m);
+        }
+      }
+    }
+    for (const m of downed) { probeCache.set(m, { at: now, ok: false }); log(`guasto dal vivo: ${m} non risponde, rivedo i ruoli`); }
+    if (downed.size) await modelFallback();
+    return downed.size > 0;
+  }
+  // Un cambio per convenienza aspetta che nessun task giri: a metà lavoro si perderebbe la cache.
+  let pendingUpgrade = false;
+  const liveTick = async () => {
+    await liveFailures();
+    if (pendingUpgrade && ![...tasks.values()].some((t) => t.status === "running")) await modelFallback();
+  };
+
+  // Celeris sceglie tra le assegnazioni già valide (mai fuori): senza chiave o fuori uso vale il punteggio.
+  const askAssign = fallback.ask ?? ((state, opts) => celeris.ask("assign", state, opts));
+  const assignOn = fallback.celeris ?? (() => Boolean(celeris.key()));
+  async function choose(result, cfg) {
+    const opts = result.options;
+    if (!opts || opts.length < 2 || !assignOn()) return result;
+    const labels = opts.map((_, i) => String.fromCharCode(65 + i));
+    const line = (o) => `${o.levels.orchestrator} (orchestrator), ${o.levels.manager} (manager), ${o.levels.advisor ?? "nessuno"} (advisor), lavoratori: ${o.levels.workers.join(" + ")}`;
+    const all = [...new Set(opts.flatMap((o) => [o.levels.orchestrator, o.levels.manager, o.levels.advisor, ...o.levels.workers]).filter(Boolean))];
+    const card = (m) => { const p = profiles.profileOf(m, cfg); return `${m}: intelligenza ${p.intel}/5, prezzo ${p.price}/5, cache ${p.cache ? "si" : "no"}`; };
+    const state = `Assegnazioni valide dei modelli ai ruoli di un sistema di sviluppo software. I lavoratori consumano quasi tutti i token; manager e advisor decidono e rivedono. Meglio intelligenza alta e prezzo basso, ma chi lavora molto deve avere la cache.\n${opts.map((o, i) => `${labels[i]}) ${line(o)}`).join("\n")}\nSchede: ${all.map(card).join("; ")}`;
+    try {
+      const live = celeris.config().uses.assign?.enabled === true;
+      const row = await askAssign(state, { project: ROOT, mode: live ? "live" : "shadow", options: labels });
+      const i = celeris.decided(row) ? labels.indexOf(row.decision) : -1;
+      if (i >= 0) {
+        log(`celeris assign: ${live ? "scelta" : "in ombra"} ${labels[i]}${i === 0 ? " (come il punteggio)" : ` (il punteggio avrebbe scelto A)`}`);
+        if (live) return opts[i];
+      } else log(`celeris assign: nessuna scelta (${row?.fallback ?? "senza risposta"}), vale il punteggio`);
+    } catch (err) { log(`celeris assign: ${err.message}`); }
+    return result;
+  }
+
   // Controllo dei consumi (src/consumption.mjs): numeri e soglie fisse, nessun LLM.
   const consumptionTick = (now = Date.now()) => consumption.tick({ beats, tasks: tasks.values(), notifier, log, now });
 
@@ -1408,22 +1476,45 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const models = [...new Set([declared.orchestrator, declared.manager, declared.advisor, ...declared.workers, ...(declared.reserve ?? [])].filter(Boolean))];
     const status = new Map();
     for (const m of models) status.set(m, await modelUp(m));
+    const up = (m) => status.get(m) === true;
     const rules = (lv) => [...levelsErrors(lv), ...levelsRuleErrors(lv)];
-    const r = effectiveLevels(declared, (m) => status.get(m) === true, rules);
+    const cfg = profiles.config();
+    const fit = profiles.fitFor(cfg);
+    let r = effectiveLevels(declared, up, rules, fit);
     const before = readActive();
-    const was = before && before.base === levelsHash() ? stateKey(before) : "|";
+    const valid = before && before.base === levelsHash() ? before : null;
+    const was = valid ? stateKey(valid) : "|";
     if (r.error) {
       log(`fallback: ${r.error}`);
       notifier.raise("models:fallback", `yano: ${r.error}. Il lavoro resta fermo finché un modello torna.`);
       return r;
     }
+    if (r.swaps.length || r.mode) r = await choose(r, cfg);
+    else {
+      // Niente è giù. Se cambia qualcosa (upgrade per convenienza, o ritorno ai dichiarati) è un cambio
+      // non urgente: aspetta che nessun task giri, perché a metà lavoro si perderebbe la cache.
+      let desired = r;
+      if (cfg.auto) {
+        const better = improve(declared, up, rules, fit, { margin: cfg.margin, pins: cfg.pins });
+        if (better) desired = await choose(better, cfg);
+      }
+      const current = valid?.levels ?? declared;
+      const broken = [current.orchestrator, current.manager, current.advisor, ...current.workers].filter(Boolean).some((m) => !up(m));
+      if (stateKey(desired) !== was && !broken && [...tasks.values()].some((t) => t.status === "running")) {
+        if (!pendingUpgrade) log(`fallback modelli: cambio pronto (${swapText(desired.swaps) || "ritorno ai dichiarati"}), aspetto la fine dei task`);
+        pendingUpgrade = true;
+        return r;
+      }
+      r = desired;
+    }
+    pendingUpgrade = false;
     writeActive(r);
     const now = stateKey(r);
     if (now !== was) {
       const swaps = swapText(r.swaps), mode = modeText(r);
       log(swaps || mode ? `fallback modelli: ${mode || swaps}` : "fallback modelli: si torna ai livelli dichiarati");
       notifier.clear("models:fallback");
-      notifier.raise("models:fallback", mode ? `yano: ${mode}. Proseguo comunque.` : swaps ? `yano: modelli sostituiti perché non rispondono: ${swaps}` : "yano: i modelli dichiarati rispondono di nuovo, fallback tolto");
+      notifier.raise("models:fallback", mode ? `yano: ${mode}. Proseguo comunque.` : r.upgrade ? `yano: cambio modelli a fine task, più adatti e convenienti: ${swaps}` : swaps ? `yano: modelli sostituiti perché non rispondono: ${swaps}` : "yano: i modelli dichiarati rispondono di nuovo, fallback tolto");
     }
     return r;
   }
@@ -2724,9 +2815,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 10 * 60_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, consumptionTick, analystTick, whatsappTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, consumptionTick, analystTick, whatsappTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

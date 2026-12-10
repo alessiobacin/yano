@@ -39,7 +39,19 @@ export const strictDefault = () => process.env.YANO_STRICT_MODEL !== "0";
 
 const MEMORY_ACTIONS = { search: "r", profile: "r", document: "w" };
 
-export function startGateway({ port = PORT, llm = llmUpstream, memory = memoryUpstream, tokens = () => readSecrets()?.gateway ?? {}, log = () => {} } = {}) {
+// Guasti visti in diretta (credito finito, limiti, errori del provider): il daemon li legge e rivede subito i modelli.
+export const availabilityFile = () => path.join(process.env.YANO_HOME || path.join(os.homedir(), ".yano"), "availability.jsonl");
+export const failureKind = (status) => (status === 402 ? "credit" : status === 429 ? "rate" : status >= 500 ? "server" : null);
+function recordFailure(file, model, status, team, log) {
+  const kind = failureKind(status);
+  if (!kind || !model) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, JSON.stringify({ at: Date.now(), model: String(model).slice(0, 120), status, kind, team }) + "\n", { mode: 0o600 });
+  } catch (err) { log(`gateway: registro guasti: ${err.message}`); }
+}
+
+export function startGateway({ port = PORT, failures = availabilityFile(), llm = llmUpstream, memory = memoryUpstream, tokens = () => readSecrets()?.gateway ?? {}, log = () => {} } = {}) {
   const teamOf = (req) => {
     const token = req.headers["x-api-key"] || String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
     return token ? Object.entries(tokens()).find(([, t]) => t === token)?.[0] : undefined;
@@ -97,7 +109,10 @@ export function startGateway({ port = PORT, llm = llmUpstream, memory = memoryUp
 
       const chunks = [];
       for await (const c of req) chunks.push(c);
+      let model = null;
+      if (url.pathname === "/llm/v1/messages") { try { model = JSON.parse(Buffer.concat(chunks).toString()).model ?? null; } catch { /* corpo non JSON: nessun modello */ } }
       const r = await fetch(target, { method: req.method, headers, body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks), signal: abort.signal, redirect: "manual" });
+      recordFailure(failures, model, r.status, team, log);
       // Se llmProxy ha servito un altro modello, resta scritto: è consumo non voluto.
       if (r.headers.get("x-llmproxy-model-substituted") === "true") log(`gateway: SOSTITUZIONE modello per ${team}: servito ${r.headers.get("x-llmproxy-model") ?? "?"}`);
       const out = {};
