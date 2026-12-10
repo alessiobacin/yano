@@ -1452,7 +1452,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         notifier.raise(`failover:${task.id}:${leafOf(model)}`, `yano: ${task.id}: ${model} non risponde, ${r.roles.join(", ")} passano a ${r.model} (solo per questo task).`);
         // Il marker si consuma al dispatch del passo: se l'agente ha già l'incarico lo si riapre ora.
         for (const { role, step } of r.restart) {
-          if (task.assignments?.[role]?.step === step) { try { await dispatch(task, role); } catch (err) { log(`[${task.id}] ${role} non riavviato: ${err.message}`); } }
+          if (task.assignments?.[role]) { try { await dispatch(task, role); } catch (err) { log(`[${task.id}] ${role} non riavviato: ${err.message}`); } }
         }
       }
     }
@@ -1512,9 +1512,25 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
     }
   }
+  // Un cambio di modello per failover resta in attesa (pendingModels) finché l'agente non riparte: se il ruolo
+  // ha un incarico fermo, lo si rilancia (al massimo una volta al minuto per ruolo).
+  const resumed = new Map();
+  async function resumePending(now = Date.now()) {
+    for (const task of tasks.values()) {
+      if (task.status !== "running") continue;
+      for (const role of Object.keys(task.pendingModels ?? {})) {
+        const a = task.assignments?.[role];
+        const key = task.id + ":" + role;
+        if (!a || a.working || now - (resumed.get(key) ?? 0) < 60_000) continue;
+        resumed.set(key, now);
+        try { await dispatch(task, role); log(`[${task.id}] ${role} riavviato col nuovo modello`); } catch (err) { log(`[${task.id}] ${role} non riavviato: ${err.message}`); }
+      }
+    }
+  }
   const liveTick = async () => {
     await liveFailures();
     await probeTaskModels();
+    await resumePending();
     if (failedRecently.size) await failoverTasks();
     if (pendingUpgrade && ![...tasks.values()].some((t) => t.status === "running")) await modelFallback();
   };
