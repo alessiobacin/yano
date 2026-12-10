@@ -770,6 +770,33 @@ export function failoverTask(task, failedModel, candidates, { by = "failover" } 
     }
     return { ok: true, model: cand, from: failedModel, roles, restart: applied.restart };
   }
+  // Nessun candidato regge da solo tutti i ruoli (es. controllo incrociato che chiede modelli diversi):
+  // si assegna un ruolo alla volta, ogni scelta verificata sulle regole con quelle già fatte.
+  if (roles.length > 1) {
+    const agents = { ...task.models.agents };
+    const picked = {};
+    for (const r of roles) {
+      const c = controls.find((x) => x.role === r);
+      const cand = candidates.find((m) => {
+        if (!m || isFreeModel(m) || bareModel(m) === bare) return false;
+        const clone = { ...task.models, agents: { ...agents, [r]: m } };
+        if (snapshotRuleErrors(task, clone).some((e) => !before.has(e))) return false;
+        if (!c) return true;
+        const used = task.playbook.steps.map((d) => d.id).filter((id) => (task.steps[id]?.authorModels ?? []).some((a) => bareModel(a) === bareModel(m)));
+        if (used.some((id) => c.checks.includes(id))) return false;
+        return independent(task, c.checks, [m], { lead: r === lead });
+      });
+      if (!cand) return { ok: false, error: `nessun sostituto valido per ${failedModel} (${roles.join(", ")})` };
+      agents[r] = cand;
+      picked[r] = cand;
+    }
+    const restart = [];
+    for (const m of new Set(Object.values(picked))) {
+      const rs = roles.filter((r) => picked[r] === m);
+      restart.push(...applyModelTask(task, { roles: rs, model: m, by }).restart);
+    }
+    return { ok: true, model: [...new Set(Object.values(picked))].join(" + "), from: failedModel, roles, restart };
+  }
   return { ok: false, error: `nessun sostituto valido per ${failedModel} (${roles.join(", ") || "advisor/manager"})` };
 }
 
