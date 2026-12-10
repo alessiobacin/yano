@@ -1515,14 +1515,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // Un cambio di modello per failover resta in attesa (pendingModels) finché l'agente non riparte: se il ruolo
   // ha un incarico fermo, lo si rilancia (al massimo una volta al minuto per ruolo).
   const resumed = new Map();
+  const resumedCount = new Map();
   async function resumePending(now = Date.now()) {
     for (const task of tasks.values()) {
       if (task.status !== "running") continue;
       for (const role of Object.keys(task.pendingModels ?? {})) {
         const a = task.assignments?.[role];
         const key = task.id + ":" + role;
-        if (!a || a.working || now - (resumed.get(key) ?? 0) < 60_000) continue;
+        if (!a || a.working || now - (resumed.get(key) ?? 0) < 60_000 || (resumedCount.get(key) ?? 0) >= 3) continue;
         resumed.set(key, now);
+        resumedCount.set(key, (resumedCount.get(key) ?? 0) + 1);
         try { await dispatch(task, role); log(`[${task.id}] ${role} riavviato col nuovo modello`); } catch (err) { log(`[${task.id}] ${role} non riavviato: ${err.message}`); }
       }
     }
