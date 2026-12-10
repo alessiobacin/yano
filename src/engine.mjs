@@ -746,18 +746,22 @@ export function failoverTask(task, failedModel, candidates, { by = "failover" } 
   if (!roles.length && !touchesTop) return { ok: false, error: "nessun ruolo usa quel modello" };
   const controls = controlRoles(task);
   const lead = task.playbook.escalateTo;
+  // Solo i passi già scritti da qualcuno contano: un passo saltato o non ancora iniziato sarà controllato
+  // dal blocco per non indipendenza quando avrà un autore.
+  const authored = (ids) => ids.filter((id) => task.steps[id]?.authorModels?.length);
+  const norm = (m) => bareModel(m).split("/").pop();
   const before = new Set(snapshotRuleErrors(task));
   for (const cand of candidates) {
-    if (!cand || isFreeModel(cand) || bareModel(cand) === bare) continue;
+    if (!cand || isFreeModel(cand) || norm(cand) === norm(failedModel)) continue;
     if (roles.length) {
-      const clone = { ...task.models, agents: { ...task.models.agents, ...Object.fromEntries(roles.map((r) => [r, cand])) } };
+      const clone = { ...task.models, agents: { ...task.models.agents, ...Object.fromEntries(roles.map((r) => [r, norm(cand)])) } };
       if (snapshotRuleErrors(task, clone).some((e) => !before.has(e))) continue;
-      const used = task.playbook.steps.map((d) => d.id).filter((id) => (task.steps[id]?.authorModels ?? []).some((m) => bareModel(m) === bareModel(cand)));
+      const used = task.playbook.steps.map((d) => d.id).filter((id) => (task.steps[id]?.authorModels ?? []).some((m) => norm(m) === norm(cand)));
       const bad = roles.some((r) => {
         const c = controls.find((x) => x.role === r);
         if (!c) return false;
         if (used.some((id) => c.checks.includes(id))) return true;
-        return !independent(task, c.checks, [cand], { lead: r === lead });
+        return !independent(task, authored(c.checks), [norm(cand)], { lead: r === lead });
       });
       if (bad) continue;
     }
@@ -778,13 +782,13 @@ export function failoverTask(task, failedModel, candidates, { by = "failover" } 
     for (const r of roles) {
       const c = controls.find((x) => x.role === r);
       const cand = candidates.find((m) => {
-        if (!m || isFreeModel(m) || bareModel(m) === bare) return false;
-        const clone = { ...task.models, agents: { ...agents, [r]: m } };
+        if (!m || isFreeModel(m) || norm(m) === norm(failedModel)) return false;
+        const clone = { ...task.models, agents: { ...agents, [r]: norm(m) } };
         if (snapshotRuleErrors(task, clone).some((e) => !before.has(e))) return false;
         if (!c) return true;
-        const used = task.playbook.steps.map((d) => d.id).filter((id) => (task.steps[id]?.authorModels ?? []).some((a) => bareModel(a) === bareModel(m)));
+        const used = task.playbook.steps.map((d) => d.id).filter((id) => (task.steps[id]?.authorModels ?? []).some((a) => norm(a) === norm(m)));
         if (used.some((id) => c.checks.includes(id))) return false;
-        return independent(task, c.checks, [m], { lead: r === lead });
+        return independent(task, authored(c.checks), [norm(m)], { lead: r === lead });
       });
       if (!cand) return { ok: false, error: `nessun sostituto valido per ${failedModel} (${roles.join(", ")})` };
       agents[r] = cand;
