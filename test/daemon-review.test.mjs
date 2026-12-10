@@ -8,6 +8,7 @@ import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { REVIEW_WAIT_MS } from "./review-wait.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-review-"));
 process.env.YANO_HOME = path.join(tmp, "home");
@@ -100,12 +101,12 @@ const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => inBox, boxe
 await new Promise((r) => setTimeout(r, 150));
 
 const call = async (msg) => {
-  const r = await request(client, msg, 20_000);
+  const r = await request(client, msg, REVIEW_WAIT_MS);
   if (!r.ok) throw new Error(r.error);
   return r.data;
 };
 const fails = async (msg) => {
-  const r = await request(client, msg, 20_000);
+  const r = await request(client, msg, REVIEW_WAIT_MS);
   assert.equal(r.ok, false, `doveva fallire: ${JSON.stringify(msg)}`);
   return r.error;
 };
@@ -152,14 +153,14 @@ async function toReview(project, { title = "prova" } = {}) {
       }
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, files, models: [type === "review" || type === "gate" ? "b" : "a"] };
       if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"] });
-      await request(agent, { op: "submit", taskId: task.id, role, result }, 5000).catch(() => {});
+      await request(agent, { op: "submit", taskId: task.id, role, result }, REVIEW_WAIT_MS).catch(() => {});
     });
     await agent.subscribeAsync(T.inbox(id), { qos: 1 });
     live.set(id, agent);
     await agent.send(T.presence(id), { online: true }, { retain: true });
   }
   assert.ok(roles.get(task.id)?.length, "nessun agente collegato");
-  for (const end = Date.now() + 20_000; live0.status !== "review_pending" && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+  for (const end = Date.now() + REVIEW_WAIT_MS; live0.status !== "review_pending" && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
   assert.equal(live0.status, "review_pending", JSON.stringify({ log: live0.log.slice(-5), steps: live0.steps }));
   // Tab chiuse fino al merge: le riaperture dei passi cambiano tab, il merge non ne chiude nessuna.
   closedAtReview.set(live0.id, closed.length);
@@ -305,7 +306,7 @@ test("resume di un solo agente: anche review, QA e sicurezza ripartono e si arri
   // ognuno quando arriva il suo incarico (avvio pigro), con la sessione del proprio passo.
   const openedBefore = tabs.length;
   await call({ op: "resume", taskId: task.id, roles: ["backend"], note: "solo il fix" });
-  for (const end = Date.now() + 40_000; !(task.status === "review_pending" && task.review.since !== first) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+  for (const end = Date.now() + REVIEW_WAIT_MS; !(task.status === "review_pending" && task.review.since !== first) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
   assert.equal(task.status, "review_pending", JSON.stringify({ log: task.log.slice(-6), steps: Object.fromEntries(Object.entries(task.steps).map(([k, v]) => [k, v.status])) }));
   assert.notEqual(task.review.since, first, "nuova verifica, nuova scadenza");
   for (const id of ["qa", "scan", "security", "merge"]) assert.equal(task.steps[id].status, "done", `${id} rieseguito`);
