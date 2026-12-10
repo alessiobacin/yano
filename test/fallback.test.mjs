@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { effectiveLevels, candidates } from "../src/fallback.mjs";
+import { effectiveLevels, candidates, modeText } from "../src/fallback.mjs";
 import { writeActive, readActive, levelsHash } from "../src/config.mjs";
 
 const K = "group:kimi-k3.1-pro", D = "group:deepseek-v4.1-flash", M = "group:muse-spark-1.3-contributor", F = "group:nvidia/nemotron-3.5-super-vl:free";
@@ -17,13 +17,21 @@ test("tutto risponde: nessun cambio", () => {
   assert.equal(r.levels, declared);
 });
 
-test("Muse giù: Kimi controlla, e l'advisor passa a DeepSeek per non coincidere con il controllore", () => {
+test("Muse giù: restano 2 modelli, si va avanti senza advisor e il controllore resta diverso", () => {
   const r = effectiveLevels(declared, (m) => m !== M, rules);
   assert.equal(r.error, null);
-  assert.deepEqual(r.levels.workers, [K, D]);
-  assert.equal(r.levels.advisor, D);
-  assert.deepEqual(r.swaps.map((s) => s.level).sort(), ["advisor", "workers[0]"]);
-  assert.equal(r.levels.orchestrator, K, "chi risponde non si tocca senza motivo");
+  assert.equal(r.mode, "no-advisor");
+  assert.equal(r.levels.advisor, null);
+  assert.notEqual(r.levels.workers[0], r.levels.workers[1], "controllore e sviluppatore diversi");
+  assert.match(modeText(r), /solo 2 modelli.*senza advisor/);
+});
+
+test("con 4 modelli che rispondono e uno giù ne restano 3: advisor ancora acceso", () => {
+  const A = "orcarouter/free", G = "z-ai/glm-5.3-flash-free";
+  const lv = { orchestrator: K, manager: K, advisor: A, workers: [G, D] };
+  const r = effectiveLevels(lv, (m) => m !== G, () => []);
+  assert.equal(r.mode, null);
+  assert.ok(r.levels.advisor);
 });
 
 test("i gratuiti non entrano mai, nemmeno dalla riserva", () => {
@@ -33,10 +41,12 @@ test("i gratuiti non entrano mai, nemmeno dalla riserva", () => {
   assert.ok(!used.includes(F));
 });
 
-test("nessuna sostituzione valida: errore chiaro, livelli invariati", () => {
+test("risponde un solo modello: lo usa per tutto, senza advisor, e lo dice", () => {
   const r = effectiveLevels(declared, (m) => m === K, rules);
-  assert.match(r.error, /nessuna sostituzione|nessun modello/);
-  assert.equal(r.levels, declared);
+  assert.equal(r.mode, "solo");
+  assert.deepEqual(r.levels.workers, [K, K]);
+  assert.equal(r.levels.advisor, null);
+  assert.match(modeText(r), /un solo modello/);
   assert.match(effectiveLevels(declared, () => false, rules).error, /nessun modello dei livelli risponde/);
 });
 
@@ -64,4 +74,17 @@ test("levels-active: vale solo per lo stesso levels.json; swaps vuoti lo tolgono
   writeActive({ levels: declared, swaps: [] }, { file: act, base });
   assert.equal(readActive(act), null);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("i livelli degradati sono validi: advisor spento e un solo modello ovunque passano levelsErrors", async () => {
+  const { levelsErrors, resolveTeam, loadTeam, teamPlaybooks, modelRuleErrors } = await import("../src/config.mjs");
+  const lv = { orchestrator: K, manager: K, advisor: null, workers: [K, K], mode: "solo" };
+  assert.deepEqual(levelsErrors(lv), []);
+  assert.ok(levelsErrors({ ...lv, mode: undefined }).length, "senza modo l'advisor nullo e i doppioni restano errori");
+  const team = loadTeam("dev");
+  for (const p of teamPlaybooks(team)) {
+    const view = resolveTeam(team, p, lv);
+    assert.equal(view.advisor, null);
+    assert.deepEqual(modelRuleErrors(view, p), []);
+  }
 });

@@ -274,6 +274,7 @@ function advanceBlock(task, stepId) {
 
 // La QA del blocco: chi controlla non usa i modelli di chi ha riscritto lo stesso blocco (F3).
 function independentOfAuthors(task, id, models) {
+  if (task.models?.mode === "solo") return true;
   const sibling = (task.playbook.blocks ?? []).find((b) => b !== id);
   const authors = sibling ? task.steps[sibling].authorModels ?? [] : [];
   return !models.length || !authors.length || !models.some((m) => authors.map(bareModel).includes(bareModel(m)));
@@ -552,6 +553,7 @@ export function gateRelease(task) {
 
 // Chi controlla deve essere un altro modello: si confrontano quelli che hanno risposto davvero.
 function independent(task, ids, checker, { lead = false } = {}) {
+  if (task.models?.mode === "solo") return ids.every((id) => task.steps[id].authorModels?.length && checker.length);
   return ids.every((id) => {
     const { authorModels, advisorModels = [] } = task.steps[id];
     // Chi controlla non deve essere nemmeno l'advisor: approverebbe un'idea sua. Fa eccezione il capo
@@ -648,6 +650,7 @@ function candidateOk(task, control, model, managers, used) {
  * Nessuna regola advisor in più: quelle restano in `modelRuleErrors`.
  */
 export function snapshotRuleErrors(task, models = task.models) {
+  if (models?.mode === "solo") return [];
   const model = (role) => models?.agents?.[role];
   const out = [];
   const pair = (author, checker, step) => {

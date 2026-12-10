@@ -35,7 +35,7 @@ import * as queueApi from "./queue.mjs";
 import * as analystApi from "./analyst.mjs";
 import * as analystRun from "./analystrun.mjs";
 import * as healthApi from "./health.mjs";
-import { effectiveLevels, swapText } from "./fallback.mjs";
+import { effectiveLevels, swapText, modeText, stateKey } from "./fallback.mjs";
 import { loadDeclaredLevels, levelsRuleErrors, levelsErrors, writeActive, readActive, levelsHash } from "./config.mjs";
 import * as teamsApi from "./teams.mjs";
 import * as projectsApi from "./projects.mjs";
@@ -1401,24 +1401,25 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (!probe) return null;
     let declared;
     try { declared = loadDeclaredLevels(); } catch (err) { log(`fallback: ${err.message}`); return null; }
-    const models = [...new Set([declared.orchestrator, declared.manager, declared.advisor, ...declared.workers, ...(declared.reserve ?? [])])];
+    const models = [...new Set([declared.orchestrator, declared.manager, declared.advisor, ...declared.workers, ...(declared.reserve ?? [])].filter(Boolean))];
     const status = new Map();
     for (const m of models) status.set(m, await modelUp(m));
     const rules = (lv) => [...levelsErrors(lv), ...levelsRuleErrors(lv)];
     const r = effectiveLevels(declared, (m) => status.get(m) === true, rules);
     const before = readActive();
-    const was = before && before.base === levelsHash() ? swapText(before.swaps) : "";
+    const was = before && before.base === levelsHash() ? stateKey(before) : "|";
     if (r.error) {
       log(`fallback: ${r.error}`);
       notifier.raise("models:fallback", `yano: ${r.error}. Il lavoro resta fermo finché un modello torna.`);
       return r;
     }
     writeActive(r);
-    const now = swapText(r.swaps);
+    const now = stateKey(r);
     if (now !== was) {
-      log(now ? `fallback modelli: ${now}` : "fallback modelli: si torna ai livelli dichiarati");
+      const swaps = swapText(r.swaps), mode = modeText(r);
+      log(swaps || mode ? `fallback modelli: ${mode || swaps}` : "fallback modelli: si torna ai livelli dichiarati");
       notifier.clear("models:fallback");
-      notifier.raise("models:fallback", now ? `yano: modelli sostituiti perché non rispondono: ${now}` : "yano: i modelli dichiarati rispondono di nuovo, fallback tolto");
+      notifier.raise("models:fallback", mode ? `yano: ${mode}. Proseguo comunque.` : swaps ? `yano: modelli sostituiti perché non rispondono: ${swaps}` : "yano: i modelli dichiarati rispondono di nuovo, fallback tolto");
     }
     return r;
   }

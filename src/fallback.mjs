@@ -19,10 +19,34 @@ export function candidates(levels) {
  * Ritorna { levels, swaps, error }: swaps vuoto = tutto come dichiarato.
  */
 export function effectiveLevels(levels, up, rules = () => []) {
+  // Controllore diverso dallo sviluppatore = regola dinamica: dipende da quanti modelli rispondono.
+  // 3 o più: ruoli come dichiarati (o scambiati). 2: si va avanti senza advisor. 1: lo stesso per tutti.
+  const live = candidates(levels).filter(up);
+  if (live.length === 1 || live.length === 2) return degraded(levels, live, rules);
+  return full(levels, up, rules);
+}
+
+function degraded(levels, live, rules) {
+  const text = (lv) => [["orchestrator", lv.orchestrator], ["manager", lv.manager], ["advisor", lv.advisor ?? "(spento)"]];
+  const swapsOf = (lv) => [...text(lv).filter(([k, v]) => v !== levels[k]).map(([k, v]) => ({ level: k, from: levels[k], to: v })),
+    ...lv.workers.map((w, i) => ({ level: `workers[${i}]`, from: levels.workers?.[i], to: w })).filter((s) => s.from !== s.to)];
+  if (live.length === 1) {
+    const [a] = live;
+    const lv = { ...levels, orchestrator: a, manager: a, advisor: null, workers: [a, a] };
+    return { levels: lv, swaps: swapsOf(lv), mode: "solo", models: live, error: null };
+  }
+  for (const [a, b] of [[live[0], live[1]], [live[1], live[0]]]) {
+    const lv = { ...levels, orchestrator: a, manager: a, advisor: null, workers: [b, a], mode: "no-advisor" };
+    if (!rules(lv).length) { const { mode, ...clean } = lv; return { levels: clean, swaps: swapsOf(clean), mode, models: live, error: null }; }
+  }
+  return { levels, swaps: [], error: `con due modelli (${live.join(", ")}) nessuna assegnazione rispetta le regole`, models: live };
+}
+
+function full(levels, up, rules) {
   const slots = [...SINGLE.map((k) => ({ k })), ...(levels.workers ?? []).map((_, i) => ({ k: "workers", i }))];
   const get = (lv, s) => (s.k === "workers" ? lv.workers[s.i] : lv[s.k]);
   const down = slots.filter((s) => !up(get(levels, s)));
-  if (!down.length) return { levels, swaps: [], error: null };
+  if (!down.length) return { levels, swaps: [], mode: null, error: null };
   const pool = candidates(levels).filter(up);
   if (!pool.length) return { levels, swaps: [], error: "nessun modello dei livelli risponde" };
   // Si cambiano prima solo i posti giù; se le regole non passano si permette di cambiare un posto in
@@ -37,7 +61,7 @@ export function effectiveLevels(levels, up, rules = () => []) {
         if (open.some((s, j) => bareModel(pick[j]) === bareModel(get(levels, s)))) continue;
         if (rules(lv).length) continue;
         const swaps = open.map((s, j) => ({ level: s.k === "workers" ? `workers[${s.i}]` : s.k, from: get(levels, s), to: pick[j] }));
-        return { levels: lv, swaps, error: null };
+        return { levels: lv, swaps, mode: null, error: null };
       }
     }
   }
@@ -55,6 +79,13 @@ function* product(lists, acc = []) {
 
 // Testo dell'avviso: nessun cambio di modello silenzioso.
 export const swapText = (swaps) => swaps.map((s) => `${s.level}: ${s.from} → ${s.to}`).join("; ");
+// Cosa dire all'utente (Telegram): l'avviso è obbligatorio quando si perde il controllo indipendente.
+export const modeText = (r) => r.mode === "solo"
+  ? `risponde un solo modello (${r.models[0]}): lo uso per tutti i ruoli, senza advisor e senza un controllore diverso dallo sviluppatore`
+  : r.mode === "no-advisor"
+    ? `rispondono solo 2 modelli (${r.models.join(", ")}): vado avanti senza advisor, il controllore resta diverso dallo sviluppatore`
+    : "";
+export const stateKey = (r) => `${r.mode ?? ""}|${swapText(r.swaps ?? [])}`;
 
 // Una passata completa: prova i modelli (prova iniettata), calcola e scrive levels-active.json.
 // La usa `yano up` prima dei controlli, così con un modello esaurito parte in modalità degradata.
