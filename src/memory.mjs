@@ -509,6 +509,8 @@ export function stats(tasks = []) {
 
 /** Avvio del servizio: comando esplicito, PATH, ~/.supermemory/bin, ~/.supermemory/start.sh. */
 export async function start({ timeoutMs = 20_000, log = () => {} } = {}) {
+  // Spenta (YANO_MEMORY=off): supermemory è legacy, la memoria è di omni-memory; non si avvia nulla.
+  if (!enabled()) return { started: false, reason: "spenta (YANO_MEMORY=off)" };
   try {
     if ((await ping()).ok) return { started: false, reason: "già attivo" };
     const custom = process.env.YANO_MEMORY_CMD?.trim();
