@@ -235,8 +235,8 @@ async function up({ foreground = false } = {}) {
   if (enginePid()) throw new Error("yano è già attivo (yano health per lo stato, yano down per fermarlo)");
   env.migrateVault();
   herdr.prepareAgentDirs();
-  // YANO_MEMORY=off del file .env vale anche per questo processo e per il motore che avvia.
-  if (process.env.YANO_MEMORY === undefined && env.read().YANO_MEMORY) process.env.YANO_MEMORY = env.read().YANO_MEMORY;
+  // Il file ~/.yano/memory-off spegne la memoria di supermemory (legacy) per questo processo e per il motore.
+  if (process.env.YANO_MEMORY === undefined && fs.existsSync(path.join(os.homedir(), ".yano", "memory-off"))) process.env.YANO_MEMORY = "off";
   await applyEnv({ quiet: true });
   await health.startBroker();
   const secrets = await health.startVault();
