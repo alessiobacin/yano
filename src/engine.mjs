@@ -731,6 +731,48 @@ export function applyModelTask(task, { roles, model, by = "coordinatore" }) {
   return { changed: roles, restart };
 }
 
+/**
+ * Failover di un task in corso: un modello congelato nello snapshot ha smesso di rispondere (credito
+ * finito, limiti, errori del fornitore). Si sostituisce nel solo snapshot di questo task con il primo
+ * candidato valido: mai un gratuito, mai uno che rompe il controllo incrociato, mai uno che ha lavorato
+ * nei passi che il ruolo deve controllare. `candidates` arriva già ordinato dal chiamante (idoneità).
+ * Come applyModelTask, non rilancia processi: lascia il marker `pendingModels` che il dispatch consuma.
+ */
+export function failoverTask(task, failedModel, candidates, { by = "failover" } = {}) {
+  if (task.status !== "running" || !task.models?.agents) return { ok: false, error: "task non in corso o senza snapshot" };
+  const bare = bareModel(failedModel);
+  const roles = Object.entries(task.models.agents).filter(([, m]) => bareModel(m) === bare).map(([r]) => r);
+  const touchesTop = [task.models.advisor, task.models.manager].some((m) => m && bareModel(m) === bare);
+  if (!roles.length && !touchesTop) return { ok: false, error: "nessun ruolo usa quel modello" };
+  const controls = controlRoles(task);
+  const lead = task.playbook.escalateTo;
+  const before = new Set(snapshotRuleErrors(task));
+  for (const cand of candidates) {
+    if (!cand || isFreeModel(cand) || bareModel(cand) === bare) continue;
+    if (roles.length) {
+      const clone = { ...task.models, agents: { ...task.models.agents, ...Object.fromEntries(roles.map((r) => [r, cand])) } };
+      if (snapshotRuleErrors(task, clone).some((e) => !before.has(e))) continue;
+      const used = task.playbook.steps.map((d) => d.id).filter((id) => (task.steps[id]?.authorModels ?? []).some((m) => bareModel(m) === bareModel(cand)));
+      const bad = roles.some((r) => {
+        const c = controls.find((x) => x.role === r);
+        if (!c) return false;
+        if (used.some((id) => c.checks.includes(id))) return true;
+        return !independent(task, c.checks, [cand], { lead: r === lead });
+      });
+      if (bad) continue;
+    }
+    const applied = roles.length ? applyModelTask(task, { roles, model: cand, by }) : { changed: [], restart: [] };
+    for (const key of ["advisor", "manager"]) {
+      if (task.models[key] && bareModel(task.models[key]) === bare) {
+        record(task, { type: "models", role: key, text: `${key}: ${task.models[key]} -> ${cand} (solo questo task, ${by})` });
+        task.models = { ...task.models, [key]: cand };
+      }
+    }
+    return { ok: true, model: cand, from: failedModel, roles, restart: applied.restart };
+  }
+  return { ok: false, error: `nessun sostituto valido per ${failedModel} (${roles.join(", ") || "advisor/manager"})` };
+}
+
 // Il blocco per non indipendenza, nuovo o legacy (solo `blockReason`/`history`, senza `blockedBy`).
 function independenceBlock(task, id) {
   const s = task.steps[id];

@@ -1406,9 +1406,59 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // Guasti visti dal gateway durante il lavoro (src/gateway.mjs scrive ~/.yano/availability.jsonl):
   // 402 = credito finito, subito giù; 429 o errori del provider, giù al terzo in 5 minuti.
   const availFile = fallback.availabilityFile ?? availabilityFile();
-  let availOffset = (() => { try { return fs.statSync(availFile).size; } catch { return 0; } })();
+  // Dall'inizio del file: le righe oltre i 10 minuti si scartano da sole, e un guasto visto poco prima
+  // di un riavvio di yano non va perso.
+  let availOffset = 0;
   const failTimes = new Map();
-  const sameModel = (a, b) => { const l = (m) => String(m ?? "").replace(/^[^:/]+:/, "").replace(/@[^@]*$/, "").split("/").pop(); return l(a) === l(b); };
+  const leafOf = (m) => String(m ?? "").replace(/^[^:/]+:/, "").replace(/@[^@]*$/, "").split("/").pop();
+  const sameModel = (a, b) => leafOf(a) === leafOf(b);
+  // Modelli caduti da poco (anche fuori dai livelli, es. uno congelato in un task): si riprova il failover
+  // dei task finché dura la finestra, perché al primo tentativo un sostituto valido potrebbe mancare.
+  const failedRecently = new Map();
+  const FAIL_WINDOW = 10 * 60_000;
+
+  // Failover dei task in corso: il modello congelato nello snapshot è caduto, si sostituisce solo per quel
+  // task (src/engine.mjs failoverTask) e si riavvia l'agente che già falliva, quindi senza perdere cache.
+  async function failoverTasks(now = Date.now()) {
+    for (const [k, v] of failedRecently) if (now - v.at > FAIL_WINDOW) failedRecently.delete(k);
+    if (!failedRecently.size) return 0;
+    let levels;
+    try { levels = loadLevels(); } catch { return 0; }
+    const cfg = profiles.config();
+    // Candidati: i modelli dei livelli che non sono caduti e che rispondono alla prova (in cache).
+    const pool = [];
+    for (const m of new Set([levels.orchestrator, levels.manager, levels.advisor, ...(levels.workers ?? []), ...(levels.reserve ?? [])].filter(Boolean))) {
+      if (!failedRecently.has(leafOf(m)) && (!probe || (await modelUp(m)))) pool.push(m);
+    }
+    pool.sort((x, y) => profiles.fit("worker", y, cfg) - profiles.fit("worker", x, cfg));
+    let changed = 0;
+    for (const task of tasks.values()) {
+      if (task.status !== "running" || !task.models?.agents) continue;
+      const failedHere = [...new Set([...Object.values(task.models.agents), task.models.advisor, task.models.manager].filter(Boolean))].filter((m) => failedRecently.has(leafOf(m)));
+      for (const model of failedHere) {
+        const r = engine.failoverTask(task, model, pool);
+        if (!r.ok) {
+          if (!task.failoverNoted?.[leafOf(model)]) {
+            (task.failoverNoted ??= {})[leafOf(model)] = true;
+            save(task);
+            log(`[${task.id}] failover: ${r.error}`);
+            notifier.raise(`failover:${task.id}:${leafOf(model)}`, `yano: ${task.id}: il modello ${model} non risponde e non ho un sostituto valido (${r.error}).`);
+          }
+          continue;
+        }
+        changed += 1;
+        save(task);
+        log(`[${task.id}] failover: ${r.roles.join(", ")}: ${model} → ${r.model}`);
+        notifier.raise(`failover:${task.id}:${leafOf(model)}`, `yano: ${task.id}: ${model} non risponde, ${r.roles.join(", ")} passano a ${r.model} (solo per questo task).`);
+        // Il marker si consuma al dispatch del passo: se l'agente ha già l'incarico lo si riapre ora.
+        for (const { role, step } of r.restart) {
+          if (task.assignments?.[role]?.step === step) { try { await dispatch(task, role); } catch (err) { log(`[${task.id}] ${role} non riavviato: ${err.message}`); } }
+        }
+      }
+    }
+    return changed;
+  }
+
   async function liveFailures(now = Date.now()) {
     let data;
     try { data = fs.readFileSync(availFile); } catch { return false; }
@@ -1417,29 +1467,35 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const text = data.subarray(availOffset).toString("utf8");
     availOffset = data.length;
     let declared;
-    try { declared = loadDeclaredLevels(); } catch { return false; }
-    const known = [...new Set([declared.orchestrator, declared.manager, declared.advisor, ...declared.workers, ...(declared.reserve ?? [])].filter(Boolean))];
+    try { declared = loadDeclaredLevels(); } catch { declared = null; }
+    const known = declared ? [...new Set([declared.orchestrator, declared.manager, declared.advisor, ...declared.workers, ...(declared.reserve ?? [])].filter(Boolean))] : [];
     const downed = new Set();
+    let anyFailed = false;
     for (const line of text.split("\n")) {
       let ev; try { ev = JSON.parse(line); } catch { continue; }
-      if (!ev?.model || !["credit", "rate", "server"].includes(ev.kind) || now - ev.at > 10 * 60_000) continue;
-      for (const m of known.filter((k) => sameModel(k, ev.model))) {
-        if (ev.kind === "credit") downed.add(m);
-        else {
-          const list = [...(failTimes.get(m) ?? []).filter((t) => now - t < 5 * 60_000), ev.at];
-          failTimes.set(m, list);
-          if (list.length >= 3) downed.add(m);
-        }
+      if (!ev?.model || !["credit", "rate", "server"].includes(ev.kind) || now - ev.at > FAIL_WINDOW) continue;
+      const leaf = leafOf(ev.model);
+      let isDown = ev.kind === "credit";
+      if (!isDown) {
+        const list = [...(failTimes.get(leaf) ?? []).filter((t) => now - t < 5 * 60_000), ev.at];
+        failTimes.set(leaf, list);
+        isDown = list.length >= 3;
       }
+      if (!isDown) continue;
+      failedRecently.set(leaf, { at: Math.max(now - 1, ev.at), model: ev.model });
+      anyFailed = true;
+      for (const m of known.filter((k) => sameModel(k, ev.model))) downed.add(m);
     }
     for (const m of downed) { probeCache.set(m, { at: now, ok: false }); log(`guasto dal vivo: ${m} non risponde, rivedo i ruoli`); }
     if (downed.size) await modelFallback();
-    return downed.size > 0;
+    if (anyFailed) await failoverTasks(now);
+    return downed.size > 0 || anyFailed;
   }
   // Un cambio per convenienza aspetta che nessun task giri: a metà lavoro si perderebbe la cache.
   let pendingUpgrade = false;
   const liveTick = async () => {
     await liveFailures();
+    if (failedRecently.size) await failoverTasks();
     if (pendingUpgrade && ![...tasks.values()].some((t) => t.status === "running")) await modelFallback();
   };
 
@@ -2817,7 +2873,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const recheckMs = credentialsRecheckMs();
   const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, consumptionTick, analystTick, whatsappTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, failoverTasks, consumptionTick, analystTick, whatsappTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

@@ -267,3 +267,55 @@ test("persistenza: snapshot e marker sopravvivono al salvataggio e rilettura del
   assert.equal(engine.modelTaskReport(back, { managers: MANAGERS }).independent, true);
   assert.equal(engine.retry(back).ok, true);
 });
+
+// --- Failover di un task in corso: il modello congelato cade (credito, limiti, errori del fornitore) ---
+const NEMO = "group:nvidia/nemotron-3.5-super-vl:free";
+const failFixture = () => {
+  const t = engine.createTask(loadPlaybook("feature"), { id: "t82", title: "x", description: "y", worktree: "/w", port: 3100 }).task;
+  t.assignments = {};
+  t.models = { agents: { cto: KIMI, reviewer: NEMO, qa: NEMO, security: NEMO, backend: DEEP, frontend: DEEP }, advisor: null, manager: KIMI, levels: { manager: KIMI, workers: [NEMO, DEEP], advisor: KIMI } };
+  for (const id of Object.keys(t.steps)) { t.steps[id].status = "pending"; t.steps[id].authorModels = []; t.steps[id].advisorModels = []; }
+  t.steps.plan.status = "done"; t.steps.plan.authorModels = [DEEP];
+  t.steps.backend.status = "reviewing"; t.steps.backend.authorModels = [DEEP];
+  t.steps.frontend.status = "done"; t.steps.frontend.authorModels = [DEEP];
+  return t;
+};
+
+test("failover: il modello caduto passa a un candidato valido, solo nello snapshot del task, con riavvio", () => {
+  const t = failFixture();
+  // Un gratuito e chi ha lavorato nei passi controllati non possono sostituire un controllore.
+  const r = engine.failoverTask(t, NEMO, [FREE, DEEP, MUSE, ALTRO]);
+  assert.equal(r.ok, true);
+  assert.equal(r.model, MUSE);
+  assert.deepEqual(r.roles.sort(), ["qa", "reviewer", "security"]);
+  for (const role of ["reviewer", "qa", "security"]) assert.equal(t.models.agents[role], MUSE);
+  assert.equal(t.models.agents.backend, DEEP, "gli altri ruoli non si toccano");
+  assert.ok(t.pendingModels.qa && t.pendingModels.reviewer, "marker di riavvio");
+  assert.deepEqual(engine.snapshotRuleErrors(t), [], "controllo incrociato intatto");
+});
+
+test("failover: nessun sostituto valido, lo snapshot resta com'era", () => {
+  const t = failFixture();
+  const before = JSON.stringify(t.models);
+  const r = engine.failoverTask(t, NEMO, [FREE, DEEP]);
+  assert.equal(r.ok, false);
+  assert.match(r.error, /nessun sostituto valido/);
+  assert.equal(JSON.stringify(t.models), before);
+  assert.equal(t.pendingModels, undefined);
+});
+
+test("failover: un modello che nessun ruolo usa, o un task fermo, non cambia niente", () => {
+  const t = failFixture();
+  assert.equal(engine.failoverTask(t, MUSE, [ALTRO]).ok, false);
+  t.status = "done";
+  assert.equal(engine.failoverTask(t, NEMO, [ALTRO]).ok, false);
+});
+
+test("failover: l'advisor caduto si sostituisce senza toccare gli agenti", () => {
+  const t = failFixture();
+  t.models.advisor = NEMO;
+  t.models.agents = { ...t.models.agents, reviewer: MUSE, qa: MUSE, security: MUSE };
+  const r = engine.failoverTask(t, NEMO, [ALTRO]);
+  assert.equal(r.ok, true);
+  assert.equal(t.models.advisor, ALTRO);
+});

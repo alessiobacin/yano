@@ -20,6 +20,8 @@ const { HOME, readActive, activeLevelsFile } = await import("../src/config.mjs")
 const celeris = await import("../src/celeris.mjs");
 const profiles = await import("../src/profiles.mjs");
 const { improve, effectiveLevels } = await import("../src/fallback.mjs");
+const engine = await import("../src/engine.mjs");
+const { loadPlaybook } = await import("../src/config.mjs");
 
 const D = "deepseek/deepseek-v4.1-flash", I = "thinkingmachines/inkling-2-mini", H = "tencent/hy4-flash", K = "group:kimi-k3.1-pro";
 const declared = { version: 1, orchestrator: D, manager: I, advisor: I, workers: [D, H], reserve: [K] };
@@ -194,4 +196,58 @@ test("improve: mai fuori dalle regole d'indipendenza, mai sotto il margine", () 
 test("guasto di tutti tranne uno: lavora comunque, e lo dice", () => {
   const r = effectiveLevels(declared, (m) => m === H, () => [], profiles.fitFor());
   assert.equal(r.mode, "solo");
+});
+
+const NEMO = "group:nvidia/nemotron-3.5-super-vl:free";
+const taskWith = (id) => {
+  const t = engine.createTask(loadPlaybook("feature"), { id, title: "x", description: "y", worktree: "/w", port: 3100 }).task;
+  t.assignments = {};
+  t.models = { agents: { cto: K, reviewer: NEMO, qa: NEMO, security: NEMO, backend: D, frontend: D }, advisor: null, manager: K, levels: { manager: K, workers: [NEMO, D], advisor: K } };
+  for (const sid of Object.keys(t.steps)) { t.steps[sid].status = "pending"; t.steps[sid].authorModels = []; t.steps[sid].advisorModels = []; }
+  t.steps.plan.status = "done"; t.steps.plan.authorModels = [D];
+  t.steps.backend.status = "reviewing"; t.steps.backend.authorModels = [D];
+  t.steps.frontend.status = "done"; t.steps.frontend.authorModels = [D];
+  return t;
+};
+
+test("task in corso: il modello congelato cade (429 ripetuti) e passa a un sostituto dei livelli, solo per quel task", async () => {
+  reset();
+  const { d, raised, logs } = make(new Set());
+  const t = taskWith("t82");
+  d.tasks.set("t82", t);
+  const other = taskWith("t83");
+  other.models.agents = { ...other.models.agents, reviewer: H, qa: H, security: H };
+  d.tasks.set("t83", other);
+  const f = path.join(HOME, "availability.jsonl");
+  const ev = (at = Date.now()) => JSON.stringify({ at, model: NEMO, status: 429, kind: "rate", team: "dev" }) + "\n";
+  fs.appendFileSync(f, ev() + ev());
+  await d.liveFailures();
+  assert.equal(t.models.agents.qa, NEMO, "due soli errori: ancora niente");
+  fs.appendFileSync(f, ev());
+  await d.liveFailures();
+  for (const role of ["reviewer", "qa", "security"]) {
+    assert.ok(!/nemotron/.test(t.models.agents[role]), role);
+    assert.ok(!/:free$/.test(t.models.agents[role]), "mai un gratuito");
+  }
+  assert.equal(t.models.agents.backend, D, "gli autori non si toccano");
+  assert.deepEqual(engine.snapshotRuleErrors(t), []);
+  assert.deepEqual(other.models.agents.qa, H, "l'altro task non usava quel modello");
+  assert.ok(raised.some((r) => /t82.*non risponde.*passano a/.test(r.t)), JSON.stringify(raised));
+  assert.ok(logs.some((l) => /\[t82\] failover:/.test(l)));
+  assert.ok(t.pendingModels?.qa, "l'agente si riavvia col modello nuovo");
+});
+
+test("task in corso, 402 senza alcun sostituto valido: lo dice una volta sola", async () => {
+  reset();
+  const { d, raised } = make(new Set([D, I, H, K]));
+  const t = taskWith("t90");
+  d.tasks.set("t90", t);
+  const f = path.join(HOME, "availability.jsonl");
+  const line = JSON.stringify({ at: Date.now(), model: NEMO, status: 402, kind: "credit", team: "dev" }) + "\n";
+  fs.appendFileSync(f, line);
+  await d.liveFailures();
+  fs.appendFileSync(f, line);
+  await d.liveFailures();
+  assert.equal(t.models.agents.qa, NEMO);
+  assert.equal(raised.filter((r) => /nessun sostituto valido/.test(r.t)).length, 1);
 });
