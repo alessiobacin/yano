@@ -180,13 +180,21 @@ export async function checkLlm() {
 
 // Il nome con cui il modello si presenta nella risposta: senza il prefisso del provider.
 const bare = bareModel;
+// Il proxy risponde col nome corto ("deepseek-v4.1-flash") anche a "deepseek/deepseek-v4.1-flash" e a "provider:nome".
+const leaf = (id) => String(id ?? "").replace(/^[^:\/]+:/, "").split("/").pop();
 
 export function servedModels(jsonl) {
   const found = new Set();
   for (const line of jsonl.split("\n")) {
     try {
       const e = JSON.parse(line);
-      if (e.type === "message_end" && e.message?.role === "assistant" && e.message.responseModel) found.add(e.message.responseModel);
+      if (e.type !== "message_end" || e.message?.role !== "assistant") continue;
+      // Un errore del provider non è una risposta: non si conta, qualunque nome porti.
+      if (e.message.stopReason === "error" || e.message.errorMessage) continue;
+      // pi scrive responseModel solo quando il provider ne dichiara uno; con un modello che non conosce
+      // (--model deepseek/…) manca, e allora ha risposto quello richiesto (`model`).
+      const m = e.message.responseModel ?? e.message.model;
+      if (m) found.add(m);
     } catch { /* righe non JSON */ }
   }
   return [...found];
@@ -201,7 +209,7 @@ export async function probeModel(model = AUTO_MODEL, team) {
     ? await exec("docker", ["exec", "-e", `PI_CODING_AGENT_DIR=${box.AGENT_DIR}`, box.boxName(team), "pi-bolt", ...args, "Rispondi solo: ok"], { timeout: 90_000 })
     : await exec("pi-bolt", [...args, "Rispondi solo: ok"], { timeout: 90_000, env: { ...process.env, PI_CODING_AGENT_DIR: AGENT_DIR } });
   const served = servedModels(r.out);
-  const ok = r.ok && served.length > 0 && (model === AUTO_MODEL || isRouterModel(model) || served.every((m) => m === bare(model)));
+  const ok = r.ok && served.length > 0 && (model === AUTO_MODEL || isRouterModel(model) || served.every((m) => leaf(m) === leaf(model)));
   return result(`modello ${model}`, ok, served.length ? `risponde ${served.join(", ")}` : r.err.slice(-200) || "nessuna risposta");
 }
 

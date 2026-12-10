@@ -183,7 +183,8 @@ test("la configurazione del team rispetta il controllo incrociato", () => {
   // Il team dichiara i livelli (v32): le regole si controllano sulla vista risolta.
   const team = resolveTeam(loadTeam("dev"), playbook);
   assert.deepEqual(modelRuleErrors(team, playbook), []);
-  team.agents.reviewer.model = "deepseek-v4.1-flash@un-account";
+  // Lo stesso modello dell'autore, con un altro account: non dipende dai livelli scelti sul Mac.
+  team.agents.reviewer.model = `${team.agents.backend.model}@un-account`;
   assert.ok(modelRuleErrors(team, playbook).some((e) => /stesso modello/.test(e)));
   team.agents.frontend.model = "llmproxy";
   assert.ok(modelRuleErrors(team, playbook).some((e) => /modello esplicito/.test(e)));
