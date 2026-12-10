@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const SLOW_MS = 2500;
 // Il tempo massimo perché una richiesta di coda sia considerata reattiva durante un passo lungo.
@@ -16,6 +17,10 @@ const LIMIT_MS = 900;
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-reactive-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// Scansione finta: nessuno strumento reale (gitleaks/semgrep/osv) sui progetti finti.
+const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
+process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
+process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
 process.env.YANO_TESTS_CMD = "node suite.mjs";
 delete process.env.YANO_UPDATE;
 

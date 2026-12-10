@@ -8,9 +8,14 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-parallel-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// Scansione finta: nessuno strumento reale (gitleaks/semgrep/osv) sui progetti finti.
+const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
+process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
+process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
 // La suite dei progetti finti non è quella di yano: un comando minimo, nessun tempo perso.
 process.env.YANO_TESTS_CMD = "node suite.mjs";
 
