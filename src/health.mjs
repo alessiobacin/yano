@@ -4,7 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { AUTO_MODEL, BROKER, HOME, bareModel, ROOT, loadTeam, listTeams, teamRuleErrors, loadLevels, levelsErrors, resolveTeam, teamPlaybooks, readJson, teamDir } from "./config.mjs";
+import { AUTO_MODEL, BROKER, HOME, bareModel, isRouterModel, ROOT, loadTeam, listTeams, teamRuleErrors, loadLevels, levelsErrors, resolveTeam, teamPlaybooks, readJson, teamDir } from "./config.mjs";
 import { AGENT_DIR, EXTENSIONS, ORCHESTRATOR, usableMcp } from "./herdr.mjs";
 import * as box from "./box.mjs";
 import * as env from "./env.mjs";
@@ -201,7 +201,7 @@ export async function probeModel(model = AUTO_MODEL, team) {
     ? await exec("docker", ["exec", "-e", `PI_CODING_AGENT_DIR=${box.AGENT_DIR}`, box.boxName(team), "pi-bolt", ...args, "Rispondi solo: ok"], { timeout: 90_000 })
     : await exec("pi-bolt", [...args, "Rispondi solo: ok"], { timeout: 90_000, env: { ...process.env, PI_CODING_AGENT_DIR: AGENT_DIR } });
   const served = servedModels(r.out);
-  const ok = r.ok && served.length > 0 && (model === AUTO_MODEL || served.every((m) => m === bare(model)));
+  const ok = r.ok && served.length > 0 && (model === AUTO_MODEL || isRouterModel(model) || served.every((m) => m === bare(model)));
   return result(`modello ${model}`, ok, served.length ? `risponde ${served.join(", ")}` : r.err.slice(-200) || "nessuna risposta");
 }
 

@@ -62,6 +62,8 @@ export const teamRuleErrors = (team, levels = loadLevels()) => [...new Set(teamP
   }
 }))].filter((e) => !(advisorExceptionActive() && /^advisor e .* \(che controlla\) usano lo stesso modello/.test(e)));
 export const AUTO_MODEL = "llmproxy";
+// Un router (es. orcarouter/free) sceglie lui il modello: il nome servito può essere diverso da quello chiesto.
+export const isRouterModel = (id) => /^orcarouter\//.test(String(bareModel(id) ?? ""));
 // Lo stesso modello può arrivare come "x", "group:x" o "x@account": si confronta il nome.
 export const bareModel = (id) => id?.replace(/^[^:\/]+:/, "").replace(/@[^@]*$/, "");
 

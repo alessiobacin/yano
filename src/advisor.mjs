@@ -3,7 +3,7 @@ import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ROOT, bareModel } from "./config.mjs";
+import { ROOT, bareModel, isRouterModel } from "./config.mjs";
 
 const cut = (s, n) => (s.length > n ? `${s.slice(0, Math.floor(n * 0.6))}\n[... tagliato ...]\n${s.slice(-Math.floor(n * 0.4))}` : s);
 const blocks = (c) => (typeof c === "string" ? [{ type: "text", text: c }] : (c ?? []));
@@ -95,7 +95,7 @@ export async function askAdvisor({ model, text, images = [], agentDir, command =
       const advice = (reply?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n").replace(/^\s*\[llmp\] provider:[^\n]*\n/, "").trim();
       // llmProxy può rispondere con un altro modello a un nome che non conosce: non è una consulenza.
       const served = reply?.responseModel || reply?.model;
-      const wrongModel = !!advice && bareModel(served) !== bareModel(model);
+      const wrongModel = !!advice && !isRouterModel(model) && bareModel(served) !== bareModel(model);
       const why = reply?.errorMessage || (wrongModel ? `chiesto ${model} ma ha risposto ${served}` : "") || stderrLines(r.stderr).at(-1) || "nessuna risposta";
       if (advice && !wrongModel) return { advice: cut(advice, 8000), served, usage: { input: reply.usage?.input ?? 0, output: reply.usage?.output ?? 0 }, attempts: n, ms: Date.now() - start };
       // Nessuna message_end, uscita ≠ 0, processo ucciso dal limite o testo vuoto: può succedere di nuovo.
