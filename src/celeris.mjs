@@ -171,7 +171,8 @@ export async function ask(use, state, { project, mode = "shadow", now = () => ne
     [spec.question]: {
       type: spec.type,
       instructions: spec.instructions,
-      ...(spec.options ? { options: spec.options } : {}),
+      // Scelta multipla: il servizio vuole `criteria`, un oggetto opzione → descrizione (null = nessuna).
+      ...(spec.options ? { criteria: Object.fromEntries(spec.options.map((o) => [o, null])) } : {}),
       x_celeris: { explain: false },
     },
   };

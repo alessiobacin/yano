@@ -86,8 +86,16 @@ test("deepseek senza credito: i ruoli si riassegnano subito, valide le regole, m
   assert.match(raised.at(-1).t, /sostituiti perché non rispondono/);
 });
 
+test("con i valori iniziali kimi su tre ruoli non vale il prezzo: nessun upgrade", async () => {
+  reset();
+  const { d } = make(new Set());
+  await d.modelFallback();
+  assert.equal(readActive(), null);
+});
+
 test("c'è un'opzione migliore (kimi torna): upgrade, ma solo quando nessun task gira", async () => {
   reset();
+  write(path.join(HOME, "models.json"), { margin: 0.5 });
   const { d, logs } = make(new Set());
   d.tasks.set("t1", { id: "t1", status: "running", assignments: {} });
   await d.modelFallback();
@@ -103,7 +111,7 @@ test("c'è un'opzione migliore (kimi torna): upgrade, ma solo quando nessun task
 
 test("un ruolo fissato a mano non viene toccato dall'upgrade", async () => {
   reset();
-  write(path.join(HOME, "models.json"), { pins: { manager: I, advisor: I, orchestrator: D } });
+  write(path.join(HOME, "models.json"), { margin: 0.5, pins: { manager: I, advisor: I, orchestrator: D } });
   const { d } = make(new Set());
   await d.modelFallback();
   const a = readActive();
@@ -144,6 +152,7 @@ test("429 e 5xx contano solo al terzo in cinque minuti; righe vecchie o rotte si
 
 test("Celeris sceglie tra opzioni già valide; fuori uso o sotto soglia vale il punteggio", async () => {
   reset();
+  write(path.join(HOME, "models.json"), { margin: 0.5 });
   celeris.save({ ...celeris.config(), uses: { ...celeris.config().uses, assign: { enabled: true, threshold: 0.6 } } });
   const seen = [];
   // Kimi su e a task fermi: ci sono più assegnazioni migliori tra cui scegliere.
@@ -157,12 +166,14 @@ test("Celeris sceglie tra opzioni già valide; fuori uso o sotto soglia vale il 
   assert.ok(lineB.includes(a.levels.orchestrator) && lineB.includes(a.levels.manager), "ha applicato proprio la B");
   // Celeris non risponde: vale la prima per punteggio.
   reset();
+  write(path.join(HOME, "models.json"), { margin: 0.5 });
   const down = make(new Set(), { celeris: () => true, ask: async () => ({ fallback: "unavailable", decision: undefined }) });
   await down.d.modelFallback();
   assert.ok(down.logs.some((l) => /nessuna scelta/.test(l)));
   assert.ok(readActive(), "senza Celeris l'upgrade si applica comunque");
   // Celeris in ombra: registra ma non decide.
   reset();
+  write(path.join(HOME, "models.json"), { margin: 0.5 });
   celeris.save({ ...celeris.config(), uses: { ...celeris.config().uses, assign: { enabled: false, threshold: 0.6 } } });
   const shadow = make(new Set(), { celeris: () => true, ask: async () => ({ fallback: null, decision: "B" }) });
   await shadow.d.modelFallback();
@@ -173,8 +184,8 @@ test("improve: mai fuori dalle regole d'indipendenza, mai sotto il margine", () 
   const up = () => true;
   const rules = (lv) => (lv.advisor === lv.workers[0] ? ["advisor e controllore uguali"] : []);
   const lv = { orchestrator: D, manager: I, advisor: I, workers: [D, H], reserve: [K] };
-  const r = improve(lv, up, rules, profiles.fitFor(), { margin: 1.5 });
-  assert.ok(r && r.gain >= 1.5);
+  const r = improve(lv, up, rules, profiles.fitFor(), { margin: 0.5 });
+  assert.ok(r && r.gain >= 0.5 * r.swaps.length, "ogni cambio vale il margine");
   assert.deepEqual(rules(r.levels), []);
   assert.equal(improve(lv, up, rules, profiles.fitFor(), { margin: 99 }), null);
   assert.equal(improve({ ...lv, mode: "no-advisor" }, up, rules, profiles.fitFor()), null, "in modalità degradata non si fanno upgrade");

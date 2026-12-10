@@ -143,16 +143,18 @@ export function improve(levels, up, rules, fit, { margin = 1.5, pins = {} } = {}
     if (rules(lv).length) continue;
     const score = totalFit(lv, fit);
     const changes = slots.filter((s, j) => bareModel(pick[j]) !== bareModel(get(levels, s))).length;
+    // Ogni ruolo cambiato deve ripagarsi da solo: un guadagno spalmato su tre ruoli non basta.
+    if (changes === 0 || score - base < margin * changes) continue;
     all.push({ lv, score, changes });
     if (!best || score > best.score + 1e-9 || (Math.abs(score - best.score) < 1e-9 && changes < best.changes)) best = { lv, score, changes };
   }
-  if (!best || best.score - base < margin) return null;
+  if (!best) return null;
   const swaps = slots.map((s) => ({ level: s.k === "workers" ? `workers[${s.i}]` : s.k, from: get(levels, s), to: get(best.lv, s) })).filter((x) => bareModel(x.from) !== bareModel(x.to));
   if (!swaps.length) return null;
   const swapsFor = (lv) => slots.map((s) => ({ level: s.k === "workers" ? `workers[${s.i}]` : s.k, from: get(levels, s), to: get(lv, s) })).filter((x) => bareModel(x.from) !== bareModel(x.to));
   // Le prime alternative davvero migliori (e diverse tra loro): è tra queste che può scegliere Celeris.
   const seen = new Set();
-  const options = all.filter((x) => x.score - base >= margin).sort((a, b) => b.score - a.score || a.changes - b.changes)
+  const options = all.sort((a, b) => b.score - a.score || a.changes - b.changes)
     .filter((x) => { const k = JSON.stringify([x.lv.orchestrator, x.lv.manager, x.lv.advisor, x.lv.workers]); return !seen.has(k) && seen.add(k); })
     .slice(0, 4).map((x) => ({ levels: x.lv, swaps: swapsFor(x.lv), mode: null, error: null, score: x.score, upgrade: true }));
   return { levels: best.lv, swaps, mode: null, error: null, gain: Number((best.score - base).toFixed(2)), upgrade: true, options };
