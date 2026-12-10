@@ -35,6 +35,8 @@ export function memoryAccess(team, namespace) {
   return null;
 }
 
+export const strictDefault = () => process.env.YANO_STRICT_MODEL !== "0";
+
 const MEMORY_ACTIONS = { search: "r", profile: "r", document: "w" };
 
 export function startGateway({ port = PORT, llm = llmUpstream, memory = memoryUpstream, tokens = () => readSecrets()?.gateway ?? {}, log = () => {} } = {}) {
@@ -75,8 +77,11 @@ export function startGateway({ port = PORT, llm = llmUpstream, memory = memoryUp
         const session = cacheSessionId(req.headers["x-opencode-session"]);
         if (session) headers["x-opencode-session"] = session;
         // Modello vincolato alla QA visuale: dato del client, solo true/false, altrimenti scartato.
+        // Di norma è il gateway a imporlo: un agente deve girare sul modello deciso da yano, mai su un altro
+        // più caro o senza cache. YANO_STRICT_MODEL=0 lo spegne; un client può chiederlo esplicitamente.
         const strict = req.headers["x-llmproxy-strict-model"];
         if (strict === "true" || strict === "false") headers["x-llmproxy-strict-model"] = strict;
+        else if (strictDefault() && req.method === "POST") headers["x-llmproxy-strict-model"] = "true";
       } else if (space) {
         const [, namespace, action] = space;
         const access = memoryAccess(team, namespace);
@@ -93,6 +98,8 @@ export function startGateway({ port = PORT, llm = llmUpstream, memory = memoryUp
       const chunks = [];
       for await (const c of req) chunks.push(c);
       const r = await fetch(target, { method: req.method, headers, body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks), signal: abort.signal, redirect: "manual" });
+      // Se llmProxy ha servito un altro modello, resta scritto: è consumo non voluto.
+      if (r.headers.get("x-llmproxy-model-substituted") === "true") log(`gateway: SOSTITUZIONE modello per ${team}: servito ${r.headers.get("x-llmproxy-model") ?? "?"}`);
       const out = {};
       for (const h of ["content-type", "cache-control", "retry-after", "request-id"]) if (r.headers.get(h)) out[h] = r.headers.get(h);
       res.writeHead(r.status, out);

@@ -63,6 +63,7 @@ const CASES = {
   requirements: { argv: ["--json"], values: { "--json": true }, positional: [] },
   install: { argv: ["--check"], values: { "--check": true }, positional: [] },
   health: { argv: [], values: {}, positional: [] },
+  usage: { argv: ["--days", "3", "--check"], values: { "--days": "3", "--check": true }, positional: [] },
   doctor: { argv: [], values: {}, positional: [] },
   logs: { argv: [], values: {}, positional: [] },
   demo: { argv: ["/tmp/app"], values: {}, positional: ["/tmp/app"] },

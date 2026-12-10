@@ -104,13 +104,38 @@ test("il gateway inoltra x-llmproxy-strict-model solo se vale true o false", { t
   assert.equal(seen.at(-1)["x-llmproxy-strict-model"], "true");
   assert.equal((await call("false")).status, 200);
   assert.equal(seen.at(-1)["x-llmproxy-strict-model"], "false");
-  // Valore diverso: header scartato, richiesta comunque servita.
+  // Valore diverso: scartato e sostituito dal default del gateway (modello vincolato).
   for (const bad of ["1", "TRUE", "yes", "0"]) {
     assert.equal((await call(bad)).status, 200);
-    assert.equal(seen.at(-1)["x-llmproxy-strict-model"], undefined, bad);
+    assert.equal(seen.at(-1)["x-llmproxy-strict-model"], "true", bad);
   }
   assert.equal((await call(undefined)).status, 200);
-  assert.equal(seen.at(-1)["x-llmproxy-strict-model"], undefined);
+  assert.equal(seen.at(-1)["x-llmproxy-strict-model"], "true", "senza header: il gateway impone il modello");
+  // Spento da YANO_STRICT_MODEL=0: nessun header se il client non lo chiede.
+  process.env.YANO_STRICT_MODEL = "0";
+  try {
+    assert.equal((await call(undefined)).status, 200);
+    assert.equal(seen.at(-1)["x-llmproxy-strict-model"], undefined);
+    assert.equal((await call("true")).status, 200);
+    assert.equal(seen.at(-1)["x-llmproxy-strict-model"], "true");
+  } finally {
+    delete process.env.YANO_STRICT_MODEL;
+  }
+});
+
+test("il gateway scrive nel log quando llmProxy serve un modello sostituito", { timeout: 10_000 }, async (t) => {
+  const up = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json", "x-llmproxy-model-substituted": "true", "x-llmproxy-model": "altro/modello" });
+    res.end("{}");
+  });
+  await new Promise((r) => up.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${up.address().port}`;
+  const lines = [];
+  const gw = await startGateway({ port: 0, llm: () => ({ base, key: "VERA" }), tokens: () => ({ dev: "pw-dev" }), log: (m) => lines.push(m) });
+  t.after(() => { gw.closeAllConnections(); gw.close(); up.closeAllConnections(); up.close(); });
+  const r = await fetch(`http://127.0.0.1:${gw.address().port}/llm/v1/messages`, { method: "POST", headers: { "x-api-key": "pw-dev", "content-type": "application/json" }, body: "{}" });
+  assert.equal(r.status, 200);
+  assert.ok(lines.some((l) => /SOSTITUZIONE modello per dev: servito altro\/modello/.test(l)), lines.join("|"));
 });
 
 test("il gateway inoltra il documento tal quale e riporta il rifiuto del server vero", { timeout: 10_000 }, async (t) => {

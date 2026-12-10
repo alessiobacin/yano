@@ -42,6 +42,7 @@ const has = (bin) => spawnSync("/usr/bin/env", ["bash", "-c", `command -v "$1"`,
 const USAGE = `yano up                      controlla i servizi e avvia broker, motore e orchestratore
 yano autostart on|off|status  avvio automatico al login
 yano health                  controlla davvero tutti i servizi
+yano usage [--days N] [--all] [--json] [--check]  consumi per ruolo; --check esce con 1 se una soglia è superata
 yano requirements [--json]  cosa manca su questo sistema e il comando per installarlo (solo lettura)
 yano install [--check]      installa i pacchetti mancanti, una conferma per ognuno (--check: non tocca niente)
 yano context [--probe]       soglia di compattazione, sessioni per passo, prova della cache
@@ -176,7 +177,32 @@ async function check({ boxes = true } = {}) {
   const checks = await health.checkAll({ probe: true, boxes });
   console.log(health.report(checks));
   console.log(`${enginePid() ? "ok    " : "FERMO "} motore`);
+  console.log((await import("../src/consumption.mjs")).summaryLine((await import("../src/consumption.mjs")).readState()));
   return checks;
+}
+
+// Consumi: problemi aperti (file del motore) e token per ruolo. `--check` rilegge i task da disco e
+// esce con 1 se una regola scatta: si può mettere in uno script o in CI.
+async function usageCommand(args = []) {
+  const consumption = await import("../src/consumption.mjs");
+  const { formatTokens } = await import("../src/usage.mjs");
+  const days = Number(args[args.indexOf("--days") + 1]) || 7;
+  const dir = path.join(HOME, "tasks");
+  const tasks = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { return null; } }).filter(Boolean) : [];
+  const stamp = (v) => (typeof v === "number" ? v : Date.parse(v ?? "") || 0);
+  const recent = args.includes("--all") ? tasks : tasks.filter((t) => t.status === "running" || (t.history ?? []).some((h) => Date.now() - stamp(h.since) < days * 86400_000));
+  const lim = consumption.limits();
+  const state = args.includes("--check") ? { findings: consumption.checkTasks(recent, lim, consumption.isNoCache) } : consumption.readState();
+  const rows = consumption.byRole(recent);
+  if (args.includes("--json")) { console.log(JSON.stringify({ limits: lim, findings: state.findings, roles: rows }, null, 2)); }
+  else {
+    console.log(`soglia di compattazione ${formatTokens(lim.threshold)} token · task considerati: ${recent.length} (ultimi ${args.includes("--all") ? "tutti" : days + " giorni"})`);
+    console.log("\nruolo          consegne  inferenze   letti/inferenza   cache   output");
+    for (const r of rows) console.log(`${r.role.padEnd(14)} ${String(r.deliveries).padStart(8)} ${String(r.usage.inferences).padStart(10)} ${formatTokens(r.avgReadPerInference).padStart(16)} ${(Math.round(r.cacheRatio * 100) + "%").padStart(7)} ${formatTokens(r.usage.output).padStart(8)}`);
+    console.log(state.findings.length ? `\nPROBLEMI APERTI (${state.findings.length}):` : "\nnessun problema aperto");
+    for (const f of state.findings) console.log(`  [${f.severity}] ${f.text}`);
+  }
+  if (args.includes("--check") && state.findings.length) process.exitCode = 1;
 }
 
 // Soglia, sessioni e cache: cosa fa yano per non far crescere il contesto (e cosa non si può misurare qui).
@@ -1763,6 +1789,7 @@ try {
   else if (cmd === "update") await updateCommand(...args);
   else if (cmd === "celeris") await celerisCommand(...args);
   else if (cmd === "context") await contextCommand(args);
+  else if (cmd === "usage") await usageCommand(args);
   else if (cmd === "task") {
     const t = parseTask(args);
     await engine({ op: "create", project: t.project === "-" ? undefined : path.resolve(t.project), title: t.title, description: t.description, team: t.team, playbook: t.playbook, ...(t.design ? { design: t.design } : {}), ...(t.development ? { development: t.development } : {}), ...(t.credentials ? { credentials: t.credentials } : {}), requestedBy: `${env.owner()} da terminale` });

@@ -56,7 +56,7 @@ export default async function (pi: ExtensionAPI) {
   };
 
   // Battito: il motore capisce da qui se l'agente lavora o è fermo, e dove si è fermato.
-  const state: { at: number; busy: boolean; tool: string; error: string; toolSince: number; toolName: string; toolCallId: string } = { at: Date.now(), busy: false, tool: "", error: "", toolSince: 0, toolName: "", toolCallId: "" };
+  const state: { at: number; busy: boolean; tool: string; error: string; toolSince: number; toolName: string; toolCallId: string; usage?: any; ctx?: number; model?: string } = { at: Date.now(), busy: false, tool: "", error: "", toolSince: 0, toolName: "", toolCallId: "" };
   let lastBeat = 0;
   const beat = (patch: Partial<typeof state> = {}, force = false) => {
     Object.assign(state, patch, { at: Date.now() });
@@ -153,7 +153,9 @@ export default async function (pi: ExtensionAPI) {
       const said = (Array.isArray(m.content) ? m.content : []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n").trim();
       if (said) spoken = said;
     }
-    if (m?.role === "assistant") beat({ error: m.errorMessage ? String(m.errorMessage).slice(0, 300) : "" }, !!m.errorMessage);
+    // Consumo e contesto attuale nel battito: il controllo dei consumi (src/consumption.mjs) li legge da qui.
+    const ctxNow = m?.usage ? (m.usage.totalTokens || (m.usage.input ?? 0) + (m.usage.output ?? 0) + (m.usage.cacheRead ?? 0) + (m.usage.cacheWrite ?? 0)) : 0;
+    if (m?.role === "assistant") beat({ error: m.errorMessage ? String(m.errorMessage).slice(0, 300) : "", usage, ctx: ctxNow, model: m.responseModel || m.model || "" }, !!m.errorMessage);
   });
   const text = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }], details: {} });
   const call = async (msg: object) => {
