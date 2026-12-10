@@ -1496,6 +1496,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // Anche senza nuovi eventi (il passo che falliva può essere fermo in attesa del watchdog): ogni minuto
   // i modelli congelati nei task in corso si provano, e uno che non risponde entra nel failover.
   let lastTaskProbe = 0;
+  const probeMisses = new Map();
   async function probeTaskModels(now = Date.now()) {
     if (!probe || now - lastTaskProbe < 60_000) return;
     lastTaskProbe = now;
@@ -1508,7 +1509,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (failedRecently.has(leafOf(m))) continue;
         let up = true;
         try { up = await modelUp(m); } catch {}
-        if (!up) failedRecently.set(leafOf(m), { at: now, model: m });
+        // Una sola sonda mancata non basta (rete, riavvio del proxy): servono 3 minuti di fila.
+        const k = leafOf(m);
+        if (up) { probeMisses.delete(k); continue; }
+        probeMisses.set(k, (probeMisses.get(k) ?? 0) + 1);
+        if (probeMisses.get(k) >= 3) failedRecently.set(k, { at: now, model: m });
       }
     }
   }

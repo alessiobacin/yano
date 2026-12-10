@@ -558,8 +558,8 @@ function independent(task, ids, checker, { lead = false } = {}) {
     const { authorModels, advisorModels = [] } = task.steps[id];
     // Chi controlla non deve essere nemmeno l'advisor: approverebbe un'idea sua. Fa eccezione il capo
     // del team (escalateTo), che per scelta può usare lo stesso modello dell'advisor; l'autore mai.
-    const involved = [...authorModels, ...(lead ? [] : advisorModels)].map(bareModel);
-    return authorModels.length && checker.length && !checker.some((m) => involved.includes(bareModel(m)));
+    const involved = [...authorModels, ...(lead ? [] : advisorModels)].map(leafModel);
+    return authorModels.length && checker.length && !checker.some((m) => involved.includes(leafModel(m)));
   });
 }
 
@@ -649,12 +649,15 @@ function candidateOk(task, control, model, managers, used) {
  * Le stesse coppie autore↔controllore di `modelRuleErrors`, ma sullo snapshot del task (v38, §C.2).
  * Nessuna regola advisor in più: quelle restano in `modelRuleErrors`.
  */
+// Gli snapshot vecchi dicono "group:x", i livelli nuovi "provider/x": si confronta il nome.
+const leafModel = (m) => bareModel(m)?.split("/").pop();
+
 export function snapshotRuleErrors(task, models = task.models) {
   if (models?.mode === "solo") return [];
   const model = (role) => models?.agents?.[role];
   const out = [];
   const pair = (author, checker, step) => {
-    if (author && checker && model(author) && bareModel(model(author)) === bareModel(model(checker))) out.push(`passo ${step}: ${author} e ${checker} usano lo stesso modello (${model(author)})`);
+    if (author && checker && model(author) && leafModel(model(author)) === leafModel(model(checker))) out.push(`passo ${step}: ${author} e ${checker} usano lo stesso modello (${model(author)})`);
   };
   const gates = task.playbook.steps.filter((s) => s.kind === "gate");
   for (const s of task.playbook.steps) {
