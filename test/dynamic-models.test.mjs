@@ -38,7 +38,7 @@ const make = (down = new Set(), extra = {}) => {
   const logs = [];
   const raised = [];
   const d = startDaemon({
-    tickMs: 0, graceMs: 0, log: (m) => logs.push(m), boxed: () => false,
+    tickMs: 0, graceMs: 0, log: (m) => logs.push(m), boxed: () => false, tests: { sandbox: false },
     notifier: { raise: (k, t) => raised.push({ k, t }), clear: () => {}, flush: () => {} },
     fallback: { probe: async (m) => ({ ok: !down.has(m) }), celeris: () => false, availabilityFile: path.join(HOME, "availability.jsonl"), ...extra },
   });
