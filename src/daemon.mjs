@@ -1535,7 +1535,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
     }
   }
+  // Voci di memoria rimaste in coda (servizio fermo un momento): si riprovano ogni minuto, senza aspettare un riavvio.
+  const retryMemory = () => {
+    if (!memory.enabled()) return;
+    for (const task of tasks.values()) {
+      if (task.memory?.enabled !== true || !(task.memory.queue ?? []).some((q) => q.text)) continue;
+      for (const q of task.memory.queue) if (q.text && q.status === "failed") { q.attempts = 0; q.status = "pending"; }
+      void memory.flush(task, { save: () => save(task), onError: () => {} });
+    }
+  };
   const liveTick = async () => {
+    retryMemory();
     await liveFailures();
     await probeTaskModels();
     await resumePending();
