@@ -20,6 +20,8 @@ export const MAX_WRITE_ATTEMPTS = 3;
 export const TOKEN_RECHECK_MS = 2000;
 const RECALL_MS = 1500;
 
+import { omConfig, yanoScope } from "./omshim.mjs";
+const omConfigured = () => Boolean(omConfig() && yanoScope());
 export const enabled = (e = process.env) => !/^(off|0|false)$/i.test(String(e.YANO_MEMORY ?? ""));
 export const baseUrl = () => (process.env.YANO_MEMORY_URL || "http://127.0.0.1:6767").replace(/\/+$/, "");
 export const apiKey = () => {
@@ -509,8 +511,9 @@ export function stats(tasks = []) {
 
 /** Avvio del servizio: comando esplicito, PATH, ~/.supermemory/bin, ~/.supermemory/start.sh. */
 export async function start({ timeoutMs = 20_000, log = () => {} } = {}) {
-  // Spenta (YANO_MEMORY=off): supermemory è legacy, la memoria è di omni-memory; non si avvia nulla.
   if (!enabled()) return { started: false, reason: "spenta (YANO_MEMORY=off)" };
+  // Con omni-memory configurato la memoria la serve il motore (src/omshim.mjs): supermemory non si avvia.
+  if (omConfigured()) return { started: false, reason: "omni-memory (servita dal motore)" };
   try {
     if ((await ping()).ok) return { started: false, reason: "già attivo" };
     const custom = process.env.YANO_MEMORY_CMD?.trim();

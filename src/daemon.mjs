@@ -20,6 +20,7 @@ import * as appsApi from "./apps.mjs";
 import { recordDecision } from "../broker/lib/broker/release.mjs";
 import * as diary from "./diary.mjs";
 import * as memory from "./memory.mjs";
+import { startOmShim, omConfig, yanoScope } from "./omshim.mjs";
 import { PORT as GATEWAY_PORT } from "./gateway.mjs";
 import { startMcp } from "./mcp.mjs";
 import { scan, writeScan } from "./scan.mjs";
@@ -2942,6 +2943,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     gateway.on("exit", () => !stopping && setTimeout(startGateway, 5000));
   };
   startGateway();
+  // Memoria degli agenti: omni-memory dietro le rotte di sempre (supermemory è legacy).
+  const omShim = memory.enabled() && omConfig() && yanoScope() ? startOmShim({ log }) : null;
+  if (omShim) log("memoria: omni-memory (rotte locali su 127.0.0.1:6767)");
   const daemon = startDaemon({ log });
   const mcp = startMcp(daemon.external, { log });
   const chat = startTelegram(daemon.external, { log });
