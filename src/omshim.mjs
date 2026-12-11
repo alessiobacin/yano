@@ -35,8 +35,22 @@ async function omCall(cfg, op, body, timeoutMs = 8000) {
   });
   const raw = await r.text();
   let data = {}; try { data = raw ? JSON.parse(raw) : {}; } catch { /* corpo non JSON */ }
-  if (!r.ok) throw new Error(`${op}: HTTP ${r.status}`);
+  if (!r.ok) { const e = new Error(`${op}: HTTP ${r.status}`); e.status = r.status; throw e; }
   return data.result ?? data;
+}
+
+// Le scritture vanno una alla volta e, se il server risponde 5xx sotto raffica, si ripetono con una pausa.
+let chain = Promise.resolve();
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+export function omWrite(call, cfg, op, body) {
+  const run = async () => {
+    for (let i = 0; ; i++) {
+      try { return await call(cfg, op, body); } catch (e) { if (i >= 3 || !(e.status >= 500)) throw e; await pause(400 * 2 ** i); }
+    }
+  };
+  const p = chain.then(run, run);
+  chain = p.catch(() => {});
+  return p;
 }
 
 const json = (res, status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
@@ -60,7 +74,7 @@ export function startOmShim({ port = Number(process.env.YANO_MEMORY_PORT || 6767
           const text = String(body.content ?? body.text ?? "").slice(0, 4000);
           if (!text) return json(res, 400, { error: "contenuto vuoto" });
           const meta = body.metadata ?? {};
-          const mem = await call(cfg, "memory_remember", { scopeId, type: KINDS[meta.kind] ?? "fact", statement: text, subject: ns });
+          const mem = await omWrite(call, cfg, "memory_remember", { scopeId, type: KINDS[meta.kind] ?? "fact", statement: text, subject: ns });
           return json(res, 200, { id: mem.id });
         }
         if (action === "search") {
