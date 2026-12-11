@@ -29,7 +29,8 @@ import { spawn } from "node:child_process";
 import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
-import { ensureReport, reportPath, readReport, writeReport, labelTriage, newFailures } from "./tests.mjs";
+import { ensureReport, reportPath, readReport, writeReport, labelTriage, newFailures, runChecks, targetedTests, runTargeted, timeoutMs, redact, suiteEnv } from "./tests.mjs";
+import { preflight } from "./preflight.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
@@ -742,6 +743,80 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return { report, file: writeReport(task.root, report), cached: false };
   }
 
+  // Piramide dei controlli: dal più economico al più caro, si ferma al primo rosso. L'ultima tappa
+  // è il revisore del playbook: qui non si chiama, si limita a lasciargli il passo.
+  async function pyramid(task, first = "static", deps = {}, work = null) {
+    const order = ["static", "unit", "suite", "visual", "review"];
+    const start = Math.max(0, order.indexOf(first));
+    const dir = task.worktree ?? task.root;
+    // La consegna ha già cancellato l'incarico: chi chiama passa il passo di lavoro.
+    const a = work ?? Object.values(task.assignments ?? {}).find((x) => x.kind === "work")
+      ?? { step: Object.keys(task.steps)[0], role: task.playbook?.escalateTo };
+    const step = a.step;
+    task.pyramid = { stage: first, status: "running", stoppedAt: null, checks: [] };
+    const childEnv = suiteEnv(task.tmp ? { TMPDIR: task.tmp } : {});
+    const local = tests.sandbox === false ? false : undefined;
+    for (const stage of order.slice(start)) {
+      let check;
+      try {
+        if (stage === "static") {
+          check = deps.staticCheck ? await deps.staticCheck() : await (async () => {
+            const rows = await runChecks(dir, { sandbox: local, projectRoot: task.root, env: childEnv, limit: timeoutMs(), stage: "static" });
+            const failed = rows.filter((c) => !c.ok);
+            return { ok: !failed.length, detail: failed.length ? failed.map((c) => `${c.id}: ${String(c.output).slice(0, 160)}`).join("; ") : `${rows.length} controlli statici verdi` };
+          })();
+        } else if (stage === "unit") {
+          check = deps.unitCheck ? await deps.unitCheck() : await (async () => {
+            const files = targetedTests(changedFiles(dir, task.base ?? "HEAD"), path.join(dir, "test"));
+            const r = await runTargeted(dir, files, { env: childEnv, sandbox: local });
+            return { ok: r.status === "passed", detail: `${files.length} test mirati: ${r.status}${r.status === "passed" ? "" : ` — ${String(r.errors).slice(0, 160)}`}` };
+          })();
+        } else if (stage === "suite") {
+          check = deps.suiteCheck ? await deps.suiteCheck() : await (async () => {
+            await testsStep(task, a);
+            return { ok: task.tests?.status === "passed", detail: `suite: ${task.tests?.status ?? "non eseguita"}` };
+          })();
+        } else if (stage === "visual") {
+          check = deps.visualCheck ? await deps.visualCheck() : await (async () => {
+            const visualStepId = task.playbook?.steps?.find((s) => s.id === "visual")?.id;
+            if (!visualStepId || !engine.visualApplicable(task)) return { ok: true, detail: "QA visuale non applicabile" };
+            const status = task.steps[visualStepId]?.status;
+            if (!status || ["pending", "queued", "working"].includes(status)) return { ok: true, detail: `QA visuale in attesa del passo dedicato (${status ?? "non eseguita"})` };
+            return { ok: status === "done" || status === "skipped", detail: `QA visuale: ${status}` };
+          })();
+        } else {
+          check = deps.reviewCheck ? await deps.reviewCheck() : { ok: true, detail: "revisore LLM: controllo del playbook" };
+        }
+      } catch (err) {
+        check = { ok: false, detail: `${stage} non eseguito: ${err.message}` };
+      }
+      check = { ok: !!check.ok, detail: redact(String(check.detail ?? "")) };
+      // Un fallimento della suite non blocca se i test rossi c'erano già sulla baseline.
+      if (stage === "suite" && !check.ok) {
+        const baseSha = task.preflight?.baseline?.commit;
+        const verdict = newFailures(readReport(task.root, task.tests?.commit) ?? { status: "failed", errors: check.detail }, baseSha ? readReport(task.root, baseSha) : null);
+        if (!verdict.blocking) {
+          engine.record(task, { type: "tests", status: "preexisting", text: `Suite rossa solo per test già rossi sulla base (${verdict.preexisting.length}): la piramide prosegue` });
+          check = { ok: true, detail: `fallimenti preesistenti: ${verdict.preexisting.slice(0, 3).join("; ")}` };
+        }
+      }
+      task.pyramid.checks.push({ stage, ok: check.ok, detail: check.detail });
+      engine.record(task, { type: "pyramid", stage, ok: check.ok, text: `${stage}: ${check.ok ? "ok" : "rosso"} — ${check.detail}` });
+      if (!check.ok) {
+        task.pyramid.status = "failed";
+        task.pyramid.stoppedAt = stage;
+        const effects = engine.sendBack(task, step, `Controllo ${stage} rosso: ${check.detail}`);
+        task.steps[step].needsCheck = true;
+        await run(task, effects);
+        save(task);
+        return { ok: false, stage, detail: check.detail };
+      }
+    }
+    task.pyramid.status = "passed";
+    save(task);
+    return { ok: true, stage: "review" };
+  }
+
   // Valutazione deterministica dei percorsi e del diff del task: se la ricetta cambia, si riprende.
   async function escalateNow(task) {
     const dir = task.worktree ?? task.root;
@@ -902,7 +977,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         try {
           const g = task.box ? wtGit(task) : (...a) => git(task.worktree ?? task.root, ...a);
           const baseSha = g("merge-base", task.base ?? "HEAD", "HEAD");
-          return newFailures(readReport(task.root, task.tests.commit), readReport(task.root, baseSha));
+          const baseline = task.preflight?.baseline?.commit ?? baseSha;
+          return newFailures(readReport(task.root, task.tests.commit), readReport(task.root, baseline));
         } catch { return { blocking: true, fresh: [], preexisting: [] }; }
       })();
       if (verdict.blocking) {
@@ -2125,12 +2201,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         development: { type: devType, backendOnly: shape.backendOnly, evidence: shape.evidence, sensitive: false, escalatedAt: null, chosenBy: developmentApi.chosenByOf(development) },
         // I modelli si congelano qui: un cambio di livello vale per i task nuovi, non per questo (v32, B-bis).
         models: snapshotModels(team, potential, levels), manager: { role: active.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...(target ? { app: target.name, project } : {}), ...(appConfigured ? { enforceApp: true } : {}), ...wt });
-      // Controllo preliminare a costo zero: un passo visual senza script dev/start si scopriva solo a
-      // lavoro finito (q61). Lo si dice subito, così il coordinatore dichiara `yano app` per tempo.
-      const scripts = readPackage(project)?.scripts ?? {};
-      const warnings = active.steps.some((s) => s.id === "visual") && !scripts.dev && !scripts.start
-        ? ["la QA visuale non ha uno script npm run dev/start: dichiara il comando di avvio con `yano app " + id + " -- <comando>` prima del passo visual"] : [];
-      for (const w of warnings) { engine.record(task, { type: "preflight", text: w }); task.log.push({ at: new Date().toISOString(), text: `preflight ${w}` }); }
+      // Preflight deterministico, prima di qualunque agente: sonde a costo zero e baseline della suite.
+      task.preflight = await preflight({ root: task.root, worktree: task.worktree ?? project, task, scripts: readPackage(project)?.scripts ?? {} });
+      for (const c of task.preflight.checks) {
+        engine.record(task, { type: "preflight", id: c.id, ok: c.ok, text: `preflight ${c.id}: ${c.ok ? "ok" : "attenzione"} — ${c.detail}` });
+        task.log.push({ at: task.preflight.at, text: `preflight ${c.id}: ${c.ok ? "ok" : "attenzione"} — ${c.detail}` });
+      }
       tasks.set(id, task);
       save(task);
       // Il registro si aggiorna solo a task nato: un errore dopo non lascia una cartella registrata.
@@ -2138,6 +2214,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (!team.onDemand) for (const role of Object.keys(team.agents)) await spawnAgent(task, role);
       save(task);
       await run(task, effects);
+      const warnings = task.preflight.checks.filter((c) => !c.ok).map((c) => `${c.id}: ${c.detail}`);
       return { ...engine.summarize(task), diary: diaryFile(task), ...(warnings.length ? { warnings } : {}) };
     },
     async submit({ taskId, role, result }) {
@@ -2145,8 +2222,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const payload = result?.oldBugs && !task.frozen
         ? { ...result, suite: (readOr(path.join(task.worktree ?? task.root, "refactor", "suite.json"), { tests: [] }).tests ?? []).map((t) => t.id) }
         : result;
+      const a = task.assignments[role];
       const r = engine.submit(task, role, payload);
       if (!r.ok) throw new Error(r.error);
+      // Dopo il lavoro la piramide dei gate: il primo rosso rimanda indietro senza far partire
+      // review, gate, visual o revisore. Sulle altre consegne i controlli restano quelli del playbook.
+      if (a?.kind === "work" && a.step !== "plan" && result?.verdict === "done") {
+        const gate = await pyramid(task, "static", {}, a);
+        if (!gate.ok) return { accepted: true, stoppedAt: gate.stage };
+      }
       await run(task, r.effects);
       return { accepted: true };
     },
@@ -2916,7 +3000,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const recheckMs = credentialsRecheckMs();
   const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, failoverTasks, consumptionTick, analystTick, whatsappTick, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, failoverTasks, consumptionTick, analystTick, whatsappTick, pyramid, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

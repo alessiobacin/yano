@@ -12,10 +12,10 @@ const MAX_OUTPUT = 64 * 1024;
 // La suite è codice del progetto, non codice del motore: non deve poter leggere le credenziali.
 const SAFE_ENV = ["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "CI", "NO_COLOR", "FORCE_COLOR"];
 const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)/i;
-const isSecretName = (name) => SECRET_NAME.test(name) || name.startsWith("YANO_MQTT_");
+export const isSecretName = (name) => SECRET_NAME.test(name) || name.startsWith("YANO_MQTT_");
 
 // Ambiente minimo per eseguire comandi: niente segreti, nemmeno passandoli nel parametro env.
-function suiteEnv(extra = {}) {
+export function suiteEnv(extra = {}) {
   const env = {};
   for (const name of SAFE_ENV) if (process.env[name] !== undefined) env[name] = process.env[name];
   for (const [name, value] of Object.entries(process.env)) if (name.startsWith("YANO_TESTS_") && !isSecretName(name)) env[name] = value;
@@ -112,7 +112,9 @@ export async function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, 
 // che gira sempre insieme alla suite, non una riga in un prompt che si può saltare. Niente shell: il
 // comando è una lista di argomenti. Un controllo rosso rende rossa la suite, con un nome riconoscibile.
 export const CHECKS_FILE = "yano-checks.json";
-export function readChecks(dir) {
+export const STAGES = ["static", "unit", "suite"];
+export function readChecks(dir, { stage } = {}) {
+  if (stage !== undefined && !STAGES.includes(stage)) return { checks: [], error: `stage non valido: ${stage} (${STAGES.join("|")})` };
   let raw;
   try { raw = JSON.parse(fs.readFileSync(path.join(dir, CHECKS_FILE), "utf8")); } catch (err) {
     if (err.code === "ENOENT") return { checks: [], error: null };
@@ -120,22 +122,59 @@ export function readChecks(dir) {
   }
   const list = Array.isArray(raw) ? raw : raw?.checks;
   if (!Array.isArray(list)) return { checks: [], error: `${CHECKS_FILE}: serve una lista "checks"` };
-  const bad = list.find((c) => !c || typeof c.id !== "string" || !/^[\w.-]{1,80}$/.test(c.id) || !(Array.isArray(c.command) ? c.command.length && c.command.every((x) => typeof x === "string") : typeof c.command === "string" && c.command.trim()));
-  if (bad) return { checks: [], error: `${CHECKS_FILE}: voce non valida (${JSON.stringify(bad).slice(0, 120)}): servono id e command` };
-  return { checks: list.map((c) => ({ id: c.id, command: Array.isArray(c.command) ? c.command : c.command.trim().split(/\s+/), reason: String(c.reason ?? "") })), error: null };
+  const bad = list.find((c) => !c || typeof c.id !== "string" || !/^[\w.-]{1,80}$/.test(c.id) || !(Array.isArray(c.command) ? c.command.length && c.command.every((x) => typeof x === "string") : typeof c.command === "string" && c.command.trim()) || (c.stage !== undefined && !STAGES.includes(c.stage)));
+  if (bad) return { checks: [], error: redact(`${CHECKS_FILE}: voce non valida (${JSON.stringify(bad).slice(0, 120)}): servono id e command`) };
+  return { checks: list.map((c) => ({ id: c.id, command: Array.isArray(c.command) ? c.command : c.command.trim().split(/\s+/), reason: String(c.reason ?? ""), stage: c.stage ?? "suite" })), error: null };
 }
 
-async function runChecks(dir, { sandbox, projectRoot, env, limit }) {
-  const { checks, error } = readChecks(dir);
+// Le voci senza `stage` restano nella suite, come prima che il campo esistesse.
+export function checksForStage(checks, stage = "suite") {
+  if (!STAGES.includes(stage)) throw new Error(`stage non valido: ${stage}`);
+  return (checks ?? []).filter((c) => (c.stage ?? "suite") === stage);
+}
+
+export async function runChecks(dir, { sandbox, projectRoot, env, limit, stage } = {}) {
+  const { checks, error } = readChecks(dir, { stage });
   if (error) return [{ id: CHECKS_FILE, ok: false, output: error }];
   const out = [];
-  for (const c of checks) {
+  for (const c of checksForStage(checks, stage)) {
     const res = sandbox === false
       ? await runLocal({ command: c.command, cwd: dir, env, timeoutMs: limit })
       : (await runIsolated({ command: c.command, projectRoot, suiteDir: dir, env, timeoutMs: limit })).r;
     out.push({ id: c.id, ok: res.status === 0 && !res.error, output: redact(`${res.stdout ?? ""}${res.stderr ?? ""}`).slice(-2000) });
   }
   return out;
+}
+
+// Da un file sorgente ai test che lo coprono: nome uguale, più eventuali varianti `<nome>-*.test.mjs`.
+export function targetedTests(changedFiles, testDir = "test") {
+  const found = [];
+  for (const file of changedFiles ?? []) {
+    const base = path.basename(String(file)).replace(/\.[cm]?[jt]sx?$/, "");
+    const exact = path.join(testDir, `${base}.test.mjs`);
+    if (fs.existsSync(exact)) found.push(exact);
+    let named = [];
+    try { named = fs.readdirSync(testDir).filter((f) => f.startsWith(`${base}-`) && f.endsWith(".test.mjs")).sort().map((f) => path.join(testDir, f)); } catch {}
+    found.push(...named);
+  }
+  return [...new Set(found)];
+}
+
+// Solo i test dei file toccati. Stesso ambiente della suite: niente segreti nei figli.
+export async function runTargeted(dir, files, { env, run, timeoutMs: limit = timeoutMs(), sandbox } = {}) {
+  const command = ["node", "--test", ...files];
+  let sha = null;
+  try { sha = head(dir); } catch {}
+  const base = { version: 1, stage: "unit", files, command: command.join(" "), commit: sha };
+  if (!files.length) return { ...base, status: "passed", exitCode: 0, durationMs: 0, counts: null, errors: "" };
+  const started = Date.now();
+  const runEnv = suiteEnv(env);
+  const r = run ? await run({ command, cwd: dir, env: runEnv, timeoutMs: limit })
+    : sandbox === false ? await runLocal({ command, cwd: dir, env: runEnv, timeoutMs: limit })
+      : (await runIsolated({ command, projectRoot: dir, suiteDir: dir, env: runEnv, timeoutMs: limit })).r;
+  const raw = redact(`${r.stdout ?? ""}${r.stderr ?? ""}`);
+  const status = r.error?.code === "ENOENT" ? "not_run" : r.error?.code === "ETIMEDOUT" ? "timeout" : r.status === 0 ? "passed" : "failed";
+  return { ...base, status, exitCode: r.status ?? null, durationMs: Date.now() - started, counts: parseCounts(raw), errors: raw.slice(0, MAX_OUTPUT) };
 }
 
 export function withChecks(report, checks) {

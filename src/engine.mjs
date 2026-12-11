@@ -178,6 +178,8 @@ const VERDICTS = {
 
 // Riporta a pending tutto ciò che dipende (anche indirettamente) da `ids`.
 function resetDownstream(task, ids) {
+  if (task.preflight && (!Array.isArray(task.preflight.checks) || typeof task.preflight.at !== "string")) delete task.preflight;
+  if (task.pyramid && !Array.isArray(task.pyramid.checks)) delete task.pyramid;
   const dirty = new Set(ids);
   const effects = [];
   for (const d of task.playbook.steps) {
@@ -216,7 +218,7 @@ function keepTouchups(task, role, id, texts) {
 // File di test riconoscibili dal nome o dalla cartella, in qualunque linguaggio comune.
 export const TEST_FILE = /(^|\/)(tests?|__tests__|spec|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$/;
 
-function sendBack(task, id, feedback) {
+export function sendBack(task, id, feedback) {
   const step = task.steps[id];
   // I ritocchi non hanno un giro dedicato: si applicano alla prima volta che il passo torna
   // a lavorare, qualunque sia la causa (contratto v29).
