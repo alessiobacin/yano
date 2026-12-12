@@ -753,6 +753,19 @@ export function failoverTask(task, failedModel, candidates, { by = "failover" } 
   // dal blocco per non indipendenza quando avrà un autore.
   const authored = (ids) => ids.filter((id) => task.steps[id]?.authorModels?.length);
   const norm = (m) => bareModel(m).split("/").pop();
+  // Modelli rimasti pochi (uno o due invece dei tre canonici): meglio un solo modello su più ruoli che un task fermo.
+  // Il task passa in modalità "solo": le regole di non indipendenza non si applicano più, e il motore lo scrive.
+  const degrade = () => {
+    const cand = candidates.find((m) => m && !isFreeModel(m) && norm(m) !== norm(failedModel));
+    if (!cand) return null;
+    const applied = roles.length ? applyModelTask(task, { roles, model: cand, by }) : { changed: [], restart: [] };
+    for (const key of ["advisor", "manager"]) {
+      if (task.models[key] && bareModel(task.models[key]) === bare) task.models = { ...task.models, [key]: cand };
+    }
+    task.models = { ...task.models, mode: "solo" };
+    record(task, { type: "models", text: `pochi modelli disponibili: ${cand} fa anche ${roles.join(", ") || "advisor/manager"} al posto di ${failedModel} (modalità solo, ${by})` });
+    return { ok: true, model: cand, from: failedModel, roles, restart: applied.restart, degraded: true };
+  };
   const before = new Set(snapshotRuleErrors(task));
   for (const cand of candidates) {
     if (!cand || isFreeModel(cand) || norm(cand) === norm(failedModel)) continue;
@@ -793,7 +806,7 @@ export function failoverTask(task, failedModel, candidates, { by = "failover" } 
         if (used.some((id) => c.checks.includes(id))) return false;
         return independent(task, authored(c.checks), [norm(m)], { lead: r === lead });
       });
-      if (!cand) return { ok: false, error: `nessun sostituto valido per ${failedModel} (${roles.join(", ")})` };
+      if (!cand) return degrade() ?? { ok: false, error: `nessun sostituto valido per ${failedModel} (${roles.join(", ")})` };
       agents[r] = cand;
       picked[r] = cand;
     }
@@ -804,7 +817,7 @@ export function failoverTask(task, failedModel, candidates, { by = "failover" } 
     }
     return { ok: true, model: [...new Set(Object.values(picked))].join(" + "), from: failedModel, roles, restart };
   }
-  return { ok: false, error: `nessun sostituto valido per ${failedModel} (${roles.join(", ") || "advisor/manager"})` };
+  return degrade() ?? { ok: false, error: `nessun sostituto valido per ${failedModel} (${roles.join(", ") || "advisor/manager"})` };
 }
 
 // Il blocco per non indipendenza, nuovo o legacy (solo `blockReason`/`history`, senza `blockedBy`).
