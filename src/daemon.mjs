@@ -1160,7 +1160,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       offlineSince.clear();
       return health.startBroker().catch((err) => log(err.message));
     }
-    const wanted = [ORCH];
+    // Interruttore: con ~/.yano/orchestrator-off l'orchestratore resta spento (gira a vuoto e consuma: 8M token in un passo).
+    const wanted = fs.existsSync(path.join(HOME, "orchestrator-off")) ? [] : [ORCH];
     for (const t of tasks.values()) if (t.status === "running") wanted.push(...Object.keys(t.assignments).map((role) => agentId(t, role)));
     const now = Date.now();
     for (const id of wanted) {
