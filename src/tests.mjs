@@ -213,6 +213,17 @@ export function newFailures(report, baseline) {
   return { blocking: fresh.length > 0, fresh, preexisting: now.filter((n) => before.has(n)) };
 }
 
+// Un rapporto non riuscito non è un fallimento noto: timeout e not_run bloccano sempre, anche se i
+// nomi dei test rossi sono gli stessi della baseline. `failed` conserva la regola dei fallimenti nuovi.
+export function suiteBlocking({ report, baseline } = {}) {
+  const status = report?.status;
+  if (status === "passed") return { blocking: false, reason: "passed", fresh: [], preexisting: [] };
+  if (status === "timeout" || status === "not_run") return { blocking: true, reason: status, fresh: [], preexisting: [] };
+  if (status !== "failed") return { blocking: true, reason: "not_run", fresh: [], preexisting: [] };
+  const verdict = newFailures(report, baseline);
+  return { ...verdict, reason: verdict.blocking ? "fresh" : "preexisting" };
+}
+
 export const reportPath = (root, sha) => path.join(root, ".yano", "tests", `${sha}.json`);
 
 // L'etichetta vera del triage, dall'esito della suite dopo (contratto §E): stessa firma = difetto

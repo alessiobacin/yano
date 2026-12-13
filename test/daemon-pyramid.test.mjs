@@ -20,11 +20,11 @@ const server = createServer(aedes.handle);
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
-const { connect: busConnect, request: busRequest } = await import("../src/bus.mjs");
+const { connect: busConnect, request: busRequest, T: busT } = await import("../src/bus.mjs");
 const bus = busConnect();
 await new Promise((r) => bus.once("connect", r));
 const { startDaemon } = await import("../src/daemon.mjs");
-const { reportPath } = await import("../src/tests.mjs");
+const { reportPath, writeReport } = await import("../src/tests.mjs");
 const real = await import("../src/herdr.mjs");
 const herdr = { agentCommand: real.agentCommand, launchScript: real.launchScript, openTab: () => ({ tab: "w:1" }), closeTab: () => {} };
 const ok = async () => ({ name: "x", ok: true });
@@ -32,6 +32,11 @@ const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], check
 const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr, health, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
 
 const git = (dir, ...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" }).trim();
+const writeStatus = (task, status) => {
+  const commit = git(task.worktree, "rev-parse", "HEAD");
+  writeReport(task.root, { commit, status, errors: status === "timeout" ? "ETIMEDOUT" : "suite non eseguita", counts: { pass: 0, fail: 0 }, durationMs: 1, command: "node -e 0" });
+  return commit;
+};
 const project = () => {
   const dir = fs.mkdtempSync(path.join(tmp, "app-"));
   git(dir, "init", "-b", "main");
@@ -169,6 +174,40 @@ test("la consegna del piano non avvia la piramide", { timeout: 30_000 }, async (
   assert.equal(task.pyramid, undefined);
   assert.notEqual(task.steps.plan.needsCheck, true);
   assert.deepEqual(task.steps.plan.feedback, []);
+});
+
+test("suite in timeout ferma la piramide prima di visual e revisore", { timeout: 30_000 }, async () => {
+  const dir = project();
+  const created = await daemon.external.create({ project: dir, title: "suite timeout", team: "dev", development: "approfondito" });
+  const task = daemon.tasks.get(created.id);
+  writeStatus(task, "timeout");
+  const d = deps();
+  delete d.suiteCheck;
+  const result = await daemon.pyramid(task, "static", d);
+  assert.equal(result.ok, false, JSON.stringify(task.pyramid.checks));
+  assert.deepEqual(d.calls, ["static", "unit"]);
+  assert.equal(task.pyramid.stoppedAt, "suite");
+  assert.equal(task.steps[work(task)].needsCheck, true);
+  assert.equal(task.history.some((h) => h.type === "tests" && h.status === "timeout"), true);
+  assert.equal(task.history.some((h) => h.type === "pyramid" && h.stage === "suite" && /timeout/.test(h.text ?? "")), true);
+});
+
+test("merge fermo se la suite è in timeout", { timeout: 30_000 }, async () => {
+  const dir = project();
+  const created = await daemon.external.create({ project: dir, title: "merge timeout", team: "dev", development: "approfondito" });
+  const task = daemon.tasks.get(created.id);
+  for (const s of task.playbook.steps) if (s.id !== "merge") task.steps[s.id].status = "done";
+  task.steps.merge.status = "pending";
+  task.steps.merge.authorModels = ["a"];
+  task.steps.merge.fix = { kind: "clean" };
+  const [role, assignment] = Object.entries(task.assignments).find(([, a]) => a.kind === "work");
+  assignment.kind = "review";
+  assignment.step = "merge";
+  writeStatus(task, "timeout");
+  const answer = await busRequest(bus, { op: "submit", taskId: created.id, role, result: { assignmentId: assignment.id, verdict: "approved", summary: "ok", files: [], models: ["b"] } }, 5000);
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.equal(task.steps.merge.status, "blocked");
+  assert.equal(task.history.some((h) => /la suite è in timeout/.test(h.text ?? "")), true);
 });
 
 test("ordine delle tappe e baseline rossa preesistente non bloccante", { timeout: 30_000 }, async () => {

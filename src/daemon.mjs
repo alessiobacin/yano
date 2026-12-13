@@ -29,7 +29,7 @@ import { spawn } from "node:child_process";
 import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
-import { ensureReport, reportPath, readReport, writeReport, labelTriage, newFailures, runChecks, targetedTests, runTargeted, timeoutMs, redact, suiteEnv } from "./tests.mjs";
+import { ensureReport, reportPath, readReport, writeReport, labelTriage, suiteBlocking, runChecks, targetedTests, runTargeted, timeoutMs, redact, suiteEnv } from "./tests.mjs";
 import { preflight } from "./preflight.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as herdrApi from "./herdr.mjs";
@@ -791,13 +791,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         check = { ok: false, detail: `${stage} non eseguito: ${err.message}` };
       }
       check = { ok: !!check.ok, detail: redact(String(check.detail ?? "")) };
-      // Un fallimento della suite non blocca se i test rossi c'erano già sulla baseline.
+      // Un fallimento della suite non blocca solo se i test rossi c'erano già sulla baseline:
+      // timeout e not_run non sono fallimenti noti e vanno sempre rimandati indietro.
       if (stage === "suite" && !check.ok) {
         const baseSha = task.preflight?.baseline?.commit;
-        const verdict = newFailures(readReport(task.root, task.tests?.commit) ?? { status: "failed", errors: check.detail }, baseSha ? readReport(task.root, baseSha) : null);
-        if (!verdict.blocking) {
+        const verdict = suiteBlocking({ report: readReport(task.root, task.tests?.commit) ?? { status: "failed", errors: check.detail }, baseline: baseSha ? readReport(task.root, baseSha) : null });
+        if (verdict.reason === "preexisting") {
           engine.record(task, { type: "tests", status: "preexisting", text: `Suite rossa solo per test già rossi sulla base (${verdict.preexisting.length}): la piramide prosegue` });
           check = { ok: true, detail: `fallimenti preesistenti: ${verdict.preexisting.slice(0, 3).join("; ")}` };
+        } else if (verdict.blocking) {
+          engine.record(task, { type: "tests", status: verdict.reason, text: `Suite bloccante (${verdict.reason}): ${check.detail}` });
+          check = { ok: false, detail: `suite: ${verdict.reason}${verdict.fresh.length ? `: ${verdict.fresh.slice(0, 3).join("; ")}` : ""}` };
         }
       }
       task.pyramid.checks.push({ stage, ok: check.ok, detail: check.detail });
@@ -970,25 +974,26 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // La suite sull'ultimo commit: senza un gate dopo il lavoro (veloce e medio backend-only) nessuno
     // la eseguirebbe, e un test mai eseguito non è superato.
     await testsStep(task, { step, role: task.playbook.escalateTo });
-    if (task.tests?.status === "failed") {
-      // Confronto con la base: se il rapporto della base c'è (stesso commit = stesso rapporto) e i test
-      // rossi sono gli stessi, il task non ha rotto niente e il merge procede segnalandolo.
-      const verdict = (() => {
-        try {
-          const g = task.box ? wtGit(task) : (...a) => git(task.worktree ?? task.root, ...a);
-          const baseSha = g("merge-base", task.base ?? "HEAD", "HEAD");
-          const baseline = task.preflight?.baseline?.commit ?? baseSha;
-          return newFailures(readReport(task.root, task.tests.commit), readReport(task.root, baseline));
-        } catch { return { blocking: true, fresh: [], preexisting: [] }; }
-      })();
-      if (verdict.blocking) {
-        const which = verdict.fresh.length ? `: ${verdict.fresh.slice(0, 5).join("; ")}${verdict.fresh.length > 5 ? ` (+${verdict.fresh.length - 5})` : ""}` : "";
-        log(`[${task.id}] merge fermo: la suite fallisce sull'ultimo commit${which}`);
-        await run(task, engine.merged(task, step, { ok: false, kind: "user", detail: `la suite fallisce sull'ultimo commit${which}: correggi prima del merge` }).effects);
-        return;
-      }
-      engine.record(task, { type: "tests", status: "preexisting", text: `Suite rossa solo per test già rossi sulla base (${verdict.preexisting.length}): il merge procede` });
-      log(`[${task.id}] merge con test già rossi sulla base: ${verdict.preexisting.slice(0, 5).join("; ")}`);
+    // Timeout e not_run non sono fallimenti noti: fermano il merge anche se i nomi rossi sono vecchi.
+    const suiteVerdict = (() => {
+      try {
+        const g = task.box ? wtGit(task) : (...a) => git(task.worktree ?? task.root, ...a);
+        const baseSha = g("merge-base", task.base ?? "HEAD", "HEAD");
+        const baseline = task.preflight?.baseline?.commit ?? baseSha;
+        return suiteBlocking({ report: readReport(task.root, task.tests?.commit), baseline: readReport(task.root, baseline) });
+      } catch { return { blocking: true, reason: "fresh", fresh: [], preexisting: [] }; }
+    })();
+    if (suiteVerdict.blocking) {
+      const which = suiteVerdict.fresh.length ? `: ${suiteVerdict.fresh.slice(0, 5).join("; ")}${suiteVerdict.fresh.length > 5 ? ` (+${suiteVerdict.fresh.length - 5})` : ""}` : "";
+      const why = suiteVerdict.reason === "timeout" ? "è in timeout" : suiteVerdict.reason === "not_run" ? "non è stata eseguita" : `fallisce sull'ultimo commit${which}`;
+      log(`[${task.id}] merge fermo: la suite ${why}`);
+      engine.record(task, { type: "tests", status: suiteVerdict.reason, text: `Merge fermo: la suite ${why}` });
+      await run(task, engine.merged(task, step, { ok: false, kind: "user", detail: `la suite ${why}: correggi prima del merge` }).effects);
+      return;
+    }
+    if (suiteVerdict.reason === "preexisting") {
+      engine.record(task, { type: "tests", status: "preexisting", text: `Suite rossa solo per test già rossi sulla base (${suiteVerdict.preexisting.length}): il merge procede` });
+      log(`[${task.id}] merge con test già rossi sulla base: ${suiteVerdict.preexisting.slice(0, 5).join("; ")}`);
     }
     let result;
     const from = (() => { try { return head(task.root); } catch { return null; } })();
