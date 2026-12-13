@@ -1577,7 +1577,22 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Controllo dei consumi (src/consumption.mjs): numeri e soglie fisse, nessun LLM.
-  const consumptionTick = (now = Date.now()) => consumption.tick({ beats, tasks: tasks.values(), notifier, log, now });
+  // Tetti duri sui consumi: chi li supera viene fermato (verdetto stalled), non soltanto segnalato.
+  const capped = new Set();
+  const consumptionTick = (now = Date.now()) => {
+    const r = consumption.tick({ beats, tasks: tasks.values(), notifier, log, now });
+    for (const s of consumption.hardStops(beats, tasks.values())) {
+      const task = tasks.get(s.taskId);
+      const a = task?.assignments?.[s.role];
+      if (!a || capped.has(a.id)) continue;
+      capped.add(a.id);
+      const text = `tetto di consumo raggiunto: ${s.why}. Agente fermato per non spendere altri token.`;
+      log(`[${task.id}] ${s.role}: ${text}`);
+      notifier?.raise(`cap:${a.id}`, `yano: ${s.id} fermato — ${s.why}`);
+      void block(task, s.role, a, text, task.tabs?.[s.role], beats.get(s.id)).catch((err) => log(`tetto di consumo: ${err.message}`));
+    }
+    return r;
+  };
 
   async function modelFallback() {
     if (!probe) return null;

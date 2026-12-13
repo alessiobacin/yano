@@ -1,0 +1,27 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { hardStops, limits } from "../src/consumption.mjs";
+
+const lim = limits();
+const task = (extra = {}) => ({ id: "t1", status: "running", assignments: { backend: { id: "a1" } }, steps: {}, ...extra });
+const beat = (usage) => new Map([["t1.backend", { busy: true, usage }]]);
+
+test("tetto duro: sotto i limiti nessuno si ferma, oltre 1,5 volte il limite del passo sì", () => {
+  assert.deepEqual(hardStops(beat({ input: 1000, output: 10, inferences: 5 }), [task()], lim), []);
+  // Tra il limite (8M) e il tetto (12M) si avvisa soltanto.
+  assert.deepEqual(hardStops(beat({ cacheRead: 9_000_000, inferences: 50 }), [task()], lim), []);
+  const r = hardStops(beat({ cacheRead: 13_000_000, inferences: 50 }), [task()], lim);
+  assert.equal(r.length, 1);
+  assert.equal(r[0].role, "backend");
+  assert.match(r[0].why, /token in un passo/);
+});
+
+test("tetto duro: troppe inferenze, o il totale del task, fermano; agenti fermi o task chiusi no", () => {
+  assert.match(hardStops(beat({ inferences: 301 }), [task()], lim)[0].why, /inferenze/);
+  const prior = { steps: { plan: { usage: { cacheRead: 50_000_000 } } } };
+  assert.match(hardStops(beat({ cacheRead: 100, inferences: 2 }), [task(prior)], lim)[0].why, /tutto il task/);
+  const idle = new Map([["t1.backend", { busy: false, usage: { cacheRead: 99_000_000 } }]]);
+  assert.deepEqual(hardStops(idle, [task()], lim), []);
+  assert.deepEqual(hardStops(beat({ cacheRead: 99_000_000 }), [task({ status: "done" })], lim), []);
+  assert.deepEqual(hardStops(beat({ cacheRead: 99_000_000 }), [task({ assignments: {} })], lim), []);
+});
