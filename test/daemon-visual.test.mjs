@@ -75,9 +75,15 @@ test("QA visuale non eseguita: rapporto scritto, diario not_run, notifica, QA as
   daemon.tasks.get(task.id).advisor = null;
   // Comando di avvio dichiarato: vive nel task, si sostituisce, e un argv non valido non scrive.
   const appArgv = ["node", "bin/yano.mjs", "page", "serve", "--host", "127.0.0.1", "--port", "{port}"];
+  const legacy = daemon.tasks.get(task.id);
+  legacy.app = [...appArgv];
+  delete legacy.appCommand;
   assert.deepEqual((await call({ op: "app", taskId: task.id, argv: appArgv })).app, appArgv);
   const taskFile = path.join(process.env.YANO_HOME, "tasks", `${task.id}.json`);
-  assert.deepEqual(JSON.parse(fs.readFileSync(taskFile, "utf8")).appCommand.argv, appArgv);
+  const declared = JSON.parse(fs.readFileSync(taskFile, "utf8"));
+  assert.deepEqual(declared.appCommand.argv, appArgv);
+  assert.equal(declared.app, undefined);
+  assert.ok(declared.history.some((h) => h.type === "app" && /migrato/i.test(h.text)), "l'op migra il campo storico");
   const saved = fs.readFileSync(taskFile, "utf8");
   await assert.rejects(() => call({ op: "app", taskId: task.id, argv: ["sh", "-c", "x"] }), /non ammesso/);
   assert.equal(fs.readFileSync(taskFile, "utf8"), saved, "un comando non valido non scrive niente");
