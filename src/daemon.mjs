@@ -697,13 +697,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
+  let suiteChain = Promise.resolve();
+  const suiteLock = (fn) => { const p = suiteChain.then(fn, fn); suiteChain = p.catch(() => {}); return p; };
   async function testsStep(task, a) {
     const dir = task.worktree ?? task.root;
     // Mentre il motore esegue i test l'agente aspetta: non è tempo di lavoro (v35, A).
     task.engineBusy = true;
     try {
       // Un solo await: `r` è il risultato (rapporto, file, cache), non la promessa.
-      const r = task.box ? await testsInBox(task) : await ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox });
+      // Una suite alla volta: due suite nello stesso container si pestano (porte e file fissi) e danno rosso finto.
+      const r = await suiteLock(() => task.box ? testsInBox(task) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox }));
       const { report } = r;
       if (!r.cached) observeTriage(task.root ?? dir, report);
       const before = task.tests?.status;
