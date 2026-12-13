@@ -7,9 +7,18 @@ import path from "node:path";
 import { MEASURES, SAMPLE } from "./visual/measures.mjs";
 
 // Una sessione playwright-cli in cui si apre il browser: la riusano QA visuale e screenshot.
+// Il browser del container (chromium, non chrome) si sceglie qui: una suite con ambiente ridotto non lo eredita.
+const browserEnv = () => {
+  const env = { ...process.env };
+  env.PLAYWRIGHT_MCP_BROWSER ??= "chromium";
+  if (fs.existsSync("/opt/ms-playwright")) env.PLAYWRIGHT_BROWSERS_PATH ??= "/opt/ms-playwright";
+  if (fs.existsSync("/usr/local/bin/chrome")) env.CHROME_PATH ??= "/usr/local/bin/chrome";
+  return env;
+};
+
 export function createPw(cwd, url, { mobile = false, exec = execFileSync } = {}) {
   const session = `-s=yano-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-  const pw = (...args) => exec("playwright-cli", [session, ...args], { cwd, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
+  const pw = (...args) => exec("playwright-cli", [session, ...args], { cwd, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"], env: browserEnv() });
   return { pw, open: () => (mobile ? pw("open", "--mobile", url) : pw("open", url)), close: () => pw("close") };
 }
 
