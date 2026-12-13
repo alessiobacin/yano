@@ -1308,6 +1308,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
     for (const task of tasks.values()) {
       if (task.status !== "running") continue;
+      // Controllo dell'orchestratore: solo il task intero (stima + 10 minuti), mai i singoli agenti.
+      const ov = oversight.checkTask(task, now);
+      if (ov.action === "overdue") {
+        task.overdueNotifiedAt = now;
+        save(task);
+        await notifyOrch(task, { event: "task_overdue", reason: `il task è oltre la stima di ${ov.estimateMin} min (+10): ${ov.overdueMin} min di ritardo. ${oversight.taskSummary(task)}` });
+      }
       for (const [role, a] of Object.entries(task.assignments)) {
         const id = agentId(task, role);
         open.add(id);
