@@ -269,6 +269,8 @@ export default async function (pi: ExtensionAPI) {
         // Dopo una seconda bocciatura prima si ascolta l'advisor, poi si lavora.
         if (m.advise) consult(m.assignmentId, m.advise).then((r) => current?.id === m.assignmentId && say(r.advice ? `${given}\n\n${r.advice}` : given));
         else say(given);
+      } else if (m.type === "progress_request" && current?.id === m.assignmentId) {
+        say(m.text);
       } else if (m.type === "hurry" && current?.id === m.assignmentId) {
         say(m.text);
       } else if (m.type === "cancel" && current?.id === m.assignmentId) {
@@ -659,6 +661,21 @@ export default async function (pi: ExtensionAPI) {
       if (!current) return text("Nessun incarico aperto.");
       const r = await consult(current.id, "richiesta dell'agente", p.question);
       return text(r.advice ?? `Consulenza non disponibile: ${r.why}. Prosegui da solo.`);
+    },
+  });
+  pi.registerTool({
+    name: "yano_progress",
+    label: "yano progress",
+    description: "Dichiara a che punto sei sull'incarico: percentuale di lavoro fatta e minuti che mancano. Il manager te lo chiede quando l'incarico supera la stima; chiamalo subito, poi riprendi il lavoro.",
+    parameters: Type.Object({
+      percent: Type.Number({ description: "lavoro fatto, da 0 a 100" }),
+      remainingMin: Type.Number({ description: "minuti che ancora servono per consegnare" }),
+      note: Type.Optional(Type.String({ description: "una riga: cosa manca, o cosa ti blocca" })),
+    }),
+    async execute(_id, p) {
+      if (!current) return text("Nessun incarico aperto.");
+      const r: any = await call({ op: "progress", taskId, role, assignmentId: current.id, percent: p.percent, remainingMin: p.remainingMin, note: p.note ?? "" });
+      return text(r?.accepted ? "Avanzamento registrato. Riprendi il lavoro." : `Non registrato: ${r?.why ?? "errore"}.`);
     },
   });
   pi.registerTool({

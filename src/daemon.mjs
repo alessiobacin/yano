@@ -28,6 +28,7 @@ import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
 import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
 import { formatTokens } from "./usage.mjs";
+import * as oversight from "./oversight.mjs";
 import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
@@ -75,7 +76,7 @@ export function reviewPack(task, a, pack) {
 
 // Cosa può chiedere un agente in container parlando sotto yano/teams/<team>: chiedere il permesso
 // sì (serve al broker), approvare mai: la decisione è dell utente sul Mac.
-export const TEAM_OPS = new Set(["submit", "consult", "consulted", "guard"]);
+export const TEAM_OPS = new Set(["submit", "consult", "consulted", "guard", "progress"]);
 
 /** Ogni quanto il motore ricontrolla le credenziali mancanti. Default 60s, minimo 5s. */
 export function credentialsRecheckMs(env = process.env) {
@@ -264,7 +265,22 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if ((e.event === "blocked" || e.event === "question") && task.steps[e.step]) task.steps[e.step].blockReason = e.reason;
     const msg = { type: "notify", taskId: task.id, title: task.title, diary: diaryFile(task), pending: task.pending?.label, ...e };
     log(`[${task.id}] ${e.event} ${e.step ?? ""} ${e.reason ?? ""}`);
+    // Blocchi e ritardi di un passo sono del manager del team, non dell'orchestratore: restano nel diario
+    // del task e nel log. All'orchestratore arriva solo ciò che riguarda il task (task_blocked, task_overdue).
+    if (MANAGER_DESK.has(e.event)) {
+      const text = `manager ${e.event}${e.step ? " " + e.step : ""}: ${e.reason ?? ""}`.slice(0, 400);
+      task.log.push({ at: new Date().toISOString(), text });
+      engine.record(task, { type: "manager", text });
+      save(task);
+      return;
+    }
     return client.send(inbox(ORCH), msg);
+  };
+  const MANAGER_DESK = new Set(["blocked", "still_blocked", "slow", "commit_failed"]);
+  // Avviso all'orchestratore su un task (non su un agente).
+  const notifyOrch = (task, e) => {
+    log(`[${task.id}] ${e.event} ${e.step ?? ""} ${e.reason ?? ""}`);
+    return client.send(inbox(ORCH), { type: "notify", taskId: task.id, title: task.title, diary: diaryFile(task), ...e });
   };
   // Nel container il worktree non sta sul Mac: file e diff li stampa la stessa CLI laggiù.
   const packOf = async (task) =>
@@ -1343,6 +1359,25 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           note(task, `${role}: ${r.reason}`);
           await block(task, role, a, r.reason, ref, beat);
         }
+        // Controllo del manager sul proprio gruppo: stima + 10 minuti senza consegna → "a che punto sei?".
+        if (a.working !== false && Number.isFinite(a.since)) {
+          a.estimateMin ??= oversight.stepEstimateMin(task.playbook, a.step);
+          const o = oversight.checkAssignment(a, now);
+          if (o.action === "ask") {
+            a.askedAt = now;
+            a.askedPercent = a.progress?.percent ?? null;
+            save(task);
+            note(task, `${role}: oltre la stima di ${a.estimateMin} min (+10), chiedo l'avanzamento`);
+            await client.send(inbox(id), { type: "progress_request", assignmentId: a.id, taskId: task.id, text: `Il manager chiede a che punto sei sull'incarico ${a.id}: chiama subito yano_progress con la percentuale fatta e i minuti che mancano, poi riprendi il lavoro. Se sei bloccato scrivilo nella nota.` });
+          } else if (o.action === "answered") {
+            delete a.askedAt;
+            save(task);
+          } else if (o.action === "stalled" || o.action === "silent") {
+            delete a.askedAt;
+            note(task, `${role}: ${o.reason}`);
+            await block(task, role, a, o.reason, ref, beat);
+          }
+        }
         const t = timing.get(a.id) ?? { since: now };
         timing.set(a.id, t);
         const minutes = Math.round((now - t.since) / 60_000);
@@ -1362,7 +1397,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         const key = `${task.id}.${stepId}`;
         stuck.add(key);
         const action = watchdog.observeBlocked(key);
-        if (action === "renotify") await notify(task, { event: "still_blocked", step: stepId, reason: step.blockReason });
+        if (action === "renotify") {
+          // Dopo il margine di 10 minuti senza che il manager lo abbia sbloccato, l'orchestratore lo sa: una volta sola.
+          if (!step.orchNotified) {
+            step.orchNotified = true;
+            save(task);
+            await notifyOrch(task, { event: "task_blocked", step: stepId, reason: `il passo ${stepId} è bloccato da oltre 10 minuti e il manager non l'ha sbloccato: ${step.blockReason ?? ""}` });
+          } else await notify(task, { event: "still_blocked", step: stepId, reason: step.blockReason });
+        }
         else if (action === "alert") {
           herdr.alert(`yano: ${task.id} fermo su ${stepId}`, step.blockReason ?? "serve il tuo intervento");
           notifier.raise(`stuck:${key}`, `yano: il task ${task.id} "${task.title}" è fermo su ${stepId}. ${step.blockReason ?? ""}`);
@@ -2214,6 +2256,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const r = engine.submit(task, role, payload);
       if (!r.ok) throw new Error(r.error);
       await run(task, r.effects);
+      return { accepted: true };
+    },
+    // Avanzamento dichiarato dall'agente: percentuale fatta e minuti che mancano. Sposta la scadenza dell'incarico.
+    async progress({ taskId, role, assignmentId, percent, remainingMin, note: text }) {
+      const task = need(taskId);
+      const a = task.assignments[role];
+      if (!a || a.id !== assignmentId) return { accepted: false, why: "incarico non attivo" };
+      const p = Math.round(Number(percent));
+      const r = Math.round(Number(remainingMin));
+      if (!Number.isFinite(p) || !Number.isFinite(r) || p < 0 || p > 100 || r < 0) return { accepted: false, why: "percent tra 0 e 100 e remainingMin zero o più" };
+      a.progress = { at: Date.now(), percent: p, remainingMin: r, note: String(text ?? "").slice(0, 200) };
+      save(task);
       return { accepted: true };
     },
     async consult({ taskId, role, assignmentId, reason }) {
