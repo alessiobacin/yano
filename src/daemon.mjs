@@ -27,6 +27,7 @@ import { scan, writeScan } from "./scan.mjs";
 import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
 import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
+import { formatTokens } from "./usage.mjs";
 import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
@@ -1161,7 +1162,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       return health.startBroker().catch((err) => log(err.message));
     }
     // Interruttore: con ~/.yano/orchestrator-off l'orchestratore resta spento (gira a vuoto e consuma: 8M token in un passo).
-    const wanted = fs.existsSync(path.join(HOME, "orchestrator-off")) ? [] : [ORCH];
+    const offFile = path.join(HOME, "orchestrator-off");
+    if (fs.existsSync(offFile) && Date.now() - fs.statSync(offFile).mtimeMs > 3600000) { try { fs.unlinkSync(offFile); log("orchestratore: finito il periodo di pausa, riparte"); } catch {} }
+    const wanted = fs.existsSync(offFile) ? [] : [ORCH];
     for (const t of tasks.values()) if (t.status === "running") wanted.push(...Object.keys(t.assignments).map((role) => agentId(t, role)));
     const now = Date.now();
     for (const id of wanted) {
@@ -1600,8 +1603,24 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // Controllo dei consumi (src/consumption.mjs): numeri e soglie fisse, nessun LLM.
   // Tetti duri sui consumi: chi li supera viene fermato (verdetto stalled), non soltanto segnalato.
   const capped = new Set();
+  const orchSamples = [];
   const consumptionTick = (now = Date.now()) => {
     const r = consumption.tick({ beats, tasks: tasks.values(), notifier, log, now });
+    // Budget orario dell'orchestratore: se lo supera lo fermo e resta spento un'ora (cooldown).
+    const ou = beats.get(ORCH)?.usage;
+    if (ou) {
+      orchSamples.push({ at: now, tokens: consumption.totalTokens(ou) });
+      while (orchSamples.length > 400 || (orchSamples.length > 2 && orchSamples[0].at < now - 3600000 - 60000)) orchSamples.shift();
+      const spent = consumption.orchestratorSpent(orchSamples, { now });
+      if (spent > consumption.orchestratorBudget() && !fs.existsSync(path.join(HOME, "orchestrator-off"))) {
+        const why = `${formatTokens(spent)} token in un'ora (tetto ${formatTokens(consumption.orchestratorBudget())})`;
+        log(`orchestratore fermato: ${why}; resta spento un'ora`);
+        fs.writeFileSync(path.join(HOME, "orchestrator-off"), JSON.stringify({ at: new Date(now).toISOString(), why }) + "\n");
+        notifier?.raise("cap:orchestrator", `yano: orchestratore fermato — ${why}`);
+        void reapAgent(ORCH).catch((err) => log(`orchestratore: ${err.message}`));
+        orchSamples.length = 0;
+      }
+    }
     for (const s of consumption.hardStops(beats, tasks.values())) {
       const task = tasks.get(s.taskId);
       const a = task?.assignments?.[s.role];

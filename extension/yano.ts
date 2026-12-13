@@ -324,7 +324,16 @@ export default async function (pi: ExtensionAPI) {
 
   if (me === "orchestrator") {
     const tell = (msg: object) => client?.connected && call(msg).catch(() => {});
-    pi.on("agent_start", async () => void (spoken = ""));
+    // Tetto di turni per richiesta: senza questo il modello continua a chiamare yano_status/yano_health a vuoto.
+    let runTurns = 0;
+    const maxTurns = Number(process.env.YANO_ORCH_TURNS) > 0 ? Number(process.env.YANO_ORCH_TURNS) : 15;
+    pi.on("agent_start", async () => { spoken = ""; runTurns = 0; });
+    pi.on("turn_end", async (_event: any, context: any) => {
+      if (++runTurns <= maxTurns) return;
+      try { fs.appendFileSync(path.join(process.env.YANO_HOME ?? path.join(os.homedir(), ".yano"), "compaction.log"), `${new Date().toISOString()} orchestrator fermato dopo ${runTurns} turni in una richiesta\n`); } catch {}
+      runTurns = 0;
+      try { context.abort(); } catch {}
+    });
     pi.on("agent_settled", async () => {
       if (spoken) tell({ op: "said", text: spoken });
       spoken = "";

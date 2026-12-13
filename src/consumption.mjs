@@ -207,3 +207,19 @@ export function tick({ beats, tasks, notifier, log = () => {}, home = HOME, now 
   }
   return r;
 }
+
+/**
+ * Budget dell'orchestratore a finestra mobile: nessun incarico lo limita, quindi se gira a vuoto
+ * (215 inferenze in un'ora, 12M token) lo ferma questo. `samples` = [{ at, tokens }] con i token
+ * cumulativi del processo; un calo (riavvio) riparte da zero. Restituisce i token spesi nella finestra.
+ */
+export function orchestratorSpent(samples = [], { now = Date.now(), windowMs = 3600000 } = {}) {
+  let sum = 0;
+  let prev = null;
+  for (const s of samples) {
+    if (prev && s.at >= now - windowMs) sum += s.tokens >= prev.tokens ? s.tokens - prev.tokens : s.tokens;
+    prev = s;
+  }
+  return sum;
+}
+export const orchestratorBudget = () => envNum("YANO_ORCH_HOURLY_TOKENS", 3000000);
