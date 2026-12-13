@@ -153,6 +153,8 @@ export default async function (pi: ExtensionAPI) {
   };
   pi.on("turn_end", async (event: any, context: any) => forceCompaction(event, context));
   pi.on("agent_settled", async (event: any, context: any) => forceCompaction(event, context));
+  // Anche a sessione ripresa: un orchestratore fermo non fa turni e il contesto resterebbe enorme.
+  pi.on("session_start", async (event: any, context: any) => { setTimeout(() => forceCompaction(event, context), 5000); });
   pi.on("session_compact", async () => { usage = addUsage(usage, { compactions: 1 }); });
   const seen = new Set<string>();
   // Ultimo testo dell'orchestratore: se è una domanda e l'utente non c'è, parte l'avviso.
