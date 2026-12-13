@@ -15,7 +15,7 @@ export default async function (pi: ExtensionAPI) {
   const { compactionSummary, worktreeFiles } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "summary.mjs")).href);
   const procs = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "procs.mjs")).href);
   const { createToolGuard, timeoutText } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolguard.mjs")).href);
-  const { cacheSessionId } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
+  const { cacheSessionId, mustForceCompaction, compactTokens } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
   const { shorten, saveFull, failedOf } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolout.mjs")).href);
   const memoryApi = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "memory.mjs")).href);
   // llmProxy ritrova la cache dei prompt solo con una sessione stabile: quella del passo pi.
@@ -138,6 +138,21 @@ export default async function (pi: ExtensionAPI) {
     const summary = compactionSummary({ title: stepContext.title ?? "", brief, context: stepContext, dirtyFiles: worktreeFiles(process.cwd()), actions: used.actions, previous: prep.previousSummary ?? "" });
     return { compaction: { summary, firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: { step: stepContext.step ?? null, round: stepContext.round ?? null } } };
   });
+  // Rete di sicurezza: l'orchestratore era a 884k token con la soglia a 80k e pi non compattava.
+  // Se il contesto supera di un quarto la soglia, compatta l'estensione; l'esito va in ~/.yano/compaction.log.
+  let lastForced = 0;
+  const forceCompaction = (_event: any, context: any) => {
+    try {
+      const tokens = context?.getContextUsage?.()?.tokens;
+      if (!mustForceCompaction({ tokens, threshold: compactTokens(), last: lastForced })) return;
+      lastForced = Date.now();
+      const note = (m: string) => { try { fs.appendFileSync(path.join(process.env.YANO_HOME ?? path.join(os.homedir(), ".yano"), "compaction.log"), `${new Date().toISOString()} ${me} ${m}\n`); } catch {} };
+      note(`contesto a ${tokens} token: compattazione forzata`);
+      context.compact({ onComplete: () => note("compattazione riuscita"), onError: (e: any) => note(`compattazione fallita: ${e?.message ?? e}`) });
+    } catch {}
+  };
+  pi.on("turn_end", async (event: any, context: any) => forceCompaction(event, context));
+  pi.on("agent_settled", async (event: any, context: any) => forceCompaction(event, context));
   pi.on("session_compact", async () => { usage = addUsage(usage, { compactions: 1 }); });
   const seen = new Set<string>();
   // Ultimo testo dell'orchestratore: se è una domanda e l'utente non c'è, parte l'avviso.
