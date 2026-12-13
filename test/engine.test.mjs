@@ -152,6 +152,20 @@ test("al merge: pulizia e conflitti al CTO e poi controllati; progetto avanzato 
   assert.equal(t.steps.merge.status, "blocked");
 });
 
+test("suite rossa al merge: riapre il backend con il dettaglio, senza giro di conflitto", () => {
+  const t = toMerge();
+  const before = t.steps.merge.round;
+  const detail = "test/foo.test.mjs > rosso (durata 123 ms, uscita 1, ETIMEDOUT)";
+  const r = engine.merged(t, "merge", { ok: false, kind: "suite_failed", detail });
+  assert.equal(r.ok, true);
+  assert.equal(t.steps.merge.status, "pending");
+  assert.equal(t.steps.merge.round, before);
+  assert.equal(t.assignments.backend.kind, "work");
+  assert.match(engine.brief(t, t.assignments.backend), /Suite rossa al merge/);
+  assert.ok(engine.brief(t, t.assignments.backend).includes(detail));
+  assert.equal(r.effects.some((e) => e.event === "blocked"), false);
+});
+
 test("una domanda importante blocca il passo; retry porta la risposta a chi lavora", () => {
   const t = make();
   const r = send(t, "backend", "needs_user", { summary: "posso cancellare il database?" });

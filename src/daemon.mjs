@@ -30,7 +30,7 @@ import { spawn } from "node:child_process";
 import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
-import { ensureReport, reportPath, readReport, writeReport, labelTriage, newFailures } from "./tests.mjs";
+import { ensureReport, cachedReport, firstFailure, reportPath, readReport, writeReport, labelTriage, newFailures } from "./tests.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
@@ -170,6 +170,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     writeJson(path.join(dir, `${t.id}.json`), t);
     try { diary.write(t); } catch (err) { log(`[${t.id}] diario non scritto: ${err.message}`); }
   };
+  for (const task of tasks.values()) if (engine.migrateStartCommand(task)) save(task);
   // Pausa = cronometro azzerato (v35, A): il tempo fermo non entra mai nel conteggio del passo.
   const pauseStretch = (task, role) => {
     const a = task?.assignments?.[role];
@@ -697,14 +698,20 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
-  async function testsStep(task, a) {
+  async function testsStep(task, a, { startedAt = 0 } = {}) {
     const dir = task.worktree ?? task.root;
+    const previousCommit = task.tests?.commit ?? null;
     // Mentre il motore esegue i test l'agente aspetta: non è tempo di lavoro (v35, A).
     task.engineBusy = true;
     try {
       // Un solo await: `r` è il risultato (rapporto, file, cache), non la promessa.
-      const r = task.box ? await testsInBox(task) : await ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox });
+      const r = task.box ? await testsInBox(task, { startedAt }) : await ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, startedAt });
       const { report } = r;
+      const invalidated = r.invalidated ?? (startedAt && previousCommit && previousCommit !== report.commit ? { reason: "commit vecchio", sha: previousCommit } : null);
+      if (invalidated) {
+        const commits = invalidated.sha ? `, ${String(invalidated.sha).slice(0, 12)} → ${report.commit.slice(0, 12)}` : "";
+        engine.record(task, { type: "tests", status: "invalidated", text: `Suite: rapporto invalido (${invalidated.reason}${commits}); rieseguita sul commit corrente` });
+      }
       if (!r.cached) observeTriage(task.root ?? dir, report);
       const before = task.tests?.status;
       task.tests = { commit: report.commit, status: report.status, file: r.file, durationMs: report.durationMs, command: report.command, counts: report.counts, isolation: report.isolation };
@@ -729,18 +736,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Nel container la suite gira dentro l'immagine; il rapporto lo scrive il Mac, fuori da git.
-  async function testsInBox(task) {
+  async function testsInBox(task, { startedAt = 0 } = {}) {
     const dir = task.worktree ?? task.root;
     const sha = wtGit(task)("rev-parse", "HEAD");
-    const cached = readReport(task.root, sha);
-    if (cached) return { report: cached, file: reportPath(task.root, sha), cached: true };
+    const cached = cachedReport(task.root, sha, { startedAt });
+    if (cached.cached) return cached;
     // Il TMPDIR del task vale là dove gira la suite: dentro il container è il suo /work/tmp/<id>.
     const env = task.tmp === boxes.tmpDir(task.id) ? ["env", `TMPDIR=${task.tmp}`] : [];
     const out = JSON.parse(await boxes.exec(task.team, [...env, "node", path.join(boxes.APP, "src", "tests.mjs"), dir, "--json"]));
     // Qui la suite gira già nel container del team: il container usa e getta non serve, ma il
     // rapporto deve dire che era isolata.
     const report = { ...out, isolation: { mode: "container", image: null, network: null, warning: null } };
-    return { report, file: writeReport(task.root, report), cached: false };
+    return { report, file: writeReport(task.root, report), cached: false, ...(cached.invalidated ? { invalidated: cached.invalidated } : {}) };
   }
 
   // Valutazione deterministica dei percorsi e del diff del task: se la ricetta cambia, si riprende.
@@ -891,11 +898,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   async function merge(task, step) {
+    // Il rapporto riusato deve essere nato dopo questo istante e parlare di HEAD.
+    const startedAt = Date.now();
     // Prima del merge: ultima valutazione del diff. Se qualcosa è cambiato il merge aspetta i gate.
     if (await escalateNow(task)) return;
     // La suite sull'ultimo commit: senza un gate dopo il lavoro (veloce e medio backend-only) nessuno
     // la eseguirebbe, e un test mai eseguito non è superato.
-    await testsStep(task, { step, role: task.playbook.escalateTo });
+    await testsStep(task, { step, role: task.playbook.escalateTo }, { startedAt });
     if (task.tests?.status === "failed") {
       // Confronto con la base: se il rapporto della base c'è (stesso commit = stesso rapporto) e i test
       // rossi sono gli stessi, il task non ha rotto niente e il merge procede segnalandolo.
@@ -908,8 +917,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       })();
       if (verdict.blocking) {
         const which = verdict.fresh.length ? `: ${verdict.fresh.slice(0, 5).join("; ")}${verdict.fresh.length > 5 ? ` (+${verdict.fresh.length - 5})` : ""}` : "";
-        log(`[${task.id}] merge fermo: la suite fallisce sull'ultimo commit${which}`);
-        await run(task, engine.merged(task, step, { ok: false, kind: "user", detail: `la suite fallisce sull'ultimo commit${which}: correggi prima del merge` }).effects);
+        const first = firstFailure(readReport(task.root, task.tests.commit));
+        const firstName = first.name ? [first.file, first.name].filter(Boolean).join(" > ") : null;
+        const facts = [
+          first.durationMs === null ? null : `durata ${first.durationMs} ms`,
+          `uscita ${first.exitCode ?? "n/d"}`,
+          first.flags.length ? first.flags.join(", ") : null,
+        ].filter(Boolean).join(", ");
+        const failure = firstName ? `; primo test fallito: ${firstName} (${facts})` : "";
+        log(`[${task.id}] merge fermo: la suite fallisce sull'ultimo commit${which}${failure}`);
+        await run(task, engine.merged(task, step, { ok: false, kind: "suite_failed", detail: `la suite fallisce sull'ultimo commit${which}${failure}: correggi prima del merge` }).effects);
         return;
       }
       engine.record(task, { type: "tests", status: "preexisting", text: `Suite rossa solo per test già rossi sulla base (${verdict.preexisting.length}): il merge procede` });

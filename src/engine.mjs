@@ -1433,6 +1433,19 @@ export function merged(task, stepId, { ok, kind, detail = "", commit = null }) {
   record(task, { type: "merge_problem", step: stepId, text: `Merge rimandato (${kind}): ${detail}` });
   // Un conflitto è un tentativo fallito: la prossima volta si sa dov'era.
   const memo = kind === "conflict" && task.memory?.enabled === true ? [{ type: "memory", entries: memoryEntries.mergeConflict(task, { step: stepId, detail }) }] : [];
+  if (kind === "suite_failed") {
+    // La correzione della suite parte dal backend, anche se il frontend ha consegnato per ultimo.
+    const backend = task.playbook.steps.find((d) => d.role === "backend" && !d.type && task.steps[d.id] && !task.steps[d.id].skipped)?.id;
+    const owner = backend ?? (task.history ?? []).findLast((h) => h.type === "deliver" && (h.kind === "work" || h.kind === "escalation"))?.step;
+    if (!owner || !task.steps[owner]) {
+      step.status = "blocked";
+      return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: `${detail}; nessun passo di sviluppo da riaprire` }] };
+    }
+    const effects = resetDownstream(task, [owner]);
+    effects.push(...sendBack(task, owner, `Suite rossa al merge: ${detail}`));
+    effects.push(...schedule(task));
+    return { ok: true, effects: [...memo, ...effects] };
+  }
   if (kind === "updated") {
     step.status = "pending";
     recheck(task, def(task, stepId));
@@ -1719,7 +1732,18 @@ export function startCommandError(argv) {
   return null;
 }
 
+export function migrateStartCommand(task) {
+  if (!Array.isArray(task.app)) return false;
+  if (task.appCommand) { delete task.app; return true; }
+  task.appCommand = { argv: [...task.app], by: "migrazione", at: new Date().toISOString() };
+  delete task.app;
+  log(task, `comando di avvio migrato in appCommand: ${task.appCommand.argv.join(" ")}`);
+  record(task, { type: "app", argv: task.appCommand.argv, text: "Comando di avvio storico migrato da app ad appCommand" });
+  return true;
+}
+
 export function setStartCommand(task, argv, { by = "utente", remove = false } = {}) {
+  migrateStartCommand(task);
   if (remove) {
     if (!task.appCommand) return { ok: false, error: "il task non dichiara un comando di avvio", app: null };
     delete task.appCommand;
@@ -1802,9 +1826,9 @@ export function summarize(task) {
     worktree: task.worktree,
     ...(task.box ? { container: `yano-${task.team}`, project: task.root } : {}),
     port: task.port,
-    // Il comando di avvio dichiarato per la QA visuale (null = ripiego sugli script npm).
-    // Campo `appCommand`: `task.app` è il nome dell'app in modalità rilascio (t67).
-    app: task.appCommand?.argv ?? null,
+    // `app` resta il nome in modalità rilascio; il comando ha un solo campo: appCommand.
+    app: typeof task.app === "string" ? task.app : null,
+    appCommand: task.appCommand ?? null,
     ...(task.paths ? { paths: task.paths } : {}),
     ...(task.paused ? { paused: task.paused } : {}),
     ...(task.inventory ? { inventory: { hash: task.inventory.hash, count: task.inventory.count } } : {}),
