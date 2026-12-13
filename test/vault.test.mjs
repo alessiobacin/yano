@@ -5,12 +5,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import net from 'node:net';
 
 // Il broker apre un socket unix: nel container /tmp è una cartella del Mac e non li supporta, /dev/shm sì.
 const tmp = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'yano-vault-'));
 process.env.YANO_HOME = path.join(tmp, 'home');
 process.env.YANO_WORK = path.join(tmp, 'work');
-process.env.YANO_VAULT_PORT = '3210'; // porta riservata a questo task
+// Una porta libera ogni volta: più suite nello stesso container, o un broker rimasto da prima, non si pestano.
+process.env.YANO_VAULT_PORT = String(await new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); }));
 
 const vault = await import('../src/vault.mjs');
 const box = await import('../src/box.mjs');
