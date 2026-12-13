@@ -133,8 +133,13 @@ export default async function (pi: ExtensionAPI) {
   // un'altra inferenza. Perdita dichiarata: la narrazione della conversazione precedente.
   pi.on("session_before_compact", async (event: any) => {
     const prep = event.preparation ?? {};
-    // Senza incarico (l'orchestratore che parla con l'utente) vale il riepilogo normale di pi.
-    if (!brief) return;
+    // Senza incarico (l'orchestratore): niente inferenza. Il riepilogo di pi falliva ("generation hit the token cap")
+    // e il contesto arrivava a 884k token. Si tiene il riepilogo precedente (tagliato) e si rimanda allo stato vero.
+    if (!brief) {
+      const old = String(prep.previousSummary ?? "").slice(0, 6000);
+      const summary = (old ? old + "\n\n" : "") + "## Compattazione automatica\nLa cronologia più vecchia è stata scartata senza riassumerla. Lo stato vero si rilegge con yano_health, la coda con yano queue e i task con yano_status.";
+      return { compaction: { summary, firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: { auto: true } } };
+    }
     const summary = compactionSummary({ title: stepContext.title ?? "", brief, context: stepContext, dirtyFiles: worktreeFiles(process.cwd()), actions: used.actions, previous: prep.previousSummary ?? "" });
     return { compaction: { summary, firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: { step: stepContext.step ?? null, round: stepContext.round ?? null } } };
   });
