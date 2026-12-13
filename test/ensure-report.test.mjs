@@ -206,12 +206,15 @@ test("primo fallimento: la ricerca sul testo completo sopravvive al troncamento"
   const dir = project("truncated-failure");
   fs.writeFileSync(path.join(dir, "suite.mjs"), `console.log("x".repeat(70 * 1024));
 console.log("not ok 3 - test/foo.test.mjs > nome rosso # duration_ms=123\\nEADDRINUSE");
+console.log("x".repeat(70 * 1024));
+console.log("riepilogo in coda: 1 fallimento");
 process.exit(1);
 `);
   await withCmd("node suite.mjs", async () => {
     const r = await ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false });
     assert.equal(r.report.truncated, true);
     assert.equal(r.report.errors.includes("nome rosso"), false);
+    assert.match(r.report.errors, /riepilogo in coda/);
     assert.deepEqual(firstFailure(r.report), { file: "test/foo.test.mjs", name: "nome rosso", durationMs: 123, exitCode: 1, flags: ["EADDRINUSE"] });
     assert.deepEqual(firstFailure(readReport(dir, r.report.commit)), firstFailure(r.report));
   });

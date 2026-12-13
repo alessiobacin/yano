@@ -116,9 +116,10 @@ export async function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, 
   const durationMs = Date.now() - started;
   const raw = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   const truncated = raw.length > MAX_OUTPUT;
-  // Prima si lavano i valori noti, poi il tetto: gli errori restano completi.
+  // Prima si lavano i valori noti, poi il tetto: il riepilogo dei fallimenti sta in fondo.
   const redacted = redact(raw, secretValues(env));
-  const errors = redacted.slice(0, MAX_OUTPUT);
+  const headSize = 8 * 1024;
+  const errors = redacted.length <= MAX_OUTPUT ? redacted : `${redacted.slice(0, headSize)}\n… (output tagliato) …\n${redacted.slice(-(MAX_OUTPUT - headSize - 40))}`;
   // passed solo con exit 0: un test non eseguito o ucciso non è mai superato. `timeout` solo quando
   // il limite è nostro (ETIMEDOUT): un segnale arrivato da fuori è failed.
   const timedOut = r.error?.code === "ETIMEDOUT";

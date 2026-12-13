@@ -81,6 +81,35 @@ export function checkLive(beats, lim = limits(), noCache = () => false) {
   return out;
 }
 
+/**
+ * Tetti duri: oltre i limiti di controllo (× YANO_HARD_FACTOR, 1,5 di norma) l'agente al lavoro si ferma.
+ * Il resto di questo file avvisa soltanto; qui si smette di spendere. Numeri e soglie, nessun LLM.
+ * Ritorna [{ id, taskId, role, why }] degli agenti da fermare.
+ */
+export function hardStops(beats, tasks, lim = limits()) {
+  const mult = envNum("YANO_HARD_FACTOR", 1.5);
+  const byId = new Map([...(tasks ?? [])].map((t) => [t.id, t]));
+  const out = [];
+  for (const [id, b] of beats ?? []) {
+    if (!b?.busy || !b.usage) continue;
+    const [taskId, role] = String(id).split(".");
+    const task = byId.get(taskId);
+    if (!task || task.status !== "running" || !task.assignments?.[role]) continue;
+    const u = b.usage;
+    const now = totalTokens(u);
+    let why = null;
+    if (now > lim.stepTokens * mult) why = `${k(now)} token in un passo (tetto ${k(lim.stepTokens * mult)})`;
+    else if ((u.inferences ?? 0) > lim.stepInferences * 2) why = `${u.inferences} inferenze in un passo (tetto ${lim.stepInferences * 2})`;
+    else {
+      let sum = now;
+      for (const s of Object.values(task.steps ?? {})) if (s?.usage) sum += totalTokens(s.usage);
+      if (sum > lim.taskTokens * mult) why = `${k(sum)} token in tutto il task (tetto ${k(lim.taskTokens * mult)})`;
+    }
+    if (why) out.push({ id, taskId, role, why });
+  }
+  return out;
+}
+
 /** Task su disco: passi chiusi (nessuna regola "vivo") e somma del task. */
 export function checkTasks(tasks, lim = limits(), noCache = () => false) {
   const out = [];

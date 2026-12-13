@@ -698,6 +698,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
+  let suiteChain = Promise.resolve();
+  const suiteLock = (fn) => { const p = suiteChain.then(fn, fn); suiteChain = p.catch(() => {}); return p; };
   async function testsStep(task, a, { startedAt = 0 } = {}) {
     const dir = task.worktree ?? task.root;
     const previousCommit = task.tests?.commit ?? null;
@@ -705,7 +707,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     task.engineBusy = true;
     try {
       // Un solo await: `r` è il risultato (rapporto, file, cache), non la promessa.
-      const r = task.box ? await testsInBox(task, { startedAt }) : await ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, startedAt });
+      // Una suite alla volta: due suite nello stesso container si pestano (porte e file fissi) e danno rosso finto.
+      const r = await suiteLock(() => task.box ? testsInBox(task, { startedAt }) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, startedAt }));
       const { report } = r;
       const invalidated = r.invalidated ?? (startedAt && previousCommit && previousCommit !== report.commit ? { reason: "commit vecchio", sha: previousCommit } : null);
       if (invalidated) {
@@ -1594,7 +1597,22 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Controllo dei consumi (src/consumption.mjs): numeri e soglie fisse, nessun LLM.
-  const consumptionTick = (now = Date.now()) => consumption.tick({ beats, tasks: tasks.values(), notifier, log, now });
+  // Tetti duri sui consumi: chi li supera viene fermato (verdetto stalled), non soltanto segnalato.
+  const capped = new Set();
+  const consumptionTick = (now = Date.now()) => {
+    const r = consumption.tick({ beats, tasks: tasks.values(), notifier, log, now });
+    for (const s of consumption.hardStops(beats, tasks.values())) {
+      const task = tasks.get(s.taskId);
+      const a = task?.assignments?.[s.role];
+      if (!a || capped.has(a.id)) continue;
+      capped.add(a.id);
+      const text = `tetto di consumo raggiunto: ${s.why}. Agente fermato per non spendere altri token.`;
+      log(`[${task.id}] ${s.role}: ${text}`);
+      notifier?.raise(`cap:${a.id}`, `yano: ${s.id} fermato — ${s.why}`);
+      void block(task, s.role, a, text, task.tabs?.[s.role], beats.get(s.id)).catch((err) => log(`tetto di consumo: ${err.message}`));
+    }
+    return r;
+  };
 
   async function modelFallback() {
     if (!probe) return null;
