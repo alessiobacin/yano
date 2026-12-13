@@ -697,13 +697,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
-  async function testsStep(task, a) {
+  async function testsStep(task, a, { reuseFailed = true } = {}) {
     const dir = task.worktree ?? task.root;
     // Mentre il motore esegue i test l'agente aspetta: non è tempo di lavoro (v35, A).
     task.engineBusy = true;
     try {
       // Un solo await: `r` è il risultato (rapporto, file, cache), non la promessa.
-      const r = task.box ? await testsInBox(task) : await ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox });
+      const r = task.box ? await testsInBox(task) : await ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, reuseFailed });
       const { report } = r;
       if (!r.cached) observeTriage(task.root ?? dir, report);
       const before = task.tests?.status;
@@ -773,7 +773,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           })();
         } else if (stage === "suite") {
           check = deps.suiteCheck ? await deps.suiteCheck() : await (async () => {
-            await testsStep(task, a);
+            // Il gate corre prima del commit: il rapporto del commit corrente è quello della baseline,
+            // quindi non si riusa un fallimento in cache o il lavoro consegnato non viene mai provato.
+            await testsStep(task, a, { reuseFailed: false });
             return { ok: task.tests?.status === "passed", detail: `suite: ${task.tests?.status ?? "non eseguita"}` };
           })();
         } else if (stage === "visual") {
@@ -2211,6 +2213,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       for (const c of task.preflight.checks) {
         engine.record(task, { type: "preflight", id: c.id, ok: c.ok, text: `preflight ${c.id}: ${c.ok ? "ok" : "attenzione"} — ${c.detail}` });
         task.log.push({ at: task.preflight.at, text: `preflight ${c.id}: ${c.ok ? "ok" : "attenzione"} — ${c.detail}` });
+      }
+      // La baseline rossa è un tentativo fallito come gli altri: senza questo ricordo il primo
+      // evento utile è il passaggio a verde e la lezione sul guasto non arriva all'agente.
+      if (task.memory?.enabled === true && task.preflight.baseline?.status === "failed") {
+        const report = readReport(task.root, task.preflight.baseline.commit) ?? {};
+        remember(task, memory.entries.testsFailed(task, { step: "baseline", role: undefined, command: report.command, errors: String(report.errors ?? "").slice(0, 240) }));
       }
       tasks.set(id, task);
       save(task);

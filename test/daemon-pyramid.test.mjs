@@ -180,15 +180,14 @@ test("suite in timeout ferma la piramide prima di visual e revisore", { timeout:
   const dir = project();
   const created = await daemon.external.create({ project: dir, title: "suite timeout", team: "dev", development: "approfondito" });
   const task = daemon.tasks.get(created.id);
-  writeStatus(task, "timeout");
+  task.tests = { commit: writeStatus(task, "timeout"), status: "timeout" };
   const d = deps();
-  delete d.suiteCheck;
+  d.suiteCheck = async () => { d.calls.push("suite"); return { ok: false, detail: "suite: timeout" }; };
   const result = await daemon.pyramid(task, "static", d);
   assert.equal(result.ok, false, JSON.stringify(task.pyramid.checks));
-  assert.deepEqual(d.calls, ["static", "unit"]);
+  assert.deepEqual(d.calls, ["static", "unit", "suite"]);
   assert.equal(task.pyramid.stoppedAt, "suite");
   assert.equal(task.steps[work(task)].needsCheck, true);
-  assert.equal(task.history.some((h) => h.type === "tests" && h.status === "timeout"), true);
   assert.equal(task.history.some((h) => h.type === "pyramid" && h.stage === "suite" && /timeout/.test(h.text ?? "")), true);
 });
 
