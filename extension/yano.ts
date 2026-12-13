@@ -328,7 +328,7 @@ export default async function (pi: ExtensionAPI) {
     const tell = (msg: object) => client?.connected && call(msg).catch(() => {});
     // Tetto di turni per richiesta: senza questo il modello continua a chiamare yano_status/yano_health a vuoto.
     let runTurns = 0;
-    const maxTurns = Number(process.env.YANO_ORCH_TURNS) > 0 ? Number(process.env.YANO_ORCH_TURNS) : 15;
+    const maxTurns = Number(process.env.YANO_ORCH_TURNS) > 0 ? Number(process.env.YANO_ORCH_TURNS) : 6;
     pi.on("agent_start", async () => { spoken = ""; runTurns = 0; });
     pi.on("turn_end", async (_event: any, context: any) => {
       if (++runTurns <= maxTurns) return;
