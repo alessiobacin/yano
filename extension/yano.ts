@@ -15,7 +15,7 @@ export default async function (pi: ExtensionAPI) {
   const { compactionSummary, worktreeFiles } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "summary.mjs")).href);
   const procs = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "procs.mjs")).href);
   const { createToolGuard, timeoutText } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolguard.mjs")).href);
-  const { cacheSessionId } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
+  const { cacheSessionId, mustForceCompaction, compactTokens } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
   const { shorten, saveFull, failedOf } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolout.mjs")).href);
   const memoryApi = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "memory.mjs")).href);
   // llmProxy ritrova la cache dei prompt solo con una sessione stabile: quella del passo pi.
@@ -133,11 +133,33 @@ export default async function (pi: ExtensionAPI) {
   // un'altra inferenza. Perdita dichiarata: la narrazione della conversazione precedente.
   pi.on("session_before_compact", async (event: any) => {
     const prep = event.preparation ?? {};
-    // Senza incarico (l'orchestratore che parla con l'utente) vale il riepilogo normale di pi.
-    if (!brief) return;
+    // Senza incarico (l'orchestratore): niente inferenza. Il riepilogo di pi falliva ("generation hit the token cap")
+    // e il contesto arrivava a 884k token. Si tiene il riepilogo precedente (tagliato) e si rimanda allo stato vero.
+    if (!brief) {
+      const old = String(prep.previousSummary ?? "").slice(0, 6000);
+      const summary = (old ? old + "\n\n" : "") + "## Compattazione automatica\nLa cronologia più vecchia è stata scartata senza riassumerla. Lo stato vero si rilegge con yano_health, la coda con yano queue e i task con yano_status.";
+      return { compaction: { summary, firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: { auto: true } } };
+    }
     const summary = compactionSummary({ title: stepContext.title ?? "", brief, context: stepContext, dirtyFiles: worktreeFiles(process.cwd()), actions: used.actions, previous: prep.previousSummary ?? "" });
     return { compaction: { summary, firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: { step: stepContext.step ?? null, round: stepContext.round ?? null } } };
   });
+  // Rete di sicurezza: l'orchestratore era a 884k token con la soglia a 80k e pi non compattava.
+  // Se il contesto supera di un quarto la soglia, compatta l'estensione; l'esito va in ~/.yano/compaction.log.
+  let lastForced = 0;
+  const forceCompaction = (_event: any, context: any) => {
+    try {
+      const tokens = context?.getContextUsage?.()?.tokens;
+      if (!mustForceCompaction({ tokens, threshold: compactTokens(), last: lastForced })) return;
+      lastForced = Date.now();
+      const note = (m: string) => { try { fs.appendFileSync(path.join(process.env.YANO_HOME ?? path.join(os.homedir(), ".yano"), "compaction.log"), `${new Date().toISOString()} ${me} ${m}\n`); } catch {} };
+      note(`contesto a ${tokens} token: compattazione forzata`);
+      context.compact({ onComplete: () => note("compattazione riuscita"), onError: (e: any) => note(`compattazione fallita: ${e?.message ?? e}`) });
+    } catch {}
+  };
+  pi.on("turn_end", async (event: any, context: any) => forceCompaction(event, context));
+  pi.on("agent_settled", async (event: any, context: any) => forceCompaction(event, context));
+  // Anche a sessione ripresa: un orchestratore fermo non fa turni e il contesto resterebbe enorme.
+  pi.on("session_start", async (event: any, context: any) => { setTimeout(() => forceCompaction(event, context), 5000); });
   pi.on("session_compact", async () => { usage = addUsage(usage, { compactions: 1 }); });
   const seen = new Set<string>();
   // Ultimo testo dell'orchestratore: se è una domanda e l'utente non c'è, parte l'avviso.
