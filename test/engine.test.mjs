@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as engine from "../src/engine.mjs";
 import * as diary from "../src/diary.mjs";
-import { loadPlaybook, loadTeam, modelRuleErrors, resolveTeam } from "../src/config.mjs";
+import { loadDeclaredLevels, loadPlaybook, loadTeam, modelRuleErrors, resolveTeam } from "../src/config.mjs";
 
 const make = () => engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
 const send = (t, role, verdict, extra = {}) => {
@@ -195,7 +195,7 @@ test("nessuno si controlla da solo: stesso modello, o modello ignoto, blocca il 
 test("la configurazione del team rispetta il controllo incrociato", () => {
   const playbook = loadPlaybook("feature");
   // Il team dichiara i livelli (v32): le regole si controllano sulla vista risolta.
-  const team = resolveTeam(loadTeam("dev"), playbook);
+  const team = resolveTeam(loadTeam("dev"), playbook, loadDeclaredLevels());
   assert.deepEqual(modelRuleErrors(team, playbook), []);
   // Lo stesso modello dell'autore, con un altro account: non dipende dai livelli scelti sul Mac.
   team.agents.reviewer.model = `${team.agents.backend.model}@un-account`;
@@ -682,7 +682,7 @@ test("memoria: il blocco sta dopo l'obiettivo e prima dei risultati precedenti",
 
 test("il capo del team può avere il modello dell'advisor, gli altri controllori no", () => {
   const playbook = loadPlaybook("feature");
-  const team = resolveTeam(loadTeam("dev"), playbook);
+  const team = resolveTeam(loadTeam("dev"), playbook, loadDeclaredLevels());
   team.agents[playbook.escalateTo].model = team.advisor.model;
   assert.deepEqual(modelRuleErrors(team, playbook), []);
   team.agents.reviewer.model = team.advisor.model;
