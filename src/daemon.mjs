@@ -1656,7 +1656,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const since = soloSince.get(task.id) ?? now;
       soloSince.set(task.id, since);
       if (now - since < 5 * 60_000) continue;
-      const r = engine.leaveSolo(task, pool);
+      const workerLeaves = new Set((levels.workers ?? []).map(leafOf));
+      const workerPool = pool.filter((m) => workerLeaves.has(leafOf(m)));
+      let managers = [];
+      try { managers = Object.entries(loadTeam(task.team).agents ?? {}).filter(([, a]) => a.level === "manager").map(([r]) => r); } catch { /* resta il solo capo */ }
+      const r = engine.leaveSolo(task, pool, { workerPool, managers });
       if (!r.ok) continue;
       changed += 1;
       soloSince.delete(task.id);

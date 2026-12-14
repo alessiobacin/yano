@@ -43,3 +43,10 @@ test("proroga: il tetto del task sale di extraTokens", () => {
   task.extraTokens = 9_000_000;
   assert.deepEqual(hardStops(beats, [task], lim), []);
 });
+
+test("uscita da solo: il modello costoso va solo al capo, gli altri ruoli restano nella fascia economica", () => {
+  const t = solo();
+  const r = engine.leaveSolo(t, [C, A, D, B], { workerPool: [A, D, B], managers: [] });
+  assert.equal(r.ok, true);
+  for (const role of ["reviewer", "qa", "security", "backend"]) assert.notEqual(t.models.agents[role], C, `${role} non deve usare il modello costoso`);
+});

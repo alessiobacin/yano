@@ -742,7 +742,7 @@ export function applyModelTask(task, { roles, model, by = "coordinatore" }) {
  * del task. Se il controllo incrociato non si ricostruisce, il task resta com'è. Non rilancia processi:
  * come applyModelTask lascia i marker `pendingModels`. `candidates` arriva già ordinato per idoneità.
  */
-export function leaveSolo(task, candidates, { by = "uscita da solo" } = {}) {
+export function leaveSolo(task, candidates, { by = "uscita da solo", workerPool = null, managers = [] } = {}) {
   if (task.status !== "running" || task.models?.mode !== "solo" || !task.models?.agents) return { ok: false, error: "il task non è in modalità solo" };
   const norm = (m) => bareModel(m).split("/").pop();
   const lead = task.playbook.escalateTo;
@@ -753,7 +753,9 @@ export function leaveSolo(task, candidates, { by = "uscita da solo" } = {}) {
     const authors = new Set(c.checks.flatMap((id) => task.steps[id]?.authorModels ?? []).map(norm));
     const { mode: _m, ...base } = task.models;
     let cand = null; let best = Infinity;
-    for (const m of candidates) {
+    // I modelli costosi (livello manager) solo a chi ha un uso limitato: capo e manager. Gli altri restano nella fascia economica.
+    const isManager = c.role === lead || managers.includes(c.role);
+    for (const m of (isManager || !workerPool ? candidates : workerPool)) {
       if (!m || isFreeModel(m) || authors.has(norm(m))) continue;
       if (!independent(task, authored(c.checks), [norm(m)], { lead: c.role === lead })) continue;
       const n = snapshotRuleErrors(task, { ...base, agents: { ...agents, [c.role]: m } }).length;
