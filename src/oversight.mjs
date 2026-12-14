@@ -87,7 +87,7 @@ export function liveSummary(tasks) {
       return {
         id: t.id, titolo: String(t.title ?? "").slice(0, 70), stato: t.status, ...(t.paused ? { inPausa: true } : {}),
         passi: Object.entries(t.steps ?? {}).map(([id, s]) => `${id}:${s?.status}`).join(" "),
-        ...(blocked.length ? { bloccato: blocked.map(([id, s]) => `${id}: ${String(s.reason ?? s.blockedReason ?? "").slice(0, 160)}`) } : {}),
+        ...(blocked.length ? { bloccato: blocked.map(([id, s]) => `${id}: ${String(s.reason ?? s.blockedReason ?? s.feedback?.at?.(-1) ?? "").replace(/\s+/g, " ").slice(0, 160)}`) } : {}),
       };
     }),
     nota: "elenco compatto: per un solo task usa yano_status con taskId",
