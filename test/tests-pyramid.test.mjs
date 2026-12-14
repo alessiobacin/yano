@@ -58,6 +58,7 @@ test("suiteBlocking: timeout e not_run bloccano, failed distingue la baseline", 
   assert.deepEqual(suiteBlocking({ report: { status: "passed" } }), { blocking: false, reason: "passed", fresh: [], preexisting: [] });
   assert.deepEqual(suiteBlocking({ report: { status: "timeout", errors: "ETIMEDOUT" } }), { blocking: true, reason: "timeout", fresh: [], preexisting: [] });
   assert.deepEqual(suiteBlocking({ report: { status: "not_run" } }), { blocking: true, reason: "not_run", fresh: [], preexisting: [] });
+  assert.deepEqual(suiteBlocking({ report: { status: "not_run", command: "node suite.mjs" } }), { blocking: true, reason: "not_run", fresh: [], preexisting: [] });
   const pre = suiteBlocking({ report: failed("vecchio"), baseline });
   assert.equal(pre.blocking, false);
   assert.equal(pre.reason, "preexisting");

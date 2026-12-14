@@ -191,6 +191,27 @@ test("suite in timeout ferma la piramide prima di visual e revisore", { timeout:
   assert.equal(task.history.some((h) => h.type === "pyramid" && h.stage === "suite" && /timeout/.test(h.text ?? "")), true);
 });
 
+test("suite non configurata non blocca la piramide", { timeout: 30_000 }, async () => {
+  const dir = project();
+  const created = await daemon.external.create({ project: dir, title: "suite assente", team: "dev", development: "approfondito" });
+  const task = daemon.tasks.get(created.id);
+  fs.rmSync(reportPath(task.root, task.preflight.baseline.commit));
+  const saved = process.env.YANO_TESTS_CMD;
+  delete process.env.YANO_TESTS_CMD;
+  try {
+    const d = deps();
+    delete d.suiteCheck;
+    const result = await daemon.pyramid(task, "static", d);
+    assert.equal(result.ok, true, JSON.stringify(task.pyramid.checks));
+    assert.equal(task.tests?.status, "not_run");
+    assert.equal(task.tests?.command, null);
+    assert.deepEqual(d.calls, ["static", "unit", "visual", "review"]);
+    assert.notEqual(task.steps[work(task)].needsCheck, true);
+  } finally {
+    process.env.YANO_TESTS_CMD = saved;
+  }
+});
+
 test("merge fermo se la suite è in timeout", { timeout: 30_000 }, async () => {
   const dir = project();
   const created = await daemon.external.create({ project: dir, title: "merge timeout", team: "dev", development: "approfondito" });

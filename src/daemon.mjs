@@ -804,6 +804,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
             // Il gate corre prima del commit: il rapporto del commit corrente è quello della baseline,
             // quindi non si riusa un fallimento in cache o il lavoro consegnato non viene mai provato.
             await testsStep(task, a, { reuseFailed: false });
+            // Senza comando non c'è suite da misurare: non è un controllo fallito, ma il rapporto
+            // resta `not_run` e il gate di merge applica la stessa distinzione.
+            if (task.tests?.status === "not_run" && !task.tests.command) return { ok: true, detail: "suite non configurata: controllo non applicabile" };
             return { ok: task.tests?.status === "passed", detail: `suite: ${task.tests?.status ?? "non eseguita"}` };
           })();
         } else if (stage === "visual") {
@@ -1014,15 +1017,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const unfinished = ["timeout", "not_run"].includes(atHead?.status);
     if (!unfinished) await testsStep(task, { step, role: task.playbook.escalateTo }, { startedAt });
     else { task.tests = { ...task.tests, commit: current, status: atHead.status, file: reportPath(task.root, current) }; }
-    // Timeout e not_run non sono fallimenti noti: fermano il merge anche se i nomi rossi sono vecchi.
+    // Timeout e not_run con comando non sono fallimenti noti: fermano il merge anche se i nomi
+    // rossi sono vecchi. Senza comando la suite non esiste, quindi non c'è nulla da bloccare.
+    const suiteReport = readReport(task.root, task.tests?.commit);
     const suiteVerdict = (() => {
       try {
         const baseSha = g("merge-base", task.base ?? "HEAD", "HEAD");
         const baseline = task.preflight?.baseline?.commit ?? baseSha;
-        return suiteBlocking({ report: readReport(task.root, task.tests?.commit), baseline: readReport(task.root, baseline) });
+        return suiteBlocking({ report: suiteReport, baseline: readReport(task.root, baseline) });
       } catch { return { blocking: true, reason: "fresh", fresh: [], preexisting: [] }; }
     })();
-    if (suiteVerdict.blocking) {
+    const suiteNotApplicable = suiteReport?.status === "not_run" && !suiteReport.command;
+    if (suiteVerdict.blocking && !suiteNotApplicable) {
       const which = suiteVerdict.fresh.length ? `: ${suiteVerdict.fresh.slice(0, 5).join("; ")}${suiteVerdict.fresh.length > 5 ? ` (+${suiteVerdict.fresh.length - 5})` : ""}` : "";
       const why = suiteVerdict.reason === "timeout" ? "è in timeout" : suiteVerdict.reason === "not_run" ? "non è stata eseguita" : `fallisce sull'ultimo commit${which}`;
       let failure = "";
