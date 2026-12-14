@@ -12003,3 +12003,125 @@ autore↔controllore uguali nello snapshot (§C.2). Il rapporto e il diario cont
 (configurazione, non segreti). L'operazione non esegue shell, non tocca git, non scrive fuori da
 `~/.yano/tasks/<id>.json`; il rilancio differito passa dalla `relaunch` esistente e solo per il ruolo e
 il passo interessati.
+
+---
+
+# Contratto v39 — prova dichiarata nel piano (task t90)
+
+Versione: **39** (task t90, fase piano). Le v1–v38 restano **vincolanti e invariate** dove non
+toccate qui. Nessuna implementazione in questo passo.
+
+## A. Scelta (proposta 1, adottata)
+
+Ogni passo di lavoro dichiara la prova nel piano: `command` (un solo comando) ed `expected`
+(esito atteso). `yano_submit` consegna il lavoro, ma il passo resta **in attesa della prova**:
+si chiude solo quando il motore ha eseguito il comando dichiarato e prodotto un rapporto valido
+con esito conforme (almeno `exitCode: 0`). Il file è prodotto dal motore, non scritto
+ dall'agente: la fiducia di `yano_submit` resta intatta come firma della consegna, non come
+chiave di chiusura. Nessun comando arbitrario del piano: primo token e caratteri vietati sono
+limitati in §B (confine v33 E8).
+
+## B. Piano: campo `tests` (solo passo `plan`)
+
+Il piano consegna in `yano_submit`, oltre a `paths`, `skip`, `frontend`:
+
+```
+tests: [
+  { step: "backend", command: "node --test test/engine-plan-tests.test.mjs test/tests-declared.test.mjs", expected: "exit 0: i test dei due file nuovi passano" }
+]
+```
+
+- Una voce per passo di lavoro non saltato che produce codice (`backend`, `frontend`…): `step`
+  = id del passo, `command` = comando di prova, `expected` = esito atteso (testo).
+  Massimo 20 voci, un solo `step` ciascuno.
+- `command`: non vuoto, primo token tra `node`, `npm`, `curl`; vietati `;`, `&&`, `||`, `|`,
+  backtick, `$()`, newline. Nessun redirect. Eseguito con `suiteEnv()` (`src/tests.mjs`),
+  `cwd` = radice del progetto.
+- `expected`: non vuoto, almeno 8 caratteri, una riga.
+- `skip` non può contenere uno `step` dichiarato in `tests`.
+
+Validazione deterministica in `src/engine.mjs` (il piano non si chiude se fallisce):
+
+| caso | errore |
+|---|---|
+| `tests` fuori dal piano | `tests vale solo quando consegni il piano` |
+| piano senza voci | `il piano deve dichiarare in tests la prova di ogni passo di lavoro` |
+| voce incompleta | `prova non valida per <step>: servono step, command e expected` |
+| `step` sconosciuto/senza ruolo | `prova non valida per <step>: passo sconosciuto` |
+| `step` duplicato | `prova non valida per <step>: duplicato` |
+| comando non valido | `prova non valida per <step>: comando non valido` |
+| `expected` corto | `prova non valida per <step>: expected non valido` |
+| `step` saltato | `prova non valida per <step>: passo saltato` |
+| oltre 20 voci | `prova non valida: massimo 20 voci` |
+
+A consegna accettata: `task.steps.plan.tests` (ordinato per `step`), `deliver.tests`, prove nel
+brief dei passi successivi e della review del piano.
+
+## C. Superfici (metodo, percorso, input, output, errori)
+
+| Dove | Metodo/percorso | Input | Output | Errori |
+|---|---|---|---|---|
+| MCP `yano_submit` | tool, incarico `plan` | `tests: [{step, command, expected}]` | consegna accettata; passo `waiting_proof` finché il rapporto non è valido | tabella §B |
+| `src/engine.mjs` | `submit(task, role, …)` | come sopra | `steps.plan.tests`, `deliver.tests` | come sopra |
+| `src/pack.mjs` | pacchetto incarico `plan` | come sopra | prove nel brief | piano senza prove → rifiuto |
+| `extension/yano.ts` | parametro `tests` di `yano_submit` | array di oggetti | inoltrato a `engine.submit` | schema `Type.Object` |
+| `docs/api-contract.md` | questa sezione v39 | — | — | — |
+
+Nessuna rotta HTTP nuova: broker invariato. `tests` non è campo utente (non si accetta dal
+coordinatore per forzare un passo).
+
+## D. Motore: esecuzione e file di prova
+
+`src/tests.mjs` acquista `runDeclared(dir, tests, { env, run })`: esegue i comandi dichiarati con lo
+stesso ambiente senza segreti della suite, registra `{step, command, expected, status, exitCode,
+durationMs, output}` redatto, scrive `<project>/.yano/tests/declared.json` (fuori da git, come il
+resto del rapporto). Il file è la prova prodotta dal motore, non scritta dall'agente. I controlli
+di §B valgono anche qui (difesa in profondità).
+
+**Chiusura**: `yano_submit` mette il passo in `waiting_proof`; il motore esegue il comando e
+valida il rapporto. Report valido = `step`, `command` ed `expected` identici al piano, `exitCode: 0`
+e output redatto. Solo allora il passo diventa `done`. Con `exitCode != 0`, comando mancante,
+segreto nell'output o rapporto incompleto il passo resta fermo e torna all'agente con il
+fallimento della prova: nessuna chiusura senza prova conforme.
+
+## E. Criteri di accettazione verificabili
+
+1. Piano con `tests` per ogni passo di lavoro → accettato, ordinato, presente in `deliver`.
+2. Piano senza `tests` o `tests` fuori dal piano → rifiutato con i messaggi di §B.
+3. `step` sconosciuto/duplicato/saltato, comando concatenato, `expected` corto → rifiutato.
+4. `runDeclared` con `run` finto → `declared.json` con stato per passo, output redatto, comandi
+   identici ai dichiarati, nessun segreto.
+5. `yano_submit` da solo lascia il passo in `waiting_proof`: si chiude solo con rapporto valido
+   prodotto dal motore (`exitCode: 0`, campi identici al piano); un rapporto scritto dall'agente
+   non conta.
+6. Prova fallita o rapporto non valido → passo non chiuso, nessuna scrittura di `status: done`.
+
+## F. Test che il backend scriverà nel passo `backend`
+
+- `test/engine-plan-tests.test.mjs` (nuovo, puro): validazione §B, ordinamento, persistenza,
+  rifiuto fuori piano, coerenza con `skip`, `deliver`.
+- `test/tests-declared.test.mjs` (nuovo): `runDeclared` con `run` finto, redazione, forma del
+  `declared.json`, comandi validi/invalidi, nessuna esecuzione reale.
+- Esecuzione: `node --test` dei soli due file; la suite intera la esegue il motore.
+
+## G. File da toccare in implementazione (non ora)
+
+`src/engine.mjs`, `src/tests.mjs`, `src/daemon.mjs`, `extension/yano.ts`, `src/pack.mjs`, i due test nuovi,
+`docs/api-contract.md`. Nessun frontend, nessuna API HTTP, nessuna migrazione, dipendenze nuove:
+nessuna. Porta 3100, DB `yano_t90`, `YANO_TASK_TMP=/work/tmp/t90`. Chiavi finte nei test a pezzi
+(`["sk","finta",tag].join("-")`).
+
+## H. Piano di lavoro in parallelo
+
+- Backend: validazione e persistenza di `tests`, `runDeclared`, test puri con `run` finto, TDD.
+- Frontend: **nessuno** (`frontend: "nessuna"`): solo motore e test, nessuna interfaccia.
+- QA visuale: **solo desktop** (nessuna pagina: criteri provati con `node --test`, senza browser).
+- Scan/security: invariati, sul commit del backend.
+
+## I. Limiti dichiarati
+
+- `expected` non è interpretato letteralmente: il motore verifica `exitCode: 0` e registra
+  l'output; la corrispondenza del testo atteso resta verificata dalla review.
+- Nessun comando shell, variabile o redirect: il piano non può leggere segreti né uscire dalla
+  cartella di prova del motore.
+- `declared.json` è un rapporto in `.yano/`, non un artefatto da consegnare.
