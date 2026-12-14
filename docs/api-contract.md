@@ -30,7 +30,7 @@ valore di un segreto.** Il broker consegna solo effetti (stdout/stderr redatti, 
 
 `YSECRET_HOME` per yano: `~/.yano/secrets` (cassaforte, host key, registro). I file di controllo (policy,
 token, approvazioni) stanno in `~/.yano/broker` e il broker li riceve con `YSECRET_CONTROL`.
-Porta configurabile con `YANO_VAULT_PORT` / `YSECRET_PORT` (default 3200; 3210 è la porta dei test).
+Porta configurabile con `YANO_VAULT_PORT` / `YSECRET_PORT` (default 3200); le porte dei test sono effimere (`freePort()` / `listen(0)`).
 Body massimo 64 KiB JSON. `Content-Type: application/json` sui POST.
 Le CLI amministrative (sotto `yano vault`) **non** sono API: girano solo sul Mac, con la chiave
 della cassaforte, e non esiste nessuna rotta `/v1/admin/*` (risposta `404`).
@@ -302,7 +302,7 @@ rompere le installazioni e gli script esistenti.
 - Tutte le credenziali sono finte e generate al volo (password random, host key ssh2, `127.0.0.1`).
 - Nessun test tocca `~/.yano` reale né `~/.ssh`: `YANO_HOME` e `YSECRET_HOME` finiscono in una
   cartella temporanea.
-- Porta riservata al task: **3210**. Il resto usa porte effimere (`listen(0)`).
+- La porta riservata del brief è metadato passato a `createTask`, non un listener: le porte dei test sono effimere (`freePort()` / `listen(0)`).
 - I test del login web si saltano se Obscura non è installata (macOS compreso): vanno dichiarati.
 
 ---
