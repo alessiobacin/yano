@@ -1127,6 +1127,8 @@ yano cron run r1                     # subito; rm per eliminare
 
 ## QA visuale
 
+La sonda unica (`createPage.probe()`) raggruppa i controlli DOM in un solo viaggio del browser: **ottimizza la suite** (`test/visual-dom.test.mjs`). La **QA visuale completa** (`check()` in `src/visual.mjs`) resta fuori dall'ottimizzazione di questo task: usa ancora i controlli separati perché include `hscroll` e `tapTargets`, non coperti dalla sonda, e gira fuori dalla suite. Nessun test è stato rimosso o saltato.
+
 Quando il task tocca una pagina (frontend non saltato, oppure file di interfaccia consegnati), il motore esegue **da solo** una QA visuale **prima** della QA, come la scansione: nessun agente per i controlli.
 
 **Nove misure, in ordine, e due fasi.**

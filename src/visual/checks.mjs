@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { ROOT } from "../config.mjs";
-import { code } from "./dom.js";
+import { code, overflowProbe, labelProbe, hitProbe } from "./dom.js";
 import { createPw, shotsWith } from "../shots.mjs";
 import { MEASURES } from "./measures.mjs";
 
@@ -25,6 +25,8 @@ export function createPage(pw, { mobile = false } = {}) {
   return {
     mobile,
     resize,
+    // Un solo run-code per quattro controlli: i chiamanti leggono gli stessi campi di prima.
+    probe: (opts) => runCode(pw, code.probe(opts)),
     consoleErrors: async () => runCode(pw, code.console).count ?? 0,
     async overflow(measure = MEASURES[0]) {
       at(measure);

@@ -406,29 +406,28 @@ test("CLI: yano resume <task> [ruolo] \"cosa cambiare\" — il ruolo lo valida i
   const project = mkProject("review-cli");
   const task = await toReview(project);
   const head0 = git(project, "rev-parse", "HEAD");
-  // Ruolo sconosciuto: errore del motore, niente git toccato e nessuna ripresa del team.
+  // Ruolo sconosciuto: errore del motore, niente git toccato e nessuna ripresa del team. Va prima
+  // degli altri: se la ripresa valida partisse insieme, il task passerebbe a `running` e il motore
+  // risponderebbe "non si riesuma" invece di "ruolo sconosciuto".
   const bad = await yano("resume", task.id, "qa", "fix");
   assert.equal(bad.code, 1);
   assert.match(bad.err, /ruolo sconosciuto: qa \(ammessi: backend, frontend\)/);
   assert.equal(task.status, "review_pending", "nessuno stato a metà");
   assert.equal(git(project, "rev-parse", "HEAD"), head0, "git non toccato");
 
-  // Un solo agente, con la nota.
-  const one = await yano("resume", task.id, "backend", "solo il fix");
-  assert.equal(one.code, 0, one.err);
+  // I tre comandi validi partono insieme: ognuno è uno spawn del bin reale, che fa un giro
+  // MQTT+git. Il guardiano vieta di tornare in sequenza.
+  const other = await toReview(mkProject("review-cli-team"));
+  const third = await toReview(mkProject("review-cli-no"));
+  const oneP = yano("resume", task.id, "backend", "solo il fix");
+  const allP = yano("resume", other.id, "fix generale");
+  const noP = yano("no", third.id, "manca il caso B");
+  const [one, all, no] = await Promise.all([oneP, allP, noP]);
   // Gli agenti finti rispondono subito: conta chi è stato riaperto e con quale nota.
   assert.equal(task.steps.backend.feedback.at(-1), "Indicazioni dell'utente: solo il fix");
   assert.equal(task.steps.frontend.feedback.length, 0, "il frontend non è stato chiesto");
-
-  // Senza ruolo si riesuma il team intero.
-  const other = await toReview(mkProject("review-cli-team"));
-  const all = await yano("resume", other.id, "fix generale");
   assert.equal(all.code, 0, all.err);
   for (const id of ["backend", "frontend"]) assert.equal(other.steps[id].feedback.at(-1), "Indicazioni dell'utente: fix generale", id);
-
-  // `yano no <task> "nota"` è una ripresa con la nota.
-  const third = await toReview(mkProject("review-cli-no"));
-  const no = await yano("no", third.id, "manca il caso B");
   assert.equal(no.code, 0, no.err);
   assert.equal("review" in third, false, "il rifiuto ha riaperto il task");
   assert.equal(third.steps.backend.feedback.at(-1), "Indicazioni dell'utente: manca il caso B");

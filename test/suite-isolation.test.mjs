@@ -59,9 +59,9 @@ test("ogni file di test ha HOME e cartelle proprie, sotto il TMPDIR della suite,
 // Le forme di porta fissa viste nella suite. La guardia le cerca riga per riga.
 const PORT_RULES = [
   { re: /\b(?:const|let)\s+PORT\s*=\s*\d+/, why: "const/let PORT = numero" },
-  { re: /\.listen\(\s*([1-9]\d*)\s*,\s*["']127\.0\.0\.1["']/, why: "listen su porta fissa" },
+  { re: /\.listen\(\s*([1-9]\d*)\s*[,)]/, why: "listen su porta fissa" },
   { re: /\.start\(\s*([1-9]\d*)\s*\)/, why: "start su porta fissa" },
-  { re: /YANO_[A-Z_]*PORT\s*=\s*["']([1-9]\d*)["']/, why: "YANO_*PORT fisso" },
+  { re: /Y[A-Z_]*PORT\s*=\s*["']([1-9]\d*)["']/, why: "porta YANO_* fissa" },
   { re: /startFakeSsh\(\{[^}]*\bport:\s*([1-9]\d*)/, why: "ssh finto su porta fissa" },
   { re: /\.listen\(\$\{PORT\}/, why: "figlio in ascolto su una PORT fissa" },
 ];
@@ -78,7 +78,17 @@ function found(text, file = path.join(HERE, "finto.test.mjs")) {
   const rules = isFixture(file) ? [...PORT_RULES, ...FIXTURE_RULES] : PORT_RULES;
   const hits = [];
   text.split("\n").forEach((line, i) => {
-    for (const r of rules) if (r.re.test(line)) hits.push(`${path.relative(ROOT, file)}:${i + 1}: ${r.why}`);
+    // `app.listen(3000, "0.0.0.0")` dentro una stringa fixture non apre nulla.
+    // I commenti possono citare esempi con porte fisse (la regola qui sotto, i campioni
+    // dell'autotest): non aprono socket, quindi non vengono segnalati.
+    // Commenti (anche multilinea) e stringhe con `.listen(` non aprono socket.
+    const source = text
+      .split("\n")
+      .map((l) => l.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/, ""))
+      .map((l) => l.replace(/["'](?:[^"']|\\.)*\.listen\([^"']*["'][^\n]*/g, ""))
+      .join("\n")
+      .split("\n")[i] ?? "";
+    for (const r of rules) if (r.re.test(source)) hits.push(`${path.relative(ROOT, file)}:${i + 1}: ${r.why}`);
   });
   return hits;
 }
@@ -100,7 +110,10 @@ test("autotest: la guardia riconosce davvero ogni forma di porta fissa", () => {
     [".listen(", 31, "10", ', "127.0.0.1")'].join(""),
     [".start(", 31, "10", ")"].join(""),
     ["process.env.YANO_VAULT_PORT = '", 32, "10", "'"].join(""),
+    ["process.env.YSECRET_PORT = '", 32, "10", "'"].join(""),
+    ["process.env.YANO_TESTS_PORT = '", 33, "10", "'"].join(""),
     ["startFakeSsh({ port: ", 33, "10", " })"].join(""),
+    ["/*\n", ".listen(", 33, "10", ", \"127.0.0.1\")", "\n*/"].join(""),
   ];
   samples.forEach((s, i) => assert.ok(found(s).length, `forma ${i} non riconosciuta: ${s}`));
   const fixture = [".start(port = ", 34, "10", ")"].join("");
@@ -109,4 +122,11 @@ test("autotest: la guardia riconosce davvero ogni forma di porta fissa", () => {
   assert.ok(found(argv, path.join(HERE, "fixtures", "finto.mjs")).length, `default da argv non riconosciuto: ${argv}`);
   // Le porte effimere non sono una segnalazione.
   assert.deepEqual(found(['.listen(0, "127.0.0.1")', ".start(0)", "const PORT = server.address().port"].join("\n")), []);
+});
+
+test("README dichiara che la sonda unica ottimizza la suite, non la QA visuale completa", () => {
+  const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+  assert.match(readme, /sonda unica/);
+  assert.match(readme, /QA visuale completa/);
+  assert.match(readme, /fuori dall'ottimizzazione/);
 });
