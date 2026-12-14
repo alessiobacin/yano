@@ -1213,6 +1213,10 @@ comando può essere lento e un timeout transitorio non deve far fallire il giro.
 qualunque altro errore (browser, exit status), si propaga subito come errore vero, senza essere
 mascherato. Il test DOM reale (`test/visual-dom.test.mjs`) ha un timeout proprio di **300 s**,
 dimensionato su due tentativi più gli altri controlli; il timeout globale della suite resta 60 s.
+`createPw()` passa a ogni comando l'ambiente del browser (`PLAYWRIGHT_MCP_BROWSER=chromium`,
+`PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright` e `CHROME_PATH=/usr/local/bin/chrome` se i percorsi
+esistono), anche quando la suite gira con l'ambiente ridotto: senza quelle variabili `playwright-cli`
+cerca Chrome di sistema e il test DOM fallisce con `Chromium distribution 'chrome' is not found`.
 
 Variabili: `YANO_VISUAL_MODELS`, `YANO_VISUAL_MAX_CALLS` (16), `YANO_VISUAL_TIMEOUT_MS` (30000), `YANO_VISUAL=off` (nessuno screenshot inviato), `YANO_VISUAL_LLM` (base finta, solo test), `YANO_VISUAL_AXE`.
 

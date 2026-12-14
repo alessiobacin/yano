@@ -8938,7 +8938,7 @@ file toccati (solo `await`), `docs/api-contract.md`, `README.md`.
 ## E. Limiti dichiarati
 
 - **Scansione e QA visuale sul Mac** (`src/scan.mjs` con `semgrep`/`osv`/`gitleaks`, timeout 300 s;
-  `src/visual.mjs` con `playwright-cli`, 120 s per comando e un nuovo tentativo sul timeout) restano sincrone: non sono né docker né
+  `src/visual.mjs` con `playwright-cli`, 120 s per comando e un nuovo tentativo sul timeout; l'ambiente del browser viene passato a ogni comando anche se la suite ha l'ambiente ridotto) restano sincrone: non sono né docker né
   test del motore. Sono l'unico modo di fermare il motore per decine di secondi o minuti, e qui è
   scritto invece di essere taciuto. Diventano asincrone con lo stesso trattamento (`run`).
 - `worktreeGit` resta sincrono (motivo in A). `procs.mjs` (`ps`) e le git locali restano sincroni

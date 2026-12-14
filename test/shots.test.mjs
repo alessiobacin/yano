@@ -32,6 +32,23 @@ test("createPw dà 120 s a ogni comando playwright-cli e un solo nuovo tentativo
   assert.deepEqual(calls[0].args.slice(1), ["open", "http://127.0.0.1:1/"]);
 });
 
+test("createPw passa a playwright-cli l'ambiente del browser anche con le variabili PLAYWRIGHT* assenti", () => {
+  const saved = {};
+  for (const k of ["PLAYWRIGHT_MCP_BROWSER", "PLAYWRIGHT_BROWSERS_PATH", "CHROME_PATH"]) {
+    saved[k] = process.env[k];
+    delete process.env[k];
+  }
+  try {
+    let env;
+    createPw(os.tmpdir(), "http://127.0.0.1:1/", { exec: (_cmd, _args, opts) => { env = opts.env; return ""; } }).open();
+    assert.equal(env.PLAYWRIGHT_MCP_BROWSER, "chromium");
+    if (fs.existsSync("/opt/ms-playwright")) assert.equal(env.PLAYWRIGHT_BROWSERS_PATH, "/opt/ms-playwright");
+    if (fs.existsSync("/usr/local/bin/chrome")) assert.equal(env.CHROME_PATH, "/usr/local/bin/chrome");
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
 test("createPw ritenta una volta dopo ETIMEDOUT e restituisce l'esito del secondo tentativo", () => {
   const calls = [];
   const exec = (_cmd, args) => {

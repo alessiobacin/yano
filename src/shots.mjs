@@ -7,12 +7,20 @@ import path from "node:path";
 import { MEASURES, SAMPLE } from "./visual/measures.mjs";
 
 // Una sessione playwright-cli in cui si apre il browser: la riusano QA visuale e screenshot.
+// Il browser del container (chromium, non chrome) si sceglie qui: una suite con ambiente ridotto non lo eredita.
+const browserEnv = () => {
+  const env = { ...process.env };
+  env.PLAYWRIGHT_MCP_BROWSER ??= "chromium";
+  if (fs.existsSync("/opt/ms-playwright")) env.PLAYWRIGHT_BROWSERS_PATH ??= "/opt/ms-playwright";
+  if (fs.existsSync("/usr/local/bin/chrome")) env.CHROME_PATH ??= "/usr/local/bin/chrome";
+  return env;
+};
 // Sotto carico un comando può essere lento: 120 s e un solo nuovo tentativo, solo sul timeout.
 const PW_TIMEOUT_MS = 120_000;
 
 export function createPw(cwd, url, { mobile = false, exec = execFileSync } = {}) {
   const session = `-s=yano-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-  const once = (...args) => exec("playwright-cli", [session, ...args], { cwd, encoding: "utf8", timeout: PW_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+  const once = (...args) => exec("playwright-cli", [session, ...args], { cwd, encoding: "utf8", timeout: PW_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"], env: browserEnv() });
   // Un timeout può essere transitorio; un errore vero (browser, exit status) si rilancia subito.
   const pw = (...args) => {
     try { return once(...args); } catch (e) { if (e?.code !== "ETIMEDOUT") throw e; return once(...args); }
