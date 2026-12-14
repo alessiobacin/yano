@@ -842,6 +842,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (!check.ok) {
         task.pyramid.status = "failed";
         task.pyramid.stoppedAt = stage;
+        // Stessa consegna rifiutata per lo stesso motivo sullo stesso commit: l'agente riconsegna a ciclo continuo e brucia token.
+        // Dalla quarta volta il rifiuto si fa attendere (fino a 2 minuti) e si avvisa una volta.
+        const failKey = `${step}:${stage}:${task.tests?.commit ?? ""}`;
+        const prev = task.pyramidFails?.key === failKey ? task.pyramidFails.n : 0;
+        task.pyramidFails = { key: failKey, n: prev + 1 };
+        if (prev + 1 === 4) {
+          log(`[${task.id}] ${step}: consegna rifiutata 4 volte di fila su ${stage} (stesso commit): rallento le risposte`);
+          notifier?.raise(`pyramid-loop:${task.id}:${step}`, `yano: ${task.id} ${step} riconsegna ${stage} rosso sullo stesso commit: l'agente gira a vuoto. Risposte rallentate; serve un intervento (yano retry/resume).`);
+        }
+        if (prev + 1 > 3) await new Promise((r) => setTimeout(r, Math.min(120_000, (prev - 2) * 20_000)));
         const effects = engine.sendBack(task, step, `Controllo ${stage} rosso: ${check.detail}`);
         task.steps[step].needsCheck = true;
         await run(task, effects);
