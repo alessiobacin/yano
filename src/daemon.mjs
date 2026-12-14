@@ -2683,7 +2683,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       save(task);
       return { ...engine.modelTaskReport(task, { managers, served }), changed: applied.changed, restart: applied.restart };
     },
-    async status({ taskId }) {
+    async status({ taskId, compact = false }) {
+      if (!taskId && compact) {
+        // Per l'orchestratore: solo i task vivi, una riga ciascuno. L'elenco intero (centinaia di KB) riempiva il contesto a ogni avviso.
+        return oversight.liveSummary([...tasks.values()]);
+      }
       if (!taskId) return [...tasks.values()].map(engine.summarize);
       const task = need(taskId);
       return { ...engine.summarize(task), requestedBy: task.requestedBy, diary: diaryFile(task), pending: task.pending, usage: engine.usages(task), consults: (task.consults ?? []).map((c) => ({ ...c, stepStatus: task.steps[c.step].status })), agents: Object.fromEntries(Object.entries(watchdog.snapshot()).filter(([k]) => k.startsWith(`${task.id}.`))), blockReasons: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.status === "blocked").map(([k, s]) => [k, s.blockReason])), results: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.summary).map(([k, s]) => [k, s.summary])), log: task.log.slice(-15), online: [...online].filter((a) => a.startsWith(`${task.id}.`)) };
@@ -3046,7 +3050,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       await client.send(inbox(ORCH), { type: "telegram", text: text.slice(0, 20_000) });
       log("telegram: messaggio consegnato all'orchestratore");
     },
-    status: (taskId) => queued(() => ops.status({ taskId })),
+    status: (taskId, opts = {}) => queued(() => ops.status({ taskId, ...opts })),
     cancel: (taskId) => queued(() => ops.close({ taskId })),
     create: (args) => queued(() => ops.create(args)),
     approve: (args) => queued(() => ops.approve(args)),

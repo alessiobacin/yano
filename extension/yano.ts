@@ -179,7 +179,11 @@ export default async function (pi: ExtensionAPI) {
     const ctxNow = m?.usage ? (m.usage.totalTokens || (m.usage.input ?? 0) + (m.usage.output ?? 0) + (m.usage.cacheRead ?? 0) + (m.usage.cacheWrite ?? 0)) : 0;
     if (m?.role === "assistant") beat({ error: m.errorMessage ? String(m.errorMessage).slice(0, 300) : "", usage, ctx: ctxNow, model: m.responseModel || m.model || "" }, !!m.errorMessage);
   });
-  const text = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }], details: {} });
+  // Il risultato di uno strumento entra nel contesto: all'orchestratore se ne dà al massimo ORCH_RESULT_CHARS caratteri
+  // (una risposta enorme riempiva 70k token in un passo e faceva compattare a ogni avviso).
+  const ORCH_RESULT_CHARS = Number(process.env.YANO_ORCH_RESULT_CHARS ?? 12000);
+  const clip = (s: string) => (me === "orchestrator" && s.length > ORCH_RESULT_CHARS ? `${s.slice(0, ORCH_RESULT_CHARS)}\n… (troncato: ${s.length - ORCH_RESULT_CHARS} caratteri in più; chiedi un dettaglio più stretto)` : s);
+  const text = (v: unknown) => ({ content: [{ type: "text" as const, text: clip(typeof v === "string" ? v : JSON.stringify(v, null, 2)) }], details: {} });
   const call = async (msg: object) => {
     const r: any = await request(client, msg, (msg as any).op === "create" ? 900_000 : 180_000);
     if (!r.ok) throw new Error(r.error);
@@ -355,7 +359,7 @@ export default async function (pi: ExtensionAPI) {
       return { chosen: chosen ?? null };
     });
     tool("yano_health", "Controlla davvero tutti i servizi: herdr, mqtt, llmproxy, modello, MCP, CLI, skill", Type.Object({}), () => call({ op: "health" }));
-    tool("yano_status", "Stato di tutti i task, o dettaglio di uno", Type.Object({ taskId: Type.Optional(Type.String()) }), (p) => call({ op: "status", ...p }));
+    tool("yano_status", "Stato di tutti i task, o dettaglio di uno", Type.Object({ taskId: Type.Optional(Type.String()) }), (p) => call({ op: "status", ...p, ...(me === "orchestrator" && !p.taskId ? { compact: true } : {}) }));
     tool("yano_queue", "La coda dei task: cosa è in corso, cosa aspetta e perché (list). `add` quando l'utente chiede di metterlo in coda o quando c'è già un task in corso sullo stesso progetto. `start` e `remove` solo su richiesta esplicita dell'utente, mai di tua iniziativa", Type.Object({ action: Type.String({ description: "list | add | start | remove" }), id: Type.Optional(Type.String({ description: "id della voce (q3): obbligatorio per start e remove" })), project: Type.Optional(Type.String({ description: "add: percorso assoluto del progetto" })), title: Type.Optional(Type.String({ description: "add: titolo breve" })), description: Type.Optional(Type.String({ description: "add: il brief completo concordato" })), team: Type.Optional(Type.String({ description: "add: team scelto" })), playbook: Type.Optional(Type.String({ description: "add: playbook del team, se ne ha più di uno" })), after: Type.Optional(Type.Array(Type.String({ description: "add: id di voci da attendere" }))), needsUser: Type.Optional(Type.Boolean({ description: "add: la voce non parte finché l'utente non la rilascia" })), parallel: Type.Optional(Type.Boolean({ description: "add: solo se l'utente chiede due task sullo stesso progetto" })) }), (p) => call({ op: "queue", ...p }));
     tool("yano_retry", "Riprende un task bloccato, passando un'indicazione o la decisione dell'utente", Type.Object({ taskId: Type.String(), note: Type.String() }), (p) => call({ op: "retry", ...p }));
     tool("yano_app_environments", "Configura gli ambienti obbligatori di un'app (sviluppo, staging, production): chiede prima dove girano staging e production", Type.Object({ name: Type.String({ description: "nome dell'app" }), config: Type.Object({}, { description: "la configurazione degli ambienti (vedi docs/api-contract.md §A). Il target di production e production.live sono obbligatori: nessun default" }) }), (p) => call({ op: "appEnvironments", ...p }));
