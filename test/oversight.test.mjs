@@ -37,10 +37,11 @@ test("incarico: silenzio dopo la richiesta, avanzamento fermo, risposta valida",
 });
 
 test("task: l'orchestratore viene avvisato una volta, dopo stima + 10 minuti, e non per i passi bloccati", () => {
-  const t = { status: "running", createdAt: new Date(0).toISOString(), playbook: { taskLimitMin: 60, steps: [] }, steps: { a: { status: "running" } } };
-  assert.equal(checkTask(t, 69 * MIN, { margin: 10 * MIN }).action, "none");
-  const r = checkTask(t, 80 * MIN, { margin: 10 * MIN });
+  const t = { status: "running", activeMs: 0, createdAt: new Date(0).toISOString(), playbook: { taskLimitMin: 60, steps: [] }, steps: { a: { status: "running" } } };
+  assert.equal(checkTask({ ...t, activeMs: 69 * MIN }, 1e12, { margin: 10 * MIN }).action, "none");
+  assert.equal(checkTask(t, 1e12, { margin: 10 * MIN }).action, "none"); // vecchio ma mai lavorato: non è in ritardo
+  const r = checkTask({ ...t, activeMs: 80 * MIN }, 80 * MIN, { margin: 10 * MIN });
   assert.equal(r.action, "overdue");
-  assert.equal(checkTask({ ...t, overdueNotifiedAt: 79 * MIN }, 80 * MIN + 1, { margin: 10 * MIN }).action, "none");
-  assert.equal(checkTask({ ...t, steps: { a: { status: "blocked" } } }, 80 * MIN).action, "none");
+  assert.equal(checkTask({ ...t, activeMs: 80 * MIN, overdueNotifiedAt: 79 * MIN }, 80 * MIN + 1, { margin: 10 * MIN }).action, "none");
+  assert.equal(checkTask({ ...t, activeMs: 80 * MIN, steps: { a: { status: "blocked" } } }, 80 * MIN).action, "none");
 });

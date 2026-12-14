@@ -1409,6 +1409,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     for (const task of tasks.values()) {
       if (task.status !== "running") continue;
       // Controllo dell'orchestratore: solo il task intero (stima + 10 minuti), mai i singoli agenti.
+      // Accumula il tempo di lavoro: conta solo se il task corre, non è in pausa e nessun passo è bloccato.
+      const working = !task.paused && !Object.values(task.steps ?? {}).some((s) => s?.status === "blocked");
+      if (working && task.lastTickAt) task.activeMs = (task.activeMs ?? 0) + Math.min(Math.max(now - task.lastTickAt, 0), 60_000);
+      task.lastTickAt = now;
       const ov = oversight.checkTask(task, now);
       if (ov.action === "overdue") {
         task.overdueNotifiedAt = now;

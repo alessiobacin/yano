@@ -59,13 +59,12 @@ export function checkAssignment(a, now = Date.now(), { margin = marginMs(), answ
 export function checkTask(task, now = Date.now(), { margin = marginMs(), renotify = taskRenotifyMs() } = {}) {
   if (task?.status !== "running" || task.paused) return { action: "none" };
   if (Object.values(task.steps ?? {}).some((s) => s?.status === "blocked")) return { action: "none" };
-  const start = Date.parse(task.startedAt ?? task.createdAt ?? "");
-  if (!Number.isFinite(start)) return { action: "none" };
+  // Tempo di lavoro vero (accumulato dalla guardia), non l'età del task: un task fermo giorni non è "in ritardo".
+  const active = Number(task.activeMs ?? 0);
   const est = task.estimateMin ?? taskEstimateMin(task.playbook);
-  const limit = start + est * 60_000 + margin;
-  if (now <= limit) return { action: "none" };
+  if (active <= est * 60_000 + margin) return { action: "none" };
   if (task.overdueNotifiedAt && now - task.overdueNotifiedAt < renotify) return { action: "none" };
-  return { action: "overdue", overdueMin: Math.round((now - (start + est * 60_000)) / 60_000), estimateMin: est };
+  return { action: "overdue", overdueMin: Math.round((active - est * 60_000) / 60_000), estimateMin: est };
 }
 
 /** Riga di stato di un task per l'avviso all'orchestratore: i passi e la previsione di chi lavora. */
