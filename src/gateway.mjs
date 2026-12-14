@@ -35,9 +35,23 @@ export function memoryAccess(team, namespace) {
   return null;
 }
 
+export const strictDefault = () => process.env.YANO_STRICT_MODEL !== "0";
+
 const MEMORY_ACTIONS = { search: "r", profile: "r", document: "w" };
 
-export function startGateway({ port = PORT, llm = llmUpstream, memory = memoryUpstream, tokens = () => readSecrets()?.gateway ?? {}, log = () => {} } = {}) {
+// Guasti visti in diretta (credito finito, limiti, errori del provider): il daemon li legge e rivede subito i modelli.
+export const availabilityFile = () => path.join(process.env.YANO_HOME || path.join(os.homedir(), ".yano"), "availability.jsonl");
+export const failureKind = (status) => (status === 402 ? "credit" : status === 429 ? "rate" : status >= 500 ? "server" : null);
+function recordFailure(file, model, status, team, log) {
+  const kind = failureKind(status);
+  if (!kind || !model) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, JSON.stringify({ at: Date.now(), model: String(model).slice(0, 120), status, kind, team }) + "\n", { mode: 0o600 });
+  } catch (err) { log(`gateway: registro guasti: ${err.message}`); }
+}
+
+export function startGateway({ port = PORT, failures = availabilityFile(), llm = llmUpstream, memory = memoryUpstream, tokens = () => readSecrets()?.gateway ?? {}, log = () => {} } = {}) {
   const teamOf = (req) => {
     const token = req.headers["x-api-key"] || String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
     return token ? Object.entries(tokens()).find(([, t]) => t === token)?.[0] : undefined;
@@ -75,8 +89,11 @@ export function startGateway({ port = PORT, llm = llmUpstream, memory = memoryUp
         const session = cacheSessionId(req.headers["x-opencode-session"]);
         if (session) headers["x-opencode-session"] = session;
         // Modello vincolato alla QA visuale: dato del client, solo true/false, altrimenti scartato.
+        // Di norma è il gateway a imporlo: un agente deve girare sul modello deciso da yano, mai su un altro
+        // più caro o senza cache. YANO_STRICT_MODEL=0 lo spegne; un client può chiederlo esplicitamente.
         const strict = req.headers["x-llmproxy-strict-model"];
         if (strict === "true" || strict === "false") headers["x-llmproxy-strict-model"] = strict;
+        else if (strictDefault() && req.method === "POST") headers["x-llmproxy-strict-model"] = "true";
       } else if (space) {
         const [, namespace, action] = space;
         const access = memoryAccess(team, namespace);
@@ -92,7 +109,12 @@ export function startGateway({ port = PORT, llm = llmUpstream, memory = memoryUp
 
       const chunks = [];
       for await (const c of req) chunks.push(c);
+      let model = null;
+      if (url.pathname === "/llm/v1/messages") { try { model = JSON.parse(Buffer.concat(chunks).toString()).model ?? null; } catch { /* corpo non JSON: nessun modello */ } }
       const r = await fetch(target, { method: req.method, headers, body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks), signal: abort.signal, redirect: "manual" });
+      recordFailure(failures, model, r.status, team, log);
+      // Se llmProxy ha servito un altro modello, resta scritto: è consumo non voluto.
+      if (r.headers.get("x-llmproxy-model-substituted") === "true") log(`gateway: SOSTITUZIONE modello per ${team}: servito ${r.headers.get("x-llmproxy-model") ?? "?"}`);
       const out = {};
       for (const h of ["content-type", "cache-control", "retry-after", "request-id"]) if (r.headers.get(h)) out[h] = r.headers.get(h);
       res.writeHead(r.status, out);

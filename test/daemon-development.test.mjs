@@ -12,10 +12,9 @@ import { fileURLToPath } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-dev-"));
 process.env.YANO_HOME = path.join(tmp, "home");
-// Scansione finta: come gli altri test del motore, nessuno strumento reale (gitleaks ecc.).
-const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
-process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
-process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
+// Scansione con strumenti finti: quella vera chiama la rete (OSV, npm audit) e nel container senza rete blocca il motore.
+process.env.YANO_SCAN_TOOLS = fileURLToPath(new URL("fixtures/scan/tools.json", import.meta.url));
+process.env.YANO_SCAN_FAKE = fileURLToPath(new URL("fixtures/scan/cases/clean", import.meta.url));
 
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();

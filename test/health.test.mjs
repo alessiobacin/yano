@@ -34,6 +34,16 @@ test("si legge il modello che ha risposto davvero", () => {
   assert.deepEqual(servedModels(out), ["y"]);
 });
 
+test("modello senza responseModel: ha risposto quello richiesto; un errore non conta", () => {
+  const ok = JSON.stringify({ type: "message_end", message: { role: "assistant", model: "deepseek/deepseek-v4.1-flash", stopReason: "stop", content: [{ type: "text", text: "ok" }] } });
+  assert.deepEqual(servedModels(ok), ["deepseek/deepseek-v4.1-flash"]);
+  const err = JSON.stringify({ type: "message_end", message: { role: "assistant", model: "x", stopReason: "error", errorMessage: "402" } });
+  assert.deepEqual(servedModels(err), []);
+  // Il nome dichiarato dal provider vince su quello richiesto: così si vede uno scambio di modello.
+  const swapped = JSON.stringify({ type: "message_end", message: { role: "assistant", model: "a/b", responseModel: "altro" } });
+  assert.deepEqual(servedModels(swapped), ["altro"]);
+});
+
 test("la prova della cache legge solo numeri, in tutte e due le forme di usage", () => {
   assert.deepEqual(parseCacheUsage({ usage: { input_tokens: 12, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 5 } }), { input: 12, output: 2, cacheRead: 0, cacheWrite: 5 });
   assert.deepEqual(parseCacheUsage({ usage: { prompt_tokens: 10, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 8 } } }), { input: 10, output: 1, cacheRead: 8, cacheWrite: 0 });

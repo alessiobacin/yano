@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   splitArgs, SPECS, parseTask, parseQueueAdd, parseDesign, parseScan, parseContext,
-  parseResume, parseCeleris, parseAnalystStats, parseMemory, parseModelTask,
+  parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask,
 } from "../src/cliargs.mjs";
 
 const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "yano.mjs");
@@ -50,14 +50,20 @@ const CASES = {
   approve: { argv: ["t1", "--no"], values: { "--no": true }, positional: ["t1"] },
   inventory: { argv: ["/tmp/p", "--json"], values: { "--json": true }, positional: ["/tmp/p"] },
   parity: { argv: ["t1", "--json"], values: { "--json": true }, positional: ["t1"] },
-  app: { argv: ["add", "sito", "/tmp/progetto", "--config", "/tmp/sito.json"], values: { "--config": "/tmp/sito.json" }, positional: ["add", "sito", "/tmp/progetto"] },
   release: { argv: ["reject", "t42", "--note", "il totale e' sbagliato"], values: { "--note": "il totale e' sbagliato" }, positional: ["reject", "t42"] },
   mcp: { argv: ["key", "add", "nome", "--team", "dev"], values: { "--team": "dev" }, positional: ["key", "add", "nome"] },
   memory: { argv: ["search", "testo", "--ns", "utente", "--limit", "5", "--json"], values: { "--ns": "utente", "--limit": "5", "--json": true }, positional: ["search", "testo"] },
+  // Le chiavi finte si compongono a pezzi: qui è solo un nome di segreto.
+  whatsapp: {
+    argv: ["setup", "/tmp/p", "--channel", "evolution", "--secret", ["whatsapp", "finta", "nome"].join("-"), "--base-url", "https://example.test", "--instance", "yano", "--interval", "60", "--cap", "80", "--all", "--code", "123456"],
+    values: { "--channel": "evolution", "--secret": ["whatsapp", "finta", "nome"].join("-"), "--base-url": "https://example.test", "--instance": "yano", "--interval": "60", "--cap": "80", "--all": true, "--code": "123456" },
+    positional: ["setup", "/tmp/p"],
+  },
   down: { argv: [], values: {}, positional: [] },
   requirements: { argv: ["--json"], values: { "--json": true }, positional: [] },
   install: { argv: ["--check"], values: { "--check": true }, positional: [] },
   health: { argv: [], values: {}, positional: [] },
+  usage: { argv: ["--days", "3", "--check"], values: { "--days": "3", "--check": true }, positional: [] },
   doctor: { argv: [], values: {}, positional: [] },
   logs: { argv: [], values: {}, positional: [] },
   demo: { argv: ["/tmp/app"], values: {}, positional: ["/tmp/app"] },
@@ -75,6 +81,7 @@ const CASES = {
   ok: { argv: ["t1"], values: {}, positional: ["t1"] },
   no: { argv: ["t1", "nota"], values: {}, positional: ["t1", "nota"] },
   resume: { argv: ["t1", "backend", "nota"], values: {}, positional: ["t1", "backend", "nota"] },
+  app: { argv: ["t1", "--remove"], values: { "--remove": true }, positional: ["t1"] },
   close: { argv: ["t1"], values: {}, positional: ["t1"] },
 };
 
@@ -146,6 +153,14 @@ test("queue add, design, scan, context, resume, celeris, analyst stats, memory",
   assert.deepEqual(parseMemory(["search", "testo", "--ns", "utente", "--limit", "5"]), { action: "search", query: "testo", id: undefined, ns: "utente", task: undefined, limit: 5, json: false });
   assert.deepEqual(parseMemory(["rm", "abc", "--ns", "utente"]), { action: "rm", query: undefined, id: "abc", ns: "utente", task: undefined, limit: 20, json: false });
   assert.deepEqual(parseMemory(["status"]), { action: "status", query: undefined, id: undefined, ns: undefined, task: undefined, limit: 20, json: false });
+
+  // `yano app`: il comando dopo `--` non passa da splitArgs (i suoi flag non sono di yano).
+  assert.deepEqual(parseApp(["t1", "--", "node", "bin/yano.mjs", "page", "serve", "--port", "{port}"]), { taskId: "t1", remove: false, argv: ["node", "bin/yano.mjs", "page", "serve", "--port", "{port}"] });
+  assert.deepEqual(parseApp(["t1", "--remove"]), { taskId: "t1", remove: true, argv: [] });
+  assert.throws(() => parseApp([]), /uso: yano app/);
+  assert.throws(() => parseApp(["t1"]), /uso: yano app/);
+  assert.throws(() => parseApp(["t1", "--remove", "--", "node", "x.mjs"]), /uso: --remove/);
+  assert.throws(() => parseApp(["t1", "--sconosciuto", "--", "node", "x.mjs"]), /uso: flag sconosciuto/);
 });
 
 // Guardia anti-deriva: comandi dispatchati in bin = chiavi di SPECS = casi di questo test;

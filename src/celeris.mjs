@@ -24,6 +24,9 @@ export const USES = {
   watchdog: { question: "state", type: "choice", options: ["working", "idle", "stuck"], instructions: "Lo stato vero dell'agente.", threshold: 0.8 },
   toolout: { question: "cause", type: "noul", instructions: "Questa riga e la causa del guasto?", threshold: 0.7 },
   triage: { question: "kind", type: "choice", options: ["difetto", "instabile", "ambiente"], instructions: "Perche la suite e rossa.", threshold: 0.85 },
+  // Quale assegnazione di modelli ai ruoli. Le opzioni sono già valide (regole d'indipendenza verificate dal
+  // codice): Celeris sceglie solo tra quelle, mai fuori. Le etichette A, B, C… le passa chi chiama.
+  assign: { question: "assign", type: "choice", options: ["A", "B"], instructions: "Quale assegnazione di modelli ai ruoli e la piu adatta e conveniente per il lavoro di sviluppo.", threshold: 0.6 },
 };
 
 export const DEFAULTS = {
@@ -144,9 +147,11 @@ function overCap(cfg, now) {
 
 const STATUS_FALLBACK = { 400: "bad_request", 422: "bad_request", 401: "auth", 403: "auth", 402: "no_credit", 429: "rate_limit" };
 
-export async function ask(use, state, { project, mode = "shadow", now = () => new Date(), timeoutMs = TIMEOUT_MS, fetcher = fetch } = {}) {
-  const spec = USES[use];
-  if (!spec) throw new Error(`uso Celeris sconosciuto: ${use}`);
+export async function ask(use, state, { project, mode = "shadow", now = () => new Date(), timeoutMs = TIMEOUT_MS, fetcher = fetch, options } = {}) {
+  const proto = USES[use];
+  if (!proto) throw new Error(`uso Celeris sconosciuto: ${use}`);
+  // Solo per le scelte: le opzioni le decide il chiamante (es. le assegnazioni valide di questo momento).
+  const spec = options && proto.type === "choice" ? { ...proto, options } : proto;
   const cfg = config();
   const threshold = cfg.uses[use]?.threshold ?? spec.threshold;
   const at = typeof now === "function" ? now() : now;
@@ -166,7 +171,8 @@ export async function ask(use, state, { project, mode = "shadow", now = () => ne
     [spec.question]: {
       type: spec.type,
       instructions: spec.instructions,
-      ...(spec.options ? { options: spec.options } : {}),
+      // Scelta multipla: il servizio vuole `criteria`, un oggetto opzione → descrizione (null = nessuna).
+      ...(spec.options ? { criteria: Object.fromEntries(spec.options.map((o) => [o, null])) } : {}),
       x_celeris: { explain: false },
     },
   };
@@ -265,6 +271,7 @@ const GATES = {
   watchdog: { kind: "acc", accuracy: 0.9, minCases: 50, minScore: 0.8 },
   toolout: { kind: "pr", precision: 0.9, recall: null, minCases: 200, minScore: 0.7 },
   triage: { kind: "acc", accuracy: 0.8, minCases: 40, minScore: 0.85 },
+  assign: { kind: "acc", accuracy: 0.8, minCases: 20, minScore: 0.6 },
 };
 const truthy = (label) => label === true || label === 1 || ["1", "true", "yes", "si", "sì", "pass", "passed"].includes(String(label).toLowerCase());
 const percentile = (values, q) => {

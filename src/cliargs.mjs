@@ -85,6 +85,21 @@ export function parseResume(argv) {
   return rest.length > 1 ? { taskId, roles: [rest[0]], note: rest[1] } : { taskId, roles: [], note: rest[0] };
 }
 
+const APP = { flags: { "--remove": false } };
+
+// `yano app <task> [--remove] -- <comando…>`: il comando dopo `--` è del task, non di yano,
+// quindi si taglia prima di splitArgs (che rifiuterebbe i suoi flag, es. --port).
+export function parseApp(argv) {
+  const at = argv.indexOf("--");
+  const command = at < 0 ? [] : argv.slice(at + 1);
+  const { values, positional } = splitArgs(at < 0 ? argv : argv.slice(0, at), APP);
+  const [taskId] = positional;
+  if (!taskId) throw uso("yano app <task> [--remove] -- <comando…>");
+  if (values["--remove"] && command.length) throw uso("--remove non vuole un comando");
+  if (!values["--remove"] && !command.length) throw uso("yano app <task> -- <comando…> (oppure --remove)");
+  return { taskId, remove: values["--remove"] === true, argv: command };
+}
+
 const CELERIS = { flags: { "--giorni": true, "--force": false } };
 export function parseCeleris(argv) {  const [sub = "status", ...rest] = argv;
   const { values, positional } = splitArgs(rest, CELERIS);
@@ -96,6 +111,14 @@ export function parseAnalystStats(argv) {
 }
 
 const MEMORY = { flags: { "--ns": true, "--task": true, "--limit": true, "--json": false } };
+
+// WhatsApp: setup, consenso, opt-out, coda e approvazione. `--all` è l'unico booleano.
+const WHATSAPP = { flags: {
+  "--channel": true, "--secret": true, "--base-url": true, "--instance": true, "--phone-number-id": true,
+  "--interval": true, "--cap": true, "--all": false, "--phone": true, "--source": true, "--name": true,
+  "--to": true, "--text": true, "--key": true, "--by": true, "--code": true,
+} };
+
 export function parseMemory(argv) {
   const [action = "status", ...rest] = argv;
   const { values, positional } = splitArgs(rest, MEMORY);
@@ -187,10 +210,12 @@ export const SPECS = {
   parity: { flags: { "--json": false } },
   mcp: { flags: { "--team": true } },
   memory: MEMORY,
+  whatsapp: WHATSAPP,
   down: { flags: {} },
   requirements: { flags: { "--json": false } },
   install: { flags: { "--check": false } },
   health: { flags: {} },
+  usage: { flags: { "--days": true, "--all": false, "--json": false, "--check": false } },
   doctor: { flags: {} },
   logs: { flags: {} },
   demo: { flags: {} },
@@ -202,7 +227,7 @@ export const SPECS = {
   analyst: { flags: { "--date": true } },
   update: { flags: {} },
   celeris: CELERIS,
-  app: { flags: { "--config": true, "--live": false, "--no-live": false, "--label": true } },
+  app: { flags: { "--config": true, "--live": false, "--no-live": false, "--label": true, "--remove": false } },
   release: { flags: { "--note": true, "--to": true } },
   context: { flags: { "--probe": false } },
   task: TASK,

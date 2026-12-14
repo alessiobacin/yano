@@ -70,9 +70,14 @@ const MEMORY_URL = `http://127.0.0.1:${memoryServer.address().port}`;
 process.env.YANO_MEMORY_URL = MEMORY_URL;
 
 const { Aedes } = await import("aedes");
-const aedes = await Aedes.createBroker();
-const broker = createServer(aedes.handle);
-await new Promise((r) => broker.listen(0, "127.0.0.1", r));
+// Due avvii nello stesso processo non possono urtarsi: la porta è scelta dal sistema.
+const startBroker = async () => {
+  const aedes = await Aedes.createBroker();
+  const broker = createServer(aedes.handle);
+  await new Promise((r) => broker.listen(0, "127.0.0.1", r));
+  return { aedes, broker };
+};
+const { aedes, broker } = await startBroker();
 process.env.YANO_BROKER = `mqtt://127.0.0.1:${broker.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
@@ -212,12 +217,19 @@ const newTask = async (extra = {}) => {
 
 after(async () => {
   stop.value = true;
-  for (const c of clients) c.end(true);
+  await Promise.all(clients.map((c) => new Promise((r) => c.end(true, r))));
   await daemon.stop();
-  aedes.close();
-  broker.close();
+  await new Promise((r) => aedes.close(r));
+  await new Promise((r) => broker.close(r));
   memoryServer.closeAllConnections();
-  memoryServer.close();
+  await new Promise((r) => memoryServer.close(r));
+});
+
+test("broker su porta effimera: due avvii consecutivi non collisionano", { timeout: 10_000 }, async () => {
+  const second = await startBroker();
+  assert.notEqual(second.broker.address().port, broker.address().port);
+  await new Promise((r) => second.aedes.close(r));
+  await new Promise((r) => second.broker.close(r));
 });
 
 test("bocciatura, consulenza e ripresa: i fallimenti finiscono in memoria e tornano nell'incarico", { timeout: 180_000 }, async () => {

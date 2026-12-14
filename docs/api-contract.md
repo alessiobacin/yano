@@ -2183,7 +2183,7 @@ export function runSuite(dir, { timeoutMs = timeoutMs(), env } = {}) → report
 export const reportPath = (root, sha) => path;          // <root>/.yano/tests/<sha>.json
 export const readReport = (root, sha) => report | null;
 export function writeReport(root, report) → file;
-export function ensureReport({ root, dir }) → { report, file, cached };  // rapporto del commit corrente o nuova esecuzione
+export function ensureReport({ projectRoot, suiteDir, reuseFailed = true, startedAt = 0 }) → { report, file, cached, invalidated? };  // rapporto valido del commit corrente o nuova esecuzione
 ```
 
 `report` (deterministico, stesso commit + stesso comando = stessi campi):
@@ -2230,8 +2230,15 @@ export function ensureReport({ root, dir }) → { report, file, cached };  // ra
 - Prima di ogni incarico di controllo — `kind` di `assign` in `{ "review", "gate", "judgment" }` — il
   daemon garantisce il rapporto del **commit corrente** (`git rev-parse HEAD` del worktree): se
   esiste già lo riusa, altrimenti esegue la suite una volta e lo scrive.
-- Stesso commit = stesso rapporto, nessun secondo avvio, anche dopo un riavvio del motore
-  (`task.tests` sta in `task.json`).
+- Stesso commit = stesso rapporto, nessun secondo avvio nei controlli, anche dopo un riavvio del
+  motore (`task.tests` sta in `task.json`). Eccezione: al merge `startedAt` è l'inizio del passo;
+  un rapporto non strettamente più recente (anche a parità di millisecondo), un rapporto con SHA
+  diverso da HEAD o quello di un commit precedente puntato da `task.tests` sono invalidi, vengono
+  registrati nel diario e la suite parte su HEAD.
+- Prima dell'esecuzione installa con i comandi di `src/deps.mjs` i moduli dichiarati mancanti;
+  in `broker/` anche `aedes`, `ssh2` e `mqtt` sono obbligatori. Entrambe le installazioni aggiungono
+  `--ignore-scripts`: gli script del progetto non girano prima della sandbox. Se `npm ci` fallisce,
+  la suite non parte.
 - Il passo di lavoro nuovo (commit nuovo) produce un rapporto nuovo al primo controllo successivo.
 - `task.tests = { commit, status, file, durationMs, command, counts? }`; nessuna uscita della suite in
   `task.json`. `status( )`/diario mostrano solo esito e commit.
@@ -8947,6 +8954,609 @@ file toccati (solo `await`), `docs/api-contract.md`, `README.md`.
   lo logga. Servirebbe una cancellazione cooperativa, che non c'è.
 - La coda ha una corsia propria: è un cambio rispetto alla catena unica della v12. Non apre nuove
   rotte HTTP, nuovi messaggi MQTT o nuovi comandi `yano`.
+
+# Contratto — invio WhatsApp con coda e limiti (task t71)
+
+Ambito: yano invia messaggi WhatsApp **per conto di un progetto registrato** (`~/.yano/projects.json`),
+con un canale scelto dal progetto: `evolution` (API non ufficiale, basso volume) o `cloud` (WhatsApp
+Business ufficiale, Cloud API). Nessuna API HTTP nuova, nessuna UI: yano non ha un frontend web, quindi
+configurazione, consensi, coda e approvazione passano dalla CLI sul terminale dell'utente; chat e
+Telegram ricevono solo l'avviso con il comando da lanciare. Frontend: **nessuna**.
+QA visuale: solo desktop — non applicabile: nessuna UI da guardare, nessun passo `visual`.
+
+## A. Dati (file, schema, permessi)
+
+Tutto sotto `~/.yano/whatsapp/`, creato da `yano whatsapp setup`, sempre `0600`, mai un token dentro.
+
+- `config.json`
+  ```json
+  { "version": 1, "projects": { "<key>": {
+      "project": "/percorso/reale", "channel": "evolution", "enabled": true,
+      "intervalSec": 60, "dailyCap": 80, "secret": "whatsapp-evolution",
+      "evolution": { "baseUrl": "https://host", "instance": "yano" },
+      "cloud": null } } }
+  ```
+  `key`: nome del progetto (`basename` del percorso), reso unico con un suffisso `-2`, `-3`… se due
+  progetti hanno lo stesso nome. Si accetta anche il percorso assoluto come argomento (risolto con
+  `projects.resolveProject`).
+- `<key>/recipients.json`: `{ "version": 1, "items": { "<phone>": { "phone": "+39…", "name": "…",
+  "consentAt": "<iso>", "consentSource": "…", "optedOutAt": null } } }`
+- `<key>/queue.json`: `{ "version": 1, "day": "2026-12-04", "sentToday": 0, "lastAttemptAt": null,
+  "limitWarn": { "day": null, "state": "none" }, "nextId": 1, "items": [ … ] }` con
+  `{ "id": "w1", "to": "+39…", "text": "…", "idempotencyKey": null, "status": "pending_approval",
+  "createdAt": "…", "approvedAt": null, "approvedBy": null, "claimedAt": null, "attempts": 0,
+  "nextAttemptAt": null, "lastError": null, "providerId": null, "sentAt": null }`
+
+  `day`/`sentToday`/`lastAttemptAt`/`limitWarn` sono **stato** della coda, non configurazione: li scrive
+  solo il worker e chi prende il lock, mai `config.json` (che la CLI dell'utente riscrive).
+  `lastAttemptAt` è l'istante dell'ultimo **tentativo** di invio (riuscito o no): è da lì che si misura
+  l'intervallo minimo (E), così anche i ritentativi lo rispettano. `limitWarn` è lo stato dell'avviso di
+  tetto (`none`/`pending`/`delivered`, con testo e ritentativi), che si consegna da sé (G).
+- `<key>/queue.json.lock`: lock **breve** per ogni lettura-modifica-scrittura della coda (D).
+- `<key>/send.lock`: lock di **invio** per progetto, tenuto dal worker attraverso claim, POST ed esito,
+  e preso da `optout`/`consent`/`approve`/`cancel` (D, E). Contenuto `{ pid, at }` e heartbeat.
+  Le date dei lock usano il tempo reale (`Date.now`), non l'orologio iniettato: l'orologio finto serve
+  agli intervalli e alla scadenza degli stati, non a far scadere un lock vivo.
+- `approvals.json`: `{ "version": 1, "items": [ { "id", "project", "all", "ids", "by", "salt",
+  "hash", "createdAt", "expiresAt", "usedAt", "attempts" } ] }` — i codici di approvazione, **solo
+  come hash** (sha256 con salt), scadenza 5 minuti, uso singolo, tentativi contati; mai il codice in
+  chiaro. Il codice è un token CSPRNG da **64 bit** (8 byte `base64url`, ~11 caratteri), non un PIN a
+  6 cifre: il file è leggibile dallo stesso uid, quindi 6 cifre si crackerebbero offline in un attimo.
+- `<key>/audit.jsonl`: una riga JSON per transizione: `{ "at", "project", "id", "event", "phone",
+  "reason"? }`. **`phone` mascherato** (`+39***1234`), mai il testo, mai un token, mai un URL.
+
+Nomi e percorsi passano da `projects.checkProject`: un percorso non registrato non entra. I file
+stanno sotto `$YANO_HOME` (che nei test è una cartella temporanea): i test non toccano mai `~/.yano`.
+
+## B. Configurazione per progetto (validazione bloccante)
+
+| campo | regola | errore |
+|---|---|---|
+| `channel` | `evolution` o `cloud` | `canale non valido: usa evolution o cloud` |
+| `intervalSec` | intero 1..86400; default `evolution` 60, `cloud` 1 | `intervallo non valido: intero tra 1 e 86400 secondi` |
+| `dailyCap` | intero 1..max; default `evolution` **80**, `cloud` 1000 | `tetto non valido: evolution 1..150, cloud 1..1000` |
+| tetto massimo | `evolution` **150** (fisso nel codice), `cloud` 1000 | come sopra |
+| `secret` | nome esistente nella cassaforte (`vault.list()`), solo `api`/`generic` | `segreto sconosciuto: <nome> (yano vault add …)` |
+| `evolution.baseUrl` | `https://`; `http://` ammesso **solo** per `127.0.0.1`/`localhost` (server finto nei test) | `il canale non ufficiale vuole https` |
+| `evolution.instance` | 1..64 caratteri `[A-Za-z0-9_-]` | `istanza non valida` |
+| `cloud.phoneNumberId` | cifre, 5..32 | `phone_number_id non valido` |
+
+`enabled: false` (`yano whatsapp off`) ferma gli invii ma non cancella la coda. Non esiste un
+parametro per saltare l'approvazione: `approval` non è configurabile (vedi H).
+
+## C. Destinatari, consenso, opt-out
+
+- `consent(project, phone, { name, source })`: normalizza il numero in E.164 (`+` e 8..15 cifre,
+  spazi e trattini tolti); `source` **obbligatoria** (da dove viene il consenso: modulo, chat, acquisto).
+  Registra `consentAt = now`. Ripetere `consent` aggiorna `name`/`source`/`consentAt` e **azzera**
+  `optedOutAt` solo se il numero non ha mai fatto opt-out dopo l'ultimo consenso; altrimenti serve una
+  nuova `source` esplicita `ri-consenso: <come>`.
+- `optout(project, phone)`: prende il **lock di invio** (D), scrive `optedOutAt = now` (`consentAt`
+  resta come prova storica) e porta `cancelled` con motivo `opt-out` **tutte** le voci
+  `pending_approval`/`queued` di quel numero. L'opt-out è immediato e definitivo finché non c'è un
+  nuovo consenso esplicito.
+- L'opt-out in arrivo dal progetto (il progetto riceve lo STOP dal proprio webhook e chiama questa
+  CLI) è l'unico ingresso previsto: yano non espone webhook propri (limite dichiarato in N).
+- **Controllo del consenso sotto il lock di invio** (D): il worker rilegge `recipients.json` **dopo**
+  aver preso il lock di invio e prima di marcare `sending`; se il destinatario manca, non ha
+  `consentAt`, o ha `optedOutAt`, la voce va `blocked` con `consenso mancante`/`opt-out registrato` e
+  non parte nessuna richiesta HTTP.
+- **Nessuna corsa con l'opt-out**: `optout` prende lo stesso lock di invio. Se l'opt-out arriva prima
+  del worker, il worker lo vede e blocca; se arriva durante una POST, `optout` **attende la fine della
+  POST** e poi annulla tutto il resto. Quando `optout` ritorna, nessun invio successivo può partire
+  senza un nuovo consenso esplicito. Un messaggio già accettato dal provider non è revocabile: se la
+  POST in corso va a buon fine la voce resta `sent` (la riga di audit `optout` riporta `sent: 1`), e
+  non esiste un campo «opt-out durante l'invio» perché non può verificarsi: `optout` tiene il lock.
+
+## D. Coda: stati, atomicità, idempotenza
+
+Stati: `pending_approval` → `queued` (approvazione) → `sending` (claim) → `sent` | `queued`
+(ritentabile) | `failed` (definitivo) ; `blocked` (consenso/opt-out) ; `cancelled` (opt-out o
+`yano whatsapp cancel`).
+
+- `enqueue(project, { to, text, idempotencyKey })`: richiede destinatario con consenso e senza opt-out
+  (`destinatario senza consenso registrato` / `destinatario in opt-out`), testo 1..4096 caratteri
+  (`testo mancante` / `testo troppo lungo: massimo 4096 caratteri`), progetto configurato
+  (`WhatsApp non configurato per <progetto> (yano whatsapp setup …)`). Stato iniziale **sempre**
+  `pending_approval`. Con `idempotencyKey`: se esiste già una voce con la stessa chiave, si restituisce
+  quella (stesso id, nessuna seconda voce).
+
+Due lock, con ruoli diversi:
+
+- `queue.json.lock` — **breve**: ogni lettura-modifica-scrittura della coda (attesa 25 ms fino a 2 s,
+  stantio a 10 s), scrittura con `writeJson` (tmp + `rename`, contratto v1). La sequenza è **rileggi →
+  modifica → scrivi** dentro il lock: 20 accodamenti concorrenti danno 20 voci con id distinti. Non si
+  tiene mai attraverso la rete.
+- `send.lock` — **di invio**, uno per progetto: lo tiene il worker da prima di rileggere destinatario,
+  stato voce, tetto e intervallo fino a dopo l'esito della POST. Contiene `{ pid, at }` ed è rinfrescato
+  con un heartbeat ogni 5 s: uno stantio è considerato morto solo oltre **60 s** (tre volte il timeout
+  HTTP di 20 s), così un invio lento non viene mai doppiato. Se il lock è occupato: il worker salta il
+  progetto a questo giro (una riga di registro, non un errore), la CLI aspetta fino a 30 s e poi dice
+  `coda occupata: riprova`.
+
+Il worker, sotto `send.lock`:
+
+1. rilegge la coda e `recipients.json`, controlla consenso/opt-out (C), tetto e intervallo (E);
+2. marca la voce `sending` con `claimedAt = now`;
+3. fa la POST (con il timeout di 20 s, F);
+4. registra l'esito: `sent`, oppure `queued` con `nextAttemptAt`, oppure `failed` (E);
+5. rilascia il lock.
+
+`optout` (e `consent`, `approve`, `cancel`) prendono lo **stesso** `send.lock`: l'ordine è totale, e
+quindi una voce non può essere approvata *dopo* un opt-out e poi inviata — il worker la ricontrolla
+sotto lo stesso lock e la blocca. `enqueue` no: un accodamento non deve aspettare una POST in corso, e
+non può far partire niente (nasce `pending_approval`).
+
+- Crash del motore con lock rimasto: dopo 60 s lo stantio si rimuove; una voce `sending` con `claimedAt`
+  più vecchio di 5 minuti torna `queued` con `attempts + 1` (ripetere è meglio che perdere; il
+  duplicato possibile è dichiarato in O) e al claim successivo il controllo del consenso la blocca se
+  nel frattempo c'è stato un opt-out.
+- `pending_approval` non viene **mai** inviato, nemmeno dopo un riavvio: è una proprietà dello stato,
+  non una variabile in memoria.
+
+## E. Worker di invio: intervallo fisso, tetto atomico
+
+`src/daemon.mjs` chiama `whatsapp.step({ projects, now, fetch, deliver, away, configured })` nella
+catena del tick (≤10 s, contratto v4), con `deliver = notify.send`, `away = () => notify.presence().away`
+e `configured = () => !!notify.readConfig()`: sono gli stessi valori che il motore usa per gli altri
+avvisi, e iniettati restano provabili senza rete. Per ogni progetto abilitato, in ordine di `key`:
+
+1. **Tetto**: se `day !== data locale di oggi` → `day = oggi`, `sentToday = 0`,
+   `limitWarn = { day: oggi, state: "none" }`. Se `sentToday >= dailyCap` nessun invio: le voci restano
+   `queued` e si emette **un solo** avviso al giorno (G). L'avviso non dipende dall'intervallo né dal
+   fatto che una voce sia scaduta: si arma appena `sentToday >= dailyCap` e c'è almeno una voce `queued`,
+   anche a intervallo non scaduto.
+2. **Intervallo minimo fisso**: si tenta un invio solo se `lastAttemptAt === null` oppure
+   `now - lastAttemptAt >= intervalSec * 1000`. `lastAttemptAt` si scrive al **claim**, prima della POST,
+   e conta ogni tentativo: un ritentativo è un invio e rispetta lo stesso intervallo (con intervallo 60 s
+   e backoff 30 s, il ritentativo parte a 60 s, non a 30 s). Nessun jitter, nessuna casualità, nessuna
+   finestra casuale: l'intervallo è la costante configurata. Vietati per contratto ritardi casuali o
+   accorgimenti per sembrare umani: `src/whatsapp.mjs` non contiene `Math.random` e nessun test può
+   introdurre una tolleranza casuale.
+3. **Una voce per giro**: la più vecchia `queued` con `nextAttemptAt` nullo o passato. Claim, POST ed
+   esito stanno tutti sotto il `send.lock` del progetto (D): `sent` (+ `providerId`, `sentAt`,
+   `sentToday + 1`) oppure `queued` con `nextAttemptAt` (ritentabile) oppure `failed`. Una sola voce per
+   tick in tutto, in sequenza: nessuna POST in parallelo. La voce tentata chiude il giro, riuscita o no;
+   se fallisce prende `nextAttemptAt`, quindi non occupa i giri successivi e passano gli altri progetti.
+4. **Ritentativi deterministici**: 429 → si rispetta `Retry-After` (tetto 1 h) senza consumare un
+   tentativo; 5xx/rete/timeout → attese 30 s, 60 s, 120 s, 240 s, 480 s (tetto 15 min), massimo 5
+   tentativi poi `failed` con `lastError`. Un 4xx diverso da 429 è definitivo (`failed`). L'attesa
+   effettiva è il **massimo** fra il backoff e l'intervallo minimo (E2): il ritentativo non può mai
+   avvicinarsi a due invii più di `intervalSec`.
+5. Un errore di un progetto non ferma gli altri; il worker non lancia mai fuori dal tick.
+
+Il tetto si conta **solo** sugli invii riusciti: i tentativi falliti non consumano quota.
+
+## F. Adapter (server finti nei test)
+
+`evolution(project, message, { secret, fetch, timeoutMs = 20_000 })`
+`POST <baseUrl>/message/sendText/<instance>`, header `apikey: <valore del segreto>`,
+body `{ "number": "<phone senza +>", "text": "<testo>" }`.
+Successo (2xx con `key.id` o `id`) → `{ providerId }`.
+
+`cloud(project, message, { secret, fetch, timeoutMs = 20_000 })`
+`POST https://graph.facebook.com/v21.0/<phoneNumberId>/messages`, header `Authorization: Bearer <…>`,
+body `{ "messaging_product": "whatsapp", "to": "<E.164 con +>", "type": "text", "text": { "body": "…" } }`.
+Successo → `messages[0].id`.
+
+Comune a tutti e due, come per Telegram (contratto t65): timeout con `AbortSignal.timeout`, errore con
+metodo e motivo (`whatsapp evolution: timeout dopo 20s`, `… 429 retry_after 30`, `… rete: ECONNREFUSED`)
+e **sanificazione** — il valore del segreto, `Authorization`, `apikey` e ogni URL diventano `***` prima
+di finire in un errore, in una riga di registro o in `audit.jsonl`. Il token si legge dalla cassaforte
+solo al momento dell'invio (`vault.secret(name)`), non si copia in nessun file di stato.
+
+## G. Avviso di tetto raggiunto
+
+La condizione è **una voce approvata che il tetto sta bloccando**: `sentToday >= dailyCap` **e** almeno
+una voce `queued` (non `pending_approval`: quella aspetta l'approvazione, non il tetto). Si valuta a ogni
+tick, non solo quando un invio sarebbe scaduto, e la coda non si tocca.
+
+**Consegna in proprio, registrata a consegna avvenuta.** L'avviso non passa da `createNotifier`: quel
+notificatore tiene `pending` e `sent` in memoria e consegna dentro `flush`, quindi la consegna può
+avvenire molto dopo il `raise` (quando ti allontani, o quando un retry riesce) — se il "dato" si scrive
+solo subito dopo il `raise`, il tick seguente vede il pending vuoto e riavvisa: **due avvisi nello stesso
+giorno** (difetto riprodotto dal CTO: `away=false`, poi assente, poi tick → `["avviso 1","avviso 2"]`).
+Lo stato dell'avviso sta quindi in `queue.json` e la consegna la fa `whatsapp.step` con
+`deliver` (= `notify.send`), marcando `delivered` **solo dopo un invio riuscito**. `src/notify.mjs` non
+si tocca.
+
+Stato persistito, per progetto (dentro `queue.json`):
+
+```json
+{ "limitWarn": { "day": "2026-12-04", "state": "none|pending|delivered",
+  "text": "…", "attempts": 0, "nextTryAt": null, "lastError": null, "deliveredAt": null } }
+```
+
+Regole a ogni tick, in quest'ordine:
+
+1. **giorno nuovo** (`limitWarn.day !== oggi`) → `limitWarn = { day: oggi, state: "none" }`;
+2. **condizione falsa** (nessuna voce `queued`, tetto non raggiunto, canale o progetto spento) → se lo
+   stato non è `none`, `state = "none"` (l'avviso non serve più: nulla da inviare, nulla da ritentare);
+3. **condizione vera**:
+   - `state: "delivered"` → niente: l'avviso di oggi è già arrivato, per qualunque strada;
+   - `state: "none"` → si compone il testo, si scrive `state: "pending"` con `attempts = 0` **prima** di
+     provare a inviare, e si emette l'evento MQTT (una volta per emissione);
+   - `state: "pending"` e `nextTryAt` nel futuro → niente;
+4. **invio** solo se Telegram è configurato (`configured()`) **e** sei assente (`away()`): `deliver(text)`;
+   riuscito → `state: "delivered"`, `deliveredAt`; fallito → resta `pending`, `lastError`,
+   `attempts + 1`, `nextTryAt = now + min(60 s · 2^(attempts-1), 30 min)`;
+   non configurato o al Mac → resta `pending`, **senza** consumare un tentativo (riprova al tick
+   successivo, quando ti allontani).
+
+Quindi: `away` falso→vero ⇒ **una** consegna (pending → delivered, niente secondo avviso al tick dopo);
+errore→retry riuscito ⇒ **una** consegna; riavvio con `pending` ⇒ riprova davvero (lo stato è su file,
+non in memoria); riavvio con `delivered` ⇒ silenzio. Nessun doppio avviso in nessuna transizione.
+
+Testo (contiene giorno, ora, tetto e numero in coda; nessun conteggio progressivo: con la consegna in
+proprio non c'è deduplica da aggirare):
+
+```
+yano: WhatsApp <progetto>: tetto di 80 messaggi al giorno raggiunto, 3 in coda (4 dic, 14:32).
+I messaggi restano in coda e ripartono domani. Per volumi più alti passa al canale ufficiale
+(WhatsApp Business, Cloud API), dal terminale: yano whatsapp setup <progetto> --channel cloud
+```
+
+Evento MQTT (una volta per emissione, non a ogni retry):
+
+```json
+{ "type": "notify", "event": "whatsapp_limit", "project": "<key>", "channel": "evolution",
+  "dailyCap": 80, "queued": 3, "command": "yano whatsapp setup <progetto> --channel cloud",
+  "reason": "tetto giornaliero raggiunto: passa al canale ufficiale" }
+```
+
+Lo consuma l'orchestratore con il ramo `notify`/`whatsapp_limit` dell'estensione (I bis). Senza
+Telegram configurato l'avviso non si perde: restano l'evento MQTT e la riga `tetto raggiunto oggi: n in
+coda` di `yano whatsapp status` e `list`, che mostra anche lo stato dell'avviso (`da avvisare`,
+`avviso in attesa`, `avviso dato alle HH:MM`).
+
+Le voci non si perdono: restano `queued` e ripartono il giorno dopo. Il tetto non si aggira in nessun
+modo: non c'è un flag per superarlo, solo il canale ufficiale o un tetto diverso scelto dall'utente.
+
+## H. Approvazione umana (obbligatoria, con codice su Telegram)
+
+- Ogni `send` nasce `pending_approval`. Solo `yano whatsapp approve <progetto> <id|--all> --by "<chi>"
+  --code <codice>` la porta `queued` (registra `approvedBy`/`approvedAt` e una riga di audit `approved`).
+- **La prova è un codice a uso singolo, non il terminale.** Il terminale non è più una prova: si aggira
+  con un pty, anche rinominato o allocato da codice (Python `pty`, `script` copiato). Quindi:
+  1. `yano whatsapp approve <progetto> <id|--all> --by "<chi>"` **senza `--code`** genera un codice di
+     un token casuale di 64 bit (~11 caratteri `base64url`), lo salva **solo come hash**
+     (`$YANO_HOME/whatsapp/approvals.json`, `0600`) con scadenza **5 minuti** e le voci coperte, e lo
+     manda **soltanto su Telegram** all'utente (chat già configurata con `yano telegram setup`). Il comando stampa solo
+     `codice inviato su Telegram: rilancia con --code <codice> (scade fra 5 minuti)`: il codice non
+     compare mai in stdout, nei log, in chat dell'agente o in `audit.jsonl`.
+  2. l'utente scrive il codice nel terminale:
+     `yano whatsapp approve <progetto> <id|--all> --by "<chi>" --code 123456`.
+  3. il codice si verifica in tempo costante (`timingSafeEqual` su sha256 con salt), deve essere dello
+     stesso progetto, stesso `--by` e stesso insieme di voci (`--all` o l'id), e si **consuma**: un
+     secondo uso è `codice non valido o scaduto`. Scaduto vale lo stesso. Un codice di un altro progetto
+     non vale. Dopo **5 tentativi sbagliati** il record si invalida (`troppi tentativi sbagliati: il
+     codice è annullato, richiedine uno nuovo`), così nemmeno il codice giusto vale più.
+- Se Telegram non è configurato o la consegna fallisce, il codice viene scartato e il comando dà
+  `codice non inviato (Telegram): …`: senza canale non si approva, e non si ritenta in ciclo.
+- Un agente **non può leggere** il codice (non passa da chat, log o file in chiaro) e quindi non può
+  approvare: qualunque pty, PATH o wrapper usi, senza `--code` ottiene solo una richiesta. Resta vietato
+  anche l'accesso diretto: `src/guard.mjs` blocca `yano whatsapp …` e `YANO_TESTS=1` nel bash degli
+  agenti. L'orchestratore non ha un percorso per approvare — nessuno strumento nuovo, nessuna shell.
+- Chat e Telegram possono solo **avvisare**: la notifica di un invio in attesa contiene il comando
+  esatto da lanciare (`yano whatsapp approve <progetto> w7 --by "<tuo nome>"`).
+- Nessun flag `--yes`/`--now`: non esiste un percorso che salti l'approvazione.
+
+## I. CLI `yano whatsapp`, input, output, errori
+
+Tutti gli errori sono `Error` con messaggio in italiano, exit 1 (come gli altri comandi di yano).
+
+| comando | input | output |
+|---|---|---|
+| `yano whatsapp setup <progetto> --channel evolution\|cloud --secret <nome> [--base-url url] [--instance nome] [--phone-number-id id] [--interval n] [--cap n]` | percorso o nome progetto | `WhatsApp per <progetto>: evolution, intervallo 60s, tetto 80/giorno, segreto <nome>` |
+| `yano whatsapp status [<progetto>]` | — | per ogni progetto: canale, `enabled`, intervallo, tetto, `inviati oggi: n/tetto`, `da approvare: n`, `in coda: n`, `opt-out: n`, `tetto raggiunto oggi: n in coda` e stato dell'avviso (`da avvisare` / `avviso in attesa` / `avviso dato alle HH:MM`); senza argomento una riga per progetto |
+| `yano whatsapp consent <progetto> --phone +39… --source "<come>" [--name …]` | numero E.164 | `<phone> con consenso (fonte: <source>)` |
+| `yano whatsapp optout <progetto> --phone +39…` | numero E.164 | `<phone> in opt-out; annullate n voci in coda` |
+| `yano whatsapp send <progetto> --to +39… --text "…" [--key <chiave>]` | testo 1..4096 | `accodato <wN> per <phone>: aspetta la tua approvazione (yano whatsapp approve <progetto> wN)`; con `--key` già vista: `già accodato <wN> …` |
+| `yano whatsapp approve <progetto> <id\|--all> --by "<chi>"` senza `--code` | — | `codice inviato su Telegram: rilancia con --code <codice> (scade fra 5 minuti)`; senza Telegram: `codice non inviato (Telegram): …` |
+| `yano whatsapp approve <progetto> <id\|--all> --by "<chi>" --code <token>` | token ricevuto su Telegram | `approvate n voci: <id,…>`; errato/scaduto/riusato: `codice non valido o scaduto (richiedine uno nuovo)`; 5 errori: `troppi tentativi sbagliati: il codice è annullato` |
+| `yano whatsapp list [<progetto>] [--all]` | — | `w1  queued     +39***1234  2026-12-04 10:00  invio 10:01` / `pending_approval` con `aspetta te: yano whatsapp approve …`; `--all` include `sent`/`cancelled` |
+| `yano whatsapp cancel <progetto> <id>` | — | `annullata <id>`; errore se `sending`/`sent` |
+| `yano whatsapp off <progetto>` | — | `WhatsApp per <progetto>: spento (coda intatta)` |
+
+Errori di riferimento: progetto non registrato (`progetto non trovato: …`), non configurato,
+canale/campo non valido (B), destinatario sconosciuto (`destinatario sconosciuto: <phone>`), senza
+consenso, in opt-out, testo vuoto o troppo lungo, `id sconosciuto: <id>`, `la voce <id> non aspetta
+l'approvazione`, `coda occupata: riprova` (lock di invio tenuto oltre 30 s).
+
+## I bis. Evento MQTT `whatsapp_limit` (chi lo riceve)
+
+L'evento di G viaggia nella inbox dell'orchestratore come gli altri `notify` e ha il suo ramo
+nell'estensione: `extension/yano.ts`, `m.type === "notify" && m.event === "whatsapp_limit"` (accanto a
+`service_down`, `queue_idle`, `queue_stopped`, `queue_resumed`). Senza quel ramo il messaggio finirebbe
+nel ramo generico, che parla di `task <id> "<titolo>"` e non ha niente a che vedere con WhatsApp: un
+avviso incomprensibile.
+
+Il ramo è **solo presentazione**: dice all'orchestratore che il tetto ha fermato la coda, il numero in
+coda e il comando esatto da girare all'utente. L'orchestratore **non** approva e non invia: nessun
+nuovo strumento, nessuna shell. `ORCHESTRATOR_TOOLS` in `src/herdr.mjs` e l'elenco di
+`test/orchestrator-tools.test.mjs` restano invariati; nessuna modifica a `src/daemon.mjs` per il
+consumo: l'evento usa la stessa forma degli altri.
+
+## J. Criteri di accettazione (verificabili)
+
+1. Persistenza: accodata e approvata una voce, un nuovo processo motore la invia; `pending_approval`
+   non parte mai, nemmeno dopo riavvio.
+2. Concorrenza: 20 `send --key`/`enqueue` in parallelo → 20 voci, id `w1..w20`, nessuna persa.
+3. Tetti: `evolution` con `--cap 151` rifiutato (`tetto non valido`); default 80; con tetto 2 e tre
+   voci: due inviate, la terza resta `queued`, un solo avviso `whatsapp_limit`; il giorno dopo riparte.
+4. Intervallo: tre voci con `intervalSec: 60` e orologio finto: gli invii distano **esattamente** 60 s,
+   nessun jitter; `grep Math.random src/whatsapp.mjs` vuoto.
+5. Consenso: `send` a destinatario senza consenso → errore, nessuna voce; opt-out durante l'attesa →
+   voce `cancelled`; consenso revocato prima dell'invio → `blocked`, **zero** richieste HTTP.
+6. Approvazione: senza `approve` nessuna richiesta HTTP raggiunge il server finto; `approve` senza TTY
+   è rifiutato (nessun percorso per l'orchestratore né per un agente).
+7. Idempotenza: due `send` con la stessa `--key` → una voce, lo stesso id.
+8. Adapter: server finti che verificano metodo, percorso, header (`apikey`, `Authorization`), corpo;
+   429 con `Retry-After`, 500 ritentato, 400 definitivo; nessun messaggio d'errore contiene token o URL.
+9. Crash: voce `sending` con `claimedAt` di 6 minuti fa torna `queued` e riparte; `send.lock` stantio
+   (>60 s) rimosso; lock vivo con heartbeat non doppiato.
+10. Guard: `yano whatsapp approve …` lanciato dal bash di un agente è bloccato (`test/guard.test.mjs`).
+11. **Corsa con l'opt-out**, deterministica e coerente con gli stati: (a) `optout` completato prima del
+    claim ⇒ le voci `queued` di quel numero diventano `cancelled` (è `optout` a scriverlo, non il
+    worker) e non parte nessuna richiesta HTTP; (b) `optout` lanciato con una POST finta **sospesa** ⇒
+    `optout` attende la risposta; all'uscita la voce è `sent` (era già in volo: `optout` non la tocca
+    perché non è più `queued`) e le altre voci dello stesso numero sono `cancelled`; l'audit `optout`
+    riporta `cancelled: n` e `waitedMs`, non un conteggio di inviati; nessuna richiesta successiva parte;
+    (c) `approve` **dopo** l'opt-out ⇒ rifiutato con `destinatario in opt-out`, nessuna transizione;
+    (d) backstop: una voce forzata a `queued` con destinatario in opt-out (file modificato a mano o
+    corsa con `consent`) ⇒ il claim la porta `blocked` senza HTTP.
+12. **Avviso di tetto**: emesso solo con una voce `queued` bloccata dal tetto e mai per sole
+    `pending_approval`; al massimo una volta al giorno; `state: "delivered"` si scrive **solo dopo un
+    invio riuscito**, quindi un secondo tick non riavvisa; alzando il tetto, svuotando la coda o
+    cambiando giorno lo stato torna `none` e un nuovo blocco riavvisa; `status` mostra
+    `tetto raggiunto oggi: n in coda` e lo stato dell'avviso anche senza Telegram.
+13. **Intervallo anche sui ritentativi**: voce che riceve 500, poi 200; con `intervalSec: 60` e backoff
+    30 s il secondo tentativo parte a **60 s** dal primo (`lastAttemptAt`), mai a 30 s; tre tentativi
+    consecutivi distano sempre ≥ 60 s; il tetto conta solo i 200 (`sentToday`).
+14. **Consegna differita, `away` falso→vero** (il difetto riprodotto dal CTO): `deliver` finto, `away`
+    dapprima falso ⇒ stato `pending`, **zero** consegne; poi `away` vero e un tick ⇒ **una** consegna e
+    `state: "delivered"`; tick successivi ⇒ nessuna seconda consegna. Insieme: `deliver` che fallisce
+    (stato `pending`, `attempts 1`, `nextTryAt` futuro, nessuna consegna) e poi riesce al momento
+    giusto ⇒ **una** consegna, stato `delivered`; senza `configured()` nessun tentativo e `attempts`
+    fermo a 0. Due emissioni legittime nello stesso minuto (blocco cessato e tornato) ⇒ **due**
+    consegne, una per emissione.
+15. **Riavvio**: con `limitWarn.state: "pending"` su file, un nuovo processo (`away` vero, `deliver`
+    buono) consegna **una** volta e scrive `delivered`; con `state: "delivered"` non consegna niente;
+    con `state: "pending"` e `attempts > 0` rispetta `nextTryAt` (nessun invio prima del tempo).
+
+## K. Test che saranno scritti
+
+- `test/whatsapp.test.mjs` (nuovo): A–J con `YANO_HOME` temporaneo, orologio iniettato, `fetch` iniettato
+  e cassaforte iniettata (`deps.secrets` con `list`/`get`: nei test non si tocca mai la cassaforte vera)
+  e due server HTTP finti in ascolto su `127.0.0.1` (evolution e cloud). Chiavi finte costruite a pezzi
+  (`["whatsapp", "finta", tag].join("-")`), mai intere nel sorgente. Corsa 11 con un `fetch` iniettato
+  che chiama `optout` prima di rispondere (POST sospesa), senza `sleep` casuali; avvisi 12/14/15 con
+  `deliver`, `away()` e `configured()` iniettati (l'avviso non usa `createNotifier`), `deliver` che
+  fallisce e poi riesce, e transizione `away` falso→vero.
+- `test/daemon-whatsapp.test.mjs` (nuovo): `whatsapp.step` nella catena del tick — messaggio MQTT
+  `whatsapp_limit` con i campi di G, `limitWarn` che passa `none`→`pending`→`delivered`, un errore di un
+  progetto non ferma gli altri.
+- `test/guard.test.mjs`: il caso 10.
+- Nessun test tocca `~/.yano`, `~/.ssh`, né chiama servizi reali.
+
+## L. File toccati
+
+Nuovi: `src/whatsapp.mjs`, `test/whatsapp.test.mjs`, `test/daemon-whatsapp.test.mjs`.
+Modificati: `bin/yano.mjs` (comandi e help), `src/daemon.mjs` (`whatsapp.step` nella catena del tick,
+warning G), `src/guard.mjs`, `test/guard.test.mjs`, `extension/yano.ts` (solo il ramo di presentazione
+`notify`/`whatsapp_limit`, I bis), `README.md` (sezione WhatsApp e elenco comandi), `docs/api-contract.md`
+(questo contratto).
+
+**Non** toccati: `src/herdr.mjs` e `test/orchestrator-tools.test.mjs` (nessuno strumento WhatsApp
+all'orchestratore, `ORCHESTRATOR_TOOLS` invariato); `src/notify.mjs` (l'avviso di tetto usa solo
+`notify.send` come `deliver`: `createNotifier` non è coinvolto, e la sua deduplica a 30 minuti non conta
+più nulla).
+
+## M. Cosa NON cambia
+
+- Il notificatore Telegram (`src/notify.mjs`) e il polling (`src/telegram.mjs`): WhatsApp è un canale
+  separato, non sostituisce gli avvisi.
+- Coda dei task (`src/queue.mjs`), playbook, passi del motore, broker e cassaforte.
+- `telegram.json`: nessun campo nuovo. Nessun nuovo messaggio MQTT oltre a `whatsapp_limit`.
+
+## N. Confine di sicurezza (perché il passo `security` non si salta)
+
+- **Segreti**: solo per nome nei file di stato; valore letto dalla cassaforte al momento dell'invio;
+  errori, log e audit sanificati (token, `Authorization`, `apikey`, URL). Test dedicato.
+- **Perimetro progetti**: destinatari, coda e audit stanno sotto `$YANO_HOME/whatsapp/<key>`, `0600`,
+  raggiunti solo con un progetto registrato e con nome derivato dal percorso (nessun `..`, nessun
+  percorso libero).
+- **Approvazione umana**: nessun percorso che invii senza `approve`, e approvare richiede un codice a
+  uso singolo che arriva **solo** sul Telegram dell'utente (hash su disco, scadenza 5 minuti, uso
+  singolo): il terminale non è più una prova e non conta se è un pty vero o finto. Gli agenti sono
+  esclusi da `yano whatsapp …` dal `guard`; non possono leggere
+  il codice, quindi non possono approvare. L'orchestratore non ha strumenti né shell per approvare: al
+  massimo riporta il comando all'utente.
+- **Nessuna elusione**: intervallo fisso dichiarato, nessun ritardo casuale, nessuna variazione per
+  sembrare umani; il tetto giornaliero è un limite duro e il superamento produce un avviso che invita
+  al canale ufficiale, non un aggiramento.
+- **Dati personali**: numeri mascherati nell'audit, testo dei messaggi non nell'audit, opt-out
+  immediato e definitivo.
+
+## O. Limiti dichiarati
+
+- La granularità reale dell'intervallo è il tick del motore (≤10 s): con `intervalSec: 1` due invii
+  possono distare fino a 10 s in più. Il minimo non viene mai violato.- Un crash **dopo** che il provider ha accettato e **prima** del salvataggio può duplicare un
+  messaggio: evolution non ha idempotenza lato server, Cloud API nemmeno. La finestra è di un invio.
+- Un messaggio già accettato dal provider non è revocabile: un opt-out che arriva mentre la POST è in
+  volo **attende** la risposta e poi annulla tutto il resto; quel messaggio è partito.
+- L'opt-out si registra via CLI/API del progetto: yano non espone un webhook pubblico per ricevere gli
+  STOP (il progetto li riceve e chiama `yano whatsapp optout`). Se serve, è un lavoro successivo.
+- Nessuna UI: chi non usa il terminale riceve l'avviso con il comando da lanciare. L'approvazione non
+  si delega, nemmeno all'orchestratore: è una scelta dell'utente, dal suo terminale.
+- La guardia è un'euristica sul bash degli agenti, come il resto di `src/guard.mjs`: un processo locale
+  che importa il modulo può al massimo **chiedere** un codice (che va su Telegram dell'utente), non
+  approvare: il codice è la prova e non è leggibile da codice.
+  Il codice richiede Telegram configurato: senza canale gli invii restano `pending_approval` (limite
+  dichiarato, non un aggiramento). Il codice viaggia in un messaggio Telegram: chi legge quella chat
+  legge il codice — è l'utente.
+- Il ramo `whatsapp_limit` dell'estensione è solo testo mostrato all'orchestratore: non ha un test
+  automatico (l'estensione si prova a mano in un pty, come gli altri rami `notify`); la parte
+  verificabile — evento MQTT con i campi giusti, `limitWarn` `none`→`pending`→`delivered`, `away` e
+  `configured` — sta in `test/daemon-whatsapp.test.mjs`.
+- Il tetto `cloud` (default e massimo 1000) è una scelta di yano: i limiti veri della Cloud API
+  dipendono dal numero e dalla qualità, e Meta può rispondere 429.
+---
+
+# Contratto — QA visuale: comando di avvio dichiarato (task t77)
+
+Il runner della QA visuale sapeva avviare solo app con `scripts.dev`/`scripts.start`. Ora il task può
+**dichiarare** il suo comando di avvio: nessuno script fittizio in `package.json`, nessun comando
+arbitrario letto da contenuti non fidati (piano, worktree, `package.json`). Vincolante per CLI,
+motore, estensione e test. Nessuna API HTTP nuova.
+
+## A. Dato persistito nel task
+
+`$YANO_HOME/tasks/<id>.json`:
+
+```json
+"appCommand": { "argv": ["node","bin/yano.mjs","page","serve","--host","127.0.0.1","--port","{port}"], "by": "…", "at": "ISO-8601" }
+```
+
+- `argv` è **argv**, mai una stringa di shell. `{port}` viene sostituito dalla porta riservata del task.
+- Chiave assente = nessun comando dichiarato (ripiego sugli script npm).
+- `summarize()` (e quindi `yano status`) espone `appCommand: {argv, by, at} | null`; `app` espone
+  solo il nome dell'app in modalità rilascio. Il campo persistito e letto dal runner è sempre
+  `appCommand`: i task storici con argv in `app` vengono migrati all'avvio del daemon (e all'op
+  `app`), cancellando il vecchio array anche se `appCommand` esiste già.
+- Il campo si chiama `appCommand` perché `task.app` è già il NOME dell'app in modalità rilascio
+  (stringa, t67, §E): i due non si toccano, e `--remove` non cancella la modalità rilascio.
+  La risposta MQTT dell'op resta `{app: string[]|null}` per compatibilità con CLI ed estensione.
+
+## B. Operazione MQTT `op:"app"`
+
+**Non è in `TEAM_OPS`**: un team in container non la legge né la comanda. `owns` limita ai team.
+
+| campo | tipo | note |
+|---|---|---|
+| `taskId` | string | obbligatorio |
+| `argv` | string[]? | il comando (omesso con `remove`) |
+| `remove` | boolean? | toglie il comando dichiarato |
+| `by` | string? | chi lo dichiara (default `env.owner()`) |
+
+Risposta `{app: string[]|null}`. Errori `{ok:false,error}`: task sconosciuto; comando mancante o non
+valido (il messaggio nomina la regola violata); `QA visuale in corso su <task>` (un passo in
+`visual_qa`); `il task non dichiara un comando di avvio` (remove senza comando).
+
+## C. CLI `yano app`
+
+```
+yano app <task> [--remove] -- <comando…>
+yano app <task> --remove
+```
+
+`--remove` è l'unico flag di yano della forma `<task>`. Tutto ciò che segue `--` è il comando del task e **non** passa da
+`splitArgs`: i suoi flag (`--port`, `--host`) non sono interpretati da yano. Senza `--` o senza
+comando: `uso: yano app <task> [--remove] -- <comando…>`. Le altre righe `yano app` (`list`, `add`,
+`env`: ambienti di sviluppo/staging/production, t67) usano `--config/--live/--no-live/--label` e
+non c'entrano con la QA visuale: il dispatcher sceglie dalla prima parola (`list|add|env` →
+ambienti, altrimenti `<task>` → comando di avvio; senza argomenti vale `list`). Tool orchestratore: `yano_app({taskId,
+argv?, remove?})`, stessa op; poi `yano_retry` per riprendere. `yano_app` è in
+`ORCHESTRATOR_TOOLS` (18) e quindi davvero passato con `--tools`.
+
+## D. Validazione (fail-closed, pura, in `src/engine.mjs`)
+
+- `argv` array di 1–16 stringhe non vuote, massimo 200 caratteri ciascuna, senza NUL/CR/LF.
+- `argv[0]` in allowlist, **senza separatori di percorso**: `node`, `npm`, `pnpm`, `yarn`, `bun`,
+  `deno`, `python`, `python3`, `ruby`, `php`, `dotnet`. **`npx` non c'è**: scarica ed esegue
+  pacchetti remoti, cioè codice scelto dagli argomenti (rifiutato e documentato).
+- Nessun argomento con percorso assoluto o segmento `..`.
+- **Flag del runtime: allowlist per posizione, non blacklist.** Gli argomenti che iniziano con `-`
+  prima del primo argomento che non è un flag (il programma, o il sottocomando come `run`) sono
+  ammessi solo se nella tabella `RUNTIME_FLAGS` del runtime: `[]` per node, npm, pnpm, yarn, bun,
+  deno, dotnet; `-S/-t` per php; `-w` per ruby; `-u/-B/-O/-m` per python e python3. Tutto il resto
+  è rifiutato. Così le forme che eseguono codice preso dagli argomenti (`--eval=…`, `--print=…`,
+  `--import data:…`, `--require`/`-r`, `-e`/`-c`/`-p` anche attaccate al codice come `-e1` e
+  `-cprint(1)`) non passano, e non ne entra una nuova senza toccare la tabella. I flag **dopo** il
+  programma sono argomenti dell'app (es. `--port`), non del runtime.
+- **Sottocomandi: allowlist (`RUNTIME_SUBCOMMANDS`).** npm, pnpm e yarn: `run`, `start`, `test`;
+  bun, deno e dotnet: `run`. Fuori restano i **lanciatori** che eseguono un programma o un pacchetto
+  scelto dagli argomenti: `npm exec` (`npm exec -- node -e …` esegue davvero), `npm x`, `pnpm dlx`,
+  `pnpm exec`, `yarn dlx`, `bun x`, `deno eval`, `bun eval`. Un runtime senza tabella (node, python,
+  ruby, php) ha il programma come primo argomento non-flag e tutto il resto sono argomenti dell'app.
+- `spawn(comando, argv, …)` con array: **mai** `sh -c`. La validazione si ripete nel runner (il
+  daemon non è l'unico ingresso). Un comando non valido non scrive e non esegue niente.
+- Forme ammesse dalla tabella, provate nei test: `node bin/yano.mjs page serve --host 127.0.0.1
+  --port {port}`, `npm run dev -- --port {port}`, `npm start`, `pnpm run dev`, `yarn run dev`,
+  `bun run main.ts`, `dotnet run --urls http://127.0.0.1:{port}`, `python3 -m http.server {port}`,
+  `php -S 127.0.0.1:{port}`, `deno run --allow-net main.ts`.
+- **Limite dichiarato**: un flag o sottocomando utile ma fuori tabella (es. `node
+  --enable-source-maps`, `yarn dev` senza `run`, `php -d`, `npx`) viene rifiutato con un messaggio
+  che nomina l'argomento e ciò che è ammesso: si allarga la tabella in `src/engine.mjs`, non si
+  aggira nel task.
+
+## E. Runner (`src/visual/checks.mjs`, `src/visual.mjs`, `src/daemon.mjs`)
+
+- **Precedenza**: comando dichiarato nel task → `npm run dev` → `npm start` → errore.
+- **Ambiente isolato**: `cwd = task.worktree ?? task.root`; `HOME`, `YANO_HOME`, `YANO_WORK`, `TMPDIR`
+  dentro `<cartella>/.yano/`; le `YANO_*` ereditate dal motore (es. `YANO_TEAM_TOKEN`) **non**
+  passano al figlio; `PORT=<task.port>` e `HOST=127.0.0.1`.
+- **Porta**: `{port}` ↔ `task.port`; si sonda sempre `http://127.0.0.1:<task.port>/`. Un comando che
+  non usa `{port}` deve ascoltare la stessa porta, altrimenti la QA fallisce con log e motivo.
+- **Log**: stdout+stderr in `<cartella>/.yano/visual/app.log`, fuori da git, troncato a ogni giro. Nel
+  rapporto solo il percorso relativo e il motivo (spawn/HTTP), mai il contenuto.
+- **Stop**: `spawn` detached, `SIGTERM` al gruppo, `SIGKILL` dopo 3 s (timer non referenziato).
+- **Nel container** il comando arriva come argv di `docker exec` (`--app-json '<json>'`), mai come
+  file del worktree.
+- **Senza comando né script**: `nessun comando di avvio: in package.json mancano scripts.dev e
+  scripts.start e il task non dichiara un comando; dichiaralo con "yano app <task> -- node <script>
+  --port {port}" (log: .yano/visual/app.log)`. Le misure restano `not_run` + `notTried`, stato
+  `failed`: niente auto-retry, il coordinatore corregge e riprende con `retry`.
+
+## F. QA, chiave e URL di prova
+
+- URL sempre `http://127.0.0.1:<task.port>/`: nessun URL esterno.
+- Chiave dei modelli: `YANO_VISUAL_LLM` + `YANO_TEAM_TOKEN` (box/gateway) oppure
+  `~/.pi/agent/models.json` sul Mac. `YANO_VISUAL_MODELS`, `YANO_VISUAL_MAX_CALLS`,
+  `YANO_VISUAL_TIMEOUT_MS` invariati.
+- Screenshot inviati solo se URL locale, `NODE_ENV !== "production"` e `YANO_VISUAL !== "off"`.
+  Nessuna chiave né valore nel rapporto o nel log.
+- Nei test le chiavi finte si costruiscono a pezzi (`["sk","finta",tag].join("-")`).
+
+## G. Criteri di accettazione e test
+
+1. `test/visual-app.test.mjs`: app Node senza script npm; PRIMA l'errore nomina `package.json` e
+   `yano app`, DOPO la dichiarazione la fixture risponde 200 su `127.0.0.1:3110`, `/env` mostra
+   l'ambiente confinato, il log porta il marcatore, `stop()` chiude la porta; `runVisual` arriva a
+   `status:"ok"` con 3 misure desktop + 6 mobile `passed` (pagine e modelli finti, nessun browser);
+   fail-closed (`sh -c`, `/etc/passwd`, `../x`, `-e`, `[]`, non stringhe); engine
+   scrive/sostituisce/rimuove `task.appCommand`, espone `summarize().appCommand` e migra il comando
+   storico da `app` prima delle stesse misure; il comando non tocca il NOME in `task.app`
+   (modalità rilascio, t67).
+2. `test/cli-args.test.mjs`: `SPECS.app`, `CASES.app`, `parseApp` con il taglio su `--`, i flag del
+   comando non interpretati, `--remove`, task mancante; guardia SPECS/dispatch/USAGE verde.
+3. `test/daemon-visual.test.mjs`: `op:"app"` persiste `task.appCommand` nel file del task, un argv non valido
+   è rifiutato e il file resta identico.
+4. `test/orchestrator-tools.test.mjs`: `yano_app` in `ORCHESTRATOR_TOOLS` (18), script di lancio con
+   18 strumenti nel pty, estensione che registra `yano_app` e manda `op:"app"`.
+5. `test/orchestrator-isolation.test.mjs`, `test/visual.test.mjs`, `test/visual-dom.test.mjs`:
+   rieseguiti (elenco orchestratore e runner toccati).
+
+## H. Ripresa di un task già esistente (t66)
+
+Nessuna modifica al worktree o al branch del task:
+
+```
+yano app t66 -- node bin/yano.mjs page serve --host 127.0.0.1 --port 3100
+yano retry t66 "comando di avvio dichiarato per la pagina di stato: riprova la QA visuale"
+```
+
+Se la porta riservata è diversa: `--port {port}`, che il runner sostituisce con `task.port`.
+
+## I. Limiti dichiarati
+
+- Il comando esegue codice del worktree (`node bin/yano.mjs`): attendibile quanto il task approvato dal
+  coordinatore, non di più. L'allowlist evita shell e percorsi esterni, **non è una sandbox**.
+- `HOME` isolato: chi cerca una configurazione globale nella home non la trova (scelta di sicurezza).
+- Il ripiego npm resta invariato (esegue script del worktree): confine preesistente, non introdotto qui.
+- L'estensione TS non ha test unitari: il cablaggio è coperto dall'assert statico e dal pty; l'op dal
+  test MQTT.
+---
 
 # Contratto v34 — risolutore 2FA nel broker (task t69)
 

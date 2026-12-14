@@ -11,6 +11,7 @@ import { freePort } from './ports.mjs';
 const tmp = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'yano-vault-'));
 process.env.YANO_HOME = path.join(tmp, 'home');
 process.env.YANO_WORK = path.join(tmp, 'work');
+// Una porta libera ogni volta: più suite nello stesso container, o un broker rimasto da prima, non si pestano.
 process.env.YANO_VAULT_PORT = String(await freePort()); // porta effimera: niente collisioni in parallelo
 
 const vault = await import('../src/vault.mjs');

@@ -2,11 +2,14 @@
 // Solo calcolo: nessun LLM, nessun effetto fuori dai file che riceve.
 import fs from "node:fs";
 
-export const DEFAULT_TOKENS = 120000;
+// 80k: ogni inferenza rilegge tutto il contesto; i dati reali (2,7 miliardi di token letti dalla cache) lo pagano.
+export const DEFAULT_TOKENS = 80000;
+// La finestra che pi attribuisce a un modello che non conosce: quella del provider llmproxy.
+export const DEFAULT_WINDOW = 1000000;
 // Il minimo che pi tiene da parte per la risposta: sotto, la soglia scenderebbe troppo.
 export const RESERVE = 16384;
 
-// La soglia configurabile: YANO_CONTEXT_TOKENS se è un intero positivo scritto in cifre, altrimenti 120000.
+// La soglia configurabile: YANO_CONTEXT_TOKENS se è un intero positivo scritto in cifre, altrimenti 80000.
 export function compactTokens(value = process.env.YANO_CONTEXT_TOKENS) {
   const n = typeof value === "number" ? value : /^\s*\d+\s*$/.test(String(value ?? "")) ? Number(value) : NaN;
   return Number.isInteger(n) && n > 0 ? n : DEFAULT_TOKENS;
@@ -22,8 +25,14 @@ export function compactionFor(models = [], threshold = compactTokens()) {
     if (!m?.id || !Number.isInteger(window) || !(window - threshold > RESERVE)) continue;
     modelOverrides[`llmproxy/${m.id}`] = { reserveTokens: window - threshold };
   }
+  // Gli agenti partono con il nome VERO del modello (--model z-ai/glm-…): pi non lo conosce, lo costruisce
+  // dalla finestra del provider (1M) e un override con chiave "llmproxy/llmproxy" non lo raggiunge mai.
+  // Senza una soglia globale pi compatta a finestra - 16384 (~984k): i contesti arrivavano a 900k token.
+  const window = Math.max(0, ...models.map((m) => (Number.isInteger(m?.contextWindow) ? m.contextWindow : 0)));
+  const globalWindow = window || DEFAULT_WINDOW;
   return {
     enabled: true,
+    ...(globalWindow - threshold > RESERVE ? { reserveTokens: globalWindow - threshold } : {}),
     keepRecentTokens: 20000,
     // Rete di sicurezza se l'estensione non è attiva: reserveTokens grandi alzerebbero il tetto del riepilogo.
     summaryMaxTokens: 8000,
@@ -52,4 +61,11 @@ export function readModels(file) {
   } catch {
     return [];
   }
+}
+
+// Rete di sicurezza: se pi non compatta da solo, lo fa l'estensione. Scatta quando il contesto supera
+// la soglia di `factor` volte (default 1,25) e non si è già provato da meno di `gapMs` (default 2 minuti).
+export function mustForceCompaction({ tokens, threshold = compactTokens(), last = 0, now = Date.now(), factor = 1.25, gapMs = 120000 } = {}) {
+  if (!Number.isFinite(tokens) || tokens <= threshold * factor) return false;
+  return now - last >= gapMs;
 }

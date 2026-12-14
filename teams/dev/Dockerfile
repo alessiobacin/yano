@@ -19,6 +19,8 @@ ENV CHROME_PATH=/usr/local/bin/chrome
 COPY bin ./bin
 COPY src ./src
 COPY extension ./extension
+# src/toolout.mjs importa il redattore del broker: senza questo file l'estensione non si carica.
+COPY broker/lib/redact.mjs ./broker/lib/redact.mjs
 COPY playbooks ./playbooks
 COPY teams/advisor.md ./teams/advisor.md
 COPY teams/${TEAM} ./teams/${TEAM}

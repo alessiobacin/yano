@@ -282,7 +282,7 @@ test("(a) durante la suite di un controllo la coda risponde, e la review arriva 
   // Il passo dei test salva il rapporto del commit che ha davvero eseguito: file e cache sono i suoi,
   // non la promessa di `ensureReport`.
   const live1 = daemon.tasks.get(task.id);
-  assert.equal(live1.tests?.file, path.join(project, ".yano", "tests", `${sha}.json`), "testsStep salva il percorso del rapporto");
+  assert.equal(fs.realpathSync(live1.tests?.file), fs.realpathSync(path.join(project, ".yano", "tests", `${sha}.json`)), "testsStep salva il percorso del rapporto");
   assert.equal(live1.tests?.commit, sha);
   assert.ok(items().some((i) => i.id === added.data.item.id), "la voce aggiunta durante la suite resta");
 });

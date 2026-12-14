@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { TYPES, recipe } from "./development.mjs";
 
@@ -43,14 +44,26 @@ export const loadPlaybook = (name, team) => {
 };
 export const teamPlaybooks = (team) => (team.playbooks ?? [team.playbook]).map((p) => loadPlaybook(p, team.name));
 // Le regole si controllano sulla vista risolta (contratto v32, B-bis): con i livelli il team non scrive i modelli.
+// Eccezione una tantum, solo dell'utente: ~/.yano/eccezione-advisor.json {"fino": ISO, "motivo": "...", "da": "..."}.
+// Copre soltanto "advisor uguale a chi controlla" e scade da sola; ogni altra regola resta intera.
+export const advisorExceptionActive = (file = path.join(HOME, "eccezione-advisor.json"), now = Date.now()) => {
+  try {
+    const e = JSON.parse(fs.readFileSync(file, "utf8"));
+    return Boolean(e.motivo && e.da && Date.parse(e.fino) > now);
+  } catch {
+    return false;
+  }
+};
 export const teamRuleErrors = (team, levels = loadLevels()) => [...new Set(teamPlaybooks(team).flatMap((p) => {
   try {
     return modelRuleErrors(resolveTeam(team, p, levels), p);
   } catch (err) {
     return [err.message];
   }
-}))];
+}))].filter((e) => !(advisorExceptionActive() && /^advisor e .* \(che controlla\) usano lo stesso modello/.test(e)));
 export const AUTO_MODEL = "llmproxy";
+// Un router (es. orcarouter/free) sceglie lui il modello: il nome servito può essere diverso da quello chiesto.
+export const isRouterModel = (id) => /^orcarouter\//.test(String(bareModel(id) ?? ""));
 // Lo stesso modello può arrivare come "x", "group:x" o "x@account": si confronta il nome.
 export const bareModel = (id) => id?.replace(/^[^:\/]+:/, "").replace(/@[^@]*$/, "");
 
@@ -84,7 +97,40 @@ export function loadLevels(file = levelsFile) {
   }
   if (raw?.version !== 1) throw new Error(`levels.json: version ${raw?.version ?? "assente"} non supportata (serve 1)`);
   const pick = (k) => raw[k] ?? DEFAULT_LEVELS[k];
-  return { orchestrator: pick("orchestrator"), manager: pick("manager"), workers: Array.isArray(raw.workers) ? [...raw.workers] : [...DEFAULT_LEVELS.workers], advisor: pick("advisor") };
+  const declared = { orchestrator: pick("orchestrator"), manager: pick("manager"), workers: Array.isArray(raw.workers) ? [...raw.workers] : [...DEFAULT_LEVELS.workers], advisor: pick("advisor"), ...(Array.isArray(raw.reserve) ? { reserve: [...raw.reserve] } : {}) };
+  // Fallback attivo (src/fallback.mjs): vale solo se è stato calcolato su questo stesso levels.json.
+  // Un cambio fatto dall'utente al file annulla il fallback, che il motore ricalcola se serve.
+  if (file === levelsFile && !declaredOnly) {
+    const active = readActive();
+    if (active && active.base === levelsHash(file)) return { ...active.levels, ...(active.mode ? { mode: active.mode } : {}), ...(declared.reserve ? { reserve: declared.reserve } : {}) };
+  }
+  return declared;
+}
+
+// I livelli come li ha scritti l'utente, senza il fallback: servono a chi lo calcola e a `yano model`.
+let declaredOnly = false;
+export function loadDeclaredLevels(file = levelsFile) {
+  declaredOnly = true;
+  try { return loadLevels(file); } finally { declaredOnly = false; }
+}
+export const activeLevelsFile = path.join(HOME, "levels-active.json");
+export const levelsHash = (file = levelsFile) => {
+  try { return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex").slice(0, 16); } catch { return "assente"; }
+};
+export function readActive(file = activeLevelsFile) {
+  try {
+    const a = readJson(file);
+    return a?.version === 1 && a.levels ? a : null;
+  } catch { return null; }
+}
+// Scrive o toglie il fallback attivo (atomico, 0600). `swaps` vuoto = si torna ai livelli dichiarati.
+export function writeActive({ levels, swaps, mode = null }, { file = activeLevelsFile, base = levelsHash(), now = new Date() } = {}) {
+  if (!swaps?.length && !mode) { try { fs.unlinkSync(file); } catch { /* già assente */ } return null; }
+  const data = { version: 1, base, since: now.toISOString(), swaps, ...(mode ? { mode } : {}), levels: { orchestrator: levels.orchestrator, manager: levels.manager, workers: [...levels.workers], advisor: levels.advisor } };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+  fs.renameSync(`${file}.tmp`, file);
+  return data;
 }
 
 // Solo id di modello: 0600 come gli altri file di yano, e la scrittura è atomica.
@@ -99,12 +145,14 @@ export function levelsErrors(levels) {
   const errors = [];
   for (const k of ["orchestrator", "manager", "advisor"]) {
     const m = levels[k];
+    if (k === "advisor" && m === null && levels.mode) continue;
     if (!validModelId(m)) errors.push(`${k}: modello non valido: ${m ?? "(manca)"}`);
     else if (m === AUTO_MODEL) errors.push(`${k}: serve un modello esplicito (con "${AUTO_MODEL}" non si sa chi risponde)`);
     else if (isFreeModel(m)) errors.push(freeModelError(m));
   }
   const workers = levels.workers ?? [];
-  if (!workers.length || workers.length > 8 || workers.some((m) => !validModelId(m)) || new Set(workers.map(bareModel)).size !== workers.length)
+  if ((levels.reserve ?? []).some((m) => !validModelId(m))) errors.push("reserve: modello non valido");
+  if (!workers.length || workers.length > 8 || workers.some((m) => !validModelId(m)) || (levels.mode !== "solo" && new Set(workers.map(bareModel)).size !== workers.length))
     errors.push("servono almeno un modello lavoratore, senza doppioni");
   return errors;
 }
@@ -146,7 +194,7 @@ export function resolveTeam(team, playbook, levels = loadLevels()) {
   for (const role of roles.filter((r) => !taken.has(r)).sort((a, b) => edges.get(b).size - edges.get(a).size)) {
     const start = authors.has(role) ? Math.min(1, workers.length - 1) : 0;
     const order = [...workers.slice(start), ...workers.slice(0, start)];
-    const used = new Set([...edges.get(role)].map((r) => bareModel(taken.get(r))).filter(Boolean));
+    const used = levels.mode === "solo" ? new Set() : new Set([...edges.get(role)].map((r) => bareModel(taken.get(r))).filter(Boolean));
     const pick = order.find((m) => !used.has(bareModel(m)));
     if (pick) taken.set(role, pick);
     else left.push(role);
@@ -154,8 +202,9 @@ export function resolveTeam(team, playbook, levels = loadLevels()) {
   // Nessun ruolo resta senza modello: una risoluzione incompleta è un errore, mai un ripiego.
   if (left.length) throw new Error(`servono più di ${workers.length} modelli lavoratori: ${left.join(", ")}`);
   for (const [role, model] of taken) agents[role].model = model;
-  const advisor = team.advisor?.model === null ? null : { maxPerStep: 2, maxPerTask: 5, ...team.advisor, model: team.advisor?.model ?? levels.advisor };
-  return { ...team, agents, advisor, manager: taken.get(playbook.escalateTo) ?? levels.manager };
+  const advisorModel = team.advisor?.model === null ? null : (team.advisor?.model ?? levels.advisor ?? null);
+  const advisor = advisorModel === null ? null : { maxPerStep: 2, maxPerTask: 5, ...team.advisor, model: advisorModel };
+  return { ...team, agents, advisor, manager: taken.get(playbook.escalateTo) ?? levels.manager, ...(levels.mode ? { mode: levels.mode } : {}) };
 }
 
 // Ciò che il task congela alla creazione: i modelli di ogni ruolo, advisor e manager (v32, B-bis).
@@ -166,6 +215,7 @@ export function snapshotModels(team, playbook, levels = loadLevels()) {
     advisor: view.advisor?.model ?? null,
     manager: view.manager,
     levels: { manager: levels.manager, workers: [...(levels.workers ?? [])], advisor: levels.advisor },
+    ...(levels.mode ? { mode: levels.mode } : {}),
   };
 }
 
@@ -186,7 +236,7 @@ export function levelsRuleErrors(levels) {
  * solo — `levels.json` per un livello, `team.json` per l'eccezione. Lista e sonda sono iniettabili:
  * i test non chiamano la rete e senza lista non si cambia niente.
  */
-export async function setModel(args, { listModels, probeModel, levels = loadLevels() } = {}) {
+export async function setModel(args, { listModels, probeModel, levels = loadDeclaredLevels() } = {}) {
   const LEVELS = ["orchestrator", "manager", "workers", "advisor"];
   const [what, ...rest] = args;
   if (!what) throw new Error("uso: yano model set orchestrator|manager|advisor|workers <modello> | <team> <ruolo> <modello|off>");
@@ -314,6 +364,7 @@ function ruleErrors(team, playbook) {
     if (!agent.model || agent.model === AUTO_MODEL) errors.push(`${role}: serve un modello esplicito (con "${AUTO_MODEL}" non si sa chi risponde)`);
   }
   const pair = (author, checker, step) => {
+    if (team.mode === "solo") return;
     if (!checker) errors.push(`passo ${step}: nessuno controlla il lavoro di ${author}`);
     else if (bareModel(model(author)) === bareModel(model(checker))) errors.push(`passo ${step}: ${author} e ${checker} usano lo stesso modello (${model(author)})`);
   };

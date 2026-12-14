@@ -133,6 +133,12 @@ const newTask = async () => {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, `export const n = ${counters.writes};\n`);
         result.files = [path.relative(task.worktree, file)];
+        // Dopo il difetto della QA la correzione porta il suo test (regola 5: correzione → controllo).
+        if (step === "backend" && counters.qa >= 1) {
+          const spec = path.join(task.worktree, "src", "limite.test.js");
+          fs.writeFileSync(spec, "// caso limite\n");
+          result.files.push(path.relative(task.worktree, spec));
+        }
       }
       if (step === "qa" && ++counters.qa === 1) {
         result.verdict = "failed";
