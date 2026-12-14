@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startApp, waitForApp } from "../src/visual/checks.mjs";
-import { startCommandError, setStartCommand, summarize } from "../src/engine.mjs";
+import { migrateStartCommand, startCommandError, setStartCommand, summarize } from "../src/engine.mjs";
 import { runVisual } from "../src/visual.mjs";
 
 const PORT = 3110;
@@ -90,7 +90,7 @@ test("fail-closed: shell, percorsi esterni, .. e flag di codice non passano, nes
 
 test("engine: setStartCommand scrive, sostituisce, rimuove e summarize lo mostra", () => {
   const task = { id: "t1", log: [], history: [], playbook: { steps: [{ id: "s1" }] }, steps: { s1: { status: "queued" } } };
-  assert.equal(summarize(task).app, null);
+  assert.equal(summarize(task).appCommand, null);
   assert.ok(setStartCommand(task, ["sh", "-c", "x"], {}).error, "comando non valido rifiutato");
   assert.equal(task.appCommand, undefined, "un comando non valido non scrive niente");
 
@@ -99,7 +99,7 @@ test("engine: setStartCommand scrive, sostituisce, rimuove e summarize lo mostra
   assert.deepEqual(task.appCommand.argv, ["node", "server.mjs", "--port", "{port}"]);
   assert.equal(task.appCommand.by, "utente");
   assert.ok(task.appCommand.at);
-  assert.deepEqual(summarize(task).app, ["node", "server.mjs", "--port", "{port}"]);
+  assert.deepEqual(summarize(task).appCommand.argv, ["node", "server.mjs", "--port", "{port}"]);
   assert.ok(task.history.some((h) => h.type === "app"), "la dichiarazione resta nel diario");
 
   const two = setStartCommand(task, ["npm", "run", "start"], {});
@@ -108,7 +108,26 @@ test("engine: setStartCommand scrive, sostituisce, rimuove e summarize lo mostra
   const none = setStartCommand(task, [], { remove: true });
   assert.equal(none.app, null);
   assert.equal(task.appCommand, undefined);
-  assert.equal(summarize(task).app, null);
+  assert.equal(summarize(task).appCommand, null);
+});
+
+test("migrazione: il comando storico in app diventa appCommand; il nome app non si tocca", () => {
+  const argv = ["node", "bin/yano.mjs", "page", "serve", "--port", "{port}"];
+  const old = { id: "t66", app: argv, log: [], history: [], playbook: { steps: [] }, steps: {} };
+  assert.equal(migrateStartCommand(old), true);
+  assert.deepEqual(old.appCommand.argv, argv);
+  assert.equal(old.app, undefined);
+  assert.deepEqual(summarize(old).appCommand.argv, argv);
+  assert.ok(old.history.some((h) => h.type === "app" && /migrato/i.test(h.text)));
+  assert.equal(migrateStartCommand(old), false, "la migrazione è idempotente");
+  const both = { id: "t66b", app: argv, appCommand: { argv: ["npm", "start"] }, log: [], history: [], playbook: { steps: [] }, steps: {} };
+  assert.equal(migrateStartCommand(both), true, "anche un doppio campo storico perde app");
+  assert.equal(both.app, undefined);
+  assert.deepEqual(both.appCommand.argv, ["npm", "start"], "il campo canonico già presente non viene sovrascritto");
+  const named = { id: "t9", app: "sito", log: [], history: [], playbook: { steps: [] }, steps: {} };
+  assert.equal(migrateStartCommand(named), false);
+  assert.equal(named.app, "sito");
+  assert.equal(summarize(named).app, "sito");
 });
 
 test("engine: il comando di avvio non tocca il nome dell'app in modalità rilascio", () => {
@@ -147,7 +166,7 @@ function fakeSession() {
   });
 }
 
-test("runVisual: senza comando fallisce e lo dice; col comando dichiarato arriva a ok", { timeout: 40_000 }, async () => {
+test("runVisual: senza comando fallisce; il comando storico app migrato avvia l'app e fa le misure", { timeout: 40_000 }, async () => {
   const dir = project({});
   fs.copyFileSync(FIXTURE, path.join(dir, "server.mjs"));
   const deps = {
@@ -163,8 +182,10 @@ test("runVisual: senza comando fallisce e lo dice; col comando dichiarato arriva
   assert.equal(first.status, "failed");
   assert.match(first.errors.join("\n"), /yano app/);
 
-  const app = ["node", "server.mjs", "--port", "{port}"];
-  const report = await runVisual({ dir, port: PORT, plan: "", app, deps });
+  const legacy = { id: "t66", app: ["node", "server.mjs", "--port", "{port}"], log: [], history: [], playbook: { steps: [] }, steps: {} };
+  assert.equal(migrateStartCommand(legacy), true);
+  const report = await runVisual({ dir, port: PORT, plan: "", app: legacy.appCommand.argv, deps });
+  assert.equal(legacy.app, undefined);
   assert.equal(report.status, "ok", JSON.stringify(report.errors));
   const passed = report.measures.filter((m) => m.status === "passed").map((m) => m.id);
   assert.equal(passed.filter((id) => id.startsWith("desktop-")).length, 3);

@@ -294,10 +294,20 @@ test("failover: il modello caduto passa a un candidato valido, solo nello snapsh
   assert.deepEqual(engine.snapshotRuleErrors(t), [], "controllo incrociato intatto");
 });
 
-test("failover: nessun sostituto valido, lo snapshot resta com'era", () => {
+test("failover: senza sostituto indipendente il task prosegue in modalità solo, con un modello solo", () => {
+  const t = failFixture();
+  const r = engine.failoverTask(t, NEMO, [FREE, DEEP]);
+  assert.equal(r.ok, true);
+  assert.equal(r.degraded, true);
+  assert.equal(t.models.mode, "solo");
+  assert.equal(engine.snapshotRuleErrors(t).length, 0);
+  assert.ok(r.roles.every((role) => t.pendingModels || t.models.agents[role]));
+});
+
+test("failover: se non c'è nessun modello a pagamento diverso da quello caduto, resta un errore e lo snapshot è intatto", () => {
   const t = failFixture();
   const before = JSON.stringify(t.models);
-  const r = engine.failoverTask(t, NEMO, [FREE, DEEP]);
+  const r = engine.failoverTask(t, NEMO, [FREE]);
   assert.equal(r.ok, false);
   assert.match(r.error, /nessun sostituto valido/);
   assert.equal(JSON.stringify(t.models), before);

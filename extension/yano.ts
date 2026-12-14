@@ -15,7 +15,7 @@ export default async function (pi: ExtensionAPI) {
   const { compactionSummary, worktreeFiles } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "summary.mjs")).href);
   const procs = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "procs.mjs")).href);
   const { createToolGuard, timeoutText } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolguard.mjs")).href);
-  const { cacheSessionId } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
+  const { cacheSessionId, mustForceCompaction, compactTokens } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
   const { shorten, saveFull, failedOf } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolout.mjs")).href);
   const memoryApi = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "memory.mjs")).href);
   // llmProxy ritrova la cache dei prompt solo con una sessione stabile: quella del passo pi.
@@ -133,11 +133,33 @@ export default async function (pi: ExtensionAPI) {
   // un'altra inferenza. Perdita dichiarata: la narrazione della conversazione precedente.
   pi.on("session_before_compact", async (event: any) => {
     const prep = event.preparation ?? {};
-    // Senza incarico (l'orchestratore che parla con l'utente) vale il riepilogo normale di pi.
-    if (!brief) return;
+    // Senza incarico (l'orchestratore): niente inferenza. Il riepilogo di pi falliva ("generation hit the token cap")
+    // e il contesto arrivava a 884k token. Si tiene il riepilogo precedente (tagliato) e si rimanda allo stato vero.
+    if (!brief) {
+      const old = String(prep.previousSummary ?? "").slice(0, 6000);
+      const summary = (old ? old + "\n\n" : "") + "## Compattazione automatica\nLa cronologia più vecchia è stata scartata senza riassumerla. Lo stato vero si rilegge con yano_health, la coda con yano queue e i task con yano_status.";
+      return { compaction: { summary, firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: { auto: true } } };
+    }
     const summary = compactionSummary({ title: stepContext.title ?? "", brief, context: stepContext, dirtyFiles: worktreeFiles(process.cwd()), actions: used.actions, previous: prep.previousSummary ?? "" });
     return { compaction: { summary, firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: { step: stepContext.step ?? null, round: stepContext.round ?? null } } };
   });
+  // Rete di sicurezza: l'orchestratore era a 884k token con la soglia a 80k e pi non compattava.
+  // Se il contesto supera di un quarto la soglia, compatta l'estensione; l'esito va in ~/.yano/compaction.log.
+  let lastForced = 0;
+  const forceCompaction = (_event: any, context: any) => {
+    try {
+      const tokens = context?.getContextUsage?.()?.tokens;
+      if (!mustForceCompaction({ tokens, threshold: compactTokens(), last: lastForced })) return;
+      lastForced = Date.now();
+      const note = (m: string) => { try { fs.appendFileSync(path.join(process.env.YANO_HOME ?? path.join(os.homedir(), ".yano"), "compaction.log"), `${new Date().toISOString()} ${me} ${m}\n`); } catch {} };
+      note(`contesto a ${tokens} token: compattazione forzata`);
+      context.compact({ onComplete: () => note("compattazione riuscita"), onError: (e: any) => note(`compattazione fallita: ${e?.message ?? e}`) });
+    } catch {}
+  };
+  pi.on("turn_end", async (event: any, context: any) => forceCompaction(event, context));
+  pi.on("agent_settled", async (event: any, context: any) => forceCompaction(event, context));
+  // Anche a sessione ripresa: un orchestratore fermo non fa turni e il contesto resterebbe enorme.
+  pi.on("session_start", async (event: any, context: any) => { setTimeout(() => forceCompaction(event, context), 5000); });
   pi.on("session_compact", async () => { usage = addUsage(usage, { compactions: 1 }); });
   const seen = new Set<string>();
   // Ultimo testo dell'orchestratore: se è una domanda e l'utente non c'è, parte l'avviso.
@@ -247,6 +269,8 @@ export default async function (pi: ExtensionAPI) {
         // Dopo una seconda bocciatura prima si ascolta l'advisor, poi si lavora.
         if (m.advise) consult(m.assignmentId, m.advise).then((r) => current?.id === m.assignmentId && say(r.advice ? `${given}\n\n${r.advice}` : given));
         else say(given);
+      } else if (m.type === "progress_request" && current?.id === m.assignmentId) {
+        say(m.text);
       } else if (m.type === "hurry" && current?.id === m.assignmentId) {
         say(m.text);
       } else if (m.type === "cancel" && current?.id === m.assignmentId) {
@@ -302,7 +326,16 @@ export default async function (pi: ExtensionAPI) {
 
   if (me === "orchestrator") {
     const tell = (msg: object) => client?.connected && call(msg).catch(() => {});
-    pi.on("agent_start", async () => void (spoken = ""));
+    // Tetto di turni per richiesta: senza questo il modello continua a chiamare yano_status/yano_health a vuoto.
+    let runTurns = 0;
+    const maxTurns = Number(process.env.YANO_ORCH_TURNS) > 0 ? Number(process.env.YANO_ORCH_TURNS) : 6;
+    pi.on("agent_start", async () => { spoken = ""; runTurns = 0; });
+    pi.on("turn_end", async (_event: any, context: any) => {
+      if (++runTurns <= maxTurns) return;
+      try { fs.appendFileSync(path.join(process.env.YANO_HOME ?? path.join(os.homedir(), ".yano"), "compaction.log"), `${new Date().toISOString()} orchestrator fermato dopo ${runTurns} turni in una richiesta\n`); } catch {}
+      runTurns = 0;
+      try { context.abort(); } catch {}
+    });
     pi.on("agent_settled", async () => {
       if (spoken) tell({ op: "said", text: spoken });
       spoken = "";
@@ -628,6 +661,21 @@ export default async function (pi: ExtensionAPI) {
       if (!current) return text("Nessun incarico aperto.");
       const r = await consult(current.id, "richiesta dell'agente", p.question);
       return text(r.advice ?? `Consulenza non disponibile: ${r.why}. Prosegui da solo.`);
+    },
+  });
+  pi.registerTool({
+    name: "yano_progress",
+    label: "yano progress",
+    description: "Dichiara a che punto sei sull'incarico: percentuale di lavoro fatta e minuti che mancano. Il manager te lo chiede quando l'incarico supera la stima; chiamalo subito, poi riprendi il lavoro.",
+    parameters: Type.Object({
+      percent: Type.Number({ description: "lavoro fatto, da 0 a 100" }),
+      remainingMin: Type.Number({ description: "minuti che ancora servono per consegnare" }),
+      note: Type.Optional(Type.String({ description: "una riga: cosa manca, o cosa ti blocca" })),
+    }),
+    async execute(_id, p) {
+      if (!current) return text("Nessun incarico aperto.");
+      const r: any = await call({ op: "progress", taskId, role, assignmentId: current.id, percent: p.percent, remainingMin: p.remainingMin, note: p.note ?? "" });
+      return text(r?.accepted ? "Avanzamento registrato. Riprendi il lavoro." : `Non registrato: ${r?.why ?? "errore"}.`);
     },
   });
   pi.registerTool({

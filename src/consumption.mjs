@@ -81,6 +81,35 @@ export function checkLive(beats, lim = limits(), noCache = () => false) {
   return out;
 }
 
+/**
+ * Tetti duri: oltre i limiti di controllo (× YANO_HARD_FACTOR, 1 di norma: blocco a 100%) l'agente al lavoro si ferma.
+ * Il resto di questo file avvisa soltanto; qui si smette di spendere. Numeri e soglie, nessun LLM.
+ * Ritorna [{ id, taskId, role, why }] degli agenti da fermare.
+ */
+export function hardStops(beats, tasks, lim = limits()) {
+  const mult = envNum("YANO_HARD_FACTOR", 1);
+  const byId = new Map([...(tasks ?? [])].map((t) => [t.id, t]));
+  const out = [];
+  for (const [id, b] of beats ?? []) {
+    if (!b?.busy || !b.usage) continue;
+    const [taskId, role] = String(id).split(".");
+    const task = byId.get(taskId);
+    if (!task || task.status !== "running" || !task.assignments?.[role]) continue;
+    const u = b.usage;
+    const now = totalTokens(u);
+    let why = null;
+    if (now > lim.stepTokens * mult) why = `${k(now)} token in un passo (tetto ${k(lim.stepTokens * mult)})`;
+    else if ((u.inferences ?? 0) > lim.stepInferences * mult) why = `${u.inferences} inferenze in un passo (tetto ${Math.round(lim.stepInferences * mult)})`;
+    else {
+      let sum = now;
+      for (const s of Object.values(task.steps ?? {})) if (s?.usage) sum += totalTokens(s.usage);
+      if (sum > lim.taskTokens * mult) why = `${k(sum)} token in tutto il task (tetto ${k(lim.taskTokens * mult)})`;
+    }
+    if (why) out.push({ id, taskId, role, why });
+  }
+  return out;
+}
+
 /** Task su disco: passi chiusi (nessuna regola "vivo") e somma del task. */
 export function checkTasks(tasks, lim = limits(), noCache = () => false) {
   const out = [];
@@ -178,3 +207,19 @@ export function tick({ beats, tasks, notifier, log = () => {}, home = HOME, now 
   }
   return r;
 }
+
+/**
+ * Budget dell'orchestratore a finestra mobile: nessun incarico lo limita, quindi se gira a vuoto
+ * (215 inferenze in un'ora, 12M token) lo ferma questo. `samples` = [{ at, tokens }] con i token
+ * cumulativi del processo; un calo (riavvio) riparte da zero. Restituisce i token spesi nella finestra.
+ */
+export function orchestratorSpent(samples = [], { now = Date.now(), windowMs = 3600000 } = {}) {
+  let sum = 0;
+  let prev = null;
+  for (const s of samples) {
+    if (prev && s.at >= now - windowMs) sum += s.tokens >= prev.tokens ? s.tokens - prev.tokens : s.tokens;
+    prev = s;
+  }
+  return sum;
+}
+export const orchestratorBudget = () => envNum("YANO_ORCH_HOURLY_TOKENS", 3000000);

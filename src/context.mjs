@@ -62,3 +62,10 @@ export function readModels(file) {
     return [];
   }
 }
+
+// Rete di sicurezza: se pi non compatta da solo, lo fa l'estensione. Scatta quando il contesto supera
+// la soglia di `factor` volte (default 1,25) e non si è già provato da meno di `gapMs` (default 2 minuti).
+export function mustForceCompaction({ tokens, threshold = compactTokens(), last = 0, now = Date.now(), factor = 1.25, gapMs = 120000 } = {}) {
+  if (!Number.isFinite(tokens) || tokens <= threshold * factor) return false;
+  return now - last >= gapMs;
+}

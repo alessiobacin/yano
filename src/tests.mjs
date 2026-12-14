@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { head, changedFiles, diffRange } from "./git.mjs";
 import { runIsolated, runLocal } from "./sandbox.mjs";
+import { installCommands } from "./deps.mjs";
 
 // Tetto tecnico dell'uscita: gli errori non si accorciano, ma un processo impazzito non riempie il disco.
 const MAX_OUTPUT = 64 * 1024;
@@ -90,6 +91,24 @@ export async function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, 
   if (!args) return { ...base, status: "not_run", exitCode: null, durationMs: 0, counts: null, errors: "", truncated: false, isolation };
   const started = Date.now();
   const runEnv = suiteEnv(env);
+  // Installa solo i manifesti con moduli dichiarati mancanti, con gli stessi comandi dell'update.
+  // Il broker deve avere queste tre dipendenze anche se un manifesto vecchio non le elenca ancora.
+  const installRoots = [
+    { ...installCommands(["package.json", "package-lock.json"], { root: suiteDir })[0], label: "." },
+    { ...installCommands(["broker/package.json", "broker/package-lock.json"], { root: suiteDir })[0], label: "broker/", required: ["aedes", "ssh2", "mqtt"] },
+  ];
+  for (const root of installRoots) {
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(path.join(root.cwd, "package.json"), "utf8")); } catch { continue; }
+    const declared = [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {}), ...(root.required ?? [])];
+    if (!declared.some((dep) => !fs.existsSync(path.join(root.cwd, "node_modules", dep)))) continue;
+    // L'installazione precede il container: gli script dei pacchetti non devono eseguire codice sul Mac.
+    const install = await runLocal({ command: [...root.args, "--ignore-scripts"], cwd: root.cwd, env: runEnv, timeoutMs: limit });
+    if (install.status !== 0 || install.error) {
+      const raw = `npm ci in ${root.label} non riuscito\n${install.stdout ?? ""}${install.stderr ?? ""}${install.error?.message ?? ""}`;
+      return { ...base, isolation, status: "failed", exitCode: install.status ?? null, errorCode: install.error?.code ?? null, signal: install.signal ?? null, durationMs: Date.now() - started, counts: null, errors: redact(raw, secretValues(env)).slice(0, MAX_OUTPUT), truncated: raw.length > MAX_OUTPUT };
+    }
+  }
   const out = sandbox === false
     ? { r: await runLocal({ command: args, cwd: suiteDir, env: runEnv, timeoutMs: limit }), isolation }
     : await runIsolated({ command: args, projectRoot, suiteDir, env: runEnv, timeoutMs: limit });
@@ -97,14 +116,19 @@ export async function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, 
   const durationMs = Date.now() - started;
   const raw = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   const truncated = raw.length > MAX_OUTPUT;
-  // Prima si lavano i valori noti, poi il tetto: gli errori restano completi.
-  const errors = redact(raw, secretValues(env)).slice(0, MAX_OUTPUT);
+  // Prima si lavano i valori noti, poi il tetto: il riepilogo dei fallimenti sta in fondo.
+  const redacted = redact(raw, secretValues(env));
+  const headSize = 8 * 1024;
+  const errors = redacted.length <= MAX_OUTPUT ? redacted : `${redacted.slice(0, headSize)}\n… (output tagliato) …\n${redacted.slice(-(MAX_OUTPUT - headSize - 40))}`;
   // passed solo con exit 0: un test non eseguito o ucciso non è mai superato. `timeout` solo quando
   // il limite è nostro (ETIMEDOUT): un segnale arrivato da fuori è failed.
   const timedOut = r.error?.code === "ETIMEDOUT";
   const status = r.error?.code === "ENOENT" ? "not_run" : timedOut ? "timeout" : r.status === 0 ? "passed" : "failed";
   // Ucciso da un segnale non ha codice di uscita: null, non un numero inventato.
-  const report = { ...base, isolation: out.isolation, status, exitCode: status === "passed" ? 0 : r.status ?? null, durationMs, counts: parseCounts(raw), errors, truncated };
+  const report = { ...base, isolation: out.isolation, status, exitCode: status === "passed" ? 0 : r.status ?? null, errorCode: r.error?.code ?? null, signal: r.signal ?? null, durationMs, counts: parseCounts(raw), errors, truncated };
+  // Cerca il primo test nel testo completo prima del tetto: file, durata e segnali non si perdono.
+  const failure = firstFailure({ ...report, errors: redacted });
+  if (failure.name !== null || failure.flags.length) report.firstFailure = failure;
   return withChecks(report, await runChecks(suiteDir, { sandbox, projectRoot, env: runEnv, limit }));
 }
 
@@ -202,6 +226,35 @@ export function failingTests(text) {
   return [...out];
 }
 
+// Primo fallimento dichiarato dall'uscita, con i soli dettagli presenti: niente nomi o tempi inventati.
+export function firstFailure(report) {
+  const errors = String(report?.errors ?? "");
+  const evidence = [errors, report?.errorCode, report?.error?.code, report?.signal].filter(Boolean).join("\n");
+  const signalFlags = ["ETIMEDOUT", "EADDRINUSE", "SIGKILL", "OOM"].filter((f) => new RegExp(`\\b${f}\\b`).test(evidence));
+  if (report?.firstFailure) {
+    return { ...report.firstFailure, exitCode: report.firstFailure.exitCode ?? report.exitCode ?? null, flags: [...new Set([...(report.firstFailure.flags ?? []), ...signalFlags])] };
+  }
+  let name = null;
+  let durationMs = null;
+  for (const line of errors.split("\n")) {
+    const tap = /^\s*not ok \d+ - (.+?)\s*(?:#\s*(.*))?$/.exec(line);
+    const spec = /^\s*\u2716 (.+?)(?: \(([\d.]+)(m?s)\))?\s*$/.exec(line);
+    if (tap) { name = tap[1].trim(); durationMs = /duration_ms=(\d+)/i.exec(tap[2] ?? "")?.[1]; }
+    else if (spec) { name = spec[1].trim(); durationMs = spec[2]; }
+    else continue;
+    if (durationMs !== undefined && durationMs !== null) {
+      const ms = spec?.[3] === "s" ? Number(durationMs) * 1000 : Number(durationMs);
+      durationMs = Number.isFinite(ms) ? ms : null;
+    }
+    break;
+  }
+  const flags = signalFlags;
+  if (name === null) return { file: null, name: null, durationMs: null, exitCode: report?.exitCode ?? null, flags };
+  const parts = name.split(" > ");
+  const file = parts.length > 1 && /[\\/]/.test(parts[0]) ? parts.shift().trim() : null;
+  return { file, name: parts.join(" > ").trim(), durationMs: durationMs ?? null, exitCode: report?.exitCode ?? null, flags };
+}
+
 // Il merge si ferma solo per i fallimenti nuovi: quelli che c'erano già sulla base non sono colpa del
 // task (q67, q81 bloccati a fine lavoro). Senza nomi certi su entrambi i lati si resta prudenti.
 export function newFailures(report, baseline) {
@@ -253,18 +306,33 @@ export function writeReport(root, report) {
   return file;
 }
 
+// Un rapporto è riusabile solo se parla del commit corrente ed è nato nel passo corrente.
+// startedAt=0 conserva la cache fra i gate; il merge passa il proprio inizio e riesegue sempre i dati vecchi.
+export function cachedReport(projectRoot, commit, { startedAt = 0, reuseFailed = true } = {}) {
+  const file = reportPath(projectRoot, commit);
+  const cached = readReport(projectRoot, commit);
+  const mtimeMs = (() => { try { return fs.statSync(file).mtimeMs; } catch { return null; } })();
+  let invalidated = null;
+  if (cached) {
+    if (cached.commit !== commit) invalidated = { sha: cached.commit ?? null, reason: "commit vecchio", mtimeMs };
+    else if (mtimeMs === null || mtimeMs <= startedAt) invalidated = { sha: commit, reason: "file non successivo all'inizio del passo", mtimeMs };
+  }
+  if (cached && !invalidated && (reuseFailed || cached.status === "passed")) return { report: cached, file, cached: true };
+  return { report: null, file, cached: false, ...(invalidated ? { invalidated } : {}) };
+}
+
 // Stesso commit = stesso rapporto: la suite parte una volta sola, anche dopo un riavvio del motore.
 // `projectRoot` è il progetto testato (cache, rapporti, node_modules): `suiteDir` è l'unico percorso
 // montato ed eseguito (il worktree, o la checkout del motore per il self-update).
 // `env` sono le variabili della singola esecuzione (il TMPDIR del task, contratto v17 E).
 // `reuseFailed: false` è per chi riprova esplicitamente (il retry del self-update, che non può cambiare
 // commit): un esito rosso è un fatto della singola esecuzione, non un verdetto sul commit.
-export async function ensureReport({ projectRoot, suiteDir = projectRoot, env, sandbox, reuseFailed = true }) {
+export async function ensureReport({ projectRoot, suiteDir = projectRoot, env, sandbox, reuseFailed = true, startedAt = 0 }) {
   const commit = head(suiteDir);
-  const cached = readReport(projectRoot, commit);
-  if (cached && (reuseFailed || cached.status === "passed")) return { report: cached, file: reportPath(projectRoot, commit), cached: true };
+  const cache = cachedReport(projectRoot, commit, { startedAt, reuseFailed });
+  if (cache.cached) return cache;
   const report = await runSuite(suiteDir, { env, sandbox, projectRoot });
-  return { report, file: writeReport(projectRoot, report), cached: false };
+  return { report, file: writeReport(projectRoot, report), cached: false, ...(cache.invalidated ? { invalidated: cache.invalidated } : {}) };
 }
 
 // Dentro il container del team gira lo stesso modulo e stampa il risultato: il Mac scrive i file.
