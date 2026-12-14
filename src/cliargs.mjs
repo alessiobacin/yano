@@ -232,6 +232,7 @@ export const SPECS = {
   context: { flags: { "--probe": false } },
   task: TASK,
   retry: { flags: {} },
+  extend: { flags: {} },
   ok: { flags: {} },
   no: { flags: {} },
   resume: { flags: {} },
