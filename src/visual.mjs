@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { askOne, loadModels, llmTarget, toPixels } from "./visual/ask.mjs";
 import { newSession, startApp, waitForApp, axeFile } from "./visual/checks.mjs";
 import { MEASURES, SAMPLE, measuresFor, scopeFromPlan } from "./visual/measures.mjs";
+import { readFeatures, flowCode, covered } from "./visual/features.mjs";
 
 const MAX_LABELS = 6;
 const CHECKS = ["console", "overflow", "hscroll", "axe", "tapTargets"];
@@ -206,6 +207,21 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
       }
     }
 
+    // Feature map: ogni funzione dichiarata si usa come un utente, senza modelli (gratis, ripetibile).
+    const fm = readFeatures(dir);
+    report.features = [];
+    if (fm.error) { errors.push(fm.error); add({ measure: SAMPLE.desktop, kind: "feature", text: fm.error }); }
+    if (fm.features.length && desktopSession?.page?.flow) {
+      for (const f of fm.features) {
+        let r;
+        try { r = await desktopSession.page.flow(flowCode(f, url)); } catch (err) { r = { ok: false, error: err.message }; }
+        report.features.push({ id: f.id, title: f.title, ok: !!r?.ok, ...(r?.ok ? {} : { error: r?.error ?? "nessuna risposta" }) });
+        if (!r?.ok) add({ measure: SAMPLE.desktop, kind: "feature", feature: f.id, text: `funzione «${f.title}» non funziona: ${r?.error ?? "nessuna risposta"}` });
+      }
+    }
+    const featuresOk = report.features.length > 0 && report.features.every((f) => f.ok);
+    const coveredLabels = new Set(featuresOk ? covered(fm.features, extractLabels(plan)) : []);
+
     // Aggregato per compatibilità: somma dei controlli su tutte le misure eseguite.
     for (const c of report.checks) {
       c.found = report.measures.reduce((n, m) => n + (m.checks[c.name] ?? 0), 0);
@@ -220,7 +236,11 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
     // Fase 3, modello di visione: un campione, più al massimo due misure con rilievi.
     const sampleId = scope === "mobile" ? SAMPLE.mobile : SAMPLE.desktop;
     const vision = [];
-    if (byId.get(sampleId).status === "passed" || byId.get(sampleId).status === "failed") vision.push({ id: sampleId, negatives: true });
+    // Se la feature map passa e copre tutte le etichette del piano, il campione non serve al modello.
+    const uncovered = extractLabels(plan).filter((l) => !coveredLabels.has(l));
+    const skipSample = featuresOk && uncovered.length === 0 && byId.get(sampleId).status === "passed";
+    if (skipSample) notTried(sampleId, "modello di visione non chiamato: la feature map copre tutte le etichette del piano ed è passata");
+    if (!skipSample && (byId.get(sampleId).status === "passed" || byId.get(sampleId).status === "failed")) vision.push({ id: sampleId, negatives: true });
     for (const m of report.measures.filter((x) => x.status === "failed" && x.id !== sampleId).slice(0, 2)) vision.push({ id: m.id, negatives: false });
 
     let partial = false;
@@ -231,7 +251,7 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
       const session = sessionOf(MEASURES.find((m) => m.id === task.id).phase);
       session.page.resize(MEASURES.find((m) => m.id === task.id).width, MEASURES.find((m) => m.id === task.id).height);
       const resolved = [];
-      for (const label of extractLabels(plan)) resolved.push({ label, ...(await session.page.labelRect(label)) });
+      for (const label of extractLabels(plan)) if (!coveredLabels.has(label)) resolved.push({ label, ...(await session.page.labelRect(label)) });
       if (task.negatives) {
         const absent = resolved.filter((r) => !r.present).length;
         for (let i = absent; i < 2; i++) resolved.push({ label: `zzz-controllo-assente-${i + 1}`, present: false });

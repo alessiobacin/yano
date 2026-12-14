@@ -1,4 +1,4 @@
-// Credenziali prima del task, nel motore vero (MQTT su 127.0.0.1:3350, porta riservata al task).
+// Credenziali prima del task, nel motore vero (MQTT su porta effimera di localhost).
 // Il controllo delle credenziali è iniettato: qui conta la logica del motore, non il broker.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -8,16 +8,19 @@ import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
 
-const PORT = 3350;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-cred-daemon-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 process.env.YANO_TESTS_CMD = "node suite.mjs";
 
 const { Aedes } = await import("aedes");
-const aedes = await Aedes.createBroker();
-const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
+const startBroker = async () => {
+  const aedes = await Aedes.createBroker();
+  const server = createServer(aedes.handle);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { aedes, server };
+};
+const { aedes, server } = await startBroker();
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon, credentialsRecheckMs } = await import("../src/daemon.mjs");
 const { request } = await import("../src/bus.mjs");
@@ -25,7 +28,17 @@ const real = await import("../src/herdr.mjs");
 const { HOME } = await import("../src/config.mjs");
 const engine = await import("../src/engine.mjs");
 
-after(() => new Promise((r) => aedes.close(r)));
+after(async () => {
+  await new Promise((r) => aedes.close(r));
+  await new Promise((r) => server.close(r));
+});
+
+test("broker su porta effimera: due avvii consecutivi non collisionano", { timeout: 10_000 }, async () => {
+  const second = await startBroker();
+  assert.notEqual(second.server.address().port, server.address().port);
+  await new Promise((r) => second.aedes.close(r));
+  await new Promise((r) => second.server.close(r));
+});
 
 const fake = {
   agentCommand: real.agentCommand,

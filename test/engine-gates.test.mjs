@@ -135,7 +135,7 @@ test("security saltata non conta nella barriera: la QA rilascia e il merge parte
   send(t, "qa", "failed", defect("delete rotto"));
   assert.equal(t.steps.backend.round, 1);
   assert.equal(t.steps.qa.status, "pending");
-  send(t, "backend", "done");
+  send(t, "backend", "done", { files: ["test/delete.test.mjs"] });
   send(t, "reviewer", "approved");
   visualDone(t);
   scanned(t);

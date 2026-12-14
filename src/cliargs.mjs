@@ -215,6 +215,7 @@ export const SPECS = {
   requirements: { flags: { "--json": false } },
   install: { flags: { "--check": false } },
   health: { flags: {} },
+  usage: { flags: { "--days": true, "--all": false, "--json": false, "--check": false } },
   doctor: { flags: {} },
   logs: { flags: {} },
   demo: { flags: {} },

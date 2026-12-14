@@ -95,7 +95,7 @@ test("nessun modulo di controllo importa celeris", () => {
     assert.doesNotMatch(text, /from ["']\.\/celeris\.mjs["']|require\(["']\.\/celeris\.mjs["']\)|ask\(|shadow\(|evaluate\(/, `${file} non può usare Celeris`);
   }
   // Il set degli usi è chiuso: nessun altro punto può chiamarlo.
-  assert.deepEqual(Object.keys(celeris.USES).sort(), ["advisor", "route", "toolout", "triage", "watchdog"]);
+  assert.deepEqual(Object.keys(celeris.USES).sort(), ["advisor", "assign", "route", "toolout", "triage", "watchdog"]);
 });
 
 test("la chiave non arriva all'orchestratore né ai team", () => {
@@ -124,11 +124,13 @@ test("toolout.shorten non cambia di un carattere", () => {
 });
 
 // Risposta valida per qualunque domanda: serve per gli usi con nomi di domanda diversi.
-const answerAll = (noul = 0.95) => srv.respond((b) => ({
+// Come il servizio vero: una scelta multipla vuole `criteria` (oggetto con almeno due opzioni), non `options`.
+const badChoice = (b) => Object.values(b.questions ?? {}).some((q) => q.type === "choice" && (q.options !== undefined || Object.keys(q.criteria ?? {}).length < 2));
+const answerAll = (noul = 0.95) => srv.respond((b) => badChoice(b) ? ({ status: 422, body: { detail: [{ loc: ["body", "questions", "x", "criteria"], msg: "field required" }] } }) : ({
   status: 200,
   body: {
     model: b.model,
-    answers: Object.fromEntries(Object.entries(b.questions ?? {}).map(([name, q]) => [name, q.type === "noul" ? { type: "noul", noul } : { type: "choice", choice: q.options?.[0] ?? "working", probabilities: {}, confidence: 0.95 }])),
+    answers: Object.fromEntries(Object.entries(b.questions ?? {}).map(([name, q]) => [name, q.type === "noul" ? { type: "noul", noul } : { type: "choice", choice: Object.keys(q.criteria ?? {})[0] ?? "working", probabilities: {}, confidence: 0.95 }])),
     usage: { input_tokens: 50 },
   },
 }));

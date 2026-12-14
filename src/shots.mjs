@@ -7,7 +7,7 @@ import path from "node:path";
 import { MEASURES, SAMPLE } from "./visual/measures.mjs";
 
 // Una sessione playwright-cli in cui si apre il browser: la riusano QA visuale e screenshot.
-// Con ambiente ridotto non eredita il browser del container (chromium, non chrome): lo impostiamo qui.
+// Il browser del container (chromium, non chrome) si sceglie qui: una suite con ambiente ridotto non lo eredita.
 const browserEnv = () => {
   const env = { ...process.env };
   env.PLAYWRIGHT_MCP_BROWSER ??= "chromium";

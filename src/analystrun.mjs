@@ -1,5 +1,6 @@
 // Il giro dell'analista: prepara il materiale, chiama il modello senza strumenti, scrive il rapporto.
 // L'analista non ha bash, edit o write: legge il riassunto e risponde in JSON (contratto v20, A).
+import { agentSettings, readModels } from "./context.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -91,7 +92,11 @@ export function prepareAgentDir(web = {}) {
     const link = path.join(AGENT_DIR, f);
     if (fs.existsSync(path.join(source, f)) && !fs.existsSync(link)) fs.symlinkSync(path.join(source, f), link);
   }
-  if (!fs.existsSync(path.join(AGENT_DIR, "settings.json"))) fs.writeFileSync(path.join(AGENT_DIR, "settings.json"), "{}\n");
+  // Anche l'analista compatta sopra la soglia di yano: il resto del suo settings.json resta com'è.
+  const settings = path.join(AGENT_DIR, "settings.json");
+  let base = {};
+  try { base = JSON.parse(fs.readFileSync(settings, "utf8")) ?? {}; } catch { /* file assente o rotto: si riparte da vuoto */ }
+  fs.writeFileSync(settings, JSON.stringify(agentSettings(base, readModels(path.join(source, "models.json"))), null, 2) + "\n");
   fs.writeFileSync(path.join(AGENT_DIR, "mcp.json"), JSON.stringify(web ?? {}, null, 2) + "\n");
   return AGENT_DIR;
 }

@@ -2183,7 +2183,7 @@ export function runSuite(dir, { timeoutMs = timeoutMs(), env } = {}) → report
 export const reportPath = (root, sha) => path;          // <root>/.yano/tests/<sha>.json
 export const readReport = (root, sha) => report | null;
 export function writeReport(root, report) → file;
-export function ensureReport({ root, dir }) → { report, file, cached };  // rapporto del commit corrente o nuova esecuzione
+export function ensureReport({ projectRoot, suiteDir, reuseFailed = true, startedAt = 0 }) → { report, file, cached, invalidated? };  // rapporto valido del commit corrente o nuova esecuzione
 ```
 
 `report` (deterministico, stesso commit + stesso comando = stessi campi):
@@ -2230,8 +2230,15 @@ export function ensureReport({ root, dir }) → { report, file, cached };  // ra
 - Prima di ogni incarico di controllo — `kind` di `assign` in `{ "review", "gate", "judgment" }` — il
   daemon garantisce il rapporto del **commit corrente** (`git rev-parse HEAD` del worktree): se
   esiste già lo riusa, altrimenti esegue la suite una volta e lo scrive.
-- Stesso commit = stesso rapporto, nessun secondo avvio, anche dopo un riavvio del motore
-  (`task.tests` sta in `task.json`).
+- Stesso commit = stesso rapporto, nessun secondo avvio nei controlli, anche dopo un riavvio del
+  motore (`task.tests` sta in `task.json`). Eccezione: al merge `startedAt` è l'inizio del passo;
+  un rapporto non strettamente più recente (anche a parità di millisecondo), un rapporto con SHA
+  diverso da HEAD o quello di un commit precedente puntato da `task.tests` sono invalidi, vengono
+  registrati nel diario e la suite parte su HEAD.
+- Prima dell'esecuzione installa con i comandi di `src/deps.mjs` i moduli dichiarati mancanti;
+  in `broker/` anche `aedes`, `ssh2` e `mqtt` sono obbligatori. Entrambe le installazioni aggiungono
+  `--ignore-scripts`: gli script del progetto non girano prima della sandbox. Se `npm ci` fallisce,
+  la suite non parte.
 - Il passo di lavoro nuovo (commit nuovo) produce un rapporto nuovo al primo controllo successivo.
 - `task.tests = { commit, status, file, durationMs, command, counts? }`; nessuna uscita della suite in
   `task.json`. `status( )`/diario mostrano solo esito e commit.
@@ -9413,9 +9420,13 @@ motore, estensione e test. Nessuna API HTTP nuova.
 
 - `argv` è **argv**, mai una stringa di shell. `{port}` viene sostituito dalla porta riservata del task.
 - Chiave assente = nessun comando dichiarato (ripiego sugli script npm).
-- `summarize()` (e quindi `yano status`) espone `app: string[] | null`.
+- `summarize()` (e quindi `yano status`) espone `appCommand: {argv, by, at} | null`; `app` espone
+  solo il nome dell'app in modalità rilascio. Il campo persistito e letto dal runner è sempre
+  `appCommand`: i task storici con argv in `app` vengono migrati all'avvio del daemon (e all'op
+  `app`), cancellando il vecchio array anche se `appCommand` esiste già.
 - Il campo si chiama `appCommand` perché `task.app` è già il NOME dell'app in modalità rilascio
   (stringa, t67, §E): i due non si toccano, e `--remove` non cancella la modalità rilascio.
+  La risposta MQTT dell'op resta `{app: string[]|null}` per compatibilità con CLI ed estensione.
 
 ## B. Operazione MQTT `op:"app"`
 
@@ -9514,8 +9525,9 @@ argv?, remove?})`, stessa op; poi `yano_retry` per riprendere. `yano_app` è in
    l'ambiente confinato, il log porta il marcatore, `stop()` chiude la porta; `runVisual` arriva a
    `status:"ok"` con 3 misure desktop + 6 mobile `passed` (pagine e modelli finti, nessun browser);
    fail-closed (`sh -c`, `/etc/passwd`, `../x`, `-e`, `[]`, non stringhe); engine
-   scrive/sostituisce/rimuove `task.appCommand` e `summarize().app`; il comando non tocca `task.app`
-   (nome dell'app in modalità rilascio, t67).
+   scrive/sostituisce/rimuove `task.appCommand`, espone `summarize().appCommand` e migra il comando
+   storico da `app` prima delle stesse misure; il comando non tocca il NOME in `task.app`
+   (modalità rilascio, t67).
 2. `test/cli-args.test.mjs`: `SPECS.app`, `CASES.app`, `parseApp` con il taglio su `--`, i flag del
    comando non interpretati, `--remove`, task mancante; guardia SPECS/dispatch/USAGE verde.
 3. `test/daemon-visual.test.mjs`: `op:"app"` persiste `task.appCommand` nel file del task, un argv non valido

@@ -178,6 +178,8 @@ const VERDICTS = {
 
 // Riporta a pending tutto ciò che dipende (anche indirettamente) da `ids`.
 function resetDownstream(task, ids) {
+  if (task.preflight && (!Array.isArray(task.preflight.checks) || typeof task.preflight.at !== "string")) delete task.preflight;
+  if (task.pyramid && !Array.isArray(task.pyramid.checks)) delete task.pyramid;
   const dirty = new Set(ids);
   const effects = [];
   for (const d of task.playbook.steps) {
@@ -213,7 +215,10 @@ function keepTouchups(task, role, id, texts) {
   }
 }
 
-function sendBack(task, id, feedback) {
+// File di test riconoscibili dal nome o dalla cartella, in qualunque linguaggio comune.
+export const TEST_FILE = /(^|\/)(tests?|__tests__|spec|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$/;
+
+export function sendBack(task, id, feedback) {
   const step = task.steps[id];
   // I ritocchi non hanno un giro dedicato: si applicano alla prima volta che il passo torna
   // a lavorare, qualunque sia la causa (contratto v29).
@@ -271,6 +276,7 @@ function advanceBlock(task, stepId) {
 
 // La QA del blocco: chi controlla non usa i modelli di chi ha riscritto lo stesso blocco (F3).
 function independentOfAuthors(task, id, models) {
+  if (task.models?.mode === "solo") return true;
   const sibling = (task.playbook.blocks ?? []).find((b) => b !== id);
   const authors = sibling ? task.steps[sibling].authorModels ?? [] : [];
   return !models.length || !authors.length || !models.some((m) => authors.map(bareModel).includes(bareModel(m)));
@@ -539,19 +545,23 @@ export function gateRelease(task) {
   }
   const effects = resetDownstream(task, [...byStep.keys()]);
   // Un solo sendBack per passo da correggere, con il testo di ogni controllo.
-  for (const [target, texts] of byStep) effects.push(...sendBack(task, target, texts.join("; ")));
+  for (const [target, texts] of byStep) {
+    effects.push(...sendBack(task, target, texts.join("; ")));
+    task.steps[target].needsCheck = true;
+  }
   log(task, `difetti dei gate in un solo giro: ${failed.map((g) => g.id).join(", ")}`);
   return memo.length && task.memory?.enabled === true ? [{ type: "memory", entries: memo }, ...effects] : effects;
 }
 
 // Chi controlla deve essere un altro modello: si confrontano quelli che hanno risposto davvero.
 function independent(task, ids, checker, { lead = false } = {}) {
+  if (task.models?.mode === "solo") return ids.every((id) => task.steps[id].authorModels?.length && checker.length);
   return ids.every((id) => {
     const { authorModels, advisorModels = [] } = task.steps[id];
     // Chi controlla non deve essere nemmeno l'advisor: approverebbe un'idea sua. Fa eccezione il capo
     // del team (escalateTo), che per scelta può usare lo stesso modello dell'advisor; l'autore mai.
-    const involved = [...authorModels, ...(lead ? [] : advisorModels)].map(bareModel);
-    return authorModels.length && checker.length && !checker.some((m) => involved.includes(bareModel(m)));
+    const involved = [...authorModels, ...(lead ? [] : advisorModels)].map(leafModel);
+    return authorModels.length && checker.length && !checker.some((m) => involved.includes(leafModel(m)));
   });
 }
 
@@ -641,11 +651,15 @@ function candidateOk(task, control, model, managers, used) {
  * Le stesse coppie autore↔controllore di `modelRuleErrors`, ma sullo snapshot del task (v38, §C.2).
  * Nessuna regola advisor in più: quelle restano in `modelRuleErrors`.
  */
+// Gli snapshot vecchi dicono "group:x", i livelli nuovi "provider/x": si confronta il nome.
+const leafModel = (m) => bareModel(m)?.split("/").pop();
+
 export function snapshotRuleErrors(task, models = task.models) {
+  if (models?.mode === "solo") return [];
   const model = (role) => models?.agents?.[role];
   const out = [];
   const pair = (author, checker, step) => {
-    if (author && checker && model(author) && bareModel(model(author)) === bareModel(model(checker))) out.push(`passo ${step}: ${author} e ${checker} usano lo stesso modello (${model(author)})`);
+    if (author && checker && model(author) && leafModel(model(author)) === leafModel(model(checker))) out.push(`passo ${step}: ${author} e ${checker} usano lo stesso modello (${model(author)})`);
   };
   const gates = task.playbook.steps.filter((s) => s.kind === "gate");
   for (const s of task.playbook.steps) {
@@ -722,6 +736,92 @@ export function applyModelTask(task, { roles, model, by = "coordinatore" }) {
   return { changed: roles, restart };
 }
 
+/**
+ * Failover di un task in corso: un modello congelato nello snapshot ha smesso di rispondere (credito
+ * finito, limiti, errori del fornitore). Si sostituisce nel solo snapshot di questo task con il primo
+ * candidato valido: mai un gratuito, mai uno che rompe il controllo incrociato, mai uno che ha lavorato
+ * nei passi che il ruolo deve controllare. `candidates` arriva già ordinato dal chiamante (idoneità).
+ * Come applyModelTask, non rilancia processi: lascia il marker `pendingModels` che il dispatch consuma.
+ */
+export function failoverTask(task, failedModel, candidates, { by = "failover" } = {}) {
+  if (task.status !== "running" || !task.models?.agents) return { ok: false, error: "task non in corso o senza snapshot" };
+  const bare = bareModel(failedModel);
+  const roles = Object.entries(task.models.agents).filter(([, m]) => bareModel(m) === bare).map(([r]) => r);
+  const touchesTop = [task.models.advisor, task.models.manager].some((m) => m && bareModel(m) === bare);
+  if (!roles.length && !touchesTop) return { ok: false, error: "nessun ruolo usa quel modello" };
+  const controls = controlRoles(task);
+  const lead = task.playbook.escalateTo;
+  // Solo i passi già scritti da qualcuno contano: un passo saltato o non ancora iniziato sarà controllato
+  // dal blocco per non indipendenza quando avrà un autore.
+  const authored = (ids) => ids.filter((id) => task.steps[id]?.authorModels?.length);
+  const norm = (m) => bareModel(m).split("/").pop();
+  // Modelli rimasti pochi (uno o due invece dei tre canonici): meglio un solo modello su più ruoli che un task fermo.
+  // Il task passa in modalità "solo": le regole di non indipendenza non si applicano più, e il motore lo scrive.
+  const degrade = () => {
+    const cand = candidates.find((m) => m && !isFreeModel(m) && norm(m) !== norm(failedModel));
+    if (!cand) return null;
+    const applied = roles.length ? applyModelTask(task, { roles, model: cand, by }) : { changed: [], restart: [] };
+    for (const key of ["advisor", "manager"]) {
+      if (task.models[key] && bareModel(task.models[key]) === bare) task.models = { ...task.models, [key]: cand };
+    }
+    task.models = { ...task.models, mode: "solo" };
+    record(task, { type: "models", text: `pochi modelli disponibili: ${cand} fa anche ${roles.join(", ") || "advisor/manager"} al posto di ${failedModel} (modalità solo, ${by})` });
+    return { ok: true, model: cand, from: failedModel, roles, restart: applied.restart, degraded: true };
+  };
+  const before = new Set(snapshotRuleErrors(task));
+  for (const cand of candidates) {
+    if (!cand || isFreeModel(cand) || norm(cand) === norm(failedModel)) continue;
+    if (roles.length) {
+      const clone = { ...task.models, agents: { ...task.models.agents, ...Object.fromEntries(roles.map((r) => [r, norm(cand)])) } };
+      if (snapshotRuleErrors(task, clone).some((e) => !before.has(e))) continue;
+      const used = task.playbook.steps.map((d) => d.id).filter((id) => (task.steps[id]?.authorModels ?? []).some((m) => norm(m) === norm(cand)));
+      const bad = roles.some((r) => {
+        const c = controls.find((x) => x.role === r);
+        if (!c) return false;
+        if (used.some((id) => c.checks.includes(id))) return true;
+        return !independent(task, authored(c.checks), [norm(cand)], { lead: r === lead });
+      });
+      if (bad) continue;
+    }
+    const applied = roles.length ? applyModelTask(task, { roles, model: cand, by }) : { changed: [], restart: [] };
+    for (const key of ["advisor", "manager"]) {
+      if (task.models[key] && bareModel(task.models[key]) === bare) {
+        record(task, { type: "models", role: key, text: `${key}: ${task.models[key]} -> ${cand} (solo questo task, ${by})` });
+        task.models = { ...task.models, [key]: cand };
+      }
+    }
+    return { ok: true, model: cand, from: failedModel, roles, restart: applied.restart };
+  }
+  // Nessun candidato regge da solo tutti i ruoli (es. controllo incrociato che chiede modelli diversi):
+  // si assegna un ruolo alla volta, ogni scelta verificata sulle regole con quelle già fatte.
+  if (roles.length > 1) {
+    const agents = { ...task.models.agents };
+    const picked = {};
+    for (const r of roles) {
+      const c = controls.find((x) => x.role === r);
+      const cand = candidates.find((m) => {
+        if (!m || isFreeModel(m) || norm(m) === norm(failedModel)) return false;
+        const clone = { ...task.models, agents: { ...agents, [r]: norm(m) } };
+        if (snapshotRuleErrors(task, clone).some((e) => !before.has(e))) return false;
+        if (!c) return true;
+        const used = task.playbook.steps.map((d) => d.id).filter((id) => (task.steps[id]?.authorModels ?? []).some((a) => norm(a) === norm(m)));
+        if (used.some((id) => c.checks.includes(id))) return false;
+        return independent(task, authored(c.checks), [norm(m)], { lead: r === lead });
+      });
+      if (!cand) return degrade() ?? { ok: false, error: `nessun sostituto valido per ${failedModel} (${roles.join(", ")})` };
+      agents[r] = cand;
+      picked[r] = cand;
+    }
+    const restart = [];
+    for (const m of new Set(Object.values(picked))) {
+      const rs = roles.filter((r) => picked[r] === m);
+      restart.push(...applyModelTask(task, { roles: rs, model: m, by }).restart);
+    }
+    return { ok: true, model: [...new Set(Object.values(picked))].join(" + "), from: failedModel, roles, restart };
+  }
+  return degrade() ?? { ok: false, error: `nessun sostituto valido per ${failedModel} (${roles.join(", ") || "advisor/manager"})` };
+}
+
 // Il blocco per non indipendenza, nuovo o legacy (solo `blockReason`/`history`, senza `blockedBy`).
 function independenceBlock(task, id) {
   const s = task.steps[id];
@@ -767,6 +867,16 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     const baselineRole = task.playbook.steps.find((s) => s.id === "baseline")?.role;
     const common = overlap(files, task.frozen.repoFiles);
     if (role !== baselineRole && common.length) return { ok: false, error: `file congelati: ${common.join(", ")}`, effects: [] };
+  }
+  // Correzione dopo un difetto trovato da un controllo: la consegna deve portare il controllo che lo
+  // ripescherebbe (un test o una voce di yano-checks.json), non solo la correzione. Se davvero non si
+  // può, si dichiara con CONTROLLO NON POSSIBILE: e il motivo, che resta nel diario e lo legge chi controlla.
+  if (a.kind === "work" && step.needsCheck && verdict === "done") {
+    const hasCheck = files.some((f) => TEST_FILE.test(f) || f === "yano-checks.json");
+    if (!hasCheck && !/CONTROLLO NON POSSIBILE:\s*\S/.test(summary)) {
+      return { ok: false, error: "questa è la correzione di un difetto trovato da un controllo: aggiungi un test che fallirebbe se il difetto tornasse (o una voce in yano-checks.json) ed elencalo in files. Se davvero non si può, scrivi in summary CONTROLLO NON POSSIBILE: e il motivo", effects: [] };
+    }
+    step.needsCheck = false;
   }
   if (verdict === "stalled") {
     count();
@@ -998,6 +1108,8 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
       memo.push(...memoryEntries.reviewFailed(task, { step: id, role: def(task, id).role, summary }));
       // Un solo giro: insieme ai bloccanti l'autore applica anche i ritocchi di questo controllo.
       effects.push(...sendBack(task, id, reviewText));
+      // Un difetto vero (rilievo bloccante classificato) deve diventare un controllo automatico (regola 5).
+      if (notes?.some((n) => n?.blocking === true)) task.steps[id].needsCheck = true;
     }
   } else if (a.kind === "gate") {
     step.summary = summary;
@@ -1336,6 +1448,19 @@ export function merged(task, stepId, { ok, kind, detail = "", commit = null }) {
   record(task, { type: "merge_problem", step: stepId, text: `Merge rimandato (${kind}): ${detail}` });
   // Un conflitto è un tentativo fallito: la prossima volta si sa dov'era.
   const memo = kind === "conflict" && task.memory?.enabled === true ? [{ type: "memory", entries: memoryEntries.mergeConflict(task, { step: stepId, detail }) }] : [];
+  if (kind === "suite_failed") {
+    // La correzione della suite parte dal backend, anche se il frontend ha consegnato per ultimo.
+    const backend = task.playbook.steps.find((d) => d.role === "backend" && !d.type && task.steps[d.id] && !task.steps[d.id].skipped)?.id;
+    const owner = backend ?? (task.history ?? []).findLast((h) => h.type === "deliver" && (h.kind === "work" || h.kind === "escalation"))?.step;
+    if (!owner || !task.steps[owner]) {
+      step.status = "blocked";
+      return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: `${detail}; nessun passo di sviluppo da riaprire` }] };
+    }
+    const effects = resetDownstream(task, [owner]);
+    effects.push(...sendBack(task, owner, `Suite rossa al merge: ${detail}`));
+    effects.push(...schedule(task));
+    return { ok: true, effects: [...memo, ...effects] };
+  }
   if (kind === "updated") {
     step.status = "pending";
     recheck(task, def(task, stepId));
@@ -1622,7 +1747,18 @@ export function startCommandError(argv) {
   return null;
 }
 
+export function migrateStartCommand(task) {
+  if (!Array.isArray(task.app)) return false;
+  if (task.appCommand) { delete task.app; return true; }
+  task.appCommand = { argv: [...task.app], by: "migrazione", at: new Date().toISOString() };
+  delete task.app;
+  log(task, `comando di avvio migrato in appCommand: ${task.appCommand.argv.join(" ")}`);
+  record(task, { type: "app", argv: task.appCommand.argv, text: "Comando di avvio storico migrato da app ad appCommand" });
+  return true;
+}
+
 export function setStartCommand(task, argv, { by = "utente", remove = false } = {}) {
+  migrateStartCommand(task);
   if (remove) {
     if (!task.appCommand) return { ok: false, error: "il task non dichiara un comando di avvio", app: null };
     delete task.appCommand;
@@ -1705,9 +1841,9 @@ export function summarize(task) {
     worktree: task.worktree,
     ...(task.box ? { container: `yano-${task.team}`, project: task.root } : {}),
     port: task.port,
-    // Il comando di avvio dichiarato per la QA visuale (null = ripiego sugli script npm).
-    // Campo `appCommand`: `task.app` è il nome dell'app in modalità rilascio (t67).
-    app: task.appCommand?.argv ?? null,
+    // `app` resta il nome in modalità rilascio; il comando ha un solo campo: appCommand.
+    app: typeof task.app === "string" ? task.app : null,
+    appCommand: task.appCommand ?? null,
     ...(task.paths ? { paths: task.paths } : {}),
     ...(task.paused ? { paused: task.paused } : {}),
     ...(task.inventory ? { inventory: { hash: task.inventory.hash, count: task.inventory.count } } : {}),
@@ -1809,13 +1945,15 @@ export function brief(task, a, pkg, mems = []) {
     task.app ? `App ${task.app} (ambienti: development, staging, production).` : "",
     task.tmp ? `Cartella temporanea del task (TMPDIR della suite): ${task.tmp}. Database di prova: yano_${task.id}.` : ``,
     task.paths ? `Percorsi dichiarati dal piano: ${task.paths.join(", ")}.` : ``,
+    a.kind === "work" && ["frontend", "backend"].includes(a.step) && task.development && task.development.backendOnly === false ? `Feature map: per ogni funzione visibile all'utente che aggiungi o cambi, aggiorna yano-features.json nel progetto ({"features":[{"id","title","steps":[{"goto":"/percorso"},{"fill":{"label","value"}},{"click":"testo"}],"expect":[{"text":"..."}]}]}). La QA visuale la riesegue a ogni giro senza modelli; ciò che non è nella mappa lo deve indovinare un modello.` : ``,
+    a.kind === "work" && task.steps[a.step]?.needsCheck ? `Un controllo ha trovato un difetto in questo passo. Correggilo e trasforma la correzione in un controllo automatico che fallirebbe se il difetto tornasse: un test nella suite oppure una voce in yano-checks.json ({"checks":[{"id","command":[...],"reason"}]}). Una regola scritta o un commento non bastano. Elenca il file del controllo in files.` : ``,
     a.kind === "work" && def(task, a.step).perBlock && task.cursor
       ? `Blocco ${task.cursor.block + 1}/${task.blocks?.list?.length ?? "?"}: ${task.blocks?.list?.[task.cursor.block]?.title ?? ""} (voci dell'inventario: ${(task.blocks?.list?.[task.cursor.block]?.inventory ?? []).join(", ")}; percorsi: ${(task.blocks?.list?.[task.cursor.block]?.paths ?? []).join(", ")}).`
       : "",
     task.pending?.kind === "bugs" ? `Bug della vecchia app in attesa di decisione: ${task.pending.bugs.map((b) => b.id).join(", ")}.` : "",
     a.kind === "cleanup" ? `Prima del merge nel worktree ci sono file non committati:\n${step.fix.detail}\nOccupatene tu: i file che servono al progetto elencali in files (li committa yano); gli altri cancellali oppure aggiungili a .gitignore (ed elenca .gitignore in files). Ciò che sta in consegne/ sono risultati del task: non si cancella mai, anche se si può rigenerare.`
     : a.kind === "conflict" ? `Il merge di ${task.base} nel branch del task va in conflitto:\n${step.fix.detail}\nNel worktree esegui "git merge ${task.base}", risolvi i conflitti, verifica e chiudi il merge con git commit (solo in questo caso il commit lo fai tu).`
-    : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", `Classifica ogni rilievo in findings di yano_submit: [{text, blocking}]. blocking true (bloccante) solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato, e allora il verdetto è changes_requested. Ogni altro rilievo è blocking false (ritocco): resta nel diario e non rimanda indietro il passo (si applica al giro successivo, se c'è), e con soli ritocchi il verdetto è approved.`, step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Consegna: ${step.summary}`].filter(Boolean).join("\n") : d.goal,
+    : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", `Classifica ogni rilievo in findings di yano_submit: [{text, blocking}]. blocking true (bloccante) solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato, e allora il verdetto è changes_requested. Ogni altro rilievo è blocking false (ritocco): resta nel diario e non rimanda indietro il passo (si applica al giro successivo, se c'è), e con soli ritocchi il verdetto è approved.`, step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Consegna (dichiarazione dell'autore, non è una prova: verificala sul diff e sui test): ${step.summary}`].filter(Boolean).join("\n") : d.goal,
     a.kind === "escalation" ? `Il passo non passa la review. Scrivi indicazioni precise per chi lo realizza.` : "",
   ];
   if (task.credentials?.length) lines.push(`Credenziali richieste e verificate: ${task.credentials.join(", ")}.`);
