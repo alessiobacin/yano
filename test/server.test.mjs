@@ -1,4 +1,4 @@
-// yano server add|check su un server finto a 127.0.0.1:3350 (porta riservata a questo task).
+// yano server add|check su un server finto a 127.0.0.1 su una porta effimera.
 // Terminale locale, mai agenti: creazione, ripetizione, differenze, rifiuti, nessun valore in output.
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +10,7 @@ import { startFakeSsh } from '../broker/test/helpers/fakessh.mjs';
 import { createHost } from '../broker/test/helpers/fakehost.mjs';
 import { PROFILE, generateDeployKey, renderSudoers } from '../broker/lib/broker/deploy.mjs';
 
-const PORT = 3350;
+let PORT;
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'yano-server-cli-'));
 const ADMIN_KEY = generateDeployKey();
 const keyFile = path.join(HOME, 'admin-key.pem');
@@ -25,8 +25,9 @@ after(async () => {
 async function host({ deploy = false, marker = null, ...patch } = {}) {
   if (running) await running.close();
   const fake = createHost({ deployMarker: marker, ...patch });
-  const sshd = await startFakeSsh({ port: PORT, user: ['ubuntu', 'deploy'], password: 'pw', acceptKey: true, onCommand: fake.onCommand });
+  const sshd = await startFakeSsh({ port: 0, user: ['ubuntu', 'deploy'], password: 'pw', acceptKey: true, onCommand: fake.onCommand });
   running = sshd;
+  PORT = sshd.port;
   if (deploy) {
     fake.state.users.deploy = { uid: 1001, gid: 1001, home: '/home/deploy', shell: '/bin/bash', locked: true, groups: ['deploy'] };
     fake.write('/home/deploy/.ssh/authorized_keys', `${ADMIN_KEY.publicKey}\n`, 'deploy', '0600');

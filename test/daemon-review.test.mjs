@@ -1,5 +1,5 @@
 // Il task resta aperto fino all'ok dell'utente: motore + MQTT + git veri, agenti/Herdr/Telegram finti.
-// Broker su 127.0.0.1:3390 (porta riservata a questo file). Nessuna ~/.yano vera.
+// Broker su una porta effimera scelta dal sistema. Nessuna ~/.yano vera.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,8 +8,8 @@ import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { REVIEW_WAIT_MS } from "./review-wait.mjs";
 
-const PORT = 3390;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-review-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 process.env.YANO_WORK = path.join(tmp, "work");
@@ -20,8 +20,8 @@ process.env.YANO_SCAN_FAKE = fileURLToPath(new URL("fixtures/scan/cases/clean", 
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
 const { connect, request, T } = await import("../src/bus.mjs");
@@ -101,12 +101,12 @@ const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => inBox, boxe
 await new Promise((r) => setTimeout(r, 150));
 
 const call = async (msg) => {
-  const r = await request(client, msg, 20_000);
+  const r = await request(client, msg, REVIEW_WAIT_MS);
   if (!r.ok) throw new Error(r.error);
   return r.data;
 };
 const fails = async (msg) => {
-  const r = await request(client, msg, 20_000);
+  const r = await request(client, msg, REVIEW_WAIT_MS);
   assert.equal(r.ok, false, `doveva fallire: ${JSON.stringify(msg)}`);
   return r.error;
 };
@@ -153,14 +153,14 @@ async function toReview(project, { title = "prova" } = {}) {
       }
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, files, models: [type === "review" || type === "gate" ? "b" : "a"] };
       if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"] });
-      await request(agent, { op: "submit", taskId: task.id, role, result }, 5000).catch(() => {});
+      await request(agent, { op: "submit", taskId: task.id, role, result }, REVIEW_WAIT_MS).catch(() => {});
     });
     await agent.subscribeAsync(T.inbox(id), { qos: 1 });
     live.set(id, agent);
     await agent.send(T.presence(id), { online: true }, { retain: true });
   }
   assert.ok(roles.get(task.id)?.length, "nessun agente collegato");
-  for (const end = Date.now() + 20_000; live0.status !== "review_pending" && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+  for (const end = Date.now() + REVIEW_WAIT_MS; live0.status !== "review_pending" && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
   assert.equal(live0.status, "review_pending", JSON.stringify({ log: live0.log.slice(-5), steps: live0.steps }));
   // Tab chiuse fino al merge: le riaperture dei passi cambiano tab, il merge non ne chiude nessuna.
   closedAtReview.set(live0.id, closed.length);
@@ -306,7 +306,7 @@ test("resume di un solo agente: anche review, QA e sicurezza ripartono e si arri
   // ognuno quando arriva il suo incarico (avvio pigro), con la sessione del proprio passo.
   const openedBefore = tabs.length;
   await call({ op: "resume", taskId: task.id, roles: ["backend"], note: "solo il fix" });
-  for (const end = Date.now() + 40_000; !(task.status === "review_pending" && task.review.since !== first) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+  for (const end = Date.now() + REVIEW_WAIT_MS; !(task.status === "review_pending" && task.review.since !== first) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
   assert.equal(task.status, "review_pending", JSON.stringify({ log: task.log.slice(-6), steps: Object.fromEntries(Object.entries(task.steps).map(([k, v]) => [k, v.status])) }));
   assert.notEqual(task.review.since, first, "nuova verifica, nuova scadenza");
   for (const id of ["qa", "scan", "security", "merge"]) assert.equal(task.steps[id].status, "done", `${id} rieseguito`);
@@ -406,29 +406,28 @@ test("CLI: yano resume <task> [ruolo] \"cosa cambiare\" — il ruolo lo valida i
   const project = mkProject("review-cli");
   const task = await toReview(project);
   const head0 = git(project, "rev-parse", "HEAD");
-  // Ruolo sconosciuto: errore del motore, niente git toccato e nessuna ripresa del team.
+  // Ruolo sconosciuto: errore del motore, niente git toccato e nessuna ripresa del team. Va prima
+  // degli altri: se la ripresa valida partisse insieme, il task passerebbe a `running` e il motore
+  // risponderebbe "non si riesuma" invece di "ruolo sconosciuto".
   const bad = await yano("resume", task.id, "qa", "fix");
   assert.equal(bad.code, 1);
   assert.match(bad.err, /ruolo sconosciuto: qa \(ammessi: backend, frontend\)/);
   assert.equal(task.status, "review_pending", "nessuno stato a metà");
   assert.equal(git(project, "rev-parse", "HEAD"), head0, "git non toccato");
 
-  // Un solo agente, con la nota.
-  const one = await yano("resume", task.id, "backend", "solo il fix");
-  assert.equal(one.code, 0, one.err);
+  // I tre comandi validi partono insieme: ognuno è uno spawn del bin reale, che fa un giro
+  // MQTT+git. Il guardiano vieta di tornare in sequenza.
+  const other = await toReview(mkProject("review-cli-team"));
+  const third = await toReview(mkProject("review-cli-no"));
+  const oneP = yano("resume", task.id, "backend", "solo il fix");
+  const allP = yano("resume", other.id, "fix generale");
+  const noP = yano("no", third.id, "manca il caso B");
+  const [one, all, no] = await Promise.all([oneP, allP, noP]);
   // Gli agenti finti rispondono subito: conta chi è stato riaperto e con quale nota.
   assert.equal(task.steps.backend.feedback.at(-1), "Indicazioni dell'utente: solo il fix");
   assert.equal(task.steps.frontend.feedback.length, 0, "il frontend non è stato chiesto");
-
-  // Senza ruolo si riesuma il team intero.
-  const other = await toReview(mkProject("review-cli-team"));
-  const all = await yano("resume", other.id, "fix generale");
   assert.equal(all.code, 0, all.err);
   for (const id of ["backend", "frontend"]) assert.equal(other.steps[id].feedback.at(-1), "Indicazioni dell'utente: fix generale", id);
-
-  // `yano no <task> "nota"` è una ripresa con la nota.
-  const third = await toReview(mkProject("review-cli-no"));
-  const no = await yano("no", third.id, "manca il caso B");
   assert.equal(no.code, 0, no.err);
   assert.equal("review" in third, false, "il rifiuto ha riaperto il task");
   assert.equal(third.steps.backend.feedback.at(-1), "Indicazioni dell'utente: manca il caso B");

@@ -1,4 +1,4 @@
-// L'operazione `modelTask` nel motore vero (MQTT su 127.0.0.1:3100, porta riservata al task).
+// L'operazione `modelTask` nel motore vero (MQTT su una porta effimera scelta dal sistema).
 // La lista dei modelli e la sonda sono finte: qui conta che il cambio tocchi solo lo snapshot del
 // task, che il rilancio sia differito al dispatch e che il marker si consumi una volta sola.
 import test, { after } from "node:test";
@@ -7,13 +7,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
+import { fileURLToPath } from "node:url";
 
-const PORT = 3100;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-model-task-"));
 // Il motore parla sulla radice "yano": qui non siamo in un container di team.
 delete process.env.YANO_TOPICS;
 process.env.YANO_HOME = path.join(tmp, "home");
 process.env.YANO_WORK = path.join(tmp, "work");
+// Scansione finta: nessuno strumento reale (gitleaks/semgrep/osv) sui progetti finti.
+const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
+process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
+process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
 
 const KIMI = "group:kimi-k3.1-pro";
 const MUSE = "opencode-go:muse-spark-1.3-contributor";
@@ -23,8 +27,8 @@ const SERVED = [KIMI, MUSE, DEEP, "group:altro-controllore"];
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
 const { connect, request, T } = await import("../src/bus.mjs");

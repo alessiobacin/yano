@@ -8,15 +8,14 @@ import os from "node:os";
 import path from "node:path";
 import { toolTimeoutMs, testTimeoutMs, descendants, readTree, killTree, findByEnv, killMarked, psEnviron } from "../src/procs.mjs";
 
-// La porta è riservata a questo task: nessun test tocca host esterni.
-const PORT = 3230;
+// Il figlio sceglie una porta effimera e la stampa: nessun test tocca host esterni.
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const alive = (pid) => {
   try { process.kill(pid, 0); return true; } catch { return false; }
 };
 const treeOf = (rows) => new Map(rows.map(([pid, ppid, pgid]) => [pid, { ppid, pgid: pgid ?? ppid }]));
-const portOpen = () => new Promise((done) => {
-  const socket = net.connect(PORT, "127.0.0.1");
+const portOpen = (port) => new Promise((done) => {
+  const socket = net.connect(port, "127.0.0.1");
   socket.once("connect", () => (socket.destroy(), done(true)));
   socket.once("error", () => done(false));
 });
@@ -93,30 +92,35 @@ test("killTree: chi è morto con SIGTERM non riceve SIGKILL", async () => {
   assert.deepEqual(sent.filter((s) => !s.startsWith("-")), ["200:SIGTERM"]);
 });
 
-test("un comando appeso: albero tutto morto (server su 3230 e figlio), il padre resta vivo", { timeout: 30_000 }, async () => {
+test("un comando appeso: albero tutto morto (server e figlio), il padre resta vivo", { timeout: 30_000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-procs-"));
   const server = path.join(dir, "server.mjs");
-  fs.writeFileSync(server, `import net from "node:net";\nnet.createServer(() => {}).listen(${PORT}, "127.0.0.1");\nsetInterval(() => {}, 1000);\n`);
+  fs.writeFileSync(server, `import net from "node:net";\nconst s = net.createServer(() => {});\ns.listen(0, "127.0.0.1", () => console.log(s.address().port));\nsetInterval(() => {}, 1000);\n`);
   const rootScript = path.join(dir, "root.mjs");
   fs.writeFileSync(rootScript, `
 import { spawn } from "node:child_process";
-const server = spawn(process.execPath, [${JSON.stringify(server)}], { stdio: "ignore" });
+const server = spawn(process.execPath, [${JSON.stringify(server)}], { stdio: ["ignore", "pipe", "ignore"] });
 const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-console.log(\`\${server.pid} \${child.pid}\`);
+let buf = "";
+server.stdout.on("data", (d) => {
+  buf += d;
+  if (buf.includes("\\n")) console.log(\`\${server.pid} \${child.pid} \${buf.split("\\n")[0].trim()}\`);
+});
 setInterval(() => {}, 1000);
 `);
   const root = spawn(process.execPath, [rootScript], { stdio: ["ignore", "pipe", "ignore"] });
   try {
-    const pids = await new Promise((r) => root.stdout.once("data", (d) => r(String(d).trim().split(/\s+/).map(Number))));
-    assert.equal(pids.length, 2);
+    const [serverPid, childPid, port] = await new Promise((r) => root.stdout.once("data", (d) => r(String(d).trim().split(/\s+/).map(Number))));
+    const pids = [serverPid, childPid];
+    assert.ok(port > 0, `porta effimera non letta: ${port}`);
     // Il server deve essere davvero in ascolto prima di chiudere l'albero.
-    for (let i = 0; i < 50 && !(await portOpen()); i++) await wait(100);
-    assert.ok(await portOpen(), `il server non ha aperto la porta ${PORT}`);
+    for (let i = 0; i < 50 && !(await portOpen(port)); i++) await wait(100);
+    assert.ok(await portOpen(port), `il server non ha aperto la porta ${port}`);
     assert.deepEqual(descendants(root.pid, readTree()).sort(), pids.slice().sort());
 
     await killTree(root.pid, { graceMs: 500 });
     await wait(300);
-    assert.equal(await portOpen(), false, "la porta resta chiusa: il server è morto");
+    assert.equal(await portOpen(port), false, "la porta resta chiusa: il server è morto");
     for (const pid of pids) assert.equal(alive(pid), false, `pid ${pid} ancora vivo`);
     assert.ok(alive(root.pid), "il processo che ha lanciato il comando non viene toccato");
   } finally {
