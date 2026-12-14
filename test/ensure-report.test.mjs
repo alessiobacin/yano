@@ -56,7 +56,7 @@ test("merge: rapporto del commit corrente ma più vecchio del passo non si riusa
   const sha = git(dir, "rev-parse", "HEAD");
   const file = reportPath(dir, sha);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const past = Date.now() - 10_000;
+  const past = Math.floor((Date.now() - 10_000) / 1000) * 1000; // secondi interi: certi filesystem montati perdono i millisecondi
   fs.writeFileSync(file, JSON.stringify(report(sha)) + "\n");
   fs.utimesSync(file, past / 1000, past / 1000);
   const startedAt = Date.now();
@@ -80,7 +80,7 @@ test("merge: rapporto con mtime uguale all'inizio non è dimostrabilmente nuovo"
   const file = reportPath(dir, sha);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(report(sha)) + "\n");
-  const startedAt = Date.now();
+  const startedAt = Math.floor(Date.now() / 1000) * 1000;
   fs.utimesSync(file, startedAt / 1000, startedAt / 1000);
   assert.equal(fs.statSync(file).mtimeMs, startedAt);
   await withCmd("node suite.mjs", async () => {
@@ -193,7 +193,7 @@ test("dipendenze broker già presenti: niente npm ci; installazione rossa non es
       assert.equal(ready.report.status, "passed", ready.report.errors);
       assert.equal(fs.readFileSync(order, "utf8"), "suite\n", "con aedes/ssh2/mqtt presenti non si reinstalla");
       fs.rmSync(path.join(dir, "broker", "node_modules", "mqtt"), { recursive: true });
-      const failed = await ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false, startedAt: Date.now() });
+      const failed = await ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false, startedAt: Date.now() + 3000 }); // oltre l'arrotondamento dei secondi del filesystem
       assert.equal(failed.report.status, "failed");
       assert.equal(failed.report.exitCode, 17);
       assert.match(failed.report.errors, /npm ci/);
