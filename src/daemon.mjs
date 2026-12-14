@@ -3161,6 +3161,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  // Un agente di un team (YANO_AGENT impostato) non deve mai avviare un motore: con le credenziali del team si
+  // collegherebbe al broker come yano-engine e butterebbe fuori il motore vero (successo il 14/12: t88.qa).
+  if (process.env.YANO_AGENT && process.env.YANO_ALLOW_ENGINE_IN_AGENT !== "1") {
+    console.error(`yano: il motore non si avvia da un agente (${process.env.YANO_AGENT}): userebbe il broker del motore vero.`);
+    process.exit(1);
+  }
   const log = (m) => console.log(`${new Date().toISOString()} ${m}`);
   herdrApi.prepareAgentDirs();
   env.migrateVault();
