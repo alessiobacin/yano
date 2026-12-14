@@ -38,6 +38,14 @@ const probe = () =>
     ),
   );
 
+test("ambiente minimo: il browser della QA resta chromium bundled, non chrome", () => {
+  const env = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR ?? os.tmpdir(), LANG: "C", NO_COLOR: "1" };
+  const out = execFileSync(process.execPath, ["--import", PRELOAD, "--input-type=module", "-e", "console.log(JSON.stringify({ mcp: process.env.PLAYWRIGHT_MCP_BROWSER ?? null, browsers: process.env.PLAYWRIGHT_BROWSERS_PATH ?? null }))"], { encoding: "utf8", env });
+  const got = JSON.parse(out);
+  assert.equal(got.mcp, "chromium", `ambiente minimo senza browser: ${JSON.stringify(got)}`);
+  assert.ok(got.browsers, `ambiente minimo senza bundle: ${JSON.stringify(got)}`);
+});
+
 test("ogni file di test ha HOME e cartelle proprie, sotto il TMPDIR della suite, mai quelle vere", () => {
   const a = probe();
   const b = probe();
@@ -81,7 +89,8 @@ function found(text, file = path.join(HERE, "finto.test.mjs")) {
     // `app.listen(3000, "0.0.0.0")` dentro una stringa fixture non apre nulla.
     // I commenti possono citare esempi con porte fisse (la regola qui sotto, i campioni
     // dell'autotest): non aprono socket, quindi non vengono segnalati.
-    // Commenti (anche multilinea) e stringhe con `.listen(` non aprono socket.
+    // I commenti e le stringhe con `.listen(` non aprono socket. Un commento multilinea che
+    // apre su una riga e chiude dopo resta segnalato: la guardia è conservativa, non nasconde.
     const source = text
       .split("\n")
       .map((l) => l.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/, ""))

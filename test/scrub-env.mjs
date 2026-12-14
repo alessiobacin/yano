@@ -30,3 +30,7 @@ process.env.YANO_WORK = path.join(dir, "work");
 if (!process.env.PLAYWRIGHT_BROWSERS_PATH && fs.existsSync("/opt/ms-playwright")) {
   process.env.PLAYWRIGHT_BROWSERS_PATH = "/opt/ms-playwright";
 }
+
+// Senza channel esplicito la CLI sceglie `chrome` (=/opt/google/chrome), assente nei container:
+// il bundle installato da yano è chromium. Chi imposta già un browser diverso non viene toccato.
+if (!process.env.PLAYWRIGHT_MCP_BROWSER) process.env.PLAYWRIGHT_MCP_BROWSER = "chromium";
