@@ -1,4 +1,4 @@
-// `yano queue list`: solo le voci non concluse, `--all` per tutte. Broker aedes finto su 127.0.0.1:3100.
+// `yano queue list`: solo le voci non concluse, `--all` per tutte. Broker aedes finto su una porta effimera.
 // YANO_HOME temporaneo: mai ~/.yano vero.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -10,18 +10,17 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const PORT = 3100;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-queue-list-"));
-// Prima di ogni import di src/: config.mjs legge YANO_HOME e YANO_BROKER una volta sola.
+// Prima di ogni import di src/: config.mjs legge YANO_HOME una volta sola.
 process.env.YANO_HOME = path.join(tmp, "home");
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
 fs.mkdirSync(process.env.YANO_HOME, { recursive: true });
 
 // Broker vero e motore finto: il motore risponde all'op `queue` con il payload del test corrente.
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const queue = await import("../src/queue.mjs");
 const { connect, T } = await import("../src/bus.mjs");

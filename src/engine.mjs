@@ -737,6 +737,47 @@ export function applyModelTask(task, { roles, model, by = "coordinatore" }) {
 }
 
 /**
+ * Uscita dalla modalità "solo": tornati almeno due modelli a pagamento indipendenti, i ruoli di controllo
+ * (review, gate) passano a un modello diverso da chi ha scritto i passi che controllano, nel solo snapshot
+ * del task. Se il controllo incrociato non si ricostruisce, il task resta com'è. Non rilancia processi:
+ * come applyModelTask lascia i marker `pendingModels`. `candidates` arriva già ordinato per idoneità.
+ */
+export function leaveSolo(task, candidates, { by = "uscita da solo", workerPool = null, managers = [] } = {}) {
+  if (task.status !== "running" || task.models?.mode !== "solo" || !task.models?.agents) return { ok: false, error: "il task non è in modalità solo" };
+  const norm = (m) => bareModel(m).split("/").pop();
+  const lead = task.playbook.escalateTo;
+  const authored = (ids) => ids.filter((id) => task.steps[id]?.authorModels?.length);
+  const agents = { ...task.models.agents };
+  const moves = [];
+  for (const c of controlRoles(task)) {
+    const authors = new Set(c.checks.flatMap((id) => task.steps[id]?.authorModels ?? []).map(norm));
+    const { mode: _m, ...base } = task.models;
+    let cand = null; let best = Infinity;
+    // I modelli costosi (livello manager) solo a chi ha un uso limitato: capo e manager. Gli altri restano nella fascia economica.
+    const isManager = c.role === lead || managers.includes(c.role);
+    for (const m of (isManager || !workerPool ? candidates : workerPool)) {
+      if (!m || isFreeModel(m) || authors.has(norm(m))) continue;
+      if (!independent(task, authored(c.checks), [norm(m)], { lead: c.role === lead })) continue;
+      const n = snapshotRuleErrors(task, { ...base, agents: { ...agents, [c.role]: m } }).length;
+      if (n < best) { best = n; cand = m; }
+    }
+    if (!cand) continue;
+    if (norm(agents[c.role] ?? "") === norm(cand)) continue;
+    agents[c.role] = cand;
+    moves.push({ role: c.role, model: cand });
+  }
+  if (!moves.length) return { ok: false, error: "nessun modello indipendente per i ruoli di controllo" };
+  const { mode, ...rest } = task.models;
+  if (snapshotRuleErrors(task, { ...rest, agents }).length) return { ok: false, error: "il controllo incrociato non si ricostruisce" };
+  const restart = [];
+  for (const { role, model } of moves) restart.push(...applyModelTask(task, { roles: [role], model, by }).restart);
+  task.models = { ...task.models };
+  delete task.models.mode;
+  record(task, { type: "models", text: `uscita dalla modalità solo: controlli su ${[...new Set(moves.map((m) => m.model))].join(", ")} (${by})` });
+  return { ok: true, moves, restart };
+}
+
+/**
  * Failover di un task in corso: un modello congelato nello snapshot ha smesso di rispondere (credito
  * finito, limiti, errori del fornitore). Si sostituisce nel solo snapshot di questo task con il primo
  * candidato valido: mai un gratuito, mai uno che rompe il controllo incrociato, mai uno che ha lavorato

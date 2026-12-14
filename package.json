@@ -1,6 +1,6 @@
 {
   "name": "yano",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "description": "Team di agenti pi-bolt che collaborano via MQTT in Herdr, guidati da un playbook deterministico.",
@@ -11,7 +11,7 @@
     "yano": "./bin/yano.mjs"
   },
   "scripts": {
-    "test": "node --import ./test/scrub-env.mjs --test --test-force-exit --test-timeout=60000 --test-concurrency=1 test/*.test.mjs",
+    "test": "node --import ./test/scrub-env.mjs --test --test-force-exit --test-timeout=60000 --test-concurrency=6 test/*.test.mjs",
     "bootstrap": "node bin/gen-bootstrap.mjs"
   },
   "dependencies": {

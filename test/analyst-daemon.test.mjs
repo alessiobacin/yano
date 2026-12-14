@@ -1,4 +1,4 @@
-// L'analista nel motore, con motore e MQTT veri su 127.0.0.1:3100 (porta riservata a questo task).
+// L'analista nel motore, con motore e MQTT veri su una porta effimera scelta dal sistema.
 // `askAnalyst` e `deliver` finti: nessun modello e nessun Telegram vero, solo il giro completo.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -8,7 +8,6 @@ import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
 
-const PORT = 3100;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-analyst-daemon-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 process.env.YANO_TESTS_CMD = "node suite.mjs";
@@ -16,8 +15,8 @@ process.env.YANO_TESTS_CMD = "node suite.mjs";
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
 const { connect, request, T } = await import("../src/bus.mjs");

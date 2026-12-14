@@ -98,14 +98,16 @@ export function hardStops(beats, tasks, lim = limits()) {
     const u = b.usage;
     const now = totalTokens(u);
     let why = null;
+    let kind = "step";
     if (now > lim.stepTokens * mult) why = `${k(now)} token in un passo (tetto ${k(lim.stepTokens * mult)})`;
     else if ((u.inferences ?? 0) > lim.stepInferences * mult) why = `${u.inferences} inferenze in un passo (tetto ${Math.round(lim.stepInferences * mult)})`;
     else {
       let sum = now;
       for (const s of Object.values(task.steps ?? {})) if (s?.usage) sum += totalTokens(s.usage);
-      if (sum > lim.taskTokens * mult) why = `${k(sum)} token in tutto il task (tetto ${k(lim.taskTokens * mult)})`;
+      const cap = lim.taskTokens * mult + Math.max(0, Number(task.extraTokens) || 0);
+      if (sum > cap) { why = `${k(sum)} token in tutto il task (tetto ${k(cap)})`; kind = "task"; }
     }
-    if (why) out.push({ id, taskId, role, why });
+    if (why) out.push({ id, taskId, role, why, kind });
   }
   return out;
 }

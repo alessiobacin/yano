@@ -75,6 +75,7 @@ yano design list             marchi ammessi, commit fissato, versione dell'estra
 yano design brand <marchio> [--project <cartella>] [--team dev]
 yano design ref <url>       [--project <cartella>] [--team dev]
 yano retry <task> ["nota"]   riprende i passi bloccati
+yano extend <task> <NM> "motivo"   proroga il tetto di token del task (registrata) e riprende
 yano ok <task>               conferma la verifica e chiude il task
 yano no <task> "cosa cambiare"   rifiuta: riapre il team con la nota (come resume)
 yano resume <task> [ruolo] "cosa cambiare"   riesuma un agente o il team, anche a task chiuso
@@ -1796,6 +1797,11 @@ try {
     const t = parseTask(args);
     await engine({ op: "create", project: t.project === "-" ? undefined : path.resolve(t.project), title: t.title, description: t.description, team: t.team, playbook: t.playbook, ...(t.design ? { design: t.design } : {}), ...(t.development ? { development: t.development } : {}), ...(t.credentials ? { credentials: t.credentials } : {}), requestedBy: `${env.owner()} da terminale` });
   } else if (cmd === "retry") await engine({ op: "retry", taskId: a, note: b });
+  else if (cmd === "extend") {
+    const n = Number(String(b ?? "").replace(/m$/i, "")) * (/m$/i.test(String(b ?? "")) ? 1e6 : 1);
+    if (!a || !n || !args[2]) throw new Error('uso: yano extend <task> <token|NM> "motivo"');
+    await engine({ op: "extend", taskId: a, tokens: n, reason: args.slice(2).join(" ") });
+  }
   // La verifica dell'utente (contratto v29): conferma, ripresa, rifiuto con nota.
   else if (cmd === "ok") await engine({ op: "ok", taskId: a, by: `${env.owner()} da terminale` });
   else if (cmd === "no") await engine({ op: "resume", taskId: a, roles: [], note: b, by: `${env.owner()} da terminale` });

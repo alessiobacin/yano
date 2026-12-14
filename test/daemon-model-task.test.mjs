@@ -1,4 +1,4 @@
-// L'operazione `modelTask` nel motore vero (MQTT su una porta effimera, così più task possono girare insieme).
+// L'operazione `modelTask` nel motore vero (MQTT su una porta effimera scelta dal sistema, così più task possono girare insieme).
 // La lista dei modelli e la sonda sono finte: qui conta che il cambio tocchi solo lo snapshot del
 // task, che il rilancio sia differito al dispatch e che il marker si consumi una volta sola.
 import test, { after } from "node:test";
@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
+import { fileURLToPath } from "node:url";
 import { freePort } from "./ports.mjs";
 
 const PORT = await freePort();
@@ -15,6 +16,10 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-model-task-"));
 delete process.env.YANO_TOPICS;
 process.env.YANO_HOME = path.join(tmp, "home");
 process.env.YANO_WORK = path.join(tmp, "work");
+// Scansione finta: nessuno strumento reale (gitleaks/semgrep/osv) sui progetti finti.
+const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
+process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
+process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
 
 const KIMI = "group:kimi-k3.1-pro";
 const MUSE = "opencode-go:muse-spark-1.3-contributor";

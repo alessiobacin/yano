@@ -842,6 +842,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (!check.ok) {
         task.pyramid.status = "failed";
         task.pyramid.stoppedAt = stage;
+        // Stessa consegna rifiutata per lo stesso motivo sullo stesso commit: l'agente riconsegna a ciclo continuo e brucia token.
+        // Dalla quarta volta il rifiuto si fa attendere (fino a 2 minuti) e si avvisa una volta.
+        const failKey = `${step}:${stage}:${task.tests?.commit ?? ""}`;
+        const prev = task.pyramidFails?.key === failKey ? task.pyramidFails.n : 0;
+        task.pyramidFails = { key: failKey, n: prev + 1 };
+        if (prev + 1 === 4) {
+          log(`[${task.id}] ${step}: consegna rifiutata 4 volte di fila su ${stage} (stesso commit): rallento le risposte`);
+          notifier?.raise(`pyramid-loop:${task.id}:${step}`, `yano: ${task.id} ${step} riconsegna ${stage} rosso sullo stesso commit: l'agente gira a vuoto. Risposte rallentate; serve un intervento (yano retry/resume).`);
+        }
+        if (prev + 1 > 3) await new Promise((r) => setTimeout(r, Math.min(120_000, (prev - 2) * 20_000)));
         const effects = engine.sendBack(task, step, `Controllo ${stage} rosso: ${check.detail}`);
         task.steps[step].needsCheck = true;
         await run(task, effects);
@@ -1637,6 +1647,43 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return changed;
   }
 
+  // Modalità "solo" nata da un guasto: appena ci sono di nuovo modelli indipendenti vivi da qualche minuto, il task torna al controllo incrociato.
+  const soloSince = new Map();
+  async function leaveSoloTasks(now = Date.now()) {
+    const solos = [...tasks.values()].filter((t) => t.status === "running" && t.models?.mode === "solo");
+    if (!solos.length) { soloSince.clear(); return 0; }
+    let levels;
+    try { levels = loadLevels(); } catch { return 0; }
+    const cfg = profiles.config();
+    const pool = [];
+    for (const m of new Set([levels.orchestrator, levels.manager, levels.advisor, ...(levels.workers ?? []), ...(levels.reserve ?? [])].filter(Boolean))) {
+      if (!failedRecently.has(leafOf(m)) && (!probe || (await modelUp(m)))) pool.push(m);
+    }
+    pool.sort((x, y) => profiles.fit("worker", y, cfg) - profiles.fit("worker", x, cfg));
+    let changed = 0;
+    for (const task of solos) {
+      if (new Set(pool.map(leafOf)).size < 2) { soloSince.delete(task.id); continue; }
+      const since = soloSince.get(task.id) ?? now;
+      soloSince.set(task.id, since);
+      if (now - since < 5 * 60_000) continue;
+      const workerLeaves = new Set((levels.workers ?? []).map(leafOf));
+      const workerPool = pool.filter((m) => workerLeaves.has(leafOf(m)));
+      let managers = [];
+      try { managers = Object.entries(loadTeam(task.team).agents ?? {}).filter(([, a]) => a.level === "manager").map(([r]) => r); } catch { /* resta il solo capo */ }
+      const r = engine.leaveSolo(task, pool, { workerPool, managers });
+      if (!r.ok) continue;
+      changed += 1;
+      soloSince.delete(task.id);
+      save(task);
+      log(`[${task.id}] uscito dalla modalità solo: ${r.moves.map((m) => `${m.role} → ${m.model}`).join(", ")}`);
+      notifier?.raise(`solo:${task.id}`, `yano: ${task.id} esce dalla modalità solo: ${r.moves.map((m) => `${m.role} su ${m.model}`).join(", ")}.`);
+      for (const { role } of r.restart) {
+        if (task.assignments?.[role]) { try { await dispatch(task, role); } catch (err) { log(`[${task.id}] ${role} non riavviato: ${err.message}`); } }
+      }
+    }
+    return changed;
+  }
+
   async function liveFailures(now = Date.now()) {
     let data;
     try { data = fs.readFileSync(availFile); } catch { return false; }
@@ -1727,6 +1774,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     await probeTaskModels();
     await resumePending();
     if (failedRecently.size) await failoverTasks();
+    await leaveSoloTasks().catch((err) => log(`uscita da solo: ${err.message}`));
     if (pendingUpgrade && ![...tasks.values()].some((t) => t.status === "running")) await modelFallback();
   };
 
@@ -1778,6 +1826,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const task = tasks.get(s.taskId);
       const a = task?.assignments?.[s.role];
       if (!a || capped.has(a.id)) continue;
+      // Tetto del task: una sola proroga automatica (+30%), con l'obbligo di chiudere o dividere il lavoro rimasto.
+      if (s.kind === "task" && !task.autoExtended) {
+        const extra = Math.round(consumption.limits().taskTokens * 0.3);
+        task.extraTokens = (task.extraTokens ?? 0) + extra;
+        task.autoExtended = Date.now();
+        save(task);
+        log(`[${task.id}] tetto del task: proroga automatica di ${formatTokens(extra)} (una sola); ${s.why}`);
+        notifier?.raise(`cap:${a.id}`, `yano: ${task.id} prorogato di ${formatTokens(extra)} — ${s.why}. Il CTO deve chiudere o dividere il resto.`);
+        try { remember(task, memory.entries.decision(task, { what: "proroga", text: `proroga automatica ${formatTokens(extra)}: ${s.why}` })); } catch { /* idem */ }
+        continue;
+      }
       capped.add(a.id);
       const text = `tetto di consumo raggiunto: ${s.why}. Agente fermato per non spendere altri token.`;
       log(`[${task.id}] ${s.role}: ${text}`);
@@ -2656,6 +2715,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // quando il loro incarico arriva, con la sessione del loro passo (vedi `dispatch`).
       await run(task, r.effects);
       return engine.summarize(task);
+    },
+    // Proroga motivata del tetto di token del task (registrata); poi riprende i passi bloccati.
+    async extend({ taskId, tokens, reason }) {
+      const task = need(taskId);
+      const n = Math.round(Number(tokens));
+      if (!Number.isFinite(n) || n <= 0 || n > 60_000_000) throw new Error("tokens: da 1 a 60000000");
+      if (!String(reason ?? "").trim()) throw new Error("serve il motivo");
+      task.extraTokens = (task.extraTokens ?? 0) + n;
+      save(task);
+      log(`[${task.id}] proroga di ${formatTokens(n)}: ${reason}`);
+      try { remember(task, memory.entries.decision(task, { what: "proroga", text: `${formatTokens(n)}: ${reason}` })); } catch { /* idem */ }
+      return apply(task, engine.retry(task, `proroga ${formatTokens(n)}: ${reason}`));
     },
     async retry({ taskId, note }) {
       const task = need(taskId);

@@ -6,10 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { freePort } from './ports.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yano-vault-cli-'));
 process.env.YANO_HOME = path.join(tmp, 'home');
-process.env.YANO_VAULT_PORT = '3210';
+process.env.YANO_VAULT_PORT = String(await freePort());
 
 const bin = fileURLToPath(new URL('../bin/yano.mjs', import.meta.url));
 const CONTAINER_HOME = path.join(tmp, 'container-home');

@@ -89,6 +89,9 @@ export function changedPaths(repo, base, run = (...a) => git(repo, ...a)) {
 export const projectFiles = (repo) => rawGit(repo, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
 
 export const diffRange = (repo, from) => {
+  //Una worktree temporanea può sparire prima del gate: non lanciare git con un cwd inesistente
+  //(spawnSync dà ENOENT e il controllo non si esegue affatto).
+  if (!fs.existsSync(repo)) return "";
   const untracked = rawGit(repo, ["ls-files", "--others", "--exclude-standard"]).trimEnd().split("\n").filter(Boolean);
   const parts = [rawGit(repo, ["diff", from]).trimEnd()];
   for (const f of untracked) {

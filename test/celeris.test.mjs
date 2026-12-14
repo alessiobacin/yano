@@ -1,4 +1,4 @@
-// Client Celeris: ripiego, scrub, limiti, registro (contratto t34, B–F). Servizio finto su :3100.
+// Client Celeris: ripiego, scrub, limiti, registro (contratto t34, B–F). Servizio finto su una porta effimera.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,11 +7,11 @@ import path from "node:path";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-celeris-"));
 process.env.YANO_HOME = path.join(tmp, "home");
-process.env.CELERIS_BASE_URL = "http://127.0.0.1:3100";
 delete process.env.CELERIS_API_KEY;
 
 const srv = await import("./fixtures/celeris-server.mjs");
-await srv.start(3100);
+const server = await srv.start(0);
+process.env.CELERIS_BASE_URL = `http://127.0.0.1:${server.address().port}`;
 const env = await import("../src/env.mjs");
 const { ROOT } = await import("../src/config.mjs");
 const celeris = await import("../src/celeris.mjs");
