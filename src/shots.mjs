@@ -15,10 +15,16 @@ const browserEnv = () => {
   if (fs.existsSync("/usr/local/bin/chrome")) env.CHROME_PATH ??= "/usr/local/bin/chrome";
   return env;
 };
+// Sotto carico un comando può essere lento: 120 s e un solo nuovo tentativo sul timeout.
+const PW_TIMEOUT_MS = 120_000;
 
 export function createPw(cwd, url, { mobile = false, exec = execFileSync } = {}) {
   const session = `-s=yano-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-  const pw = (...args) => exec("playwright-cli", [session, ...args], { cwd, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"], env: browserEnv() });
+  const once = (...args) => exec("playwright-cli", [session, ...args], { cwd, encoding: "utf8", timeout: PW_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"], env: browserEnv() });
+  // Un timeout può essere transitorio; un errore vero (browser, exit status) si rilancia subito.
+  const pw = (...args) => {
+    try { return once(...args); } catch (e) { if (e?.code !== "ETIMEDOUT") throw e; return once(...args); }
+  };
   return { pw, open: () => (mobile ? pw("open", "--mobile", url) : pw("open", url)), close: () => pw("close") };
 }
 

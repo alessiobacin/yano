@@ -25,7 +25,8 @@ function serve() {
   });
 }
 
-test("i controlli leggono overflow, errore console, axe, rettangolo e hit-test", { timeout: 60_000, skip: hasPw ? false : "playwright-cli non disponibile" }, async () => {
+// Due tentativi da 120 s del runner più gli altri controlli: sotto carico un comando può essere lento.
+test("i controlli leggono overflow, errore console, axe, rettangolo e hit-test", { timeout: 300_000, skip: hasPw ? false : "playwright-cli non disponibile" }, async () => {
   const server = await serve();
   let session;
   try {

@@ -1573,10 +1573,10 @@ in `summary` e prova tu i criteri nel browser, non dichiararla superata.
 | File | Copre |
 |---|---|
 | `test/visual.test.mjs` | estrazione etichette dai criteri; controlli deterministici (overflow, console, axe presente/assente); conversione coordinate e verdetto dal rettangolo vero; controlli negativi (≥2); ripiego e timeout fra modelli (finto server 3300); tetto chiamate; nessun modello → `unavailable` + "NON ESEGUITA"; ambiente non di sviluppo → zero richieste; app non avviata → `failed`; rapporto senza percorsi assoluti né testo della pagina; `report.md` |
-| `test/visual-dom.test.mjs` | `src/visual/dom.js` con pagina vera servita su `127.0.0.1:3300` via `playwright-cli` (si salta se `playwright-cli` manca): overflow, errore console, axe, rettangolo atteso, hit-test |
+| `test/visual-dom.test.mjs` | `src/visual/dom.js` con pagina vera servita su `127.0.0.1:3300` via `playwright-cli` (si salta se `playwright-cli` manca): overflow, errore console, axe, rettangolo atteso, hit-test; timeout proprio di 300 s per due tentativi da 120 s |
 | `test/engine-visual.test.mjs` | ordine `visual` prima di `qa` senza assegnazione; `visualApplicable` (frontend saltato, file di interfaccia, file non di interfaccia); `visualResult` nei cinque stati (passi, registro, `notify visual_not_run`); `submit` senza verdetti/motivo/duplicati → rifiutato; rilievo vero con `passed` → rifiutato; vero + `defects` → accettato; `recheck` e `retry`; `modelRuleErrors` (visual senza `role`, gate che lo elenca in `fixes` vietato); `feature` valido |
 | `test/gateway.test.mjs` | `x-llmproxy-strict-model: true` inoltrato; valore diverso scartato; altri header sconosciuti ancora scartati |
-| `test/shots.test.mjs` | `createPw` (sessione, cartella di lavoro) e `shots` con runner iniettato: 4 screenshot desktop/mobile × chiaro/scuro |
+| `test/shots.test.mjs` | `createPw` (sessione, cartella di lavoro) e `shots` con runner iniettato: 4 screenshot desktop/mobile × chiaro/scuro; `timeout: 120000` a ogni comando, un solo retry dopo `ETIMEDOUT`, secondo timeout e errori veri rilanciati |
 | `test/daemon-visual.test.mjs` | effetto `visual` → rapporto scritto in `.yano/visual/visual.json`, QA assegnata anche con `unavailable`, nessun incarico al passo `visual` |
 | `test/engine-scan.test.mjs`, `test/engine.test.mjs`, `test/flow.test.mjs`, `test/daemon-scan.test.mjs` | aggiornati al passo `visual` (la QA ora ha `needs` con `visual`) |
 
@@ -4889,7 +4889,7 @@ provato.
 |---|---|
 | `test/visual-measures.test.mjs` (nuovo) | nove misure, ordine, dimensioni, input; `scopeFromPlan` (default, solo desktop, solo mobile, maiuscole/spazi); `measuresFor` |
 | `test/visual.test.mjs` | tutte passano → `ok` con 9 `passed`; rilievo desktop → 6 touch `not_run` + `notTried` + `partial`; soglie 44/24 sulle aree toccabili; scorrimento orizzontale con la misura nel testo; axe `missing` → `partial`; immagini al modello solo campione + max 2 misure con rilievi; tetto → `partial` con «non provato»; ambito solo desktop / solo mobile con le sessioni giuste; `recheck`; determinismo e tabella in `report.md`; sicurezza (`NODE_ENV=production`, `YANO_VISUAL=off`, app non avviata); sonde DOM (hscroll, tap targets, link inline) |
-| `test/shots.test.mjs` | `createPw({mobile:true})` passa `--mobile`; 11 nomi nell'ordine; due sessioni aperte e chiuse; url non http rifiutato |
+| `test/shots.test.mjs` | `createPw({mobile:true})` passa `--mobile`; 11 nomi nell'ordine; due sessioni aperte e chiuse; url non http rifiutato; `timeout: 120000` e un solo retry su `ETIMEDOUT` (secondo timeout ed errori veri rilanciati) |
 | `test/engine-visual.test.mjs` | `visualResult` salva le misure; `ok` con misura `not_run` → `partial` con le misure nel summary; brief del gate con tabella, non provate, emulazione, ambito ridotto; brief del piano con la riga dell'ambito |
 
 ## I. Cosa NON cambia
@@ -8945,7 +8945,7 @@ file toccati (solo `await`), `docs/api-contract.md`, `README.md`.
 ## E. Limiti dichiarati
 
 - **Scansione e QA visuale sul Mac** (`src/scan.mjs` con `semgrep`/`osv`/`gitleaks`, timeout 300 s;
-  `src/visual.mjs` con `playwright-cli`, 60 s per comando) restano sincrone: non sono né docker né
+  `src/visual.mjs` con `playwright-cli`, 120 s per comando e un nuovo tentativo sul timeout; l'ambiente del browser viene passato a ogni comando anche se la suite ha l'ambiente ridotto) restano sincrone: non sono né docker né
   test del motore. Sono l'unico modo di fermare il motore per decine di secondi o minuti, e qui è
   scritto invece di essere taciuto. Diventano asincrone con lo stesso trattamento (`run`).
 - `worktreeGit` resta sincrono (motivo in A). `procs.mjs` (`ps`) e le git locali restano sincroni
@@ -11985,7 +11985,7 @@ Test nuovi:
   riuscito dopo `backend`;
   bulk dual-use rifiutato atomicamente e nessuna ri-collisione dopo resume/nuova consegna; `candidates`
   `{model, per}`; retry; persistenza; resume; messaggio; sequenza di §F sulla fixture §B.2.
-- `test/daemon-model-task.test.mjs` (op vera su broker locale, `health`/`herdr` finti): nessun rilancio
+- `test/daemon-model-task.test.mjs` (op vera su broker locale con porta effimera via `test/ports.mjs`, `health`/`herdr` finti; la porta 3100 resta solo metadato del task): nessun rilancio
   nella risposta; al dispatch una sola riapertura con `--model` nuovo e `--session-id` del passo;
   nessun `…-idle`; ruolo occupato altrove non toccato; marker consumato/conservato; fallimento del
   rilancio che conserva marker e snapshot; riavvio del daemon con marker pendente; nessun dispatch di

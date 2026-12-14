@@ -1210,6 +1210,16 @@ Rapporto in `.yano/visual/<passo>.json` (versione 2: `scope`, `recheck`, `measur
 
 Serve `playwright-cli` dove gira il motore (c'è nell'immagine base dei container; sul Mac va installato).
 
+Ogni comando `playwright-cli` ha **120 s** e **un solo nuovo tentativo** quando scade: sotto carico un
+comando può essere lento e un timeout transitorio non deve far fallire il giro. Il secondo timeout, o
+qualunque altro errore (browser, exit status), si propaga subito come errore vero, senza essere
+mascherato. Il test DOM reale (`test/visual-dom.test.mjs`) ha un timeout proprio di **300 s**,
+dimensionato su due tentativi più gli altri controlli; il timeout globale della suite resta 60 s.
+`createPw()` passa a ogni comando l'ambiente del browser (`PLAYWRIGHT_MCP_BROWSER=chromium`,
+`PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright` e `CHROME_PATH=/usr/local/bin/chrome` se i percorsi
+esistono), anche quando la suite gira con l'ambiente ridotto: senza quelle variabili `playwright-cli`
+cerca Chrome di sistema e il test DOM fallisce con `Chromium distribution 'chrome' is not found`.
+
 Variabili: `YANO_VISUAL_MODELS`, `YANO_VISUAL_MAX_CALLS` (16), `YANO_VISUAL_TIMEOUT_MS` (30000), `YANO_VISUAL=off` (nessuno screenshot inviato), `YANO_VISUAL_LLM` (base finta, solo test), `YANO_VISUAL_AXE`.
 
 I test usano un finto server del modello su `127.0.0.1:3300`: nessuna chiamata reale.
@@ -1226,6 +1236,7 @@ La suite del progetto la esegue **il motore**, non gli agenti: prima di ogni inc
 - **Opt-out solo per i test del motore**: `startDaemon({ tests: { sandbox: false } })` fa girare la suite sul Mac come prima. Ogni test che avvia il motore lo dichiara esplicitamente e `test/no-local-suite.test.mjs` lo verifica: nessun interruttore d'ambiente, così nessun file può “perdere” l'opt-out o propagarlo ai figli.
 - **Pacchetto di revisione** nel brief di chi controlla: elenco dei file toccati, diff (troncato a 20000 caratteri, con il percorso del file completo), esito della suite con gli errori e l'indicazione dell'isolamento, riepilogo della scansione e l'ordine di non rilanciare la suite.
 - **In sviluppo** l'agente esegue solo i test dei file che tocca: la suite intera è compito del motore.
+- I comandi git del progetto leggono `git` dalle sedi standard anche se `PATH` contiene solo `node`: il controllo `unit-launcher-git-path` (`yano-checks.json`, `test/helpers/engine-git-path-check.mjs`) verifica `changedFiles` e `diffRange` con `PATH` ristretto, così il gate unit non muore con `spawnSync git ENOENT`.
 - **Review: solo i bloccanti rimandano indietro**: chi controlla classifica i rilievi (`findings`) e il motore impone la coerenza — un bloccante non si approva, con soli ritocchi si consegna `approved` e l'autore li applica al giro successivo. `changes_requested` senza `findings` resta la bocciatura di prima (il testo di `summary` è il bloccante implicito). Gate, QA, scansioni e sicurezza non sono toccati.
 - **QA senza interfaccia**: se il task non ha pagine (frontend saltato e nessun file di interfaccia), il gate prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.
 - **Controlli in parallelo**: nel playbook `feature` QA e revisione di sicurezza partono insieme, sullo stesso commit, su porte diverse (3100 e 3101) e senza modificare i file. Il merge parte solo se passano entrambi; se uno boccia, i difetti di tutti e due tornano allo sviluppatore in un solo giro. Security resta saltabile dal piano come prima.
