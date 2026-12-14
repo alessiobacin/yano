@@ -42,8 +42,8 @@ test("createPw passa a playwright-cli l'ambiente del browser anche con le variab
     let env;
     createPw(os.tmpdir(), "http://127.0.0.1:1/", { exec: (_cmd, _args, opts) => { env = opts.env; return ""; } }).open();
     assert.equal(env.PLAYWRIGHT_MCP_BROWSER, "chromium");
-    if (fs.existsSync("/opt/ms-playwright")) assert.equal(env.PLAYWRIGHT_BROWSERS_PATH, "/opt/ms-playwright");
-    if (fs.existsSync("/usr/local/bin/chrome")) assert.equal(env.CHROME_PATH, "/usr/local/bin/chrome");
+    assert.equal(env.PLAYWRIGHT_BROWSERS_PATH, fs.existsSync("/opt/ms-playwright") ? "/opt/ms-playwright" : undefined);
+    assert.equal(env.CHROME_PATH, fs.existsSync("/usr/local/bin/chrome") ? "/usr/local/bin/chrome" : undefined);
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }

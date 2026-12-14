@@ -7,7 +7,7 @@ import path from "node:path";
 import { MEASURES, SAMPLE } from "./visual/measures.mjs";
 
 // Una sessione playwright-cli in cui si apre il browser: la riusano QA visuale e screenshot.
-// Il browser del container (chromium, non chrome) si sceglie qui: una suite con ambiente ridotto non lo eredita.
+// Con ambiente ridotto non eredita il browser del container (chromium, non chrome): lo impostiamo qui.
 const browserEnv = () => {
   const env = { ...process.env };
   env.PLAYWRIGHT_MCP_BROWSER ??= "chromium";
@@ -15,7 +15,7 @@ const browserEnv = () => {
   if (fs.existsSync("/usr/local/bin/chrome")) env.CHROME_PATH ??= "/usr/local/bin/chrome";
   return env;
 };
-// Sotto carico un comando può essere lento: 120 s e un solo nuovo tentativo, solo sul timeout.
+// Sotto carico un comando può essere lento: 120 s e un solo nuovo tentativo sul timeout.
 const PW_TIMEOUT_MS = 120_000;
 
 export function createPw(cwd, url, { mobile = false, exec = execFileSync } = {}) {

@@ -1,4 +1,4 @@
-// L'operazione `modelTask` nel motore vero (MQTT su 127.0.0.1:3100, porta riservata al task).
+// L'operazione `modelTask` nel motore vero (MQTT su una porta effimera, così più task possono girare insieme).
 // La lista dei modelli e la sonda sono finte: qui conta che il cambio tocchi solo lo snapshot del
 // task, che il rilancio sia differito al dispatch e che il marker si consumi una volta sola.
 import test, { after } from "node:test";
@@ -7,8 +7,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
+import { freePort } from "./ports.mjs";
 
-const PORT = 3100;
+const PORT = await freePort();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-model-task-"));
 // Il motore parla sulla radice "yano": qui non siamo in un container di team.
 delete process.env.YANO_TOPICS;

@@ -11973,7 +11973,7 @@ Test nuovi:
   riuscito dopo `backend`;
   bulk dual-use rifiutato atomicamente e nessuna ri-collisione dopo resume/nuova consegna; `candidates`
   `{model, per}`; retry; persistenza; resume; messaggio; sequenza di §F sulla fixture §B.2.
-- `test/daemon-model-task.test.mjs` (op vera su broker locale, `health`/`herdr` finti): nessun rilancio
+- `test/daemon-model-task.test.mjs` (op vera su broker locale con porta effimera via `test/ports.mjs`, `health`/`herdr` finti; la porta 3100 resta solo metadato del task): nessun rilancio
   nella risposta; al dispatch una sola riapertura con `--model` nuovo e `--session-id` del passo;
   nessun `…-idle`; ruolo occupato altrove non toccato; marker consumato/conservato; fallimento del
   rilancio che conserva marker e snapshot; riavvio del daemon con marker pendente; nessun dispatch di
