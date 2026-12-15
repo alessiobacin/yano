@@ -1252,7 +1252,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
-  async function spawnAgent(task, role) {
+  // Un solo avvio alla volta per agente: due lanci in parallelo (supervisione, incarico, ripresa) lasciavano due copie
+  // che si rubano il collegamento MQTT a ciclo continuo e rilanciano la suite a ogni giro.
+  const inFlight = new Map();
+  const once = (id, fn) => {
+    if (inFlight.has(id)) return inFlight.get(id);
+    const p = Promise.resolve().then(fn).finally(() => inFlight.delete(id));
+    inFlight.set(id, p);
+    return p;
+  };
+  const spawnAgent = (task, role) => once(agentId(task, role), () => spawnAgentInner(task, role));
+  async function spawnAgentInner(task, role) {
     const id = agentId(task, role);
     refuseStale(id);
     // Un ruolo senza modello esplicito non parte: né col routing automatico né senza `--model`.
@@ -1326,7 +1336,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const offlineSince = new Map();
   const relaunches = new Map();
   let orchestratorStarted = false;
-  async function relaunch(id) {
+  const relaunch = (id) => once(id, () => relaunchInner(id));
+  async function relaunchInner(id) {
     if (id === ORCH) {
       if (fs.existsSync(orchFile)) herdr.closeTab(readJson(orchFile));
       return spawnOrchestrator();
@@ -1342,7 +1353,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // La pulizia viene prima della nuova tab: i processi del passo precedente non devono restare.
     await reapAgent(id);
     shown.delete(id);
-    await spawnAgent(task, role);
+    await spawnAgentInner(task, role);
     save(task);
   }
   async function supervise() {
