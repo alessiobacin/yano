@@ -1449,7 +1449,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
 
   // Tempo del passo: il cronometro corre solo nel lavoro vero dell'agente (v35, A).
-  const workable = (task, status) => task.status === "running" && status === "working" && !task.engineBusy && !task.pending;
+  // Un task fermo per sovrapposizione (task.paused) aspetta un altro: il suo tempo non corre.
+  const workable = (task, status) => task.status === "running" && !task.paused && status === "working" && !task.engineBusy && !task.pending;
 
   // Tempo scaduto sul passo: una consulenza sola, oltre 2× il limite. Il tempo totale del task non
   // consulta più (v35: `taskLimitMin` resta un campo dei playbook, inerte).
