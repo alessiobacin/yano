@@ -23,3 +23,18 @@ export function decide({ phase = "idle", phaseAtMs = 0, retries = 0, driftMs = 0
   }
   return [];
 }
+
+/**
+ * Passo bloccato senza che nessuno agisca: scalini con scadenza e azione di default, mai attesa indefinita.
+ * 20 min e 50 min: ripresa automatica (molti blocchi passano da soli: credito, rete, limite temporaneo);
+ * 80 min: l'orchestratore riceve il caso; 150 min: avviso a te. Ogni scalino scatta una volta sola.
+ */
+export const STUCK = { retry1: 20 * 60_000, retry2: 50 * 60_000, orchestrator: 80 * 60_000, owner: 150 * 60_000 };
+
+export function decideStuck({ blockedMs = 0, retries = 0, orchestratorNotified = false, ownerNotified = false } = {}) {
+  if (blockedMs >= STUCK.owner && !ownerNotified) return { type: "owner", why: `passo bloccato da ${Math.round(blockedMs / 60000)} min` };
+  if (blockedMs >= STUCK.orchestrator && !orchestratorNotified) return { type: "orchestrator", why: `passo bloccato da ${Math.round(blockedMs / 60000)} min` };
+  if (retries < 1 && blockedMs >= STUCK.retry1) return { type: "retry", why: `passo bloccato da ${Math.round(blockedMs / 60000)} min: prima ripresa` };
+  if (retries < 2 && blockedMs >= STUCK.retry2) return { type: "retry", why: `passo bloccato da ${Math.round(blockedMs / 60000)} min: seconda ripresa` };
+  return null;
+}

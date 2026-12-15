@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decide, DRIFT_MS, RETRY_AFTER_MS, FORCE_AFTER_MS } from "../src/unfreeze.mjs";
+import { decideStuck, STUCK, decide, DRIFT_MS, RETRY_AFTER_MS, FORCE_AFTER_MS } from "../src/unfreeze.mjs";
 
 test("codice a mano: si marca l'aggiornamento solo dopo la scadenza", () => {
   assert.deepEqual(decide({ phase: "idle", driftMs: DRIFT_MS - 1 }), []);
@@ -20,4 +20,15 @@ test("aggiornamento fermo: due tentativi automatici, poi riavvio forzato con la 
 
 test("le altre fasi non si toccano", () => {
   for (const phase of ["pending", "restarting", "broken"]) assert.deepEqual(decide({ phase, phaseAtMs: 0, now: 99_999_999, driftMs: 99_999_999 }), []);
+});
+
+test("passo bloccato: due riprese, poi orchestratore, poi proprietario, ogni scalino una volta", () => {
+  assert.equal(decideStuck({ blockedMs: STUCK.retry1 - 1 }), null);
+  assert.equal(decideStuck({ blockedMs: STUCK.retry1 }).type, "retry");
+  assert.equal(decideStuck({ blockedMs: STUCK.retry1 + 1000, retries: 1 }), null);
+  assert.equal(decideStuck({ blockedMs: STUCK.retry2, retries: 1 }).type, "retry");
+  assert.equal(decideStuck({ blockedMs: STUCK.orchestrator, retries: 2 }).type, "orchestrator");
+  assert.equal(decideStuck({ blockedMs: STUCK.orchestrator, retries: 2, orchestratorNotified: true }), null);
+  assert.equal(decideStuck({ blockedMs: STUCK.owner, retries: 2, orchestratorNotified: true }).type, "owner");
+  assert.equal(decideStuck({ blockedMs: STUCK.owner * 2, retries: 2, orchestratorNotified: true, ownerNotified: true }), null);
 });
