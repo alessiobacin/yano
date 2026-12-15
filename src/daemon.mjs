@@ -425,6 +425,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         const files = changedBetween(ROOT, REV, headNow);
         selfUpdateApi.save({ ...selfUpdateApi.idle(), phase: "pending", taskId: null, from: REV, commit: headNow, files, images: boxes.boxTeams().length > 0, at: new Date().toISOString() });
         unfreezeState.driftAt = null;
+      } else if (act.type === "apply") {
+        await applyUpdate();
       } else if (act.type === "retry") {
         unfreezeState.retries += 1;
         selfUpdateApi.save(selfUpdateApi.retry(up));
@@ -789,7 +791,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     try {
       // Un solo await: `r` è il risultato (rapporto, file, cache), non la promessa.
       // Una suite alla volta: due suite nello stesso container si pestano (porte e file fissi) e danno rosso finto.
-      const r = await suiteLock(() => task.box ? testsInBox(task, { startedAt }) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, reuseFailed, startedAt }));
+      const r = await suiteLock(() => task.box ? testsInBox(task, { startedAt, reuseFailed }) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, reuseFailed, startedAt }));
       const { report } = r;
       const invalidated = r.invalidated ?? (startedAt && previousCommit && previousCommit !== report.commit ? { reason: "commit vecchio", sha: previousCommit } : null);
       if (invalidated) {
@@ -820,10 +822,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Nel container la suite gira dentro l'immagine; il rapporto lo scrive il Mac, fuori da git.
-  async function testsInBox(task, { startedAt = 0 } = {}) {
+  async function testsInBox(task, { startedAt = 0, reuseFailed = true } = {}) {
     const dir = task.worktree ?? task.root;
     const sha = wtGit(task)("rev-parse", "HEAD");
-    const cached = cachedReport(task.root, sha, { startedAt });
+    // Un rosso in cache sullo stesso commit non si riusa quando il gate chiede una prova nuova (reuseFailed: false).
+    const cached = cachedReport(task.root, sha, { startedAt, reuseFailed });
     if (cached.cached) return cached;
     // Il TMPDIR del task vale là dove gira la suite: dentro il container è il suo /work/tmp/<id>.
     const env = task.tmp === boxes.tmpDir(task.id) ? ["env", `TMPDIR=${task.tmp}`] : [];
@@ -858,6 +861,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           })();
         } else if (stage === "unit") {
           check = deps.unitCheck ? await deps.unitCheck() : await (async () => {
+            // Nel container il worktree non esiste sul Mac: git darebbe ENOENT e ogni consegna sarebbe respinta. La suite intera gira lì.
+            if (task.box) return { ok: true, detail: "unit: nel container li esegue la suite del passo seguente" };
             const files = targetedTests(changedFiles(dir, task.base ?? "HEAD"), path.join(dir, "test"));
             const r = await runTargeted(dir, files, { env: childEnv, sandbox: local });
             return { ok: r.status === "passed", detail: `${files.length} test mirati: ${r.status}${r.status === "passed" ? "" : ` — ${String(r.errors).slice(0, 160)}`}` };
@@ -933,8 +938,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     let paths = [];
     let diff = "";
     try {
-      paths = changedPaths(dir, task.base ?? "HEAD");
-      diff = diffRange(dir, task.base ?? "HEAD");
+      if (task.box) {
+        paths = changedPaths(dir, task.base ?? "HEAD", wtGit(task));
+        diff = (await packOf(task)).diff ?? "";
+      } else {
+        paths = changedPaths(dir, task.base ?? "HEAD");
+        diff = diffRange(dir, task.base ?? "HEAD");
+      }
     } catch (err) {
       log(`[${task.id}] diff non leggibile per l'escalation: ${err.message}`);
       return false;

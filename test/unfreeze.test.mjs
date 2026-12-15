@@ -19,7 +19,7 @@ test("aggiornamento fermo: due tentativi automatici, poi riavvio forzato con la 
 });
 
 test("le altre fasi non si toccano", () => {
-  for (const phase of ["pending", "restarting", "broken"]) assert.deepEqual(decide({ phase, phaseAtMs: 0, now: 99_999_999, driftMs: 99_999_999 }), []);
+  for (const phase of ["restarting", "broken"]) assert.deepEqual(decide({ phase, phaseAtMs: 0, now: 99_999_999, driftMs: 99_999_999 }), []);
 });
 
 test("passo bloccato: due riprese, poi orchestratore, poi proprietario, ogni scalino una volta", () => {
@@ -31,4 +31,10 @@ test("passo bloccato: due riprese, poi orchestratore, poi proprietario, ogni sca
   assert.equal(decideStuck({ blockedMs: STUCK.orchestrator, retries: 2, orchestratorNotified: true }), null);
   assert.equal(decideStuck({ blockedMs: STUCK.owner, retries: 2, orchestratorNotified: true }).type, "owner");
   assert.equal(decideStuck({ blockedMs: STUCK.owner * 2, retries: 2, orchestratorNotified: true, ownerNotified: true }), null);
+});
+
+test("aggiornamento pending che aspetta una pausa che non arriva: parte dopo 10 minuti", () => {
+  const now = 50_000_000;
+  assert.deepEqual(decide({ phase: "pending", phaseAtMs: now - 60_000, now }), []);
+  assert.equal(decide({ phase: "pending", phaseAtMs: now - 10 * 60_000, now })[0].type, "apply");
 });
