@@ -76,12 +76,28 @@ test("skipped: passo saltato, QA parte, nessun incarico", () => {
 
 test("failed: passo bloccato con notifica", () => {
   const t = toVisual();
-  const r = engine.visualResult(t, "visual", { status: "failed", summary: "app non avviata" });
+  const r = engine.visualResult(t, "visual", { status: "failed", summary: "QA visuale non eseguita" });
   assert.equal(t.steps.visual.status, "blocked");
   const note = r.effects.find((e) => e.type === "notify" && e.event === "blocked");
   assert.ok(note, JSON.stringify(r.effects));
-  assert.match(note.reason, /app non avviata/);
+  assert.match(note.reason, /non eseguita/);
   assert.equal(t.assignments.qa, undefined);
+});
+
+test("app non avviata: torna agli autori con il motivo, due volte; poi si blocca e avvisa", () => {
+  const t = toVisual();
+  for (const giro of [1, 2]) {
+    const r = engine.visualResult(t, "visual", { status: "failed", summary: "app non avviata: nessuna risposta HTTP 200" });
+    assert.ok(r.ok, r.error);
+    assert.equal(t.steps.visual.appFailRounds, giro);
+    assert.notEqual(t.steps.visual.status, "blocked");
+    assert.ok(t.steps.backend.feedback.some((f) => /non ha potuto avviare l'app/.test(f)));
+    // Gli autori riconsegnano e la QA visuale riparte.
+    t.steps.visual.status = "visual_qa";
+  }
+  const r = engine.visualResult(t, "visual", { status: "failed", summary: "app non avviata: nessuna risposta HTTP 200" });
+  assert.equal(t.steps.visual.status, "blocked");
+  assert.ok(r.effects.find((e) => e.type === "notify" && e.event === "blocked"));
 });
 
 test("unavailable: la QA prosegue col brief NON ESEGUITA, mai superata", () => {
@@ -169,7 +185,7 @@ test("rilievo falso con passed è accettato e la QA chiude", () => {
 
 test("retry e recheck ripetono la QA visuale", () => {
   const t = toVisual();
-  engine.visualResult(t, "visual", { status: "failed", summary: "app non avviata" });
+  engine.visualResult(t, "visual", { status: "failed", summary: "QA visuale non eseguita" });
   assert.ok(engine.retry(t).ok);
   assert.equal(t.steps.visual.status, "visual_qa");
 
