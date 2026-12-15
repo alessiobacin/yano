@@ -8,6 +8,7 @@ import { normalizeMany, overlap } from "./paths.mjs";
 import { entries as memoryEntries, section as memorySection } from "./memory.mjs";
 import { fileFor as diaryFile } from "./diary.mjs";
 import * as celeris from "./celeris.mjs";
+import { proofIssue, validProof } from "./tests.mjs";
 // Motore del playbook: funzioni pure, nessun LLM e nessun I/O.
 // Ogni operazione muta il task e restituisce gli effetti da eseguire.
 // Stati di un passo: pending, queued, working, review_queued, reviewing,
@@ -15,7 +16,7 @@ import * as celeris from "./celeris.mjs";
 // approval, gate_failed, done, blocked.
 // Nessuna conferma a metà strada: l'accordo con l'utente avviene prima di creare il task.
 
-const BUSY = new Set(["working", "reviewing", "escalating", "fixing", "judging"]);
+const BUSY = new Set(["working", "reviewing", "escalating", "fixing", "judging", "waiting_proof"]);
 
 // Un task della coda occupa un posto se sta girando e non è fermo in attesa di qualcuno:
 // bloccato o con una domanda aperta lascia partire le altre voci (contratto v12, C4).
@@ -57,6 +58,8 @@ const satisfied = (task, id) =>
 const log = (task, text) => task.log.push({ at: new Date().toISOString(), text });
 const FRONTEND_KINDS = ["app", "vetrina", "rifacimento", "nessuna"];
 const planStep = (task) => task.playbook.steps.find((s) => s.allowSkip)?.id;
+// Prove valgono solo per i passi di lavoro che producono codice: non gate, non automatici.
+const proofSteps = (task, skip = []) => task.playbook.steps.filter((s) => !s.type && s.kind !== "gate" && !s.allowSkip && s.id !== planStep(task) && !skip.includes(s.id));
 // Finché il gate non ha confrontato i percorsi, solo il piano lavora (contratto v17, B).
 const held = (task, id) => id !== planStep(task) && (!!task.paused || (Array.isArray(task.paths) && task.admitted !== true));
 export const frontendKindOf = (task) => (planStep(task) ? task.steps[planStep(task)].frontendKind ?? null : null);
@@ -87,6 +90,7 @@ function roleFor(task, id) {
   if (step.status === "judgment_queued" || step.status === "judging") return judgmentRole(task, id);
   if (step.status.startsWith("escalat") || step.status.startsWith("fix")) return task.playbook.escalateTo;
   if (step.status === "review_queued" || step.status === "reviewing") return def(task, id).review;
+  if (step.status === "waiting_proof") return null;
   return def(task, id).role;
 }
 
@@ -849,7 +853,49 @@ export function visualApplicable(task) {
   return files.some((f) => UI_FILE.some((re) => re.test(f)));
 }
 
-export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], frontend, paths, visual = [], suppressions, findings: notes, usage, tools, actions, errors, oldBugs, suite, differences, unfreeze }) {
+const proofError = (t, e) => {
+  if (!e || typeof e !== "object" || Array.isArray(e) || !e.step || !e.command || !e.expected) return `prova non valida per ${e?.step ?? "?"}: servono step, command e expected`;
+  const s = String(e.step);
+  const d = def(t, s);
+  if (!proofSteps(t).some((p) => p.id === s) || !t.steps[s]) return `prova non valida per ${s}: passo sconosciuto`;
+  if (!validProof(e)) return `prova non valida per ${s}: ${proofIssue(e) === "expected" ? "expected" : "comando"} non valido`;
+  return null;
+};
+
+export function normalizeProofs(task, tests, skip) {
+  if (!Array.isArray(tests)) return { error: null, tests: undefined };
+  if (tests.length > 20) return { error: "prova non valida: massimo 20 voci" };
+  const seen = new Set();
+  for (const e of tests) {
+    const err = proofError(task, e);
+    if (err) return { error: err };
+    if (seen.has(e.step)) return { error: `prova non valida per ${e.step}: duplicato` };
+    seen.add(e.step);
+    if ((skip ?? []).includes(e.step)) return { error: `prova non valida per ${e.step}: passo saltato` };
+  }
+  return { error: null, tests: [...tests].sort((a, b) => String(a.step).localeCompare(String(b.step))).map((e) => ({ step: e.step, command: e.command.trim(), expected: e.expected.trim() })) };
+}
+
+// Il rapporto lo produce il motore: l'agente non può chiudere il passo scrivendolo.
+export function proofResult(task, id, { report, by } = {}) {
+  const step = task.steps[id];
+  const entry = planStep(task) ? task.steps[planStep(task)].tests?.find((t) => t.step === id) : null;
+  if (!step || step.status !== "waiting_proof" || !entry || by) return { ok: false, error: "prova non in attesa", effects: [] };
+  if (!report || typeof report !== "object" || Array.isArray(report) || report.step !== entry.step || report.command !== entry.command || report.expected !== entry.expected || report.exitCode !== 0 || typeof report.output !== "string") {
+    step.feedback.push("Prova non conforme: il rapporto del motore non corrisponde a quanto dichiarato nel piano o non è riuscito.");
+    step.status = "queued";
+    log(task, `${id}: prova non conforme, torna all'agente`);
+    record(task, { type: "proof", step: id, verdict: "failed", summary: "prova non conforme" });
+    return { ok: false, error: "prova non conforme", effects: schedule(task) };
+  }
+  step.status = "review_queued";
+  step.proof = { at: new Date().toISOString(), command: report.command, exitCode: 0, output: String(report.output).slice(0, 4000) };
+  log(task, `${id}: prova conforme (${entry.command})`);
+  record(task, { type: "proof", step: id, verdict: "passed", summary: entry.command });
+  return { ok: true, effects: schedule(task) };
+}
+
+export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], frontend, paths, tests, visual = [], suppressions, findings: notes, usage, tools, actions, errors, oldBugs, suite, differences, unfreeze }) {
   const a = task.assignments[role];
   if (task.status !== "running" || !a || a.id !== assignmentId) return { ok: false, error: "incarico non attivo", effects: [] };
   const id = a.step;
@@ -968,6 +1014,15 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   }
   const frontendKind = needsFrontend && (frontend !== undefined || skip.includes("frontend")) ? (skip.includes("frontend") ? "nessuna" : frontend) : undefined;
   if (frontendKind) entry.frontend = frontendKind;
+  if (tests !== undefined && a.kind !== "work") return { ok: false, error: "tests vale solo quando consegni il piano", effects: [] };
+  const normalized = tests !== undefined ? normalizeProofs(task, tests, skip) : { error: null };
+  if (normalized.error) return { ok: false, error: normalized.error, effects: [] };
+  if (a.kind === "work" && d.allowSkip) {
+    const working = proofSteps(task, skip);
+    const missing = working.find((s) => !normalized.tests?.some((t) => t.step === s.id));
+    if (missing) return { ok: false, error: `manca la prova per il passo ${missing.id} del piano`, effects: [] };
+  }
+  if (normalized.tests) entry.tests = normalized.tests;
   // La QA visuale non supera se stessa: chi giudica deve dare un verdetto motivato per ogni rilievo.
   const findings = a.kind === "gate" ? (d.needs ?? []).flatMap((n) => (def(task, n)?.type === "visual" ? task.steps[n].findings ?? [] : [])) : [];
   const verdicts = visual.filter((v) => v && typeof v.id === "string");
@@ -1025,6 +1080,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
 
   if (a.kind === "work") {
     if (d.allowSkip) step.skip = skip;
+    if (normalized.tests) step.tests = normalized.tests;
     if (declared) step.paths = declared;
     if (frontendKind) step.frontendKind = frontendKind;
     step.summary = summary;
@@ -1037,7 +1093,11 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
       record(task, { type: "bug", step: id, role, text: bugs.map((b) => b.id).join(", ") });
       effects.push({ type: "notify", event: "bugs", step: id });
     }
-    if (d.perBlock) {
+    const needsProof = !!task.steps[planStep(task)]?.tests?.some((t) => t.step === id);
+    if (needsProof) {
+      step.status = "waiting_proof";
+      effects.push({ type: "prove", step: id, tests: task.steps[planStep(task)].tests.filter((t) => t.step === id) });
+    } else if (d.perBlock) {
       if (d.review) step.status = "review_queued";
       else {
         effects.push({ type: "commit", step: id, files: step.files });
@@ -1097,6 +1157,10 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
           task.paths = step.paths;
           task.admitted = false;
           log(task, `percorsi dichiarati: ${step.paths.length} (${step.paths.slice(0, 5).join(", ")}${step.paths.length > 5 ? ", …" : ""})`);
+        }
+        if (step.tests?.length) {
+          task.deliver = { ...(task.deliver ?? {}), tests: step.tests };
+          log(task, `prove dichiarate: ${step.tests.length}`);
         }
         // Il salto vale solo dopo che il revisore del piano lo ha approvato.
         for (const s of step.skip ?? []) {
@@ -2003,6 +2067,11 @@ export function brief(task, a, pkg, mems = []) {
   }
   // In sviluppo solo i test dei file toccati; il pacchetto lo riceve chi controlla.
   if (a.kind === "work" && a.step === task.playbook.steps[0]?.id) lines.push(`Nel piano dichiara l'ambito della QA visuale in una riga: "QA visuale: solo desktop", "QA visuale: solo mobile" oppure "QA visuale: completo".`);
+  const proof = task.steps[planStep(task)]?.tests?.find((t) => t.step === a.step);
+  if (a.kind === "work" && step.status === "waiting_proof") lines.push(`Consegna ricevuta: il passo aspetta la prova dichiarata nel piano — ${proof?.command ?? "comando mancante"}. Il rapporto lo esegue e lo scrive il motore: non scriverlo tu.`);
+  if (proof && a.step !== planStep(task)) lines.push(`Prova dichiarata nel piano per questo passo: ${proof.command} — esito atteso: ${proof.expected}.`);
+  if (a.kind === "review" && d.allowSkip) lines.push(`Ogni passo di lavoro non saltato deve avere una prova in tests: command (node, npm o curl, senza concatenazioni) e expected. Senza prove il piano non si chiude.`);
+  if (a.kind === "review" && d.allowSkip && task.steps[planStep(task)]?.tests?.length) lines.push(`Prove dichiarate dal piano: ${task.steps[planStep(task)].tests.map((t) => `${t.step}: ${t.command} → ${t.expected}`).join("; ")}.`);
   if (a.kind === "work") lines.push(`Esegui solo i test dei file che tocchi: la suite intera la esegue il motore.`);
   // Un task senza interfaccia non si prova col browser: la QA usa script, comandi o API.
   if (a.kind === "gate" && !visualApplicable(task)) lines.push(`Questo task non ha interfaccia: prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.`);

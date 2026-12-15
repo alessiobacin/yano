@@ -1,6 +1,7 @@
 // Team in un file solo: controlli, importazione, Dockerfile generato da yano.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { planProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

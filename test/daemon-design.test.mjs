@@ -2,6 +2,7 @@
 // Motore e MQTT veri, rete finta: nessun agente parla davvero.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -64,7 +65,7 @@ test("create con design: scelta nel task e nei brief, errori chiari", { timeout:
     assert.match(planBrief, /Scelta del design \(brief\): libreria shadcn; stile: marchio "apple" \(DESIGN\.md nella radice del progetto\)\./);
     // Il piano dichiara il tipo: il brief del frontend riceve la skill del tipo, non la libreria.
     const a = task.assignments.cto;
-    const plan = await call({ op: "submit", taskId: task.id, role: "cto", result: { assignmentId: a.id, verdict: "done", summary: "piano", models: ["a"], frontend: "vetrina", paths: ["src/"] } });
+    const plan = await call({ op: "submit", taskId: task.id, role: "cto", result: { assignmentId: a.id, verdict: "done", summary: "piano", models: ["a"], frontend: "vetrina", paths: ["src/"], tests: playbookProofs(task.playbook) } });
     assert.equal(plan.ok, true, plan.error);
     const qa = task.assignments.qa;
     const review = await call({ op: "submit", taskId: task.id, role: "qa", result: { assignmentId: qa.id, verdict: "approved", summary: "ok", models: ["b"] } });

@@ -4,6 +4,7 @@
 // Broker finto su 127.0.0.1:3100 (la porta riservata a questo task).
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -249,7 +250,7 @@ test("(a) durante la suite di un controllo la coda risponde, e la review arriva 
       // Il primo controllo (review del piano) parte solo dopo la suite: qui si registra quando arriva.
       if (step === "plan" && type === "review") reviewAt.value = Date.now();
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, models: [type === "review" || type === "gate" ? "b" : "a"] };
-      if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"] });
+      if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"], tests: playbookProofs(live0.playbook, result.skip) });
       await request(agent, { op: "submit", taskId: task.id, role: name, result }, 3000).catch(() => {});
     });
     await agent.subscribeAsync(T.inbox(id), { qos: 1 });

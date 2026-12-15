@@ -4,6 +4,7 @@
 // health iniettati: nessuna build, nessun riavvio reale, nessun host esterno.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -197,7 +198,7 @@ const runTask = async (project, { onlyDocs = false } = {}) => {
       const files = type === "work" ? [onlyDocs ? "README.md" : `src/${step}.txt`] : [];
       for (const f of files) fs.writeFileSync(path.join(task.worktree, f), `${step}\n`);
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, files, models: [type === "review" || type === "gate" ? "b" : "a"] };
-      if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"] });
+      if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"], tests: playbookProofs(live0.playbook, result.skip) });
       await request(agent, { op: "submit", taskId: task.id, role: name, result }, 2000).catch(() => {});
     });
     await agent.subscribeAsync(T.inbox(id), { qos: 1 });

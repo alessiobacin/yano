@@ -2,6 +2,7 @@
 // Broker su 127.0.0.1:3390 (porta riservata a questo file). Nessuna ~/.yano vera.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -152,7 +153,7 @@ async function toReview(project, { title = "prova" } = {}) {
         fs.writeFileSync(path.join(live0.worktree, f), `${step}\n`);
       }
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, files, models: [type === "review" || type === "gate" ? "b" : "a"] };
-      if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"] });
+      if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"], tests: playbookProofs(live0.playbook, result.skip) });
       await request(agent, { op: "submit", taskId: task.id, role, result }, 5000).catch(() => {});
     });
     await agent.subscribeAsync(T.inbox(id), { qos: 1 });

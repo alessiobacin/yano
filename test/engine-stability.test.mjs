@@ -1,6 +1,7 @@
 // Baseline e stabilità: snapshot, due giri, freeze; instabilità ⇒ baseline riparte (K6).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { approveProofs, planProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,11 +15,12 @@ const mk = () => engine.createTask(playbook, { id: "t68", title: "r", descriptio
 // Porta il task fino al passo stability (inventario, proposta approvata, baseline approvata).
 function toStability(task) {
   engine.inventoryResult(task, "inventory", { complete: true, hash: "h", entries: [{ id: "e1" }] });
-  engine.submit(task, "architect", { assignmentId: task.assignments.architect.id, verdict: "done", summary: "p", paths: ["src/"], models: ["m/arch"] });
+  engine.submit(task, "architect", { assignmentId: task.assignments.architect.id, verdict: "done", summary: "p", paths: ["src/"], models: ["m/arch"], tests: planProofs(task) });
   engine.submit(task, "cto", { assignmentId: task.assignments.cto.id, verdict: "approved", summary: "ok", models: ["m/cto"] });
   engine.decisionAwait(task, { kind: "proposal", ok: true, by: "ale", blocks: [{ id: "b1", inventory: ["e1"], paths: ["src/"] }] });
   engine.admit(task);
   engine.submit(task, "tester", { assignmentId: task.assignments.tester.id, verdict: "done", summary: "suite", models: ["m/test"] });
+  approveProofs(engine, task);
   engine.submit(task, "reviewer", { assignmentId: task.assignments.reviewer.id, verdict: "approved", summary: "ok", models: ["m/rev"] });
 }
 

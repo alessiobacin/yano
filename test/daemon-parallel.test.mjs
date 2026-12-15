@@ -3,6 +3,7 @@
 // direttamente via `submit`, senza agenti, così il gate è quello vero del motore.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -67,7 +68,7 @@ const create = (project, title = "prova", extra = {}) => call({ op: "create", pr
 const taskOf = (created) => daemon.tasks.get(created.id);
 const submit = (task, role, result) => call({ op: "submit", taskId: task.id, role, result });
 const planDone = async (task, paths, extra = {}) => {
-  await submit(task, "cto", { assignmentId: task.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths, models: ["a"], ...extra });
+  await submit(task, "cto", { assignmentId: task.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths, models: ["a"], tests: playbookProofs(task.playbook, extra.skip), ...extra });
   return submit(task, "reviewer", { assignmentId: task.assignments.reviewer.id, verdict: "approved", summary: "ok", models: ["b"] });
 };
 const workDone = (task, role, files = []) => submit(task, role, { assignmentId: task.assignments[role].id, verdict: "done", summary: "fatto", files, models: ["a"] });
@@ -225,7 +226,7 @@ test("la suite del task gira con TMPDIR della sua cartella temporanea", async ()
   clients.push(agent);
   await new Promise((r) => agent.once("connect", r));
   await agent.subscribeAsync(T.inbox(`${t.id}.reviewer`), { qos: 1 });
-  await submit(t, "cto", { assignmentId: t.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/t/"], models: ["a"] });
+  await submit(t, "cto", { assignmentId: t.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/t/"], models: ["a"], tests: playbookProofs(t.playbook) });
   // Il revisore si ricollega sulla sessione del passo: adesso il motore esegue la suite del task.
   await agent.send(T.presence(`${t.id}.reviewer`), { online: true }, { retain: true });
   for (const end = Date.now() + 5000; !fs.existsSync(path.join(t.worktree, "suite-tmpdir.txt")) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
@@ -246,4 +247,16 @@ test("una modifica non committata a un file dichiarato da un altro ferma il seco
   assert.ok(two.touched.includes("a.txt"), `toccati: ${JSON.stringify(two.touched)}`);
   assert.deepEqual(two.paused, { by: one.id, paths: ["a.txt"], reason: "sovrapposizione" });
   assert.equal(fs.readFileSync(file, "utf8"), "modifica non committata\n", "nessun reset, nessun checkout");
+});
+
+test("prova dichiarata che fallisce rimanda il passo all'agente, non lo lascia in waiting_proof", async () => {
+  const project = mkProject("prova-fallita");
+  const t = taskOf(await create(project, "prova fallita"));
+  await submit(t, "cto", { assignmentId: t.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/"], models: ["a"], tests: [{ step: "backend", command: "node -e process.exit(1)", expected: "exit 0: i test passano" }] });
+  await submit(t, "reviewer", { assignmentId: t.assignments.reviewer.id, verdict: "approved", summary: "ok", models: ["b"] });
+  await workDone(t, "backend", ["src/a.mjs"]);
+  const end = Date.now() + 5000;
+  while (t.steps.backend.status === "waiting_proof" && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+  assert.notEqual(t.steps.backend.status, "waiting_proof", "la prova fallita non può bloccare il passo per sempre");
+  assert.match(t.steps.backend.feedback.join("\n"), /Prova non conforme/);
 });

@@ -2,6 +2,7 @@
 // quelle valide DENTRO il container, non percorsi del Mac. Box finto: nessun docker, nessuna ~/.yano vera.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -116,7 +117,7 @@ test("la suite nel container gira con TMPDIR della cartella temporanea del task"
   clients.push(agent);
   await new Promise((r) => agent.once("connect", r));
   await agent.subscribeAsync(T.inbox(`${task.id}.reviewer`), { qos: 1 });
-  await call({ op: "submit", taskId: task.id, role: "cto", result: { assignmentId: task.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/"], models: ["a"] } });
+  await call({ op: "submit", taskId: task.id, role: "cto", result: { assignmentId: task.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/"], models: ["a"], tests: playbookProofs(task.playbook) } });
   await agent.send(T.presence(`${task.id}.reviewer`), { online: true }, { retain: true });
   const ran = async () => calls.filter((a) => a.includes("--json"));
   for (const end = Date.now() + 5000; !(await ran()).length && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));

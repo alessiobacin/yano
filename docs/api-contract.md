@@ -12031,7 +12031,7 @@ tests: [
 ]
 ```
 
-- Una voce per passo di lavoro non saltato che produce codice (`backend`, `frontend`…): `step`
+- Una voce per passo di lavoro non saltato che produce codice (`backend`, `frontend`…); non per gate (`qa`, `security`) né passi automatici: `step`
   = id del passo, `command` = comando di prova, `expected` = esito atteso (testo).
   Massimo 20 voci, un solo `step` ciascuno.
 - `command`: non vuoto, primo token tra `node`, `npm`, `curl`; vietati `;`, `&&`, `||`, `|`,
@@ -12045,7 +12045,8 @@ Validazione deterministica in `src/engine.mjs` (il piano non si chiude se fallis
 | caso | errore |
 |---|---|
 | `tests` fuori dal piano | `tests vale solo quando consegni il piano` |
-| piano senza voci | `il piano deve dichiarare in tests la prova di ogni passo di lavoro` |
+| piano senza una voce | `manca la prova per il passo <step> del piano` |
+| prova per un gate o un passo automatico | `prova non valida per <step>: passo sconosciuto` |
 | voce incompleta | `prova non valida per <step>: servono step, command e expected` |
 | `step` sconosciuto/senza ruolo | `prova non valida per <step>: passo sconosciuto` |
 | `step` duplicato | `prova non valida per <step>: duplicato` |
@@ -12055,7 +12056,8 @@ Validazione deterministica in `src/engine.mjs` (il piano non si chiude se fallis
 | oltre 20 voci | `prova non valida: massimo 20 voci` |
 
 A consegna accettata: `task.steps.plan.tests` (ordinato per `step`), `deliver.tests`, prove nel
-brief dei passi successivi e della review del piano.
+brief dei passi successivi e della review del piano. La prova che passa non committa: yano committa
+all'approvazione della review.
 
 ## C. Superfici (metodo, percorso, input, output, errori)
 
@@ -12094,7 +12096,7 @@ fallimento della prova: nessuna chiusura senza prova conforme.
 5. `yano_submit` da solo lascia il passo in `waiting_proof`: si chiude solo con rapporto valido
    prodotto dal motore (`exitCode: 0`, campi identici al piano); un rapporto scritto dall'agente
    non conta.
-6. Prova fallita o rapporto non valido → passo non chiuso, nessuna scrittura di `status: done`.
+6. Prova fallita o rapporto non valido → passo non chiuso, nessuna scrittura di `status: done`: il motore registra il fallimento con `proofResult` e rimette il passo all agente (`queued`), anche quando il comando esce non-zero.
 
 ## F. Test che il backend scriverà nel passo `backend`
 

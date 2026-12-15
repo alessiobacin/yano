@@ -16,6 +16,7 @@ const fakeKey = (tag) => ["celeris", "finta", tag].join("-");
 const srv = await import("./fixtures/celeris-server.mjs");
 await srv.start(3100);
 const engine = await import("../src/engine.mjs");
+const { planProofs, approveProofs } = await import("./fixtures/proofs.mjs");
 const env = await import("../src/env.mjs");
 const { ROOT, loadPlaybook } = await import("../src/config.mjs");
 const toolout = await import("../src/toolout.mjs");
@@ -27,9 +28,10 @@ const make = () => engine.createTask(loadPlaybook("feature"), { id: "t1", title:
 const send = (t, role, verdict, extra = {}) => {
   const a = t.assignments[role];
   const models = [a?.kind === "review" || a?.kind === "gate" ? "controllore" : "autore"];
-  const plan = a?.kind === "work" && t.playbook.steps.find((s) => s.id === a.step)?.allowSkip ? { paths: ["src/", "test/"] } : {};
+  const plan = a?.kind === "work" && t.playbook.steps.find((s) => s.id === a.step)?.allowSkip ? { paths: ["src/", "test/"], tests: planProofs(t, extra.skip) } : {};
   const r = engine.submit(t, role, { assignmentId: a?.id, verdict, summary: "s", models, ...plan, ...extra });
   assert.ok(r.ok, r.error);
+  if (a?.kind === "work" && t.steps[a.step].status === "waiting_proof") approveProofs(engine, t, extra.skip);
   if (a?.kind === "review" && verdict === "approved" && t.playbook.steps.find((s) => s.id === a.step)?.allowSkip) engine.admit(t);
   return r;
 };

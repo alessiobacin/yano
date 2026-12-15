@@ -1,6 +1,7 @@
 // Differenze volute: copy conserva, fix corregge, prova basata sul test originale (K13, K14, K15).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { planProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,7 +15,7 @@ const mk = () => engine.createTask(playbook, { id: "t68", title: "r", descriptio
 // Porta il task al passo baseline in lavorazione.
 function toBaseline(task) {
   engine.inventoryResult(task, "inventory", { complete: true, hash: "h", entries: [{ id: "e1" }] });
-  engine.submit(task, "architect", { assignmentId: task.assignments.architect.id, verdict: "done", summary: "p", paths: ["src/"], models: ["m/arch"] });
+  engine.submit(task, "architect", { assignmentId: task.assignments.architect.id, verdict: "done", summary: "p", paths: ["src/"], models: ["m/arch"], tests: planProofs(task) });
   engine.submit(task, "cto", { assignmentId: task.assignments.cto.id, verdict: "approved", summary: "ok", models: ["m/cto"] });
   engine.decisionAwait(task, { kind: "proposal", ok: true, by: "ale", blocks: [{ id: "b1", inventory: ["e1"], paths: ["src/"] }] });
   engine.admit(task);

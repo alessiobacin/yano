@@ -1,6 +1,7 @@
 // Conteggio dei token di un incarico: inferenze, ingresso, uscita, cache, contesto massimo, compattazioni.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { planProofs } from "./fixtures/proofs.mjs";
 import * as usage from "../src/usage.mjs";
 
 const total = (list) => list.reduce((acc, u) => usage.addUsage(acc, u), usage.emptyUsage());
@@ -37,7 +38,7 @@ test("il motore somma il consumo per passo, anche dopo una bocciatura", async ()
   const give = (role, verdict, usage) => {
     const a = t.assignments[role];
     const plan = t.playbook.steps.find((s) => s.id === a.step)?.allowSkip;
-    const r = engine.submit(t, role, { assignmentId: a.id, verdict, summary: "s", models: [role === "backend" ? "a" : "b"], usage, ...(plan && a.kind === "work" ? { paths: ["src/"] } : {}) });
+    const r = engine.submit(t, role, { assignmentId: a.id, verdict, summary: "s", models: [role === "backend" ? "a" : "b"], usage, ...(plan && a.kind === "work" ? { paths: ["src/"], tests: planProofs(t) } : {}) });
     assert.ok(r.ok, r.error);
     if (plan && a.kind === "review" && verdict === "approved") engine.admit(t);
   };
@@ -61,7 +62,7 @@ test("il diario mostra per ogni passo inferenze, token, cache, contesto massimo 
   const give = (role, verdict, usage) => {
     const a = t.assignments[role];
     const plan = t.playbook.steps.find((s) => s.id === a.step)?.allowSkip;
-    const r = engine.submit(t, role, { assignmentId: a.id, verdict, summary: "s", models: [role === "backend" ? "a" : "b"], usage, ...(plan && a.kind === "work" ? { paths: ["src/"] } : {}) });
+    const r = engine.submit(t, role, { assignmentId: a.id, verdict, summary: "s", models: [role === "backend" ? "a" : "b"], usage, ...(plan && a.kind === "work" ? { paths: ["src/"], tests: planProofs(t) } : {}) });
     if (plan && a.kind === "review" && verdict === "approved") engine.admit(t);
     return r;
   };

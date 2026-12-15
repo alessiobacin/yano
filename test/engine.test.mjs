@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as engine from "../src/engine.mjs";
+import { planProofs, approveProofs } from "./fixtures/proofs.mjs";
 import * as diary from "../src/diary.mjs";
 import { loadDeclaredLevels, loadPlaybook, loadTeam, modelRuleErrors, resolveTeam } from "../src/config.mjs";
 
@@ -9,9 +10,10 @@ const send = (t, role, verdict, extra = {}) => {
   const a = t.assignments[role];
   const models = [a?.kind === "review" || a?.kind === "gate" ? "controllore" : "autore"];
   // Il piano dichiara i percorsi (v17): senza, il passo non si chiude.
-  const plan = a?.kind === "work" && t.playbook.steps.find((s) => s.id === a.step)?.allowSkip ? { paths: ["src/", "test/"] } : {};
+  const plan = a?.kind === "work" && t.playbook.steps.find((s) => s.id === a.step)?.allowSkip ? { paths: ["src/", "test/"], tests: planProofs(t, extra.skip) } : {};
   const r = engine.submit(t, role, { assignmentId: a?.id, verdict, summary: "s", models, ...plan, ...extra });
   assert.ok(r.ok, r.error);
+  if (a?.kind === "work" && t.steps[a.step].status === "waiting_proof") approveProofs(engine, t, extra.skip);
   // Nella prova il ruolo del gate lo fa chi chiama: il piano approvato ammette lo sviluppo.
   if (a?.kind === "review" && verdict === "approved" && t.playbook.steps.find((s) => s.id === a.step)?.allowSkip) engine.admit(t);
   return r;
@@ -452,7 +454,7 @@ const raw = (t, role, result) =>
 
 test("il piano senza paths non si chiude, le voci non valide nemmeno, quelle valide si normalizzano", () => {
   const t = make();
-  const refused = (paths) => raw(t, "backend", { verdict: "done", ...(paths === undefined ? {} : { paths }) });
+  const refused = (paths) => raw(t, "backend", { verdict: "done", ...(paths === undefined ? {} : { paths }), tests: planProofs(t) });
   let r = refused(undefined);
   assert.equal(r.ok, false);
   assert.match(r.error, /il piano deve dichiarare in paths i file e le cartelle che il task toccherà/);
@@ -484,7 +486,7 @@ test("paths vale solo quando consegni il piano", () => {
 
 test("task.paths al done del piano, admitted=false: lo sviluppo aspetta il gate, il piano no", () => {
   const t = make();
-  raw(t, "backend", { verdict: "done", paths: ["src/queue.mjs", "docs/api-contract.md"] });
+  raw(t, "backend", { verdict: "done", paths: ["src/queue.mjs", "docs/api-contract.md"], tests: planProofs(t) });
   assert.equal(t.paths, undefined, "il piano non è ancora approvato");
   const r = raw(t, "cto", { verdict: "approved" });
   assert.ok(r.ok, r.error);
@@ -509,7 +511,7 @@ test("task.paths al done del piano, admitted=false: lo sviluppo aspetta il gate,
 test("un task fermo lascia partire il piano e tiene fermo lo sviluppo; admit lo riprende", () => {
   const t = make();
   t.paused = { by: "t9", paths: [], reason: "dichiarazione mancante" };
-  raw(t, "backend", { verdict: "done", paths: ["src/a.mjs"] });
+  raw(t, "backend", { verdict: "done", paths: ["src/a.mjs"], tests: planProofs(t) });
   const r = raw(t, "cto", { verdict: "approved" });
   assert.ok(r.ok, r.error);
   assert.equal(t.steps.frontend.status, "pending", "lo sviluppo non parte");
