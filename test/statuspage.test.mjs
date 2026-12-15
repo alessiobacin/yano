@@ -17,7 +17,10 @@ const { writeJson } = await import("../src/config.mjs");
 const queue = await import("../src/queue.mjs");
 const statuspage = await import("../src/statuspage.mjs");
 
-const PORT = 3100;
+// Porte effimere: nessun test tiene una porta fissa (suite-isolation).
+import net from "node:net";
+const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => res(p)); }); s.on("error", rej); });
+const PORT = await freePort();
 const base = `http://127.0.0.1:${PORT}`;
 const iso = (min = 0) => new Date(Date.UTC(2025, 11, 1, 10, min)).toISOString();
 const key = statuspage.addKey("telefono", home);
@@ -52,7 +55,7 @@ test.after(() => {
 });
 
 // QA visuale: l'app deve partire da sola, senza chiave, rete o servizi esterni, e senza toccare ~/.yano.
-const DEMO_PORT = 3157;
+const DEMO_PORT = await freePort();
 const demoBase = `http://127.0.0.1:${DEMO_PORT}`;
 const demoHome = path.join(tmp, "demo-home");
 fs.mkdirSync(demoHome);
