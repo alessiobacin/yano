@@ -1,5 +1,5 @@
 // QA visuale a misure: desktop prima, poi telefono e tablet; copertura imposta, costi controllati.
-// Nessuna rete reale: il finto modello e la pagina finta stanno su 127.0.0.1:3300.
+// Nessuna rete reale: il finto modello e la pagina finta stanno su una porta effimera.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -11,7 +11,6 @@ import { parseAnswer, toPixels } from "../src/visual/ask.mjs";
 import { MEASURES } from "../src/visual/measures.mjs";
 import { hscrollProbe, tapTargetProbe } from "../src/visual/dom.js";
 
-const PORT = 3300;
 const IDS = MEASURES.map((m) => m.id);
 const DESKTOP = IDS.filter((id) => id.startsWith("desktop-"));
 const MOBILE = IDS.filter((id) => !id.startsWith("desktop-"));
@@ -45,7 +44,7 @@ function modelServer(handler) {
       res.end(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(out) }] }));
     });
   });
-  return new Promise((resolve) => server.listen(PORT, "127.0.0.1", () => resolve({ calls, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) })));
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ port: server.address().port, calls, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) })));
 }
 
 // Pagina finta: ogni controllo risponde per misura, così si vede cosa è girato dove.
@@ -88,13 +87,14 @@ const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "yano-visual-"));
 async function run({ page, handler, plan, env = {}, remaining = 16, recheck = false, models = MODELS, waitReady = true, launch, axePath } = {}) {
   const dir = tmpDir();
   const server = handler ? await modelServer(handler) : null;
+  const modelPort = server?.port ?? 0;
   const sessions = fakeSessions(page ?? fakePage());
   try {
     const report = await runVisual({
-      dir, port: PORT, plan, remaining, recheck,
+      dir, port: 0, plan, remaining, recheck,
       deps: {
         env, models, timeoutMs: models.timeoutMs,
-        target: () => ({ base: `http://127.0.0.1:${PORT}`, key: "k" }),
+        target: () => ({ base: `http://127.0.0.1:${modelPort}`, key: "k" }),
         launch: launch ?? (() => ({ stop() {} })),
         waitReady: async () => waitReady,
         session: sessions.factory,

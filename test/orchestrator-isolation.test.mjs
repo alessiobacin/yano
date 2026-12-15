@@ -92,7 +92,7 @@ test("avvio: prompt, script e strumenti vivono nel runtime, niente sandbox di si
   const promptSource = path.join(tmp, "prompt.md");
   fs.writeFileSync(promptSource, "sei l'orchestratore di {{owner}}");
   const plan = daemon.prepareOrchestrator({
-    runtime, promptSource, owner: "tizio", model: "llmproxy",
+    runtime, promptSource, owner: "tizio", model: "group:kimi-k3.1-pro",
     gatewayUrl: "http://127.0.0.1:7046/llm", gatewayKey: KEY,
     mqttUser: "yano", mqttPassword: "pw-bus",
     vault: { url: "http://127.0.0.1:3200", token: TOKEN },

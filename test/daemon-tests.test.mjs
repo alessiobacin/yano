@@ -1,6 +1,6 @@
 // Motore vero + MQTT vero + suite vera (progetto finto con un contatore):
 // la suite parte una volta per commit, prima dei controlli, e il revisore riceve il pacchetto.
-// Il broker finto ascolta su 127.0.0.1:3330, la porta riservata a questo task.
+// Il broker finto ascolta su una porta effimera scelta dal sistema.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -12,7 +12,6 @@ import { fileURLToPath } from "node:url";
 
 const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
 const LOCK = JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/lodash": { version: "4.17.11" } } }) + "\n";
-const PORT = 3330;
 const VERDICT = { work: "done", review: "approved", gate: "passed", cleanup: "done", conflict: "done", judgment: "done" };
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-tests-daemon-"));
@@ -26,7 +25,7 @@ const COUNTER = path.join(tmp, "suite-runs");
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
 process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
@@ -110,7 +109,7 @@ const reportFor = (project, sha) => JSON.parse(fs.readFileSync(path.join(project
 
 const newTask = async () => {
   const project = newProject();
-  const task = await call({ op: "create", project, title: "prova suite", team: "dev" });
+  const task = await call({ op: "create", project, title: "prova suite", team: "dev", development: "approfondito" });
   const t = daemon.tasks.get(task.id);
   t.advisor = null;
   const briefs = [];
@@ -127,13 +126,19 @@ const newTask = async () => {
       briefs.push({ role: name, text: m.text, runs: runs() });
       const [, step, type] = /passo "(\w+)" \((\w+)\)/.exec(m.text);
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, models: [type === "review" || type === "gate" ? "b" : "a"] };
-      if (step === "plan" && type === "work") Object.assign(result, { skip: ["frontend"], paths: ["src/"] });
+      if (step === "plan" && type === "work") Object.assign(result, { ...(t.steps.frontend ? { skip: ["frontend"] } : {}), paths: ["src/"] });
       // Ogni consegna di lavoro cambia un file davvero: il commit fa cambiare il rapporto.
       if (step !== "plan" && type !== "review" && type !== "gate") {
         const file = path.join(task.worktree, "src", `${step}-${++counters.writes}.js`);
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, `export const n = ${counters.writes};\n`);
         result.files = [path.relative(task.worktree, file)];
+        // Dopo il difetto della QA la correzione porta il suo test (regola 5: correzione → controllo).
+        if (step === "backend" && counters.qa >= 1) {
+          const spec = path.join(task.worktree, "src", "limite.test.js");
+          fs.writeFileSync(spec, "// caso limite\n");
+          result.files.push(path.relative(task.worktree, spec));
+        }
       }
       if (step === "qa" && ++counters.qa === 1) {
         result.verdict = "failed";

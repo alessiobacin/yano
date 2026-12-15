@@ -190,3 +190,32 @@ test("le soglie di default sono ragionevoli", () => {
   assert.equal(DEFAULTS.maxUnsticks, 1);
   assert.ok(DEFAULTS.unstickGraceMs >= 60_000);
 });
+
+test("errore del fornitore: niente richiami né riavvii, attesa, un tentativo a cadenza, poi blocco", () => {
+  let t = 10_000;
+  const wd = createWatchdog({ now: () => t, cfg: { ...cfg, providerWaitMs: 1000, maxProviderWaits: 2 } });
+  const err = '429 {"error":{"message":"Rate limit exceeded: free-models-per-day"}}';
+  const step = (ms, o = {}) => ((t = 10_000 + ms), wd.observe("t1.dev", obs({ error: err, ...o })));
+  assert.equal(step(0).action, "none");
+  const waiting = step(150);
+  assert.deepEqual([waiting.action, waiting.kind], ["none", "provider"]);
+  assert.equal(step(600).action, "none", "durante l'attesa nessun richiamo");
+  assert.equal(step(1200).action, "retry");
+  assert.equal(step(1500).action, "none");
+  assert.equal(step(2300).action, "retry");
+  const blocked = step(3400);
+  assert.deepEqual([blocked.action, blocked.kind], ["block", "provider"]);
+  assert.match(blocked.reason, /altro modello/);
+});
+
+test("errore del fornitore riconosciuto anche per 502 e servizio a monte; un errore qualsiasi resta un fermo normale", async () => {
+  const { isProviderError } = await import("../src/watchdog.mjs");
+  assert.ok(isProviderError('502 {"error":{"message":"servizio a monte non raggiungibile"}}'));
+  assert.ok(isProviderError("Error: Retry failed after 3 attempts"));
+  assert.ok(!isProviderError("TypeError: cannot read properties of undefined"));
+  assert.ok(!isProviderError(""));
+  const { wd, at } = make();
+  at(0); wd.observe("t1.cto", obs({ error: "TypeError: x is undefined" }));
+  at(100);
+  assert.equal(wd.observe("t1.cto", obs({ error: "TypeError: x is undefined" })).action, "nudge");
+});

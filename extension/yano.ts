@@ -15,7 +15,7 @@ export default async function (pi: ExtensionAPI) {
   const { compactionSummary, worktreeFiles } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "summary.mjs")).href);
   const procs = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "procs.mjs")).href);
   const { createToolGuard, timeoutText } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolguard.mjs")).href);
-  const { cacheSessionId } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
+  const { cacheSessionId, mustForceCompaction, compactTokens } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
   const { shorten, saveFull, failedOf } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolout.mjs")).href);
   const memoryApi = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "memory.mjs")).href);
   // llmProxy ritrova la cache dei prompt solo con una sessione stabile: quella del passo pi.
@@ -56,7 +56,7 @@ export default async function (pi: ExtensionAPI) {
   };
 
   // Battito: il motore capisce da qui se l'agente lavora o è fermo, e dove si è fermato.
-  const state: { at: number; busy: boolean; tool: string; error: string; toolSince: number; toolName: string; toolCallId: string } = { at: Date.now(), busy: false, tool: "", error: "", toolSince: 0, toolName: "", toolCallId: "" };
+  const state: { at: number; busy: boolean; tool: string; error: string; toolSince: number; toolName: string; toolCallId: string; usage?: any; ctx?: number; model?: string } = { at: Date.now(), busy: false, tool: "", error: "", toolSince: 0, toolName: "", toolCallId: "" };
   let lastBeat = 0;
   const beat = (patch: Partial<typeof state> = {}, force = false) => {
     Object.assign(state, patch, { at: Date.now() });
@@ -133,11 +133,33 @@ export default async function (pi: ExtensionAPI) {
   // un'altra inferenza. Perdita dichiarata: la narrazione della conversazione precedente.
   pi.on("session_before_compact", async (event: any) => {
     const prep = event.preparation ?? {};
-    // Senza incarico (l'orchestratore che parla con l'utente) vale il riepilogo normale di pi.
-    if (!brief) return;
+    // Senza incarico (l'orchestratore): niente inferenza. Il riepilogo di pi falliva ("generation hit the token cap")
+    // e il contesto arrivava a 884k token. Si tiene il riepilogo precedente (tagliato) e si rimanda allo stato vero.
+    if (!brief) {
+      const old = String(prep.previousSummary ?? "").slice(0, 6000);
+      const summary = (old ? old + "\n\n" : "") + "## Compattazione automatica\nLa cronologia più vecchia è stata scartata senza riassumerla. Lo stato vero si rilegge con yano_health, la coda con yano queue e i task con yano_status.";
+      return { compaction: { summary, firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: { auto: true } } };
+    }
     const summary = compactionSummary({ title: stepContext.title ?? "", brief, context: stepContext, dirtyFiles: worktreeFiles(process.cwd()), actions: used.actions, previous: prep.previousSummary ?? "" });
     return { compaction: { summary, firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: { step: stepContext.step ?? null, round: stepContext.round ?? null } } };
   });
+  // Rete di sicurezza: l'orchestratore era a 884k token con la soglia a 80k e pi non compattava.
+  // Se il contesto supera di un quarto la soglia, compatta l'estensione; l'esito va in ~/.yano/compaction.log.
+  let lastForced = 0;
+  const forceCompaction = (_event: any, context: any) => {
+    try {
+      const tokens = context?.getContextUsage?.()?.tokens;
+      if (!mustForceCompaction({ tokens, threshold: compactTokens(), last: lastForced })) return;
+      lastForced = Date.now();
+      const note = (m: string) => { try { fs.appendFileSync(path.join(process.env.YANO_HOME ?? path.join(os.homedir(), ".yano"), "compaction.log"), `${new Date().toISOString()} ${me} ${m}\n`); } catch {} };
+      note(`contesto a ${tokens} token: compattazione forzata`);
+      context.compact({ onComplete: () => note("compattazione riuscita"), onError: (e: any) => note(`compattazione fallita: ${e?.message ?? e}`) });
+    } catch {}
+  };
+  pi.on("turn_end", async (event: any, context: any) => forceCompaction(event, context));
+  pi.on("agent_settled", async (event: any, context: any) => forceCompaction(event, context));
+  // Anche a sessione ripresa: un orchestratore fermo non fa turni e il contesto resterebbe enorme.
+  pi.on("session_start", async (event: any, context: any) => { setTimeout(() => forceCompaction(event, context), 5000); });
   pi.on("session_compact", async () => { usage = addUsage(usage, { compactions: 1 }); });
   const seen = new Set<string>();
   // Ultimo testo dell'orchestratore: se è una domanda e l'utente non c'è, parte l'avviso.
@@ -153,9 +175,15 @@ export default async function (pi: ExtensionAPI) {
       const said = (Array.isArray(m.content) ? m.content : []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n").trim();
       if (said) spoken = said;
     }
-    if (m?.role === "assistant") beat({ error: m.errorMessage ? String(m.errorMessage).slice(0, 300) : "" }, !!m.errorMessage);
+    // Consumo e contesto attuale nel battito: il controllo dei consumi (src/consumption.mjs) li legge da qui.
+    const ctxNow = m?.usage ? (m.usage.totalTokens || (m.usage.input ?? 0) + (m.usage.output ?? 0) + (m.usage.cacheRead ?? 0) + (m.usage.cacheWrite ?? 0)) : 0;
+    if (m?.role === "assistant") beat({ error: m.errorMessage ? String(m.errorMessage).slice(0, 300) : "", usage, ctx: ctxNow, model: m.responseModel || m.model || "" }, !!m.errorMessage);
   });
-  const text = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }], details: {} });
+  // Il risultato di uno strumento entra nel contesto: all'orchestratore se ne dà al massimo ORCH_RESULT_CHARS caratteri
+  // (una risposta enorme riempiva 70k token in un passo e faceva compattare a ogni avviso).
+  const ORCH_RESULT_CHARS = Number(process.env.YANO_ORCH_RESULT_CHARS ?? 12000);
+  const clip = (s: string) => (me === "orchestrator" && s.length > ORCH_RESULT_CHARS ? `${s.slice(0, ORCH_RESULT_CHARS)}\n… (troncato: ${s.length - ORCH_RESULT_CHARS} caratteri in più; chiedi un dettaglio più stretto)` : s);
+  const text = (v: unknown) => ({ content: [{ type: "text" as const, text: clip(typeof v === "string" ? v : JSON.stringify(v, null, 2)) }], details: {} });
   const call = async (msg: object) => {
     const r: any = await request(client, msg, (msg as any).op === "create" ? 900_000 : 180_000);
     if (!r.ok) throw new Error(r.error);
@@ -245,6 +273,8 @@ export default async function (pi: ExtensionAPI) {
         // Dopo una seconda bocciatura prima si ascolta l'advisor, poi si lavora.
         if (m.advise) consult(m.assignmentId, m.advise).then((r) => current?.id === m.assignmentId && say(r.advice ? `${given}\n\n${r.advice}` : given));
         else say(given);
+      } else if (m.type === "progress_request" && current?.id === m.assignmentId) {
+        say(m.text);
       } else if (m.type === "hurry" && current?.id === m.assignmentId) {
         say(m.text);
       } else if (m.type === "cancel" && current?.id === m.assignmentId) {
@@ -272,6 +302,9 @@ export default async function (pi: ExtensionAPI) {
         say(`[avviso yano] la voce ${m.queueId} "${m.title}" non parte: ${m.reason}\nLeggi yano_queue list e spiega a ${owner} cosa serve per farla ripartire. Non togliere la voce di tua iniziativa.`);
       } else if (m.type === "notify" && m.event === "queue_resumed") {
         say(`[avviso yano] la voce ${m.queueId} "${m.title}" è ripartita (${m.status}).`);
+      } else if (m.type === "notify" && m.event === "whatsapp_limit") {
+        // Solo presentazione: l'orchestratore non approva e non invia (contratto t71, I bis).
+        say(`[avviso yano] WhatsApp ${m.project}: tetto di ${m.dailyCap} messaggi al giorno raggiunto, ${m.queued} in coda. I messaggi restano in coda e ripartono domani. Riferisci a ${owner} che per volumi più alti serve il canale ufficiale, e dagli il comando esatto da lanciare: ${m.command}. Non approvare e non inviare tu: lo fa lui dal terminale.`);
       } else if (m.type === "notify") {
         const todo = m.event === "task_done"
           ? "Leggi yano_status e riferisci a " + owner + " il risultato in poche righe, con il percorso del diario, senza fare domande."
@@ -297,7 +330,16 @@ export default async function (pi: ExtensionAPI) {
 
   if (me === "orchestrator") {
     const tell = (msg: object) => client?.connected && call(msg).catch(() => {});
-    pi.on("agent_start", async () => void (spoken = ""));
+    // Tetto di turni per richiesta: senza questo il modello continua a chiamare yano_status/yano_health a vuoto.
+    let runTurns = 0;
+    const maxTurns = Number(process.env.YANO_ORCH_TURNS) > 0 ? Number(process.env.YANO_ORCH_TURNS) : 6;
+    pi.on("agent_start", async () => { spoken = ""; runTurns = 0; });
+    pi.on("turn_end", async (_event: any, context: any) => {
+      if (++runTurns <= maxTurns) return;
+      try { fs.appendFileSync(path.join(process.env.YANO_HOME ?? path.join(os.homedir(), ".yano"), "compaction.log"), `${new Date().toISOString()} orchestrator fermato dopo ${runTurns} turni in una richiesta\n`); } catch {}
+      runTurns = 0;
+      try { context.abort(); } catch {}
+    });
     pi.on("agent_settled", async () => {
       if (spoken) tell({ op: "said", text: spoken });
       spoken = "";
@@ -317,9 +359,10 @@ export default async function (pi: ExtensionAPI) {
       return { chosen: chosen ?? null };
     });
     tool("yano_health", "Controlla davvero tutti i servizi: herdr, mqtt, llmproxy, modello, MCP, CLI, skill", Type.Object({}), () => call({ op: "health" }));
-    tool("yano_status", "Stato di tutti i task, o dettaglio di uno", Type.Object({ taskId: Type.Optional(Type.String()) }), (p) => call({ op: "status", ...p }));
+    tool("yano_status", "Stato di tutti i task, o dettaglio di uno", Type.Object({ taskId: Type.Optional(Type.String()) }), (p) => call({ op: "status", ...p, ...(me === "orchestrator" && !p.taskId ? { compact: true } : {}) }));
     tool("yano_queue", "La coda dei task: cosa è in corso, cosa aspetta e perché (list). `add` quando l'utente chiede di metterlo in coda o quando c'è già un task in corso sullo stesso progetto. `start` e `remove` solo su richiesta esplicita dell'utente, mai di tua iniziativa", Type.Object({ action: Type.String({ description: "list | add | start | remove" }), id: Type.Optional(Type.String({ description: "id della voce (q3): obbligatorio per start e remove" })), project: Type.Optional(Type.String({ description: "add: percorso assoluto del progetto" })), title: Type.Optional(Type.String({ description: "add: titolo breve" })), description: Type.Optional(Type.String({ description: "add: il brief completo concordato" })), team: Type.Optional(Type.String({ description: "add: team scelto" })), playbook: Type.Optional(Type.String({ description: "add: playbook del team, se ne ha più di uno" })), after: Type.Optional(Type.Array(Type.String({ description: "add: id di voci da attendere" }))), needsUser: Type.Optional(Type.Boolean({ description: "add: la voce non parte finché l'utente non la rilascia" })), parallel: Type.Optional(Type.Boolean({ description: "add: solo se l'utente chiede due task sullo stesso progetto" })) }), (p) => call({ op: "queue", ...p }));
     tool("yano_retry", "Riprende un task bloccato, passando un'indicazione o la decisione dell'utente", Type.Object({ taskId: Type.String(), note: Type.String() }), (p) => call({ op: "retry", ...p }));
+    tool("yano_app_environments", "Configura gli ambienti obbligatori di un'app (sviluppo, staging, production): chiede prima dove girano staging e production", Type.Object({ name: Type.String({ description: "nome dell'app" }), config: Type.Object({}, { description: "la configurazione degli ambienti (vedi docs/api-contract.md §A). Il target di production e production.live sono obbligatori: nessun default" }) }), (p) => call({ op: "appEnvironments", ...p }));
     tool("yano_approve", "Registra la risposta di chi ha chiesto il lavoro su un comando rischioso o sulle eccezioni alla scansione (mai di tua iniziativa)", Type.Object({ taskId: Type.String(), ok: Type.Boolean(), by: Type.String({ description: "chi ha deciso e da dove, es. nome via chat o Telegram" }) }), (p) => call({ op: "approve", ...p }));
     tool("yano_close", "Annulla un task e chiude i suoi agenti", Type.Object({ taskId: Type.String() }), (p) => call({ op: "close", ...p }));
     tool("yano_recurring", "Richieste ricorrenti (quando l'utente chiede di fare qualcosa a cadenza fissa): list, add, edit, remove. `when`: \"HH:MM\" (ogni giorno) o cron a 5 campi in ora locale, es. \"0 9 * * 1\" = lunedì alle 9", Type.Object({ action: Type.String({ description: "list | add | edit | remove" }), id: Type.Optional(Type.String()), when: Type.Optional(Type.String()), text: Type.Optional(Type.String({ description: "la richiesta completa, comprensibile senza questa conversazione" })), enabled: Type.Optional(Type.Boolean()) }), (p) => call({ op: "recurring", ...p }));
@@ -339,6 +382,7 @@ export default async function (pi: ExtensionAPI) {
     tool("yano_service", "Stato e riavvio dei servizi di yano: broker, vault, gateway, memory, orchestrator, engine", Type.Object({ action: Type.String({ description: "status | restart" }), name: Type.String({ description: "broker | vault | gateway | memory | orchestrator | engine" }) }), (p) => call({ op: "service", ...p }));
     tool("yano_logs", "Ultime righe dei log del container di un team di yano (massimo 200)", Type.Object({ team: Type.String(), lines: Type.Optional(Type.Number({ description: "1-200, default 100" })) }), (p) => call({ op: "logs", ...p }));
     tool("yano_design", "Riferimenti di design: list (marchi e tipi ammessi), brand (scrive DESIGN.md del marchio nel progetto), ref (scrive DESIGN.md da un sito pubblico). Mai sovrascrive un DESIGN.md esistente", Type.Object({ action: Type.String({ description: "list | brand | ref" }), project: Type.Optional(Type.String({ description: "cartella del progetto (obbligatoria per brand e ref)" })), name: Type.Optional(Type.String({ description: "brand: nome del marchio" })), url: Type.Optional(Type.String({ description: "ref: indirizzo https pubblico" })), team: Type.Optional(Type.String({ description: "team che ha la mappa di design (default dev)" })) }), (p) => call({ op: "design", ...p }));
+    tool("yano_app", "Dichiara il comando di avvio dell'app per la QA visuale, quando in package.json mancano scripts.dev e scripts.start (es. una pagina server-rendered: node bin/yano.mjs page serve --host 127.0.0.1 --port {port}). {port} viene sostituito dalla porta riservata al task. `remove` lo toglie. Dopo la dichiarazione, riprendi con yano_retry", Type.Object({ taskId: Type.String(), argv: Type.Optional(Type.Array(Type.String({ description: "argv senza shell: il primo elemento è un runtime ammesso (node, npm, python3…), niente percorsi assoluti, niente .. né flag di codice (-e, -c)" }))), remove: Type.Optional(Type.Boolean({ description: "toglie il comando dichiarato" })) }), (p) => call({ op: "app", ...p }));
     tool("yano_team_import", "Importa un team o un agente da un file o una cartella. Prepara il piano e chiede conferma all'utente: senza selettore non importa niente. Solo dopo un sì esplicito. Installa sempre fuori dalla repo di yano", Type.Object({ source: Type.String({ description: "file o cartella da importare" }), names: Type.Optional(Type.Array(Type.String({ description: "quali team, se la sorgente ne ha più di uno" }))), all: Type.Optional(Type.Boolean({ description: "tutti i team della sorgente" })), into: Type.Optional(Type.String({ description: "per un agente: team che lo riceve" })) }), async (p) => {
       const plan: any = await call({ op: "teamPlan", ...p });
       if (!ctx?.hasUI || typeof ctx.ui?.select !== "function") throw new Error("conferma dell'utente mancante: serve il selettore");
@@ -624,6 +668,21 @@ export default async function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
+    name: "yano_progress",
+    label: "yano progress",
+    description: "Dichiara a che punto sei sull'incarico: percentuale di lavoro fatta e minuti che mancano. Il manager te lo chiede quando l'incarico supera la stima; chiamalo subito, poi riprendi il lavoro.",
+    parameters: Type.Object({
+      percent: Type.Number({ description: "lavoro fatto, da 0 a 100" }),
+      remainingMin: Type.Number({ description: "minuti che ancora servono per consegnare" }),
+      note: Type.Optional(Type.String({ description: "una riga: cosa manca, o cosa ti blocca" })),
+    }),
+    async execute(_id, p) {
+      if (!current) return text("Nessun incarico aperto.");
+      const r: any = await call({ op: "progress", taskId, role, assignmentId: current.id, percent: p.percent, remainingMin: p.remainingMin, note: p.note ?? "" });
+      return text(r?.accepted ? "Avanzamento registrato. Riprendi il lavoro." : `Non registrato: ${r?.why ?? "errore"}.`);
+    },
+  });
+  pi.registerTool({
     name: "yano_submit",
     label: "yano submit",
     description: "Consegna l'incarico corrente al motore yano",
@@ -639,6 +698,7 @@ export default async function (pi: ExtensionAPI) {
       visual: Type.Optional(Type.Array(Type.Object({ id: Type.String({ description: "id del rilievo della QA visuale" }), verdict: Type.String({ description: "true | false" }), reason: Type.String({ description: "perché è vero o falso, mai vuoto" }) }))),
       findings: Type.Optional(Type.Array(Type.Object({ text: Type.String({ description: "il rilievo, con file e riga" }), blocking: Type.Boolean({ description: "true solo per difetto riprodotto, sicurezza, perdita di dati o criterio di accettazione mancato" }) }, { description: "solo nella review: i rilievi classificati; i ritocchi (blocking false) non rimandano indietro il passo" }))),
       suppressions: Type.Optional(Type.Array(Type.Object({ tool: Type.String(), rule: Type.String(), file: Type.String(), line: Type.Optional(Type.Union([Type.Number(), Type.Null()])), commit: Type.Optional(Type.Union([Type.String(), Type.Null()])), reason: Type.String({ description: "un motivo concreto, senza valori" }) }, { description: "solo nel giudizio della scansione: le eccezioni che proponi, mai scritte da te" }))),
+      oldBugs: Type.Optional(Type.Array(Type.Object({ id: Type.String(), title: Type.String(), test: Type.String({ description: "id di un test già nella suite: il bug della vecchia app è un test che fallisce su old" }), observed: Type.String(), expected: Type.String() }), { description: "solo in baseline/stability/rewrite/blockqa: i bug trovati nella vecchia app, con un test già nella suite" })),
     }),
     async execute(_id, p) {
       await call({ op: "submit", taskId, role, result: { ...p, models: [...served], usage, tools: used.tools, actions: used.actions, errors: used.errors } });

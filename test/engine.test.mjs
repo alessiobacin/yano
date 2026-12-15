@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as engine from "../src/engine.mjs";
 import * as diary from "../src/diary.mjs";
-import { loadPlaybook, loadTeam, modelRuleErrors, resolveTeam } from "../src/config.mjs";
+import { loadDeclaredLevels, loadPlaybook, loadTeam, modelRuleErrors, resolveTeam } from "../src/config.mjs";
 
 const make = () => engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
 const send = (t, role, verdict, extra = {}) => {
@@ -76,7 +76,7 @@ test("il QA parte solo a review superate e riapre solo il responsabile", () => {
   assert.equal(t.steps.backend.status, "working");
   assert.equal(t.steps.frontend.status, "done");
   assert.equal(t.steps.qa.status, "pending");
-  send(t, "backend", "done");
+  send(t, "backend", "done", { files: ["test/delete.test.mjs"] });
   send(t, "reviewer", "approved");
   visualDone(t);
   send(t, "qa", "passed");
@@ -152,6 +152,20 @@ test("al merge: pulizia e conflitti al CTO e poi controllati; progetto avanzato 
   assert.equal(t.steps.merge.status, "blocked");
 });
 
+test("suite rossa al merge: riapre il backend con il dettaglio, senza giro di conflitto", () => {
+  const t = toMerge();
+  const before = t.steps.merge.round;
+  const detail = "test/foo.test.mjs > rosso (durata 123 ms, uscita 1, ETIMEDOUT)";
+  const r = engine.merged(t, "merge", { ok: false, kind: "suite_failed", detail });
+  assert.equal(r.ok, true);
+  assert.equal(t.steps.merge.status, "pending");
+  assert.equal(t.steps.merge.round, before);
+  assert.equal(t.assignments.backend.kind, "work");
+  assert.match(engine.brief(t, t.assignments.backend), /Suite rossa al merge/);
+  assert.ok(engine.brief(t, t.assignments.backend).includes(detail));
+  assert.equal(r.effects.some((e) => e.event === "blocked"), false);
+});
+
 test("una domanda importante blocca il passo; retry porta la risposta a chi lavora", () => {
   const t = make();
   const r = send(t, "backend", "needs_user", { summary: "posso cancellare il database?" });
@@ -181,9 +195,10 @@ test("nessuno si controlla da solo: stesso modello, o modello ignoto, blocca il 
 test("la configurazione del team rispetta il controllo incrociato", () => {
   const playbook = loadPlaybook("feature");
   // Il team dichiara i livelli (v32): le regole si controllano sulla vista risolta.
-  const team = resolveTeam(loadTeam("dev"), playbook);
+  const team = resolveTeam(loadTeam("dev"), playbook, loadDeclaredLevels());
   assert.deepEqual(modelRuleErrors(team, playbook), []);
-  team.agents.reviewer.model = "deepseek-v4.1-flash@un-account";
+  // Lo stesso modello dell'autore, con un altro account: non dipende dai livelli scelti sul Mac.
+  team.agents.reviewer.model = `${team.agents.backend.model}@un-account`;
   assert.ok(modelRuleErrors(team, playbook).some((e) => /stesso modello/.test(e)));
   team.agents.frontend.model = "llmproxy";
   assert.ok(modelRuleErrors(team, playbook).some((e) => /modello esplicito/.test(e)));
@@ -345,7 +360,7 @@ test("se il QA torna indietro il passo saltato non riceve incarico e il merge as
   assert.deepEqual([t.steps.security.status, t.steps.security.skipped], ["done", true]);
   assert.equal(t.assignments.security, undefined);
   assert.equal(t.steps.merge.status, "pending");
-  send(t, "backend", "done");
+  send(t, "backend", "done", { files: ["test/delete.test.mjs"] });
   send(t, "reviewer", "approved");
   visualDone(t);
   send(t, "qa", "passed");
@@ -667,7 +682,7 @@ test("memoria: il blocco sta dopo l'obiettivo e prima dei risultati precedenti",
 
 test("il capo del team può avere il modello dell'advisor, gli altri controllori no", () => {
   const playbook = loadPlaybook("feature");
-  const team = resolveTeam(loadTeam("dev"), playbook);
+  const team = resolveTeam(loadTeam("dev"), playbook, loadDeclaredLevels());
   team.agents[playbook.escalateTo].model = team.advisor.model;
   assert.deepEqual(modelRuleErrors(team, playbook), []);
   team.agents.reviewer.model = team.advisor.model;
@@ -710,4 +725,43 @@ test("manager: la consegna vera del capo conta una volta sola, e il diario lo di
   const { manager } = engine.summarize(t);
   assert.deepEqual([manager.role, manager.calls, manager.usage.input, manager.usage.output], ["cto", 1, 1200, 80]);
   assert.match(diary.render(t), /## Manager\nmanager: cto \(group:kimi-k3\.1-pro\) — 1 interventi, 1 200 token in, 80 out/);
+});
+
+test("regola 5: la correzione di un difetto trovato dalla QA porta un controllo, o lo dichiara impossibile", () => {
+  const t = toBuild();
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "frontend", "done");
+  send(t, "reviewer", "approved");
+  visualDone(t);
+  send(t, "qa", "failed", { defects: [{ step: "backend", text: "delete rotto" }] });
+  scanned(t);
+  send(t, "security", "passed");
+  assert.match(engine.brief(t, t.assignments.backend), /controllo automatico che fallirebbe/);
+  const a = t.assignments.backend;
+  const r = engine.submit(t, "backend", { assignmentId: a.id, verdict: "done", summary: "corretto", models: ["autore"], files: ["src/delete.mjs"] });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /aggiungi un test/);
+  assert.ok(engine.submit(t, "backend", { assignmentId: a.id, verdict: "done", summary: "corretto", models: ["autore"], files: ["src/delete.mjs", "test/delete.test.mjs"] }).ok);
+  assert.equal(t.steps.backend.needsCheck, false);
+});
+
+test("regola 5: CONTROLLO NON POSSIBILE con un motivo è accettato e resta nella consegna", () => {
+  const t = toBuild();
+  send(t, "backend", "done");
+  send(t, "reviewer", "approved");
+  send(t, "frontend", "done");
+  send(t, "reviewer", "approved");
+  visualDone(t);
+  send(t, "qa", "failed", { defects: [{ step: "frontend", text: "testo del bottone sbagliato" }] });
+  scanned(t);
+  send(t, "security", "passed");
+  const a = t.assignments.frontend;
+  assert.ok(engine.submit(t, "frontend", { assignmentId: a.id, verdict: "done", summary: "CONTROLLO NON POSSIBILE: è solo un testo", models: ["autore"], files: ["src/Button.jsx"] }).ok);
+});
+
+test("il revisore legge la consegna come dichiarazione dell'autore, non come prova", () => {
+  const t = toBuild();
+  send(t, "backend", "done", { summary: "tutto funziona" });
+  assert.match(engine.brief(t, t.assignments.reviewer), /dichiarazione dell'autore, non è una prova/);
 });

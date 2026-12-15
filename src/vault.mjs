@@ -76,6 +76,8 @@ export function targetOf(s) {
   if (s.kind === 'ssh') return `${s.user}@${s.host}:${s.port}`;
   if (s.kind === 'web' || s.kind === 'api') return s.origin;
   if (s.kind === 'db') return `${s.engine}://${s.host}:${s.port}/${s.database}`;
+  // di un seed TOTP si mostrano solo i metadati: il seed non esce mai
+  if (s.kind === 'totp') return [s.issuer, s.account].filter(Boolean).join(' · ') || '(seed TOTP)';
   return '(custodito)';
 }
 
@@ -236,6 +238,25 @@ export const recordApproval = ({ secret, command, ok, by, taskId }) => record({ 
 // --- Container ---
 
 /** Collegamento al broker per un team: solo se il playbook di sicurezza glielo concede. */
+/** Chiamata del Mac al broker: identità `host`, l'unica che il rilascio accetta (contratto t67, D). */
+export async function call(pathname, body = {}, { timeoutMs = 600000 } = {}) {
+  const token = agentToken(dir, "__host");
+  if (!token) throw new Error("token del Mac assente: yano vault init");
+  const res = await fetch(`${url()}${pathname}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const e = new Error(data?.error?.message ?? `broker: HTTP ${res.status}`);
+    e.code = data?.error?.code;
+    throw e;
+  }
+  return data;
+}
+
 export function vaultEnv(team, base = urlForContainer()) {
   // L'orchestratore sta sul Mac: usa il loopback, il socket unix del broker è di chi lo avvia.
   if (team === "orchestrator") {

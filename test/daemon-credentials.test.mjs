@@ -1,4 +1,4 @@
-// Credenziali prima del task, nel motore vero (MQTT su 127.0.0.1:3350, porta riservata al task).
+// Credenziali prima del task, nel motore vero (MQTT su una porta effimera scelta dal sistema).
 // Il controllo delle credenziali è iniettato: qui conta la logica del motore, non il broker.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -7,17 +7,25 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
-const PORT = 3350;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-cred-daemon-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// Scansione finta: nessuno strumento reale (gitleaks/semgrep/osv) sui progetti finti.
+const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
+process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
+process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
 process.env.YANO_TESTS_CMD = "node suite.mjs";
 
 const { Aedes } = await import("aedes");
-const aedes = await Aedes.createBroker();
-const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
+const startBroker = async () => {
+  const aedes = await Aedes.createBroker();
+  const server = createServer(aedes.handle);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { aedes, server };
+};
+const { aedes, server } = await startBroker();
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon, credentialsRecheckMs } = await import("../src/daemon.mjs");
 const { request } = await import("../src/bus.mjs");
@@ -25,7 +33,17 @@ const real = await import("../src/herdr.mjs");
 const { HOME } = await import("../src/config.mjs");
 const engine = await import("../src/engine.mjs");
 
-after(() => new Promise((r) => aedes.close(r)));
+after(async () => {
+  await new Promise((r) => aedes.close(r));
+  await new Promise((r) => server.close(r));
+});
+
+test("broker su porta effimera: due avvii consecutivi non collisionano", { timeout: 10_000 }, async () => {
+  const second = await startBroker();
+  assert.notEqual(second.server.address().port, server.address().port);
+  await new Promise((r) => second.aedes.close(r));
+  await new Promise((r) => second.server.close(r));
+});
 
 const fake = {
   agentCommand: real.agentCommand,
@@ -100,7 +118,7 @@ test("create con credenziali pronte: task creato, nomi nel task e nel brief", as
   const t = await daemon.external.create({ project, title: "x", description: "y", team: "dev", credentials: ["COMMON", "APP_DB_URL"] });
   const task = daemon.tasks.get(t.id);
   assert.deepEqual(task.credentials, ["COMMON", "APP_DB_URL"]);
-  assert.match(engine.brief(task, task.assignments.backend), /Credenziali richieste e verificate: COMMON, APP_DB_URL/);
+  assert.match(engine.brief(task, task.assignments.cto), /Credenziali richieste e verificate: COMMON, APP_DB_URL/);
   daemon.stop();
 });
 
@@ -110,8 +128,8 @@ test("guard con missing: pausa del task, passo bloccato, avviso credenziali; app
   verdicts.COMMON = [];
   const t = await daemon.external.create({ project, title: "x", description: "y", team: "dev" });
   const task = daemon.tasks.get(t.id);
-  const step = task.assignments.backend.step;
-  const r = await op({ op: "guard", taskId: t.id, role: "backend", server: "COMMON", command: "systemctl restart app", missing: "COMMON", why: "server non registrato" });
+  const step = task.assignments.cto.step;
+  const r = await op({ op: "guard", taskId: t.id, role: "cto", server: "COMMON", command: "systemctl restart app", missing: "COMMON", why: "server non registrato" });
   assert.equal(r.ok, true, r.error);
   assert.equal(task.pending.kind, "credentials");
   assert.equal(task.steps[step].status, "blocked");
@@ -129,15 +147,15 @@ test("guard con un nome di credenziale iniettato: rifiutato, nessun comando da l
   verdicts.COMMON = [];
   const t = await daemon.external.create({ project, title: "x", description: "y", team: "dev" });
   const task = daemon.tasks.get(t.id);
-  const step = task.assignments.backend.step;
-  const r = await op({ op: "guard", taskId: t.id, role: "backend", server: "COMMON", command: "uptime", missing: "X; touch /tmp/pwned", why: "server non registrato" });
+  const step = task.assignments.cto.step;
+  const r = await op({ op: "guard", taskId: t.id, role: "cto", server: "COMMON", command: "uptime", missing: "X; touch /tmp/pwned", why: "server non registrato" });
   assert.equal(r.ok, false);
   assert.match(r.error, /nome di credenziale non valido/);
   assert.equal(task.pending, undefined, "nessun pending creato");
   assert.equal(task.steps[step].status === "blocked", false, "il passo non va in pausa per un nome non valido");
   assert.ok(!JSON.stringify(task.history ?? []).includes("touch /tmp/pwned"));
   // un nome valido invece mette in pausa, come prima
-  const ok = await op({ op: "guard", taskId: t.id, role: "backend", server: "COMMON", command: "uptime", missing: "COMMON", why: "server non registrato" });
+  const ok = await op({ op: "guard", taskId: t.id, role: "cto", server: "COMMON", command: "uptime", missing: "COMMON", why: "server non registrato" });
   assert.equal(ok.ok, true, ok.error);
   assert.equal(task.pending.kind, "credentials");
   daemon.stop();
@@ -149,7 +167,7 @@ test("recheck: appena la credenziale passa, il pending sparisce e il passo ripar
   verdicts.COMMON = [];
   const t = await daemon.external.create({ project, title: "x", description: "y", team: "dev" });
   const task = daemon.tasks.get(t.id);
-  const step = task.assignments.backend.step;
+  const step = task.assignments.cto.step;
   await daemon.external.create({ project: mkProject("altro"), title: "z", description: "y", team: "dev" });
   // pausa a metà task
   verdicts.COMMON = ["COMMON: controllo fallito (deploy missing) — yano server check COMMON"];

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeVault, emptyVault } from '../lib/vault.mjs';
@@ -305,5 +305,92 @@ test('/v1/http: traversal con 1..6 giri di encoding resta sempre 403 e non tocca
   } finally {
     await broker.close();
     await upstream.close();
+  }
+});
+
+// v34: la rotta del webhook SMS non esiste sul trasporto dell'agente (loopback e socket unix).
+test('webhook SMS: non raggiungibile su loopback né sul socket unix', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ysecret-hooks-'));
+  const data = emptyVault();
+  data.secrets.BANCA = normalizeSecret('BANCA', {
+    kind: 'web',
+    origin: 'https://app.example.com',
+    loginUrl: 'https://app.example.com/login',
+    fields: { user: '#u', pass: '#p', submit: '#s' },
+    username: 'me@example.com',
+    password: 'Pw-Web-123',
+    mfa: { method: 'sms', sms: { signingKey: ['k', 'firma', 'http'].join('-'), sender: '+390000000000', codePattern: '\\d{6}' } },
+  });
+  data.tokens['agent-ci'] = { hash: hashToken('tok-agent'), allow: ['*'], createdAt: new Date().toISOString() };
+  writeVault(home, PASS, data);
+  const socketPath = join(home, 'broker.sock');
+  const broker = await startBroker({ home, passphrase: PASS, port: 0, socketPath });
+  try {
+    for (const via of ['tcp', 'unix']) {
+      const options = via === 'tcp' ? { host: '127.0.0.1', port: broker.port } : { socketPath };
+      const res = await new Promise((resolve, reject) => {
+        const req = http.request({ ...options, path: '/v1/hooks/sms/BANCA', method: 'POST', headers: { 'content-type': 'application/json' } }, (r) => {
+          let body = '';
+          r.on('data', (d) => (body += d));
+          r.on('end', () => resolve({ status: r.statusCode, body }));
+        });
+        req.on('error', reject);
+        req.end('{}');
+      });
+      assert.equal(res.status, 404, `rotta assente sul trasporto ${via}`);
+      assert.equal(JSON.parse(res.body).error.code, 'NOT_FOUND');
+      assert.ok(!res.body.includes('k-firma-http'), 'nessun valore in risposta');
+    }
+  } finally {
+    await broker.close();
+  }
+});
+
+// v35 security: le rotte che avviano lavoro costoso hanno lo stesso limite delle altre.
+test('rate limit: login e check oltre soglia rispondono 429 con retry-after, senza valori nel registro', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ysecret-rate-'));
+  const data = emptyVault();
+  data.secrets.BANCA = normalizeSecret('BANCA', {
+    kind: 'web',
+    origin: 'https://app.example.com',
+    loginUrl: 'https://app.example.com/login',
+    fields: { user: '#u', pass: '#p', submit: '#s' },
+    username: 'me@example.com',
+    password: 'Web-Pw-Finta-123',
+    mfa: { method: 'totp', totp: { secret: 'TOTP_TEST' } },
+  });
+  data.secrets.TOTP_TEST = normalizeSecret('TOTP_TEST', { kind: 'totp', seed: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ' });
+  data.tokens['agent-ci'] = { hash: hashToken('tok-agent'), allow: ['*'], createdAt: new Date().toISOString() };
+  writeVault(home, PASS, data);
+  // motore iniettato: qui si misura il limite, non il browser
+  const login = async () => ({ origin: 'https://app.example.com', finalUrl: 'https://app.example.com/home', engine: 'obscura', storageState: { cookies: [{ name: 'sid', domain: 'app.example.com', value: 's' }], origins: [] }, mfa: 'totp' });
+  const broker = await startBroker({ home, passphrase: PASS, port: 0, login });
+  const auth = { authorization: 'Bearer tok-agent', 'content-type': 'application/json' };
+  const call = (path, body) => fetch(`http://127.0.0.1:${broker.port}${path}`, { method: 'POST', headers: auth, body: JSON.stringify(body) });
+  try {
+    let limited = null;
+    for (let i = 0; i < 61 && !limited; i++) {
+      const res = await call('/v1/login', { secret: 'BANCA' });
+      if (res.status === 429) limited = res;
+      else assert.equal(res.status, 200, 'sotto soglia il login funziona');
+    }
+    assert.ok(limited, 'la 61esima chiamata deve essere limitata');
+    assert.equal((await limited.clone().json()).error.code, 'RATE_LIMITED');
+    assert.ok(Number(limited.headers.get('retry-after')) >= 1, 'retry-after presente');
+
+    // anche /v1/check: stessa soglia, stessa risposta
+    let checkLimited = null;
+    for (let i = 0; i < 61 && !checkLimited; i++) {
+      const res = await call('/v1/check', { secret: 'BANCA' });
+      if (res.status === 429) checkLimited = res;
+    }
+    assert.ok(checkLimited, 'la 61esima chiamata a check deve essere limitata');
+    assert.equal((await checkLimited.json()).error.code, 'RATE_LIMITED');
+
+    const log = readFileSync(join(home, 'audit.log'), 'utf8');
+    assert.ok(!log.includes('Web-Pw-Finta-123'));
+    assert.ok(!log.includes('GEZDGNBVGY3TQOJQ'), 'il seed non deve finire nel registro');
+  } finally {
+    await broker.close();
   }
 });

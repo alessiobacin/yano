@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { ROOT } from "../config.mjs";
-import { code } from "./dom.js";
+import { startCommandError } from "../engine.mjs";
+import { code, overflowProbe, labelProbe, hitProbe } from "./dom.js";
 import { createPw, shotsWith } from "../shots.mjs";
 import { MEASURES } from "./measures.mjs";
 
@@ -25,6 +26,8 @@ export function createPage(pw, { mobile = false } = {}) {
   return {
     mobile,
     resize,
+    // Un solo run-code per quattro controlli: i chiamanti leggono gli stessi campi di prima.
+    probe: (opts) => runCode(pw, code.probe(opts)),
     consoleErrors: async () => runCode(pw, code.console).count ?? 0,
     async overflow(measure = MEASURES[0]) {
       at(measure);
@@ -54,6 +57,10 @@ export function createPage(pw, { mobile = false } = {}) {
     async hitTest(x, y) {
       return runCode(pw, code.hit(x, y));
     },
+    // Una funzione della feature map: il codice lo costruisce features.mjs con soli letterali JSON.
+    async flow(snippet) {
+      return runCode(pw, snippet);
+    },
   };
 }
 
@@ -71,18 +78,53 @@ export function newSession(url, { cwd = ROOT, mobile = false } = {}) {
   };
 }
 
-// Avvia l'app della cartella sulla porta riservata, poi la ferma per gruppo di processi.
-export function startApp(dir, port) {
+// Avvia l'app della cartella: prima il comando dichiarato nel task, poi il ripiego sugli script
+// npm. Ambienti isolati dentro <dir>/.yano, log catturato, stop per gruppo di processi.
+export function startApp(dir, port, { argv, env = process.env } = {}) {
+  const logDir = path.join(dir, ".yano", "visual");
+  fs.mkdirSync(logDir, { recursive: true });
+  const logFile = path.join(logDir, "app.log");
+  const cmd = runCommand(dir, port, argv);
+  const out = fs.openSync(logFile, "w");
+  let child;
+  try {
+    child = spawn(cmd[0], cmd.slice(1), { cwd: dir, env: childEnv(dir, port, env), detached: true, stdio: ["ignore", out, out] });
+  } finally {
+    fs.closeSync(out);
+  }
+  // Un runtime sparito (ENOENT) è un guasto dell'ambiente: lo si legge nel log, non nella console.
+  child.on("error", (err) => { try { fs.appendFileSync(logFile, `spawn: ${err.code ?? err.message}\n`); } catch {} });
+  return { log: logFile, stop: () => {
+    if (child.exitCode !== null || child.signalCode) return;
+    try { process.kill(-child.pid, "SIGTERM"); } catch { return; }
+    const timer = setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch {} }, 3000);
+    timer.unref();
+  } };
+}
+
+// Il comando da eseguire: il dichiarato (con {port} sostituito) o lo script npm della cartella.
+function runCommand(dir, port, argv) {
+  if (argv !== undefined && argv !== null) {
+    const error = startCommandError(argv);
+    if (error) throw new Error(`${error} (log: .yano/visual/app.log)`);
+    return argv.map((a) => a.replaceAll("{port}", String(port)));
+  }
   const pkgFile = path.join(dir, "package.json");
   const scripts = fs.existsSync(pkgFile) ? JSON.parse(fs.readFileSync(pkgFile, "utf8")).scripts ?? {} : {};
   const script = scripts.dev ? "dev" : scripts.start ? "start" : null;
-  if (!script) throw new Error("nessuno script npm run dev/start da avviare");
-  const child = spawn("npm", ["run", script, "--", "--port", String(port)], { cwd: dir, env: { ...process.env, PORT: String(port), HOST: "127.0.0.1" }, detached: true, stdio: "ignore" });
-  return {
-    stop: () => {
-      try { process.kill(-child.pid, "SIGTERM"); } catch {}
-    },
-  };
+  if (!script) throw new Error(`nessun comando di avvio: in package.json mancano scripts.dev e scripts.start e il task non dichiara un comando; dichiaralo con "yano app <task> -- node <script> --port {port}" (log: .yano/visual/app.log)`);
+  return ["npm", "run", script, "--", "--port", String(port)];
+}
+
+// Ambiente del figlio: le YANO_* del motore non passano (il team token è un segreto), HOME,
+// YANO_HOME, YANO_WORK e TMPDIR restano dentro la cartella del task.
+function childEnv(dir, port, base) {
+  const env = {};
+  for (const [k, v] of Object.entries({ ...process.env, ...base })) if (!k.startsWith("YANO_")) env[k] = v;
+  const own = path.join(dir, ".yano");
+  const tmp = path.join(own, "tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  return { ...env, HOME: own, YANO_HOME: own, YANO_WORK: path.join(own, "work"), TMPDIR: tmp, PORT: String(port), HOST: "127.0.0.1" };
 }
 
 export async function waitForApp(url, ms, fetch = globalThis.fetch) {

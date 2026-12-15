@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { head, changedFiles, diffRange } from "./git.mjs";
 import { runIsolated, runLocal } from "./sandbox.mjs";
+import { installCommands } from "./deps.mjs";
 
 // Tetto tecnico dell'uscita: gli errori non si accorciano, ma un processo impazzito non riempie il disco.
 const MAX_OUTPUT = 64 * 1024;
@@ -12,10 +13,10 @@ const MAX_OUTPUT = 64 * 1024;
 // La suite è codice del progetto, non codice del motore: non deve poter leggere le credenziali.
 const SAFE_ENV = ["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "CI", "NO_COLOR", "FORCE_COLOR"];
 const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)/i;
-const isSecretName = (name) => SECRET_NAME.test(name) || name.startsWith("YANO_MQTT_");
+export const isSecretName = (name) => SECRET_NAME.test(name) || name.startsWith("YANO_MQTT_");
 
 // Ambiente minimo per eseguire comandi: niente segreti, nemmeno passandoli nel parametro env.
-function suiteEnv(extra = {}) {
+export function suiteEnv(extra = {}) {
   const env = {};
   for (const name of SAFE_ENV) if (process.env[name] !== undefined) env[name] = process.env[name];
   for (const [name, value] of Object.entries(process.env)) if (name.startsWith("YANO_TESTS_") && !isSecretName(name)) env[name] = value;
@@ -90,6 +91,24 @@ export async function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, 
   if (!args) return { ...base, status: "not_run", exitCode: null, durationMs: 0, counts: null, errors: "", truncated: false, isolation };
   const started = Date.now();
   const runEnv = suiteEnv(env);
+  // Installa solo i manifesti con moduli dichiarati mancanti, con gli stessi comandi dell'update.
+  // Il broker deve avere queste tre dipendenze anche se un manifesto vecchio non le elenca ancora.
+  const installRoots = [
+    { ...installCommands(["package.json", "package-lock.json"], { root: suiteDir })[0], label: "." },
+    { ...installCommands(["broker/package.json", "broker/package-lock.json"], { root: suiteDir })[0], label: "broker/", required: ["aedes", "ssh2", "mqtt"] },
+  ];
+  for (const root of installRoots) {
+    let manifest;
+    try { manifest = JSON.parse(fs.readFileSync(path.join(root.cwd, "package.json"), "utf8")); } catch { continue; }
+    const declared = [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {}), ...(root.required ?? [])];
+    if (!declared.some((dep) => !fs.existsSync(path.join(root.cwd, "node_modules", dep)))) continue;
+    // L'installazione precede il container: gli script dei pacchetti non devono eseguire codice sul Mac.
+    const install = await runLocal({ command: [...root.args, "--ignore-scripts"], cwd: root.cwd, env: runEnv, timeoutMs: limit });
+    if (install.status !== 0 || install.error) {
+      const raw = `npm ci in ${root.label} non riuscito\n${install.stdout ?? ""}${install.stderr ?? ""}${install.error?.message ?? ""}`;
+      return { ...base, isolation, status: "failed", exitCode: install.status ?? null, errorCode: install.error?.code ?? null, signal: install.signal ?? null, durationMs: Date.now() - started, counts: null, errors: redact(raw, secretValues(env)).slice(0, MAX_OUTPUT), truncated: raw.length > MAX_OUTPUT };
+    }
+  }
   const out = sandbox === false
     ? { r: await runLocal({ command: args, cwd: suiteDir, env: runEnv, timeoutMs: limit }), isolation }
     : await runIsolated({ command: args, projectRoot, suiteDir, env: runEnv, timeoutMs: limit });
@@ -97,14 +116,165 @@ export async function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, 
   const durationMs = Date.now() - started;
   const raw = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   const truncated = raw.length > MAX_OUTPUT;
-  // Prima si lavano i valori noti, poi il tetto: gli errori restano completi.
-  const errors = redact(raw, secretValues(env)).slice(0, MAX_OUTPUT);
+  // Prima si lavano i valori noti, poi il tetto: il riepilogo dei fallimenti sta in fondo.
+  const redacted = redact(raw, secretValues(env));
+  const headSize = 8 * 1024;
+  const errors = redacted.length <= MAX_OUTPUT ? redacted : `${redacted.slice(0, headSize)}\n… (output tagliato) …\n${redacted.slice(-(MAX_OUTPUT - headSize - 40))}`;
   // passed solo con exit 0: un test non eseguito o ucciso non è mai superato. `timeout` solo quando
   // il limite è nostro (ETIMEDOUT): un segnale arrivato da fuori è failed.
   const timedOut = r.error?.code === "ETIMEDOUT";
   const status = r.error?.code === "ENOENT" ? "not_run" : timedOut ? "timeout" : r.status === 0 ? "passed" : "failed";
   // Ucciso da un segnale non ha codice di uscita: null, non un numero inventato.
-  return { ...base, isolation: out.isolation, status, exitCode: status === "passed" ? 0 : r.status ?? null, durationMs, counts: parseCounts(raw), errors, truncated };
+  const report = { ...base, isolation: out.isolation, status, exitCode: status === "passed" ? 0 : r.status ?? null, errorCode: r.error?.code ?? null, signal: r.signal ?? null, durationMs, counts: parseCounts(raw), errors, truncated };
+  // Cerca il primo test nel testo completo prima del tetto: file, durata e segnali non si perdono.
+  const failure = firstFailure({ ...report, errors: redacted });
+  if (failure.name !== null || failure.flags.length) report.firstFailure = failure;
+  return withChecks(report, await runChecks(suiteDir, { sandbox, projectRoot, env: runEnv, limit }));
+}
+
+// Controlli del progetto (yano-checks.json, versionato nel repo): ogni correzione diventa un controllo
+// che gira sempre insieme alla suite, non una riga in un prompt che si può saltare. Niente shell: il
+// comando è una lista di argomenti. Un controllo rosso rende rossa la suite, con un nome riconoscibile.
+export const CHECKS_FILE = "yano-checks.json";
+export const STAGES = ["static", "unit", "suite"];
+export function readChecks(dir, { stage } = {}) {
+  if (stage !== undefined && !STAGES.includes(stage)) return { checks: [], error: `stage non valido: ${stage} (${STAGES.join("|")})` };
+  let raw;
+  try { raw = JSON.parse(fs.readFileSync(path.join(dir, CHECKS_FILE), "utf8")); } catch (err) {
+    if (err.code === "ENOENT") return { checks: [], error: null };
+    return { checks: [], error: `${CHECKS_FILE} non leggibile: ${err.message}` };
+  }
+  const list = Array.isArray(raw) ? raw : raw?.checks;
+  if (!Array.isArray(list)) return { checks: [], error: `${CHECKS_FILE}: serve una lista "checks"` };
+  const bad = list.find((c) => !c || typeof c.id !== "string" || !/^[\w.-]{1,80}$/.test(c.id) || !(Array.isArray(c.command) ? c.command.length && c.command.every((x) => typeof x === "string") : typeof c.command === "string" && c.command.trim()) || (c.stage !== undefined && !STAGES.includes(c.stage)));
+  if (bad) return { checks: [], error: redact(`${CHECKS_FILE}: voce non valida (${JSON.stringify(bad).slice(0, 120)}): servono id e command`) };
+  return { checks: list.map((c) => ({ id: c.id, command: Array.isArray(c.command) ? c.command : c.command.trim().split(/\s+/), reason: String(c.reason ?? ""), stage: c.stage ?? "suite" })), error: null };
+}
+
+// Le voci senza `stage` restano nella suite, come prima che il campo esistesse.
+export function checksForStage(checks, stage = "suite") {
+  if (!STAGES.includes(stage)) throw new Error(`stage non valido: ${stage}`);
+  return (checks ?? []).filter((c) => (c.stage ?? "suite") === stage);
+}
+
+export async function runChecks(dir, { sandbox, projectRoot, env, limit, stage } = {}) {
+  const { checks, error } = readChecks(dir, { stage });
+  if (error) return [{ id: CHECKS_FILE, ok: false, output: error }];
+  const out = [];
+  for (const c of checksForStage(checks, stage)) {
+    const res = sandbox === false
+      ? await runLocal({ command: c.command, cwd: dir, env, timeoutMs: limit })
+      : (await runIsolated({ command: c.command, projectRoot, suiteDir: dir, env, timeoutMs: limit })).r;
+    out.push({ id: c.id, ok: res.status === 0 && !res.error, output: redact(`${res.stdout ?? ""}${res.stderr ?? ""}`).slice(-2000) });
+  }
+  return out;
+}
+
+// Da un file sorgente ai test che lo coprono: nome uguale, più eventuali varianti `<nome>-*.test.mjs`.
+export function targetedTests(changedFiles, testDir = "test") {
+  const found = [];
+  for (const file of changedFiles ?? []) {
+    const base = path.basename(String(file)).replace(/\.[cm]?[jt]sx?$/, "");
+    const exact = path.join(testDir, `${base}.test.mjs`);
+    if (fs.existsSync(exact)) found.push(exact);
+    let named = [];
+    try { named = fs.readdirSync(testDir).filter((f) => f.startsWith(`${base}-`) && f.endsWith(".test.mjs")).sort().map((f) => path.join(testDir, f)); } catch {}
+    found.push(...named);
+  }
+  return [...new Set(found)];
+}
+
+// Solo i test dei file toccati. Stesso ambiente della suite: niente segreti nei figli.
+export async function runTargeted(dir, files, { env, run, timeoutMs: limit = timeoutMs(), sandbox } = {}) {
+  const command = ["node", "--test", ...files];
+  let sha = null;
+  try { sha = head(dir); } catch {}
+  const base = { version: 1, stage: "unit", files, command: command.join(" "), commit: sha };
+  if (!files.length) return { ...base, status: "passed", exitCode: 0, durationMs: 0, counts: null, errors: "" };
+  const started = Date.now();
+  const runEnv = suiteEnv(env);
+  const r = run ? await run({ command, cwd: dir, env: runEnv, timeoutMs: limit })
+    : sandbox === false ? await runLocal({ command, cwd: dir, env: runEnv, timeoutMs: limit })
+      : (await runIsolated({ command, projectRoot: dir, suiteDir: dir, env: runEnv, timeoutMs: limit })).r;
+  const raw = redact(`${r.stdout ?? ""}${r.stderr ?? ""}`);
+  const status = r.error?.code === "ENOENT" ? "not_run" : r.error?.code === "ETIMEDOUT" ? "timeout" : r.status === 0 ? "passed" : "failed";
+  return { ...base, status, exitCode: r.status ?? null, durationMs: Date.now() - started, counts: parseCounts(raw), errors: raw.slice(0, MAX_OUTPUT) };
+}
+
+export function withChecks(report, checks) {
+  if (!checks.length) return report;
+  const failed = checks.filter((c) => !c.ok);
+  const lines = checks.map((c) => `${c.ok ? "\u2714" : "\u2716"} check:${c.id}`).join("\n");
+  const detail = failed.map((c) => `--- check:${c.id} ---\n${c.output}`).join("\n");
+  return {
+    ...report,
+    checks: checks.map((c) => ({ id: c.id, ok: c.ok })),
+    status: failed.length && report.status === "passed" ? "failed" : report.status,
+    errors: `${report.errors}\n${lines}${detail ? `\n${detail}` : ""}`.slice(0, MAX_OUTPUT),
+  };
+}
+
+// Nomi dei test falliti, solo se l'uscita li dice in un formato noto: insieme vuoto = non si sa.
+// node --test (spec e TAP), jest, pytest. Serve a distinguere i fallimenti nuovi da quelli preesistenti.
+export function failingTests(text) {
+  const out = new Set();
+  const t = String(text ?? "");
+  for (const m of t.matchAll(/^\s*not ok \d+ - (.+?)\s*(#.*)?$/gm)) out.add(m[1].trim());
+  for (const m of t.matchAll(/^\s*\u2716 (.+?)(?: \([\d.]+m?s\))?\s*$/gm)) if (!/^failing tests:?$/i.test(m[1].trim())) out.add(m[1].trim());
+  for (const m of t.matchAll(/^\s*\u25cf (.+)$/gm)) out.add(m[1].trim());
+  for (const m of t.matchAll(/^FAILED (\S+)/gm)) out.add(m[1].trim());
+  return [...out];
+}
+
+// Primo fallimento dichiarato dall'uscita, con i soli dettagli presenti: niente nomi o tempi inventati.
+export function firstFailure(report) {
+  const errors = String(report?.errors ?? "");
+  const evidence = [errors, report?.errorCode, report?.error?.code, report?.signal].filter(Boolean).join("\n");
+  const signalFlags = ["ETIMEDOUT", "EADDRINUSE", "SIGKILL", "OOM"].filter((f) => new RegExp(`\\b${f}\\b`).test(evidence));
+  if (report?.firstFailure) {
+    return { ...report.firstFailure, exitCode: report.firstFailure.exitCode ?? report.exitCode ?? null, flags: [...new Set([...(report.firstFailure.flags ?? []), ...signalFlags])] };
+  }
+  let name = null;
+  let durationMs = null;
+  for (const line of errors.split("\n")) {
+    const tap = /^\s*not ok \d+ - (.+?)\s*(?:#\s*(.*))?$/.exec(line);
+    const spec = /^\s*\u2716 (.+?)(?: \(([\d.]+)(m?s)\))?\s*$/.exec(line);
+    if (tap) { name = tap[1].trim(); durationMs = /duration_ms=(\d+)/i.exec(tap[2] ?? "")?.[1]; }
+    else if (spec) { name = spec[1].trim(); durationMs = spec[2]; }
+    else continue;
+    if (durationMs !== undefined && durationMs !== null) {
+      const ms = spec?.[3] === "s" ? Number(durationMs) * 1000 : Number(durationMs);
+      durationMs = Number.isFinite(ms) ? ms : null;
+    }
+    break;
+  }
+  const flags = signalFlags;
+  if (name === null) return { file: null, name: null, durationMs: null, exitCode: report?.exitCode ?? null, flags };
+  const parts = name.split(" > ");
+  const file = parts.length > 1 && /[\\/]/.test(parts[0]) ? parts.shift().trim() : null;
+  return { file, name: parts.join(" > ").trim(), durationMs: durationMs ?? null, exitCode: report?.exitCode ?? null, flags };
+}
+
+// Il merge si ferma solo per i fallimenti nuovi: quelli che c'erano già sulla base non sono colpa del
+// task (q67, q81 bloccati a fine lavoro). Senza nomi certi su entrambi i lati si resta prudenti.
+export function newFailures(report, baseline) {
+  if (report?.status !== "failed") return { blocking: false, fresh: [], preexisting: [] };
+  const now = failingTests(report.errors);
+  const before = baseline?.status === "failed" ? new Set(failingTests(baseline.errors)) : null;
+  if (!now.length || !before?.size) return { blocking: true, fresh: now, preexisting: [] };
+  const fresh = now.filter((n) => !before.has(n));
+  return { blocking: fresh.length > 0, fresh, preexisting: now.filter((n) => before.has(n)) };
+}
+
+// Un rapporto non riuscito non è un fallimento noto: timeout e not_run bloccano sempre, anche se i
+// nomi dei test rossi sono gli stessi della baseline. `failed` conserva la regola dei fallimenti nuovi.
+export function suiteBlocking({ report, baseline } = {}) {
+  const status = report?.status;
+  if (status === "passed") return { blocking: false, reason: "passed", fresh: [], preexisting: [] };
+  if (status === "timeout" || status === "not_run") return { blocking: true, reason: status, fresh: [], preexisting: [] };
+  if (status !== "failed") return { blocking: true, reason: "not_run", fresh: [], preexisting: [] };
+  const verdict = newFailures(report, baseline);
+  return { ...verdict, reason: verdict.blocking ? "fresh" : "preexisting" };
 }
 
 export const reportPath = (root, sha) => path.join(root, ".yano", "tests", `${sha}.json`);
@@ -136,18 +306,33 @@ export function writeReport(root, report) {
   return file;
 }
 
+// Un rapporto è riusabile solo se parla del commit corrente ed è nato nel passo corrente.
+// startedAt=0 conserva la cache fra i gate; il merge passa il proprio inizio e riesegue sempre i dati vecchi.
+export function cachedReport(projectRoot, commit, { startedAt = 0, reuseFailed = true } = {}) {
+  const file = reportPath(projectRoot, commit);
+  const cached = readReport(projectRoot, commit);
+  const mtimeMs = (() => { try { return fs.statSync(file).mtimeMs; } catch { return null; } })();
+  let invalidated = null;
+  if (cached) {
+    if (cached.commit !== commit) invalidated = { sha: cached.commit ?? null, reason: "commit vecchio", mtimeMs };
+    else if (mtimeMs === null || mtimeMs <= startedAt) invalidated = { sha: commit, reason: "file non successivo all'inizio del passo", mtimeMs };
+  }
+  if (cached && !invalidated && (reuseFailed || cached.status === "passed")) return { report: cached, file, cached: true };
+  return { report: null, file, cached: false, ...(invalidated ? { invalidated } : {}) };
+}
+
 // Stesso commit = stesso rapporto: la suite parte una volta sola, anche dopo un riavvio del motore.
 // `projectRoot` è il progetto testato (cache, rapporti, node_modules): `suiteDir` è l'unico percorso
 // montato ed eseguito (il worktree, o la checkout del motore per il self-update).
 // `env` sono le variabili della singola esecuzione (il TMPDIR del task, contratto v17 E).
 // `reuseFailed: false` è per chi riprova esplicitamente (il retry del self-update, che non può cambiare
 // commit): un esito rosso è un fatto della singola esecuzione, non un verdetto sul commit.
-export async function ensureReport({ projectRoot, suiteDir = projectRoot, env, sandbox, reuseFailed = true }) {
+export async function ensureReport({ projectRoot, suiteDir = projectRoot, env, sandbox, reuseFailed = true, startedAt = 0 }) {
   const commit = head(suiteDir);
-  const cached = readReport(projectRoot, commit);
-  if (cached && (reuseFailed || cached.status === "passed")) return { report: cached, file: reportPath(projectRoot, commit), cached: true };
+  const cache = cachedReport(projectRoot, commit, { startedAt, reuseFailed });
+  if (cache.cached) return cache;
   const report = await runSuite(suiteDir, { env, sandbox, projectRoot });
-  return { report, file: writeReport(projectRoot, report), cached: false };
+  return { report, file: writeReport(projectRoot, report), cached: false, ...(cache.invalidated ? { invalidated: cache.invalidated } : {}) };
 }
 
 // Dentro il container del team gira lo stesso modulo e stampa il risultato: il Mac scrive i file.

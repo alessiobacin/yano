@@ -23,6 +23,9 @@ test("create con design: scelta nel task e nei brief, errori chiari", { timeout:
   git("config", "user.email", "t@t");
   git("config", "user.name", "t");
   fs.writeFileSync(path.join(project, "a.txt"), "a\n");
+  // Un foglio di stile: il progetto ha un'interfaccia, quindi la ricetta ha il passo frontend.
+  fs.mkdirSync(path.join(project, "src"));
+  fs.writeFileSync(path.join(project, "src", "app.css"), "body { margin: 0 }\n");
   git("add", "-A");
   git("commit", "-m", "init");
 
@@ -57,14 +60,14 @@ test("create con design: scelta nel task e nei brief, errori chiari", { timeout:
     assert.deepEqual(task.design.choice, { library: "shadcn", style: "brand", brand: "apple" });
     assert.deepEqual(Object.keys(task.design).sort(), ["brands", "choice", "reference", "reserve", "types"]);
     // La scelta è nel brief del piano.
-    const planBrief = (await import("../src/engine.mjs")).brief(task, task.assignments.backend);
+    const planBrief = (await import("../src/engine.mjs")).brief(task, task.assignments.cto);
     assert.match(planBrief, /Scelta del design \(brief\): libreria shadcn; stile: marchio "apple" \(DESIGN\.md nella radice del progetto\)\./);
     // Il piano dichiara il tipo: il brief del frontend riceve la skill del tipo, non la libreria.
-    const a = task.assignments.backend;
-    const plan = await call({ op: "submit", taskId: task.id, role: "backend", result: { assignmentId: a.id, verdict: "done", summary: "piano", models: ["a"], frontend: "vetrina", paths: ["src/"] } });
+    const a = task.assignments.cto;
+    const plan = await call({ op: "submit", taskId: task.id, role: "cto", result: { assignmentId: a.id, verdict: "done", summary: "piano", models: ["a"], frontend: "vetrina", paths: ["src/"] } });
     assert.equal(plan.ok, true, plan.error);
-    const cto = task.assignments.cto;
-    const review = await call({ op: "submit", taskId: task.id, role: "cto", result: { assignmentId: cto.id, verdict: "approved", summary: "ok", models: ["b"] } });
+    const qa = task.assignments.qa;
+    const review = await call({ op: "submit", taskId: task.id, role: "qa", result: { assignmentId: qa.id, verdict: "approved", summary: "ok", models: ["b"] } });
     assert.equal(review.ok, true, review.error);
     const frontendBrief = (await import("../src/engine.mjs")).brief(task, task.assignments.frontend);
     assert.match(frontendBrief, /Skill di design: shadcn \(tipo dichiarato: vetrina\)\. Leggila per prima\./);

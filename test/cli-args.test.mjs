@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   splitArgs, SPECS, parseTask, parseQueueAdd, parseDesign, parseScan, parseContext,
-  parseResume, parseCeleris, parseAnalystStats, parseMemory,
+  parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask,
 } from "../src/cliargs.mjs";
 
 const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "yano.mjs");
@@ -48,19 +48,29 @@ const CASES = {
   scan: { argv: ["/tmp/progetto", "--json", "--tools", "/tmp/tools.json"], values: { "--json": true, "--tools": "/tmp/tools.json" }, positional: ["/tmp/progetto"] },
   design: { argv: ["brand", "acme", "--team", "dev", "--project", "/tmp/p"], values: { "--team": "dev", "--project": "/tmp/p" }, positional: ["brand", "acme"] },
   approve: { argv: ["t1", "--no"], values: { "--no": true }, positional: ["t1"] },
+  inventory: { argv: ["/tmp/p", "--json"], values: { "--json": true }, positional: ["/tmp/p"] },
+  parity: { argv: ["t1", "--json"], values: { "--json": true }, positional: ["t1"] },
+  release: { argv: ["reject", "t42", "--note", "il totale e' sbagliato"], values: { "--note": "il totale e' sbagliato" }, positional: ["reject", "t42"] },
   mcp: { argv: ["key", "add", "nome", "--team", "dev"], values: { "--team": "dev" }, positional: ["key", "add", "nome"] },
   pending: { argv: ["--json", "--telegram"], values: { "--json": true, "--telegram": true }, positional: [] },
   page: { argv: ["serve", "--port", "3100", "--host", "127.0.0.1"], values: { "--port": "3100", "--host": "127.0.0.1" }, positional: ["serve"] },
   memory: { argv: ["search", "testo", "--ns", "utente", "--limit", "5", "--json"], values: { "--ns": "utente", "--limit": "5", "--json": true }, positional: ["search", "testo"] },
+  // Le chiavi finte si compongono a pezzi: qui è solo un nome di segreto.
+  whatsapp: {
+    argv: ["setup", "/tmp/p", "--channel", "evolution", "--secret", ["whatsapp", "finta", "nome"].join("-"), "--base-url", "https://example.test", "--instance", "yano", "--interval", "60", "--cap", "80", "--all", "--code", "123456"],
+    values: { "--channel": "evolution", "--secret": ["whatsapp", "finta", "nome"].join("-"), "--base-url": "https://example.test", "--instance": "yano", "--interval": "60", "--cap": "80", "--all": true, "--code": "123456" },
+    positional: ["setup", "/tmp/p"],
+  },
   down: { argv: [], values: {}, positional: [] },
   requirements: { argv: ["--json"], values: { "--json": true }, positional: [] },
   install: { argv: ["--check"], values: { "--check": true }, positional: [] },
   health: { argv: [], values: {}, positional: [] },
+  usage: { argv: ["--days", "3", "--check"], values: { "--days": "3", "--check": true }, positional: [] },
   doctor: { argv: [], values: {}, positional: [] },
   logs: { argv: [], values: {}, positional: [] },
   demo: { argv: ["/tmp/app"], values: {}, positional: ["/tmp/app"] },
   cli: { argv: ["add", "dev", "backend", "node", "serve"], values: {}, positional: ["add", "dev", "backend", "node", "serve"] },
-  model: { argv: ["set", "dev", "backend", "x"], values: {}, positional: ["set", "dev", "backend", "x"] },
+  model: { argv: ["task", "t59", "--control", "group:kimi-k3.1-pro"], values: { "--control": "group:kimi-k3.1-pro" }, positional: ["task", "t59"] },
   shots: { argv: ["https://example.test"], values: {}, positional: ["https://example.test"] },
   status: { argv: ["t1"], values: {}, positional: ["t1"] },
   queue: { argv: ["add", "/tmp/p", "titolo", "brief", "dev", "feature", "--after", "q1,q2", "--needs-user", "--parallel"], values: { "--after": "q1,q2", "--needs-user": true, "--parallel": true }, positional: ["add", "/tmp/p", "titolo", "brief", "dev", "feature"] },
@@ -70,9 +80,12 @@ const CASES = {
   context: { argv: ["--probe"], values: { "--probe": true }, positional: [] },
   task: { argv: ["/tmp/p", "titolo", "descrizione", "ops", "feature", "--design", '{"a":1}', "--credentials", "A,B"], values: { "--design": '{"a":1}', "--credentials": "A,B" }, positional: ["/tmp/p", "titolo", "descrizione", "ops", "feature"] },
   retry: { argv: ["t1", "nota"], values: {}, positional: ["t1", "nota"] },
+  extend: { argv: ["t1", "5m", "motivo"], values: {}, positional: ["t1", "5m", "motivo"] },
+  "waive": { argv: ["t1", "motivo"], values: {}, positional: ["t1", "motivo"] },
   ok: { argv: ["t1"], values: {}, positional: ["t1"] },
   no: { argv: ["t1", "nota"], values: {}, positional: ["t1", "nota"] },
   resume: { argv: ["t1", "backend", "nota"], values: {}, positional: ["t1", "backend", "nota"] },
+  app: { argv: ["t1", "--remove"], values: { "--remove": true }, positional: ["t1"] },
   close: { argv: ["t1"], values: {}, positional: ["t1"] },
 };
 
@@ -81,6 +94,14 @@ for (const [cmd, c] of Object.entries(CASES)) {
     assert.deepEqual(splitArgs(c.argv, SPECS[cmd]), { values: c.values, positional: c.positional });
   });
 }
+
+test("model task: rapporto, --control e forma per ruolo", () => {
+  assert.deepEqual(parseModelTask(["t59"]), { taskId: "t59", role: undefined, model: undefined });
+  assert.deepEqual(parseModelTask(["t59", "--control", "group:kimi-k3.1-pro"]), { taskId: "t59", control: "group:kimi-k3.1-pro" });
+  assert.deepEqual(parseModelTask(["t59", "reviewer", "group:kimi-k3.1-pro"]), { taskId: "t59", role: "reviewer", model: "group:kimi-k3.1-pro" });
+  assert.throws(() => parseModelTask([]), /uso: yano model task/);
+  assert.throws(() => parseModelTask(["t59", "--sconosciuto"]), /uso: flag sconosciuto/);
+});
 
 // Regressione: senza --design il nome del team spariva (dj = -1 rendeva "preso" l'indice 0).
 test("task senza --design: team e playbook restano al loro posto", () => {
@@ -136,10 +157,28 @@ test("queue add, design, scan, context, resume, celeris, analyst stats, memory",
   assert.deepEqual(parseMemory(["search", "testo", "--ns", "utente", "--limit", "5"]), { action: "search", query: "testo", id: undefined, ns: "utente", task: undefined, limit: 5, json: false });
   assert.deepEqual(parseMemory(["rm", "abc", "--ns", "utente"]), { action: "rm", query: undefined, id: "abc", ns: "utente", task: undefined, limit: 20, json: false });
   assert.deepEqual(parseMemory(["status"]), { action: "status", query: undefined, id: undefined, ns: undefined, task: undefined, limit: 20, json: false });
+
+  // `yano app`: il comando dopo `--` non passa da splitArgs (i suoi flag non sono di yano).
+  assert.deepEqual(parseApp(["t1", "--", "node", "bin/yano.mjs", "page", "serve", "--port", "{port}"]), { taskId: "t1", remove: false, argv: ["node", "bin/yano.mjs", "page", "serve", "--port", "{port}"] });
+  assert.deepEqual(parseApp(["t1", "--remove"]), { taskId: "t1", remove: true, argv: [] });
+  assert.throws(() => parseApp([]), /uso: yano app/);
+  assert.throws(() => parseApp(["t1"]), /uso: yano app/);
+  assert.throws(() => parseApp(["t1", "--remove", "--", "node", "x.mjs"]), /uso: --remove/);
+  assert.throws(() => parseApp(["t1", "--sconosciuto", "--", "node", "x.mjs"]), /uso: flag sconosciuto/);
 });
 
 // Guardia anti-deriva: comandi dispatchati in bin = chiavi di SPECS = casi di questo test;
 // e i flag dichiarati in SPECS per un comando sono quelli della sua riga di USAGE.
+test("--dev: il tipo di sviluppo su task e coda, con valore obbligatorio e tipo noto", () => {
+  assert.equal(parseTask(["p", "t", "d", "--dev", "veloce"]).development, "veloce");
+  assert.equal(parseTask(["p", "t"]).development, undefined, "assente: il motore applica medio");
+  assert.throws(() => parseTask(["p", "t", "d", "--dev"]), /uso: --dev vuole un valore/);
+  assert.throws(() => parseTask(["p", "t", "d", "--dev", "lento"]), /tipo di sviluppo non valido: lento \(veloce, medio, approfondito\)/);
+  assert.equal(parseQueueAdd(["p", "t", "b", "dev", "feature", "--dev", "approfondito"]).development, "approfondito");
+  assert.throws(() => parseQueueAdd(["p", "t", "--dev"]), /uso: --dev vuole un valore/);
+  assert.throws(() => parseQueueAdd(["p", "t", "--dev", "Medio"]), /tipo di sviluppo non valido: Medio/);
+});
+
 test("SPECS, dispatch in bin/yano.mjs e USAGE restano allineati", () => {
   const source = fs.readFileSync(bin, "utf8");
   const dispatched = [...new Set([...source.matchAll(/cmd === "([a-z]+)"/g)].map((m) => m[1]))].sort();

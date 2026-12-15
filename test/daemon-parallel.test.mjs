@@ -1,5 +1,5 @@
 // Task in parallelo quando i file non si sovrappongono (contratto v17), motore e MQTT veri su
-// 127.0.0.1:3410 (porta riservata a questo file). Progetti git finti; gli incarichi si consegnano
+// una porta effimera. Progetti git finti; gli incarichi si consegnano
 // direttamente via `submit`, senza agenti, così il gate è quello vero del motore.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -8,18 +8,22 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
-const PORT = 3410;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-parallel-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// Scansione finta: nessuno strumento reale (gitleaks/semgrep/osv) sui progetti finti.
+const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
+process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
+process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
 // La suite dei progetti finti non è quella di yano: un comando minimo, nessun tempo perso.
 process.env.YANO_TESTS_CMD = "node suite.mjs";
 
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
 const { connect, request, T } = await import("../src/bus.mjs");
@@ -67,8 +71,8 @@ const create = (project, title = "prova", extra = {}) => call({ op: "create", pr
 const taskOf = (created) => daemon.tasks.get(created.id);
 const submit = (task, role, result) => call({ op: "submit", taskId: task.id, role, result });
 const planDone = async (task, paths, extra = {}) => {
-  await submit(task, "backend", { assignmentId: task.assignments.backend.id, verdict: "done", summary: "piano", frontend: "nessuna", paths, models: ["a"], ...extra });
-  return submit(task, "cto", { assignmentId: task.assignments.cto.id, verdict: "approved", summary: "ok", models: ["b"] });
+  await submit(task, "cto", { assignmentId: task.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths, models: ["a"], ...extra });
+  return submit(task, "reviewer", { assignmentId: task.assignments.reviewer.id, verdict: "approved", summary: "ok", models: ["b"] });
 };
 const workDone = (task, role, files = []) => submit(task, role, { assignmentId: task.assignments[role].id, verdict: "done", summary: "fatto", files, models: ["a"] });
 const finish = (task) => {
@@ -167,11 +171,11 @@ test("un file non dichiarato, scoperto dal diff, ferma il secondo senza perdere 
   assert.match(git(two.worktree, "log", "--pretty=%s"), /yano\(backend\)/, "il commit resta sul ramo");
 
   // Il primo finisce: il secondo riparte dallo stesso passo, lavoro intatto.
-  const round = two.steps.frontend.round;
+  const round = two.steps.backend.round;
   finish(one);
   await daemon.gate();
   assert.equal(two.paused ?? null, null);
-  assert.equal(two.steps.frontend.round, round, "round intatto");
+  assert.equal(two.steps.backend.round, round, "round intatto");
   assert.match(git(two.worktree, "log", "--pretty=%s"), /yano\(backend\)/, "nessun reset");
 });
 
@@ -224,12 +228,15 @@ test("la suite del task gira con TMPDIR della sua cartella temporanea", async ()
   const agent = connect();
   clients.push(agent);
   await new Promise((r) => agent.once("connect", r));
-  await agent.subscribeAsync(T.inbox(`${t.id}.cto`), { qos: 1 });
-  await submit(t, "backend", { assignmentId: t.assignments.backend.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/t/"], models: ["a"] });
+  await agent.subscribeAsync(T.inbox(`${t.id}.reviewer`), { qos: 1 });
+  await submit(t, "cto", { assignmentId: t.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/t/"], models: ["a"] });
   // Il revisore si ricollega sulla sessione del passo: adesso il motore esegue la suite del task.
-  await agent.send(T.presence(`${t.id}.cto`), { online: true }, { retain: true });
-  for (const end = Date.now() + 5000; !fs.existsSync(path.join(t.worktree, "suite-tmpdir.txt")) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
-  assert.equal(fs.readFileSync(path.join(t.worktree, "suite-tmpdir.txt"), "utf8").trim(), t.tmp);
+  await agent.send(T.presence(`${t.id}.reviewer`), { online: true }, { retain: true });
+  // writeFileSync crea il file prima di scriverlo: si aspetta il contenuto, non solo l'esistenza.
+  const suiteTmp = path.join(t.worktree, "suite-tmpdir.txt");
+  const readTmp = () => { try { return fs.readFileSync(suiteTmp, "utf8").trim(); } catch { return ""; } };
+  for (const end = Date.now() + 5000; !readTmp() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(readTmp(), t.tmp);
 });
 
 test("una modifica non committata a un file dichiarato da un altro ferma il secondo, senza perdere niente", async () => {

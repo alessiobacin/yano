@@ -269,12 +269,40 @@ yano approve t7 --no    # nega (resta negato)
 Valgono anche la chat con l'orchestratore e Telegram. `yano approve` scrive la decisione dove la
 legge il broker: senza quella, il comando riceve `428 APPROVAL_REQUIRED` e non viene eseguito.
 
+## 2FA: il secondo fattore lo risolve il broker
+
+L'agente chiede **solo** il login (`POST /v1/login`) e riceve la sessione: non vede mai codici, seed o
+chiavi. Il metodo si dichiara **per servizio registrato**, solo da terminale (non è una rotta HTTP):
+
+```bash
+yano vault add TOTP_BANCA --kind totp        # seed base32 chiesto di nascosto, cifrato nel vault
+yano vault mfa BANCA totp --secret TOTP_BANCA
+yano vault mfa BANCA email --host imap.example.com --user me@example.com \
+  --from no-reply@example.com --code-pattern '\b(\d{6})\b' --password-stdin
+yano vault mfa BANCA sms --sender +390000000000 --code-pattern '\b(\d{6})\b' --key-stdin
+yano vault mfa BANCA push --mcp ANDROID_MCP --app com.banca.app --text 'Conferma accesso'
+yano vault mfa BANCA --clear                 # toglie il metodo
+```
+
+- **TOTP**: codice generato dal broker (RFC 6238) dal seed cifrato; il seed non esce mai.
+- **Email**: il broker legge con IMAP+TLS la posta del mittente dichiarato entro `maxAgeSec`; zero o
+  più codici distinti e si ferma (`503`/`409`), non sceglie.
+- **SMS**: il telefono inoltra l'SMS a `/v1/hooks/sms/{servizio}`, listener **solo tailnet** con firma
+  HMAC del gateway (adattatore per `capcom6/android-sms-gateway`); il codice resta in memoria e si usa
+  una volta. Sui listener dell'agente quella rotta non esiste (`404`).
+- **Push**: la notifica la invia il servizio; il broker la approva via Android MCP solo entro
+  l'allowlist `app` + sottostringa di testo. Senza telefono collegato si ferma e chiede.
+
+Se il metodo non è dichiarato o non riesce il login **si ferma** (`422 MFA_REQUIRED`, `424
+MFA_UNAVAILABLE`, `403 MFA_APPROVAL_DENIED`, `504 TIMEOUT`). Nessuna funzione crea account o aggira
+CAPTCHA/anti-bot. Il registro del broker annota il metodo (`mfa: "sms"`) e l'esito, mai un valore.
+
 ## Cosa può fare l'orchestratore
 
 L'orchestratore resta sul tuo Mac ma **non ha una shell**: parte con `pi-bolt` senza gli strumenti base
 (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `codemode`, `tool_search`), senza estensioni
 scoperte da sole, senza skill e senza file di contesto. Restano solo le estensioni scelte da yano
-(`extension/yano.ts`, caveman) e un **elenco chiuso di 16 strumenti** passato con `--tools`:
+(`extension/yano.ts`, caveman) e un **elenco chiuso di 18 strumenti** passato con `--tools`:
 
 | Strumento | Cosa fa |
 |---|---|
@@ -285,6 +313,8 @@ scoperte da sole, senza skill e senza file di contesto. Restano solo le estensio
 | `yano_logs` | ultime righe del container di un team |
 | `yano_design` | riferimenti di design: `list`, `brand`, `ref` |
 | `yano_team_import` | importa un team o un agente **dopo la conferma** dell'utente |
+| `yano_app` | dichiara (o toglie) il comando di avvio della QA visuale quando mancano gli script npm |
+| `yano_app_environments` | configura gli ambienti obbligatori di un'app (sviluppo, staging, production) |
 | `yano_health`, `yano_choice`, `yano_approve` | salute dei servizi, scelte dell'utente, decisioni |
 
 Le letture sul disco sono codice di yano (`src/projects.mjs`, `src/gitread.mjs`), non comandi scelti
@@ -580,6 +610,27 @@ Rilanciarlo in background o a pezzi; per un server usare un timeout esplicito.
 Per un comando di test il messaggio porta il limite vero e la variabile giusta («dopo 3 min (limite
 `YANO_TEST_TIMEOUT_MS`)»); se il segmento è un `node --test` senza `--test-force-exit` aggiunge cosa
 fare: rilanciare con `--test-force-exit` (e `--test-timeout=60000`).
+
+**Quando l'advisor viene consultato.** Il motore lo chiama di rado, e solo per il tempo di lavoro
+vero del passo:
+
+- **tempo del passo**: una volta sola, quando il passo è al lavoro da **più del doppio** del suo
+  `limitMin`. Conta solo il lavoro vero dell'agente: non l'attesa con l'agente fermo, non il task in
+  attesa dell'utente (credenziali, comandi), non la suite o la scansione eseguite dal motore, non un
+  riavvio. Ogni pausa azzera il cronometro: alla ripresa si riparte da zero, non si somma.
+- **tempo del task**: **mai**. `taskLimitMin` resta un campo dei playbook, ma non chiama più l'advisor:
+  un task lungo si vede nel diario e nel rapporto dell'analista, non in una consulenza.
+- **stallo del watchdog** (dopo l'ultimo richiamo) e **dopo due bocciature**: come prima.
+- **richiesta dell'agente** (`yano_advisor`): come prima.
+
+I limiti sono stati alzati dove la durata vera li superava: `backend` 30 min, `security` 25 (gli altri
+fermi: `plan` 10, `frontend` 20, `visual` 10, `qa` 15, `scan` 5).
+
+Una consulenza fallita (429, 402, rete) **non ferma l'agente**: prosegue da solo, la fallita non
+consuma il tetto `2` per passo / `5` per task, e il motore non ne richiede un'altra verso lo stesso
+errore entro **10 minuti** (poi ritenta una volta). Il fallimento di una consulenza chiesta dall'agente
+o di una di stallo non riabilita quella per il tempo del passo — che dura «una volta sola»; una
+temporale fallita invece si può rifare dopo il cooldown.
 
 **Il watchdog interviene prima dell'advisor.** Il battito dell'agente ora dice anche quale comando è
 in corso e da quando (`toolSince`, `toolName`, `toolCallId`). Se il comando è appeso (nessuna attività
@@ -1013,6 +1064,19 @@ vale per i task nuovi e non tocca quelli in corso. L'orchestratore è l'eccezion
 cambio chiede `yano down` + `yano up`. Un task scritto da una versione precedente (senza `task.models`) viene
 risolto e salvato una volta sola, prima del primo spawn.
 
+**Un task già bloccato dal controllo non indipendente si sblocca dal task, non dai livelli.** Se la storia
+degli autori contiene il modello che lo snapshot usa per un ruolo di controllo, ogni consegna di quel controllo
+è rifiutata e il retry gira a vuoto: `yano model set` non aiuta, perché vale per i task nuovi. Il percorso è
+`yano model task <task>` (autori storici, controllori dello snapshot, conflitto e modelli candidati),
+`yano model task <task> --control <modello>` (tutti e soli i controlli in conflitto) o
+`yano model task <task> <ruolo> <modello>` (un ruolo), poi `yano retry <task>`. Il cambio scrive **solo**
+`~/.yano/tasks/<id>.json` (snapshot, una voce di diario per ruolo, un marker di riavvio consumato al primo
+dispatch), non tocca `levels.json` né `team.json`, non riesegue il lavoro consegnato e non tocca file: il
+retry riparte dal controllo. Un modello che ha lavorato in un passo qualsiasi del task è rifiutato anche se
+quel passo non è fra i controlli del ruolo, un `:free` resta vietato sui ruoli manager, e se il cambio
+renderebbe uguale una coppia autore↔controllore viene rifiutato prima di scrivere. Se nessun modello servito
+è indipendente, il rapporto lo dice invece di proporre un candidato.
+
 **Quanto costa il capo.** Ogni task conta le voci *terminali* del manager (`deliver`, `question`, `blocked`;
 l'incarico che parte non conta) e i token spesi: `yano status <task>` ha il campo `manager` e il diario
 (`yano log <task>`) la sezione `## Manager` — `manager: cto (group:kimi-k3.1-pro) — 3 interventi, 41 200 token in, 3 100 out`. Serve a capire se un modello costoso è giustificato.
@@ -1084,7 +1148,52 @@ yano cron run r1                     # subito; rm per eliminare
 
 **Avvio automatico:** `yano autostart on | off | status` (al login: Docker, Tailscale, Herdr, broker, motore, orchestratore).
 
+## Invio WhatsApp con coda e limiti
+
+Yano invia messaggi WhatsApp **per conto di un progetto registrato**, su un canale scelto dal progetto:
+`evolution` (API non ufficiale, per basso volume) o `cloud` (WhatsApp Business ufficiale, Cloud API).
+C'è una coda persistente, un intervallo minimo **fisso** fra un invio e l'altro e un tetto giornaliero:
+default `evolution` 80 al giorno con tetto massimo 150, `cloud` default e massimo 1000.
+
+```bash
+yano whatsapp setup <progetto> --channel evolution --secret whatsapp-evolution --base-url https://host --instance yano
+yano whatsapp setup <progetto> --channel cloud --secret whatsapp-cloud --phone-number-id 1234567890
+yano whatsapp status [<progetto>]     # canale, intervallo, tetto, inviati oggi, coda, opt-out, avviso
+yano whatsapp consent <progetto> --phone +393331234567 --source "modulo del sito"
+yano whatsapp send <progetto> --to +393331234567 --text "ciao"
+yano whatsapp approve <progetto> w1 --by "il tuo nome"             # ti manda un codice su Telegram
+yano whatsapp approve <progetto> w1 --by "il tuo nome" --code 123456   # scrivi il codice ricevuto
+yano whatsapp list [<progetto>] [--all] | cancel <progetto> <id> | off <progetto>
+yano whatsapp optout <progetto> --phone +393331234567
+```
+
+**Regole che non si aggirano.**
+
+- Ogni `send` nasce `pending_approval`: senza `approve` dal terminale non parte nessuna richiesta.
+  `approve` non si basa sul terminale (un pty lo aggira): yano manda un **token a uso singolo di 64 bit
+  (~11 caratteri) solo sul tuo Telegram**, che scade in 5 minuti e vale per le voci indicate; tu lo
+  scrivi con `--code`. Il token non passa da stdout, log o chat degli agenti e in `approvals.json` sta
+  solo come hash; non è un PIN a 6 cifre (si crackerebbe offline), e dopo 5 tentativi sbagliati il
+  codice si annulla. Quindi un agente — con qualunque pty, PATH o wrapper — non può approvare; senza
+  Telegram configurato non si approva affatto. Il `guard` blocca comunque `yano whatsapp …` agli agenti.
+- Solo destinatari con **consenso registrato** (`consent`); l'**opt-out** è immediato e definitivo:
+  annulla le voci in coda di quel numero e resta valido finché non c'è un nuovo consenso esplicito
+  (`--source "ri-consenso: …"`). Il worker ricontrolla il consenso sotto il lock, appena prima di inviare.
+- **Tetto giornaliero duro**: superato, i messaggi restano `queued` e ripartono il giorno dopo; ogni blocco produce **un solo**
+  avviso, senza duplicati (Telegram, evento MQTT `whatsapp_limit` e la riga di `status`) che invita a
+  passare al canale ufficiale; un nuovo blocco nello stesso giorno produce un nuovo avviso. Nessun
+  flag per superare il tetto.
+- **Nessuna elusione**: l'intervallo è la costante configurata, misurata dall'ultimo tentativo (quindi vale
+  anche per i ritentativi); niente ritardi casuali, niente jitter, niente accorgimenti per sembrare umani.
+- I segreti stanno nella cassaforte e si leggono solo al momento dell'invio; numeri mascherati
+  nell'audit, testo dei messaggi mai. Gli agenti non possono lanciare `yano whatsapp`.
+- Limiti dichiarati: la granularità dell'intervallo è il tick del motore (fino a 10 s in più, mai in meno);
+  un crash dopo che il provider ha accettato il messaggio può duplicarlo; un messaggio già partito non è
+  revocabile; l'opt-out si registra dalla CLI (il progetto riceve gli STOP e la chiama).
+
 ## QA visuale
+
+La sonda unica (`createPage.probe()`) raggruppa i controlli DOM in un solo viaggio del browser: **ottimizza la suite** (`test/visual-dom.test.mjs`). La **QA visuale completa** (`check()` in `src/visual.mjs`) resta fuori dall'ottimizzazione di questo task: usa ancora i controlli separati perché include `hscroll` e `tapTargets`, non coperti dalla sonda, e gira fuori dalla suite. Nessun test è stato rimosso o saltato.
 
 Quando il task tocca una pagina (frontend non saltato, oppure file di interfaccia consegnati), il motore esegue **da solo** una QA visuale **prima** della QA, come la scansione: nessun agente per i controlli.
 
@@ -1104,6 +1213,8 @@ Quando il task tocca una pagina (frontend non saltato, oppure file di interfacci
 - **Mai superata per omissione**: una misura `not_run`/`not_required` non conta come superata. Il motore declassa a `partial` un `ok` che non abbia tutte le misure richieste `passed`, e nel brief della QA scrive la tabella delle misure, le non provate e che una misura non provata non è superata.
 - **NON ESEGUITA**: se nessun modello risponde (o il tetto è già esaurito), la QA visuale risulta non eseguita in rapporto, diario e notifica, e la QA prosegue; i controlli deterministici restano nel rapporto. La QA deve dare un verdetto vero/falso motivato per ogni rilievo; un rilievo vero è un difetto da correggere.
 
+**Come si avvia l'app.** Il motore avvia l'app nella cartella del task: prima il **comando dichiarato nel task** (`yano app <task> -- <comando…>`, oppure il tool `yano_app`), poi gli script `npm run dev` / `npm start`. Serve alle app che non hanno script npm: per esempio una pagina server-rendered si avvia con `yano app t66 -- node bin/yano.mjs page serve --host 127.0.0.1 --port {port}` (il token `{port}` diventa la porta riservata al task; `PORT` e `HOST=127.0.0.1` sono anche nell'ambiente). Dopo averlo dichiarato, `yano retry <task> "…"` riprende la QA visuale: non serve chiudere né ricreare il task. Il comando è un **argv**, mai una shell: il primo elemento deve essere un runtime noto (`node`, `npm`, `pnpm`, `yarn`, `bun`, `deno`, `python`, `python3`, `ruby`, `php`, `dotnet` — **non** `npx`, che scarica pacchetti remoti), niente percorsi assoluti, niente `..`; i flag del runtime **prima** del programma sono ammessi solo da una tabella chiusa (`node`, `npm`, `pnpm`, `yarn`, `bun`, `deno`, `dotnet`: nessuno; `php`: `-S/-t`; `ruby`: `-w`; `python`/`python3`: `-u/-B/-O/-m`), e chi ha sottocomandi accetta solo quelli che eseguono gli script del progetto (`npm`/`pnpm`/`yarn`: `run`, `start`, `test`; `bun`, `deno`, `dotnet`: `run`) — quindi `--eval=…`, `--import`, `--require`/`-r`, `-e`/`-c`/`-p` (anche attaccate al codice), `deno eval`, `bun x`, `npm exec`, `pnpm dlx` e `yarn dlx` sono rifiutati, mentre i flag dopo il programma sono argomenti dell'app (`--port`); al massimo 16 argomenti da 200 caratteri. Vive solo nel campo `appCommand` del file del task, scritto da un comando autenticato: i vecchi array in `app` sono migrati all'avvio del motore, mentre il nome del sito in `app` resta invariato. Mai letto dal piano, dal worktree o da `package.json` (contenuti non fidati). L'app gira con `HOME`, `YANO_HOME`, `YANO_WORK` e `TMPDIR` dentro `<cartella>/.yano/`, le `YANO_*` del motore non passano al figlio, stdout e stderr finiscono in `.yano/visual/app.log` (fuori da git, troncato a ogni giro), e allo stop il gruppo di processi riceve `SIGTERM` (`SIGKILL` dopo 3 s). Senza comando e senza script l'errore lo dice: nomina `package.json`, gli script mancanti e il comando da dichiarare.
+
 Rapporto in `.yano/visual/<passo>.json` (versione 2: `scope`, `recheck`, `measures` con esito e controlli, `notTried` con i motivi, `findings` con la misura) e `.md` con la tabella delle misure, fuori da git.
 
 **Screenshot su richiesta**: `yano shots <url> [cartella]` apre due sessioni (desktop normale, poi `--mobile`) e produce 11 file: chiaro per tutte e nove le misure, scuro per i due campioni (`desktop-1280x800`, `phone-390x844`).
@@ -1120,13 +1231,23 @@ Rapporto in `.yano/visual/<passo>.json` (versione 2: `scope`, `recheck`, `measur
 
 Serve `playwright-cli` dove gira il motore (c'è nell'immagine base dei container; sul Mac va installato).
 
+Ogni comando `playwright-cli` ha **120 s** e **un solo nuovo tentativo** quando scade: sotto carico un
+comando può essere lento e un timeout transitorio non deve far fallire il giro. Il secondo timeout, o
+qualunque altro errore (browser, exit status), si propaga subito come errore vero, senza essere
+mascherato. Il test DOM reale (`test/visual-dom.test.mjs`) ha un timeout proprio di **300 s**,
+dimensionato su due tentativi più gli altri controlli; il timeout globale della suite resta 60 s.
+`createPw()` passa a ogni comando l'ambiente del browser (`PLAYWRIGHT_MCP_BROWSER=chromium`,
+`PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright` e `CHROME_PATH=/usr/local/bin/chrome` se i percorsi
+esistono), anche quando la suite gira con l'ambiente ridotto: senza quelle variabili `playwright-cli`
+cerca Chrome di sistema e il test DOM fallisce con `Chromium distribution 'chrome' is not found`.
+
 Variabili: `YANO_VISUAL_MODELS`, `YANO_VISUAL_MAX_CALLS` (16), `YANO_VISUAL_TIMEOUT_MS` (30000), `YANO_VISUAL=off` (nessuno screenshot inviato), `YANO_VISUAL_LLM` (base finta, solo test), `YANO_VISUAL_AXE`.
 
 I test usano un finto server del modello su `127.0.0.1:3300`: nessuna chiamata reale.
 
 ## Test eseguiti dal motore
 
-La suite del progetto la esegue **il motore**, non gli agenti: prima di ogni incarico di controllo (review, QA, security, giudizio) garantisce il rapporto del commit corrente. Stesso commit = stesso rapporto, anche dopo un riavvio; la suite parte **una volta sola** con un limite di tempo (`YANO_TESTS_TIMEOUT_MS`, default 10 minuti), poi si riusa.
+La suite del progetto la esegue **il motore**, non gli agenti: prima di ogni incarico di controllo (review, QA, security, giudizio) garantisce il rapporto del commit corrente. Stesso commit = stesso rapporto, anche dopo un riavvio; la suite parte **una volta sola** con un limite di tempo (`YANO_TESTS_TIMEOUT_MS`, default 10 minuti), poi si riusa. Prima del merge il rapporto deve anche essere stato scritto dopo l'inizio del passo: un rapporto vecchio, con lo stesso millisecondo di inizio o di un altro commit viene invalidato nel diario e la suite riesegue. Se passa il merge prosegue; se fallisce, il primo test fallito e i segnali di ambiente tornano al backend. Prima della suite, se mancano moduli dichiarati, il motore esegue `npm ci --ignore-scripts` nella radice; in `broker/` controlla sempre anche `aedes`, `ssh2` e `mqtt`: gli script di installazione non eseguono codice del progetto fuori dalla sandbox.
 
 - **Sempre in un container usa e getta**, anche per i task senza container di team: dentro ci sono solo il worktree montato su `/work` (o la checkout del motore, per l'aggiornamento), i `node_modules` del progetto in **sola lettura**, una HOME (`/tmp/yano-home`) e un TMPDIR (`/tmp/yano-tmp`) temporanei. **Nessuna cartella della tua home, nessun socket docker**, `--cap-drop ALL`, `no-new-privileges`, rete chiusa (`--network none`: chi ha bisogno di un servizio sul Mac usa `YANO_TESTS_NET=bridge`, e il rapporto dice quale rete è stata usata).
 - **La suite non ferma il motore**: `docker build/run/exec`, i comandi verso il container e la suite sono asincroni (`spawn`, `src/child.mjs`), quindi la coda risponde anche durante un passo lungo o un aggiornamento e l'ordine dei passi di un task non cambia. Restano sincroni solo la git locale, `ps` e la scansione/QA visuale sul Mac, dichiarati nei limiti.
@@ -1136,13 +1257,14 @@ La suite del progetto la esegue **il motore**, non gli agenti: prima di ogni inc
 - **Opt-out solo per i test del motore**: `startDaemon({ tests: { sandbox: false } })` fa girare la suite sul Mac come prima. Ogni test che avvia il motore lo dichiara esplicitamente e `test/no-local-suite.test.mjs` lo verifica: nessun interruttore d'ambiente, così nessun file può “perdere” l'opt-out o propagarlo ai figli.
 - **Pacchetto di revisione** nel brief di chi controlla: elenco dei file toccati, diff (troncato a 20000 caratteri, con il percorso del file completo), esito della suite con gli errori e l'indicazione dell'isolamento, riepilogo della scansione e l'ordine di non rilanciare la suite.
 - **In sviluppo** l'agente esegue solo i test dei file che tocca: la suite intera è compito del motore.
+- I comandi git del progetto leggono `git` dalle sedi standard anche se `PATH` contiene solo `node`: il controllo `unit-launcher-git-path` (`yano-checks.json`, `test/helpers/engine-git-path-check.mjs`) verifica `changedFiles` e `diffRange` con `PATH` ristretto, così il gate unit non muore con `spawnSync git ENOENT`.
 - **Review: solo i bloccanti rimandano indietro**: chi controlla classifica i rilievi (`findings`) e il motore impone la coerenza — un bloccante non si approva, con soli ritocchi si consegna `approved` e l'autore li applica al giro successivo. `changes_requested` senza `findings` resta la bocciatura di prima (il testo di `summary` è il bloccante implicito). Gate, QA, scansioni e sicurezza non sono toccati.
 - **QA senza interfaccia**: se il task non ha pagine (frontend saltato e nessun file di interfaccia), il gate prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.
 - **Controlli in parallelo**: nel playbook `feature` QA e revisione di sicurezza partono insieme, sullo stesso commit, su porte diverse (3100 e 3101) e senza modificare i file. Il merge parte solo se passano entrambi; se uno boccia, i difetti di tutti e due tornano allo sviluppatore in un solo giro. Security resta saltabile dal piano come prima.
 
 Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo script `test` di `package.json`), `YANO_TESTS_NET` (`none`; `bridge` per i servizi sul Mac).
 
-**Limiti dichiarati**: i `node_modules` del progetto sono montati in sola lettura, quindi una suite che ci scrive (`npm ci`, download dei browser) dentro il container fallisce: serve un `node_modules` già installato sul Mac. Le dipendenze native del Mac possono non funzionare su Linux: in quel caso la suite va resa portabile. `yano-base` non ha `playwright-cli`: i test che lo richiedono risultano **saltati** (contati in `counts.skipped`), e i test che usano `zip` girano perché l'immagine ha `zip` e `unzip`.
+**Limiti dichiarati**: i `node_modules` del progetto sono montati in sola lettura, quindi una suite che ci scrive (`npm ci`, download dei browser) dentro il container fallisce; il motore installa prima sul Mac solo i moduli mancanti. Le dipendenze native del Mac possono non funzionare su Linux: in quel caso la suite va resa portabile. `yano-base` non ha `playwright-cli`: i test che lo richiedono risultano **saltati** (contati in `counts.skipped`), e i test che usano `zip` girano perché l'immagine ha `zip` e `unzip`.
 
 ## Sicurezza e limiti
 
@@ -1199,8 +1321,8 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano setup`, `yano env …` | configurazione e variabili |
 | `yano vault …` | gestore segreti: chiavi e password dei server, permessi per team, registro |
 | `yano status [task]`, `yano log …` | stato e diario |
-| `yano task <progetto o -> "titolo" ["descrizione"] [team] [playbook] [--design '<json>'] [--credentials A,B]` | crea un task senza orchestratore: team di default `dev`, i flag si riconoscono in qualunque posizione e uno sconosciuto è un errore |
-| `yano queue …` | coda dei task: aggiunge, elenca, toglie, rilascia, imposta quanti alla volta |
+| `yano task <progetto o -> "titolo" ["descrizione"] [team] [playbook] [--dev veloce\|medio\|approfondito] [--design '<json>'] [--credentials A,B]` | crea un task senza orchestratore: team di default `dev`, i flag si riconoscono in qualunque posizione e uno sconosciuto è un errore |
+| `yano queue …` | coda dei task: aggiunge (anche con `--dev`), elenca, toglie, rilascia, imposta quanti alla volta |
 | `yano analyst …` | analista giornaliero dei run: stato, statistiche, proposte, accetta/rifiuta/rimanda, ricerca web, rapporto |
 | `yano update [status\|retry]` | aggiornamento del motore: cosa è in sospeso, come riprovare |
 | `yano celeris …` | decisioni veloci: stato, rapporto, accendi/spegni un uso, abilita un progetto |
@@ -1210,8 +1332,33 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |
 | `yano pending [--json\|--telegram]` | tutto ciò che aspetta te (approvazioni, credenziali, domande, blocchi, verifiche, coda) con il comando da lanciare; funziona a motore fermo |
 | `yano page`, `yano page key add\|rm <nome>`, `yano page serve` | pagina di stato in sola lettura, solo Tailscale e con chiave |
+
+| `yano whatsapp setup\|status\|consent\|optout\|send\|approve\|list\|cancel\|off` | invio WhatsApp per progetto: canale, coda, intervallo e tetto, consenso e opt-out, approvazione dal terminale |
 | `yano memory [status\|list\|search\|retry\|rm\|stats\|start]` | memoria degli agenti: salvati/in attesa/falliti, cosa ha scritto yano, ricerca, recupero e riscrittura, cancellazione a monte, misura, avvio |
 | `yano shots <url>`, `yano demo <cartella>` | screenshot e app di prova |
+
+### Tipi di sviluppo: veloce, medio, approfondito
+
+Il tipo lo sceglie l'utente nell'intervista iniziale (`--dev` da terminale, `development` da MCP e
+coda). Il motore non lo deduce dal testo della richiesta: lo valida e lo congela nel task
+(`task.development`), che `yano status` mostra. Assente vale `medio`.
+
+| tipo | agenti | chi lavora |
+|---|---|---|
+| `veloce` (2) | fullstack + QA nel browser (senza interfaccia: fullstack + reviewer) | piano e sviluppo sullo stesso agente |
+| `medio` (3) | CTO, frontend, backend, QA (senza interfaccia: CTO, backend, reviewer) | CTO pianifica e supervisiona |
+| `approfondito` (4 + CTO) | CTO, frontend, backend, reviewer, QA e security | senza interfaccia: CTO, backend, reviewer, QA e security (QA con script e API) |
+
+- «Solo backend» lo decide il motore **dai file del progetto** (`git ls-files` e `package.json`), mai
+  il piano: senza interfaccia non ci sono passi `frontend` né QA visuale.
+- La scansione deterministica c'è sempre e non è saltabile.
+- Se il diff tocca autenticazione, segreti, pagamenti, dati personali o permessi, il motore aggiunge
+  `reviewer` e `security` anche in veloce e medio; in approfondito `security` c'è sempre. La
+  valutazione avviene prima di ogni scansione e prima del merge: il merge non parte con una
+  valutazione vecchia.
+- Chi controlla usa un modello diverso da chi scrive.
+- Con `--dev` sbagliato il task non nasce: `tipo di sviluppo non valido: <valore> (veloce, medio,
+  approfondito)`.
 
 ## Sviluppo
 
@@ -1223,7 +1370,19 @@ npm test            # motore, MQTT e git veri; agenti e Herdr simulati
 ```
 
 `npm test` azzera le variabili `YANO_*` dell'ambiente in cui gira (`test/scrub-env.mjs`): dentro un
-container di yano i test userebbero altrimenti i topic e le credenziali dell'agente.
+container di yano i test userebbero altrimenti i topic e le credenziali dell'agente. Lo stesso
+preload, che gira per ogni file, dà a ciascuno **HOME, TMPDIR e `YANO_HOME`/`YANO_WORK` propri**, sotto
+il TMPDIR della suite: mai la `~/.yano` o la `~/.ssh` vera. I file girano quindi **in parallelo**
+(`--test-concurrency=6`, quante sono le CPU del container) e ognuno ascolta su **porte effimere**
+(il servizio binda `0` e la porta si legge dal socket; `test/ports.mjs` serve a chi deve saperla prima
+dell'avvio). I test del motore avviano daemon veri e browser: se l'host è molto carico o la memoria
+scarseggia, abbassa la concorrenza (`--test-concurrency=3`) invece di alzare i timeout. Per il debug:
+`npm test -- --test-concurrency=1` (un file alla volta) e
+`node --import ./test/scrub-env.mjs --test test/<file>.test.mjs` per un solo file.
+
+`test/suite-isolation.test.mjs` è la guardia dell'isolamento: fa fallire la suite se ricompare una
+porta fissa, se un file non ha HOME/TMPDIR propri sotto il TMPDIR della suite o se `npm test` torna
+seriale.
 
 L'analisi degli argomenti dei comandi sta in `src/cliargs.mjs` con `test/cli-args.test.mjs`: un caso per
 ogni comando dispatchato in `bin/yano.mjs` e una guardia che confronta i comandi del dispatch e i flag
@@ -1253,3 +1412,103 @@ supera 60 s, alza il suo `timeout` nel test, non il globale.
   temporanea**: va trattata come una password.
 
 Stato e configurazione stanno in `~/.yano` (`YANO_HOME` per cambiarlo). Componenti di terzi: [NOTICE.md](NOTICE.md).
+
+## Refactoring di una app
+
+Il playbook `refactoring` serve a rifare da capo un'app che già funziona **senza cambiarne il
+comportamento osservabile**. Il team si crea con `team-builder` e dichiara
+`"playbooks": ["refactoring"]`; i ruoli richiesti sono `architect`, `tester`, `refactorer`, `qa`,
+`reviewer`, `security`, `deployer`, `cto` (`escalateTo`). Un team senza quei ruoli viene rifiutato
+con l'elenco dei mancanti.
+
+### Gli undici passi (più il rilascio del motore)
+
+1. **`inventory`** (motore) — inventario deterministico dell'intera repo: pagine, rotte, API, job,
+   schema DB, integrazioni, variabili d'ambiente. `yano inventory <progetto|task> [--json]`.
+2. **`proposal`** (architect, review cto) — proposta completa e `consegne/refactoring/blocchi.json`;
+   la proposta **non** si chiude da sola: serve `yano approve <task>` (ok umano obbligatorio).
+3. **`baseline`** (tester) — suite e2e scritta **sulla vecchia app**, `refactor/parity.config.json`,
+   `refactor/coverage.json`, `refactor/suite.json`; i bug trovati in `oldBugs`.
+4. **`stability`** (motore) — copia la suite in uno snapshot neutro `.yano/refactor/<task>/suite/`,
+   la esegue **due volte** sulla vecchia app e congela (hash di snapshot e blocchi).
+5. **`rewrite`** (refactorer, review reviewer) e **`blockqa`** (qa, `independent`) — riscrittura a
+   blocchi, un incarico per blocco, con review e QA a modelli diversi da chi scrive.
+6. **`parity`** (motore, gate) — stessa suite su vecchia e nuova, confronto di risultati, probe HTTP,
+   stato DB e copertura del 100% dell'inventario. Il task **non** si chiude finché non coincidono.
+7. **`scan`**, **`security`**, **`migration`**, **`merge`** — come il flusso `feature`.
+   Il playbook dichiara `"app": true`: dopo il merge il motore apre la versione in staging
+   (broker) e chiede l'ok umano prima della produzione (`yano release approve|reject`).
+   Senza `consegne/refactoring/migrazione.md` e `rollback.md` lo staging non parte.
+
+### Comandi
+
+- `yano inventory <progetto|task> [--json]` — esce `0` se completo, `2` se un costrutto non è
+  riconosciuto (nessun inventario autorevole, il task si ferma). Le esclusioni si dichiarano in
+  `.refactor/inventory.json` (`{"version":1,"exclude":["dist/"]}`) e sono congelate con la suite.
+- `yano parity <task> [--json]` — il referto dell'ultimo gate.
+- `yano approve <task>` — autorizza la proposta (o nega con `--no`).
+- `yano approve <task> --decide <bug>=copy|fix` — un bug della vecchia app per volta: `copy` conserva
+  il comportamento (il test resta fallito su entrambi i lati), `fix` lo corregge (il test passa da
+  `failed` a `passed`). Solo l'utente può decidere e la scelta è registrata come differenza voluta.
+- `yano approve <task> --unfreeze "<motivo>"` — sblocca i file congelati; la suite va rifatta.
+
+### Cosa il motore garantisce
+
+- **Inventario o blocco**: nessuna proposta su un inventario incompleto.
+- **Ok umano**: senza `yano approve` sulla proposta non si riscrive nulla; senza ok niente deploy.
+- **Suite congelata**: la suite vive nello snapshot, il motore ne ricalcola l'hash a ogni consegna e a
+  ogni run; ogni modifica (anche di chi l'ha scritta) blocca il passo. `submit` rifiuta i file
+  congelati dai ruoli diversi da chi ha scritto la baseline.
+- **Parità deterministica**: il gate confronta esiti, probe e DB dello stesso scenario. Una voce
+  dell'inventario è coperta solo se la sua prova gira su **entrambi** i lati.
+- **Differenze solo dall'utente**: `expected` nasce solo da decisioni `fix` dell'utente su test che
+  fallivano davvero sulla vecchia app; un agente non può aggiungere `differences` né sbloccare file.
+
+### Limiti dichiarati
+
+Il motore non esegue deploy né migrazioni: verifica ordine, approvazioni e presenza dei piani (un
+deploy reale resta un'azione dell'agente `deployer` in un ambiente che yano non controlla). Il gate
+verifica la **direzione** di una correzione `fix`, non la sua bontà (la giudicano review e QA del
+blocco); un bug che richiederebbe un **test nuovo** dopo il congelamento non si gestisce nel gate: è
+una nuova richiesta di lavoro. `normalize.drop` è potente e va approvato con la suite. La parità prova
+l'assenza di differenze osservabili su ciò che è dichiarato e provato, non l'equivalenza totale.
+
+## Ambienti: sviluppo, staging, production
+
+Ogni app sviluppata con yano ha tre ambienti, **imposti dal motore**: nessun agente li sceglie, nessun
+agente approva o salta un passaggio.
+
+- **sviluppo** — worktree/container del team, solo dati finti (`seed`). Mai dati né segreti di
+  production: i nomi di production sono rifiutati alla creazione del task.
+- **staging** — la versione da provare a una persona, su un server privato (tailnet o autenticazione).
+  Il motore consegna indirizzo e cose da provare (terminale e Telegram) e **si ferma**: senza una
+  decisione umana non si va avanti. Il rifiuto torna al team dev con la nota.
+- **production** — gli utenti paganti. Ci si arriva **solo** dopo l'ok umano sulla stessa identica
+  versione (stesso commit e stessa impronta) provata in staging. Prima del rilascio il broker fa un
+  backup; `yano release rollback` riporta indietro con un comando. Vale anche per correzioni urgenti.
+
+```sh
+yano app add sito ~/code/sito --config sito.json   # staging, production, production.live
+yano app env sito --live --label v1.4.2            # l'app era già in linea prima di yano
+yano app list
+yano release                                       # versione in ogni ambiente, app per app
+yano release approve t42                           # promuove in production la versione provata
+yano release reject t42 --note "il totale è sbagliato"
+yano release rollback sito                     # torna all'ultimo backup di production
+```
+
+Da Telegram: `/rilascio ok t42` e `/rilascio no t42 <nota>`. Questi comandi li esegue il codice del
+motore, non l'orchestratore: nessun agente può approvare.
+
+**Dati di staging**: una copia di production, fatta dal broker e **anonimizzata** in modo
+deterministico (stesse righe, stessi valori) prima che staging sia usabile. Gli agenti non la vedono
+mai e non va mai verso sviluppo. Protezioni obbligatorie, ognuna con la sua prova: staging non
+pubblico, rete in uscita in default-deny (solo i servizi sandbox dichiarati in `staging.egressAllow`),
+job schedulati spenti, database e segreti distinti, nessun dato in log o nel diario. Se una protezione
+non è verificabile la copia **non viene fatta** e yano chiede. Un'app non ancora in linea non ha dati
+da copiare e usa i dati finti.
+
+Limiti dichiarati: nessuna interfaccia web (stato e decisione da CLI e Telegram); copia dei dati solo
+con Postgres; l'app deve esporre `GET /health/environments`; servono `systemctl`, `crontab`, `ss` e un
+firewall (`nft` o `ufw`) sul server dove il broker lavora. L'anonimizzazione è dichiarata colonna per
+colonna: una colonna non classificata ferma la copia.

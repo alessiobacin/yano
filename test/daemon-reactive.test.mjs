@@ -9,22 +9,26 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
-const PORT = 3100;
 const SLOW_MS = 2500;
 // Il tempo massimo perché una richiesta di coda sia considerata reattiva durante un passo lungo.
 const LIMIT_MS = 900;
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-reactive-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// Scansione finta: nessuno strumento reale (gitleaks/semgrep/osv) sui progetti finti.
+const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
+process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
+process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
 process.env.YANO_TESTS_CMD = "node suite.mjs";
 delete process.env.YANO_UPDATE;
 
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
 const { connect, request, T } = await import("../src/bus.mjs");
@@ -278,7 +282,7 @@ test("(a) durante la suite di un controllo la coda risponde, e la review arriva 
   // Il passo dei test salva il rapporto del commit che ha davvero eseguito: file e cache sono i suoi,
   // non la promessa di `ensureReport`.
   const live1 = daemon.tasks.get(task.id);
-  assert.equal(live1.tests?.file, path.join(project, ".yano", "tests", `${sha}.json`), "testsStep salva il percorso del rapporto");
+  assert.equal(fs.realpathSync(live1.tests?.file), fs.realpathSync(path.join(project, ".yano", "tests", `${sha}.json`)), "testsStep salva il percorso del rapporto");
   assert.equal(live1.tests?.commit, sha);
   assert.ok(items().some((i) => i.id === added.data.item.id), "la voce aggiunta durante la suite resta");
 });

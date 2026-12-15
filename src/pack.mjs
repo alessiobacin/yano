@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as engine from "./engine.mjs";
-import { ROOT, AUTO_MODEL, readJson, writeJson, modelRuleErrors, resolveTeam, validModelId } from "./config.mjs";
+import { ROOT, AUTO_MODEL, ENGINE_TYPES, readJson, writeJson, modelRuleErrors, resolveTeam, validModelId } from "./config.mjs";
 import { checkName } from "./env.mjs";
 import { EXTENSIONS } from "./herdr.mjs";
 
@@ -14,6 +14,8 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const ALLOWED = /^(team\.json|README\.md|(prompts|skills|playbooks)\/[\w.-]+(\/[\w.-]+)*)$/;
 const AGENT_ALLOWED = /^(README\.md|(prompts|skills)\/[\w.-]+(\/[\w.-]+)*)$/;
 const APT = /^[a-z0-9][a-z0-9.+-]{1,80}$/;
+// Versione esatta di Rust (es. 1.97.0): rustup la installa con rustfmt e clippy.
+const RUST = /^\d+\.\d+\.\d+$/;
 const NPM = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(@[\w.^~-]+)?$/;
 const safePath = (f) => ALLOWED.test(f) && !f.split("/").includes("..");
 const safeAgentPath = (f) => AGENT_ALLOWED.test(f) && !f.split("/").includes("..");
@@ -26,19 +28,53 @@ function walk(dir, base = dir) {
   }).sort();
 }
 
-// Si percorre ogni playbook con agenti finti: deve arrivare al merge.
+// Si percorre ogni playbook con agenti finti: deve arrivare al merge (contratto v36, A3.2).
 function reachesMerge(playbook, team) {
+  const stepOf = (task, status) => Object.keys(task.steps).find((id) => task.steps[id].status === status);
   const { task } = engine.createTask(playbook, { id: "sim", title: "sim", description: "", worktree: "/w", port: 1 });
-  for (let i = 0; i < 200 && task.status === "running"; i++) {
-    const merging = Object.entries(task.steps).find(([, s]) => s.status === "merging");
-    if (merging) {
-      engine.merged(task, merging[0], { ok: true });
+  const done = (r) => r.ok;
+  const total = () => (task.blocks?.list?.length ?? 1);
+  for (let i = 0; i < 500 && task.status === "running"; i++) {
+    // Una decisione in attesa va risolta e il rifiuto fa fallire la simulazione.
+    if (task.pending) {
+      const blocks = task.pending.kind === "proposal" ? [{ id: "b1", title: "tutto", inventory: task.inventory?.ids ?? [], paths: ["src/"] }] : undefined;
+      if (!done(engine.decisionAwait(task, { kind: task.pending.kind, ok: true, by: "sim", blocks }))) return false;
       continue;
     }
+    // Il gate dei percorsi (v17): dopo la dichiarazione si ammette il task.
+    if (task.paths && task.admitted !== true) {
+      if (!done(engine.admit(task))) return false;
+      continue;
+    }
+    const merging = stepOf(task, "merging");
+    if (merging) {
+      engine.merged(task, merging, { ok: true });
+      continue;
+    }
+    // I passi del motore: esito positivo simulato, con controllo di r.ok.
+    const engineStep = (type, status, args) => {
+      const id = stepOf(task, status);
+      if (!id) return false;
+      return done(args(id));
+    };
+    if (stepOf(task, "inventory")) { if (!engineStep("inventory", "inventory", (id) => engine.inventoryResult(task, id, { complete: true, hash: "h", entries: [{ id: "e1" }] }))) return false; continue; }
+    if (stepOf(task, "stability")) { if (!done(engine.stabilityResult(task, stepOf(task, "stability"), { ok: true, hash: "h", resultsHash: "r", failures: [], tests: [] }))) return false; continue; }
+    if (stepOf(task, "parity")) { if (!done(engine.parityResult(task, stepOf(task, "parity"), { verdict: "equal", coverage: { entries: 1, covered: 1, missing: [] } }))) return false; continue; }
+    if (stepOf(task, "scanning")) { if (!done(engine.scanResult(task, stepOf(task, "scanning"), { status: "ok" }))) return false; continue; }
+    if (stepOf(task, "visual_qa")) { if (!done(engine.visualResult(task, stepOf(task, "visual_qa"), { status: "skipped" }))) return false; continue; }
     const [role, a] = Object.entries(task.assignments)[0] ?? [];
     if (!role) return false;
+    const d = playbook.steps.find((s) => s.id === a.step);
     const verdict = a.kind === "review" ? "approved" : a.kind === "gate" ? "passed" : "done";
-    if (!engine.submit(task, role, { assignmentId: a.id, verdict, summary: "s", models: [team.agents[role]?.model] }).ok) return false;
+    const args = { assignmentId: a.id, verdict, summary: "s", models: [team.agents[role]?.model] };
+    // Consegne valide: il piano allowSkip esige paths e, se c'è design, il tipo frontend.
+    if (a.kind === "work" && d.allowSkip) {
+      args.paths = ["src/"];
+      if (task.design?.types) args.frontend = "nessuna";
+    }
+    // I file finti di migration: servono all'ok di produzione (I2).
+    if (d.id === "migration") args.files = ["consegne/refactoring/migrazione.md", "consegne/refactoring/rollback.md"];
+    if (!engine.submit(task, role, args).ok) return false;
   }
   return task.status === "done" || task.status === "review_pending";
 }
@@ -113,6 +149,7 @@ export function validateTeam(dir) {
   for (const e of team.extensions ?? []) if (!EXTENSIONS[e]) fail(`estensione sconosciuta: ${e} (${Object.keys(EXTENSIONS).join(", ")})`);
   for (const p of team.dependencies?.apt ?? []) if (!APT.test(p)) fail(`pacchetto apt non valido: ${p}`);
   for (const p of team.dependencies?.npm ?? []) if (!NPM.test(p)) fail(`pacchetto npm non valido: ${p}`);
+  if (team.dependencies?.rust !== undefined && !RUST.test(String(team.dependencies.rust))) fail(`versione rust non valida: ${team.dependencies.rust} (serve x.y.z)`);
   for (const v of team.variables ?? []) {
     try {
       checkName(v.name);
@@ -143,8 +180,21 @@ export function validateTeam(dir) {
       if (!team.agents?.[p.escalateTo]) fail(`${name}: escalateTo deve essere un ruolo del team`);
       for (const s of p.steps) {
         for (const n of s.needs ?? []) if (!ids.has(n)) fail(`${name}/${s.id}: needs verso un passo inesistente (${n})`);
-        if (s.type !== "merge" && (!team.agents?.[s.role] || !s.goal)) fail(`${name}/${s.id}: servono role (del team) e goal`);
-        if (s.kind !== "gate" && !team.agents?.[s.review]) fail(`${name}/${s.id}: review deve essere un ruolo del team`);
+        if (!ENGINE_TYPES.has(s.type) && s.type !== "merge" && (!team.agents?.[s.role] || !s.goal)) fail(`${name}/${s.id}: servono role (del team) e goal`);
+        if (!ENGINE_TYPES.has(s.type) && s.kind !== "gate" && !s.independent && !team.agents?.[s.review]) fail(`${name}/${s.id}: review deve essere un ruolo del team`);
+      }
+      // Passi a blocchi (A3.3): id esistenti, perBlock, ruoli distinti, needs fuori dai blocchi.
+      if (p.blocks !== undefined) {
+        const list = p.blocks ?? [];
+        if (!list.length) fail(`${name}: blocks vuoto`);
+        const blockSteps = list.map((id) => p.steps.find((s) => s.id === id));
+        if (blockSteps.some((s) => !s)) fail(`${name}: blocks cita un passo inesistente (${list.filter((id) => !ids.has(id)).join(", ")})`);
+        else {
+          for (const s of blockSteps) if (!s.perBlock) fail(`${name}/${s.id}: in blocks ma senza perBlock`);
+          const roles = blockSteps.map((s) => s.role);
+          if (new Set(roles).size !== roles.length) fail(`${name}: i passi di blocks devono avere ruoli distinti`);
+          for (const s of blockSteps) for (const n of s.needs ?? []) if (list.includes(n)) fail(`${name}/${s.id}: needs verso un altro passo di blocks`);
+        }
       }
       // Una sola vista risolta (v32, B-bis): la usano le regole e la simulazione, che con i livelli
       // non troverebbe il modello scritto nel team.json.
@@ -227,6 +277,7 @@ export function validateAgent(pkg) {
   for (const e of pkg?.extensions ?? []) if (!EXTENSIONS[e]) fail(`estensione sconosciuta: ${e} (${Object.keys(EXTENSIONS).join(", ")})`);
   for (const p of pkg?.dependencies?.apt ?? []) if (!APT.test(p)) fail(`pacchetto apt non valido: ${p}`);
   for (const p of pkg?.dependencies?.npm ?? []) if (!NPM.test(p)) fail(`pacchetto npm non valido: ${p}`);
+  if (pkg?.dependencies?.rust !== undefined && !RUST.test(String(pkg.dependencies.rust))) fail(`versione rust non valida: ${pkg.dependencies.rust} (serve x.y.z)`);
   return errors;
 }
 
@@ -258,11 +309,17 @@ export function unpack(file, dir) {
 
 // Il Dockerfile lo scrive yano, dalle sole dipendenze dichiarate.
 export function dockerfileFor(dependencies = {}, template = fs.readFileSync(path.join(ROOT, "teams", "base.Dockerfile"), "utf8")) {
-  const { apt = [], npm = [] } = dependencies;
+  const { apt = [], npm = [], rust = null } = dependencies;
+  if (rust !== null && !RUST.test(String(rust))) throw new Error(`versione rust non valida: ${rust}`);
   for (const p of apt) if (!APT.test(p)) throw new Error(`pacchetto apt non valido: ${p}`);
   for (const p of npm) if (!NPM.test(p)) throw new Error(`pacchetto npm non valido: ${p}`);
   let run = "";
   if (apt.length) run += `RUN apt-get update && apt-get install -y --no-install-recommends ${apt.join(" ")} && rm -rf /var/lib/apt/lists/*\n`;
+  if (rust) {
+    // Toolchain fissa in /opt, leggibile dall'utente node; cargo, rustfmt e clippy sul PATH.
+    run += `ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH=/opt/rust/cargo/bin:$PATH\n`;
+    run += `RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/* && curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain ${rust} -c rustfmt -c clippy && chmod -R a+rX /opt/rust\n`;
+  }
   if (npm.length) run += `RUN npm install -g ${npm.join(" ")} && npm cache clean --force\n`;
   return run ? template.replace("ARG TEAM\n", () => `ARG TEAM\n${run}`) : template;
 }
