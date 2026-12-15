@@ -148,12 +148,36 @@ test("sessions: quelle scadute vengono potato e non valgono più", async () => {
   const login = () => fetch(`${base}/?k=${encodeURIComponent(key)}`, { redirect: "manual" });
   const first = await login();
   const cookie = first.headers.get("set-cookie").split(";")[0];
-  for (const id of server.sessions.keys()) server.sessions.set(id, Date.now() - 1000); // sessione di 12 h già scaduta
+  for (const id of server.sessions.keys()) server.sessions.set(id, { ...server.sessions.get(id), until: Date.now() - 1000 }); // sessione di 12 h già scaduta
   assert.equal((await login()).status, 303);
   assert.equal(server.sessions.size, 1, "le sessioni scadute non vengono potate: la mappa cresce a ogni login");
   // Un cookie scaduto non autentica e sparisce dalla mappa invece di restare per sempre.
   assert.equal((await fetch(`${base}/`, { headers: { cookie } })).status, 401);
   assert.equal(server.sessions.size, 1);
+});
+
+test("revoca chiave: la sua sessione cookie muore subito, un'altra chiave resta", async () => {
+  const revokeHome = path.join(tmp, "revoke-home");
+  fs.mkdirSync(revokeHome, { recursive: true });
+  const keyA = statuspage.addKey("telefono", revokeHome);
+  const keyB = statuspage.addKey("laptop", revokeHome);
+  const port = await freePort();
+  const srv = await statuspage.listenPage({ port, host: "127.0.0.1", home: revokeHome, log: () => {} });
+  const url = `http://127.0.0.1:${port}`;
+  try {
+    const login = await fetch(`${url}/?k=${encodeURIComponent(keyA)}`, { redirect: "manual" });
+    assert.equal(login.status, 303);
+    const cookie = login.headers.get("set-cookie").split(";")[0];
+    assert.equal((await fetch(`${url}/`, { headers: { cookie } })).status, 200);
+    statuspage.removeKey("telefono", revokeHome);
+    // La sessione è legata alla chiave che l'ha emessa: revocata quella, il cookie non vale più.
+    assert.equal((await fetch(`${url}/`, { headers: { cookie } })).status, 401, "la sessione della chiave revocata resta valida");
+    assert.equal((await fetch(`${url}/`, { headers: { authorization: `Bearer ${keyA}` } })).status, 401, "la chiave revocata autentica ancora");
+    assert.equal((await fetch(`${url}/`, { headers: { authorization: `Bearer ${keyB}` } })).status, 200, "la chiave ancora attiva deve restare valida");
+  } finally {
+    srv.closeAllConnections();
+    srv.close();
+  }
 });
 
 test("Bearer: biblioteca e CSS", async () => {

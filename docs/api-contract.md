@@ -9139,7 +9139,7 @@ Tre modi, tutti in sola lettura:
 | Ingresso | Comportamento |
 |---|---|
 | `GET /?k=<chiave>` | valida → `303` verso `/` con `Set-Cookie: yano_page=<sessione>; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200` (la chiave esce dalla barra degli indirizzi e dalla storia) |
-| `Cookie: yano_page=<sessione>` | sessione in memoria (12 h, si azzera al riavvio) → `200` |
+| `Cookie: yano_page=<sessione>` | sessione in memoria (12 h, si azzera al riavvio) → `200`. **Ogni sessione è legata all'impronta della chiave che l'ha emessa e si rivalida a ogni richiesta**: se quella chiave viene revocata (`yano page key rm`), il cookie smette subito di valere (`401`), anche con altre chiavi ancora attive. Un cookie scaduto viene potato dalla mappa. |
 | `Authorization: Bearer <chiave>` | per `curl` e i test → `200` |
 
 Confronto a tempo costante sull'impronta (`timingSafeEqual`), mai la chiave in chiaro sul disco, mai

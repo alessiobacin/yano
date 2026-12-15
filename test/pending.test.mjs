@@ -214,8 +214,10 @@ test("redazione: valori noti e forme riconoscibili, su righe, JSON e Telegram", 
 });
 
 test("ordine: un kind sconosciuto finisce in fondo, non primo", () => {
-  assert.equal(pending.kindRank("boh"), 7); // ORDER.length: -1 lo metterebbe davanti a tutto
-  for (const kind of Object.keys(pending.KIND_LABEL)) assert.ok(pending.kindRank(kind) < 7, kind);
+  const known = Object.keys(pending.KIND_LABEL).map(pending.kindRank);
+  const last = Math.max(...known); // un kind noto sta prima o a questa soglia
+  assert.equal(pending.kindRank("boh"), last + 1); // dietro l'ultimo noto: -1 lo metterebbe davanti a tutto
+  for (const kind of Object.keys(pending.KIND_LABEL)) assert.ok(pending.kindRank(kind) <= last, kind);
 });
 
 test("testo Telegram identico alle righe umane", () => {

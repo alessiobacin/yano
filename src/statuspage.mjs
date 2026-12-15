@@ -144,19 +144,23 @@ function handler({ home, sessions, log, open = false, collectData }) {
       const { keys } = readPage(home);
       const queried = url.searchParams.get("k");
       // La chiave esce dalla barra degli indirizzi: cookie di sessione, HttpOnly e SameSite=Strict.
-      if (pathname === "/" && queried && findKey(keys, queried)) {
+      const find = (key) => findKey(keys, key);
+      if (pathname === "/" && queried && find(queried)) {
         const now = Date.now();
-        for (const [id, until] of sessions) if (until <= now) sessions.delete(id); // scadute: non crescono col tempo
+        for (const [id, s] of sessions) if (s.until <= now) sessions.delete(id); // scadute: non crescono col tempo
         const session = randomBytes(32).toString("base64url");
-        sessions.set(hash(session).toString("hex"), now + SESSION_MS);
+        // La sessione si lega all'impronta della chiave che l'ha emessa: revocata quella, la sessione muore.
+        sessions.set(hash(session).toString("hex"), { until: now + SESSION_MS, key: find(queried).hash });
         return send(303, "", { location: "/", "set-cookie": `yano_page=${session}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200` });
       }
       const cookie = /(?:^|;\s*)yano_page=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
       const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
       const session = cookie ? hash(cookie).toString("hex") : null;
-      const until = session ? (sessions.get(session) ?? 0) : 0; // una sessione scaduta non vale e non resta
-      if (session && until <= Date.now()) sessions.delete(session);
-      const ok = (until > Date.now()) || (bearer && findKey(keys, bearer));
+      const stored = session ? sessions.get(session) : null;
+      // Scaduta o della chiave revocata: non vale e non resta.
+      const sessionOk = stored && stored.until > Date.now() && keys.some((k) => k.hash === stored.key);
+      if (session && !sessionOk) sessions.delete(session);
+      const ok = sessionOk || (bearer && find(bearer));
       if (!ok) return fail(401, "chiave mancante o non valida");
     }
     if (pathname === "/page.css") return send(200, pageCss, { "content-type": "text/css; charset=utf-8" });
