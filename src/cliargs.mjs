@@ -233,6 +233,7 @@ export const SPECS = {
   task: TASK,
   retry: { flags: {} },
   extend: { flags: {} },
+  "waive": { flags: {} },
   ok: { flags: {} },
   no: { flags: {} },
   resume: { flags: {} },

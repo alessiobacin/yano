@@ -2813,6 +2813,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       try { remember(task, memory.entries.decision(task, { what: "proroga", text: `${formatTokens(n)}: ${reason}` })); } catch { /* idem */ }
       return apply(task, engine.retry(task, `proroga ${formatTokens(n)}: ${reason}`));
     },
+    // Rinuncia alla QA visuale bloccata (decisione del proprietario, registrata).
+    async skipVisual({ taskId, reason, by }) {
+      const task = need(taskId);
+      try { remember(task, memory.entries.decision(task, { what: "rinuncia QA visuale", text: String(reason ?? "") })); } catch { /* idem */ }
+      return apply(task, engine.waiveVisual(task, { by, reason }));
+    },
     async retry({ taskId, note }) {
       const task = need(taskId);
       if (note) {

@@ -252,3 +252,14 @@ test("il brief del piano chiede di dichiarare l'ambito della QA visuale", () => 
   assert.ok(a, JSON.stringify(t.assignments));
   assert.match(engine.brief(t, a), /QA visuale: solo desktop/);
 });
+
+test("waiveVisual: chiude il passo visuale bloccato come NON ESEGUITA, con chi e perché", () => {
+  const t = toVisual();
+  engine.visualResult(t, "visual", { status: "failed", summary: "QA visuale non eseguita" });
+  assert.equal(engine.waiveVisual(t, { by: "x", reason: "" }).ok, false);
+  const r = engine.waiveVisual(t, { by: "Alessio", reason: "app senza interfaccia utile" });
+  assert.ok(r.ok, r.error);
+  assert.equal(t.steps.visual.status, "done");
+  assert.match(t.steps.visual.summary, /NON ESEGUITA: rinuncia di Alessio/);
+  assert.equal(engine.waiveVisual(t, { by: "x", reason: "y" }).ok, false);
+});

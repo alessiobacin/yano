@@ -1249,6 +1249,22 @@ function scanBack(task, stepId, text) {
   return effects;
 }
 
+// Rinuncia esplicita del proprietario alla QA visuale bloccata: il passo si chiude come "NON ESEGUITA" (mai superata),
+// con chi l'ha decisa e perché. Vale solo per un passo visuale bloccato.
+export function waiveVisual(task, { by = "proprietario", reason = "" } = {}) {
+  const id = Object.keys(task.steps).find((k) => def(task, k)?.type === "visual" && task.steps[k].status === "blocked");
+  if (!id) return { ok: false, error: "nessun passo visuale bloccato", effects: [] };
+  if (!String(reason).trim()) return { ok: false, error: "serve il motivo", effects: [] };
+  const step = task.steps[id];
+  step.status = "done";
+  step.findings = [];
+  step.visualStatus = "waived";
+  step.summary = `QA visuale NON ESEGUITA: rinuncia di ${by}: ${reason}`;
+  record(task, { type: "deliver", step: id, kind: "visual", verdict: "not_run", summary: step.summary, by });
+  log(task, `QA visuale rinunciata su ${id} da ${by}: ${reason}`);
+  return { ok: true, effects: [{ type: "notify", event: "visual_not_run", step: id, reason: step.summary }, ...schedule(task)] };
+}
+
 // Esito della scansione fatta dal motore. Gli strumenti assenti non passano mai per pulito.
 export function scanResult(task, stepId, { status = "ok", findings = [], summary = "", clean = false, grave = false } = {}) {
   const step = task.steps[stepId];

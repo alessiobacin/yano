@@ -79,6 +79,7 @@ const CASES = {
   task: { argv: ["/tmp/p", "titolo", "descrizione", "ops", "feature", "--design", '{"a":1}', "--credentials", "A,B"], values: { "--design": '{"a":1}', "--credentials": "A,B" }, positional: ["/tmp/p", "titolo", "descrizione", "ops", "feature"] },
   retry: { argv: ["t1", "nota"], values: {}, positional: ["t1", "nota"] },
   extend: { argv: ["t1", "5m", "motivo"], values: {}, positional: ["t1", "5m", "motivo"] },
+  "waive": { argv: ["t1", "motivo"], values: {}, positional: ["t1", "motivo"] },
   ok: { argv: ["t1"], values: {}, positional: ["t1"] },
   no: { argv: ["t1", "nota"], values: {}, positional: ["t1", "nota"] },
   resume: { argv: ["t1", "backend", "nota"], values: {}, positional: ["t1", "backend", "nota"] },
