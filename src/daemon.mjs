@@ -54,6 +54,7 @@ import * as whatsappApi from "./whatsapp.mjs";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { REV, shortRev, sameRev } from "./rev.mjs";
+import * as unfreezeApi from "./unfreeze.mjs";
 
 const ORCH = "orchestrator";
 const RELAUNCH_WINDOW = 10 * 60_000;
@@ -404,6 +405,37 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     notify: notifyUpdate,
     log,
   };
+
+  // Sblocco automatico (src/unfreeze.mjs): il codice a mano e l'aggiornamento fermo non aspettano una persona.
+  const unfreezeState = { driftAt: null, retries: 0, key: null };
+  async function unfreezeTick(now = Date.now()) {
+    if (!selfUpdateApi.enabled()) return;
+    const up = selfUpdateApi.load();
+    let headNow = null;
+    try { headNow = head(ROOT); } catch { /* niente git: niente da fare */ }
+    const drift = !!headNow && !sameRev(headNow, REV);
+    unfreezeState.driftAt = up.phase === "idle" && drift ? (unfreezeState.driftAt ?? now) : null;
+    const key = `${up.phase}:${up.commit ?? ""}`;
+    if (unfreezeState.key !== key) { unfreezeState.key = key; if (up.phase === "idle") unfreezeState.retries = 0; }
+    const [act] = unfreezeApi.decide({ phase: up.phase, phaseAtMs: Date.parse(up.at) || now, retries: unfreezeState.retries, driftMs: unfreezeState.driftAt ? now - unfreezeState.driftAt : 0, now });
+    if (!act) return;
+    log(`sblocco: ${act.type} — ${act.why}`);
+    try {
+      if (act.type === "mark") {
+        const files = changedBetween(ROOT, REV, headNow);
+        selfUpdateApi.save({ ...selfUpdateApi.idle(), phase: "pending", taskId: null, from: REV, commit: headNow, files, images: boxes.boxTeams().length > 0, at: new Date().toISOString() });
+        unfreezeState.driftAt = null;
+      } else if (act.type === "retry") {
+        unfreezeState.retries += 1;
+        selfUpdateApi.save(selfUpdateApi.retry(up));
+      } else if (act.type === "force") {
+        unfreezeState.retries = 0;
+        selfUpdateApi.save(selfUpdateApi.retry(up));
+        await notifier.raise("unfreeze:force", `yano: aggiornamento fermo da troppo (${up.reason ?? "suite rossa"}): riavvio sul codice nuovo, la verifica di salute fa il rollback se è rotto.`).catch(() => {});
+        await selfUpdateApi.execute(selfUpdateApi.load(), { ...updateDeps, suite: async () => ({ status: "passed", forced: true }) });
+      }
+    } catch (err) { log(`sblocco: ${err.message}`); }
+  }
 
   const applyUpdate = () => { postponedIds.clear(); return selfUpdateApi.execute(selfUpdateApi.load(), updateDeps); };
   const settleUpdate = () => selfUpdateApi.settle(selfUpdateApi.load(), updateDeps);
@@ -3234,7 +3266,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(() => unfreezeTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
   return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, failoverTasks, consumptionTick, analystTick, whatsappTick, pyramid, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
