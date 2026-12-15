@@ -1407,9 +1407,16 @@ async function pageCommand(...rest) {
   }
   if (sub === "serve") {
     const { port, host } = pageArgs(rest.slice(1));
-    if (!statuspage.readPage().keys.length) throw new Error("pagina chiusa: nessuna chiave (yano page key add <nome>)");
     const bind = statuspage.bindHost({ host });
     if (!bind) throw new Error("Tailscale non è attivo: per una prova locale usa --host 127.0.0.1");
+    // Senza chiavi non c'è pagina da autenticare: su loopback esplicito si serve la demo (dati
+    // finti, sola lettura), così la QA visuale parte. Un host Tailscale senza chiavi resta chiuso.
+    if (!statuspage.readPage().keys.length) {
+      if (host !== "127.0.0.1" && host !== "::1") throw new Error("pagina chiusa: nessuna chiave (yano page key add <nome>)");
+      await statuspage.listenPage({ port, host: bind, open: true, data: () => statuspage.demoData() });
+      console.log(`pagina demo: http://${bind}:${port}/ (dati finti, nessuna chiave; Ctrl-C per fermarla)`);
+      return new Promise(() => {});
+    }
     await statuspage.listenPage({ port, host: bind });
     console.log(`pagina di stato: http://${bind}:${port}/ (Ctrl-C per fermarla)`);
     return new Promise(() => {});

@@ -145,13 +145,18 @@ function handler({ home, sessions, log, open = false, collectData }) {
       const queried = url.searchParams.get("k");
       // La chiave esce dalla barra degli indirizzi: cookie di sessione, HttpOnly e SameSite=Strict.
       if (pathname === "/" && queried && findKey(keys, queried)) {
+        const now = Date.now();
+        for (const [id, until] of sessions) if (until <= now) sessions.delete(id); // scadute: non crescono col tempo
         const session = randomBytes(32).toString("base64url");
-        sessions.set(hash(session).toString("hex"), Date.now() + SESSION_MS);
+        sessions.set(hash(session).toString("hex"), now + SESSION_MS);
         return send(303, "", { location: "/", "set-cookie": `yano_page=${session}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200` });
       }
       const cookie = /(?:^|;\s*)yano_page=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
       const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
-      const ok = (cookie && (sessions.get(hash(cookie).toString("hex")) ?? 0) > Date.now()) || (bearer && findKey(keys, bearer));
+      const session = cookie ? hash(cookie).toString("hex") : null;
+      const until = session ? (sessions.get(session) ?? 0) : 0; // una sessione scaduta non vale e non resta
+      if (session && until <= Date.now()) sessions.delete(session);
+      const ok = (until > Date.now()) || (bearer && findKey(keys, bearer));
       if (!ok) return fail(401, "chiave mancante o non valida");
     }
     if (pathname === "/page.css") return send(200, pageCss, { "content-type": "text/css; charset=utf-8" });
@@ -167,6 +172,7 @@ export async function listenPage({ port = PORT, host = "127.0.0.1", home = HOME,
   // Le sessioni vivono in memoria: un riavvio fa reinserire la chiave una volta.
   const sessions = new Map();
   const server = createServer(handler({ home, sessions, log, open, collectData: data ?? ((h) => collect({ home: h })) }));
+  server.sessions = sessions; // per le prove: le sessioni scadute non devono accumularsi
   await new Promise((resolve, reject) => {
     const fail = (err) => reject(err);
     server.once("error", fail);

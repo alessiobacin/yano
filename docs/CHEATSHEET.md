@@ -309,11 +309,10 @@ Funziona anche a motore fermo: legge `~/.yano/tasks/*.json` e `~/.yano/queue.jso
 yano page key add telefono     # stampa la chiave una volta sola e l'indirizzo
 yano page                      # accesa/spenta, indirizzo, chiavi
 yano page key rm telefono
-yano page serve --host 127.0.0.1 --port 3100   # prova locale, primo piano
-node src/statuspage/demo.mjs                    # dati finti, senza chiave, solo 127.0.0.1 (QA visuale)
+yano page serve --host 127.0.0.1 --port 3100   # prova locale, primo piano; senza chiavi: dati finti
 ```
 
-La pagina si apre solo sull'indirizzo IPv4 Tailscale (porta 3100, `YANO_PAGE_PORT` per cambiarla) e solo se c'è almeno una chiave: senza Tailscale resta chiusa. Si entra con l'indirizzo stampato da `yano page key add` (`?k=…`), che diventa un cookie di sessione di 12 h; `Authorization: Bearer <chiave>` vale per `curl`. Mostra task, passi, coda, attese, durata e consumo. Non ha nessun tasto: non si approva, non si scrive niente. I segreti sono redatti e i titoli escapati.
+La pagina si apre solo sull'indirizzo IPv4 Tailscale (porta 3100, `YANO_PAGE_PORT` per cambiarla) e solo se c'è almeno una chiave: senza Tailscale resta chiusa. Con l'elenco chiavi vuoto e `--host 127.0.0.1` esplicito serve invece dati finti, in sola lettura: è la modalità che usa la QA visuale (nessuna scrittura in `~/.yano`). Si entra con l'indirizzo stampato da `yano page key add` (`?k=…`), che diventa un cookie di sessione di 12 h; `Authorization: Bearer <chiave>` vale per `curl`. Mostra task, passi, coda, attese, durata e consumo. Non ha nessun tasto: non si approva, non si scrive niente. I segreti sono redatti e i titoli escapati.
 
 ## Design, QA visuale, scansione, prove
 

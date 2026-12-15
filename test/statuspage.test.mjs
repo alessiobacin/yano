@@ -57,18 +57,18 @@ const demoBase = `http://127.0.0.1:${DEMO_PORT}`;
 const demoHome = path.join(tmp, "demo-home");
 fs.mkdirSync(demoHome);
 const env = { ...process.env, YANO_HOME: demoHome, PORT: undefined };
-// Come la QA: `node src/statuspage/demo.mjs --port <porta>`.
-const demo = () =>
+// Esattamente il comando dichiarato alla QA: `node bin/yano.mjs page serve --host 127.0.0.1 --port {port}`.
+const demo = (port = DEMO_PORT, extra = {}) =>
   new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(root, "src", "statuspage", "demo.mjs"), "--port", String(DEMO_PORT)], { env, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(process.execPath, [path.join(root, "bin", "yano.mjs"), "page", "serve", "--host", "127.0.0.1", "--port", String(port)], { env: { ...env, ...extra }, stdio: ["ignore", "ignore", "pipe"] });
     let err = "";
     child.stderr.on("data", (c) => (err += c));
     const tries = Array.from({ length: 50 }, (_, i) => 120 * (i + 1));
     for (const delay of tries)
       setTimeout(async () => {
         try {
-          const r = await fetch(`${demoBase}/`);
-          if (r.ok) resolve({ child, err: () => err });
+          const r = await fetch(`http://127.0.0.1:${port}/`);
+          if (r.ok) return resolve({ child, err: () => err });
         } catch {
           if (delay === tries.at(-1)) reject(new Error(`la pagina demo non parte: ${err}`));
         }
@@ -79,7 +79,7 @@ const demoApp = await demo();
 demoApp.child.on("exit", () => {});
 test.after(() => demoApp.child.kill());
 
-test("demo: la pagina parte senza chiave e mostra i dati finti", async () => {
+test("page serve su loopback senza chiavi: la pagina parte e mostra i dati finti", async () => {
   const page = await fetch(`${demoBase}/`);
   assert.equal(page.status, 200);
   assert.match(await page.text(), /le note non si salvano/);
@@ -91,13 +91,13 @@ test("demo: la pagina parte senza chiave e mostra i dati finti", async () => {
   assert.deepEqual(walk(demoHome), {}, "la demo non tocca YANO_HOME");
 });
 
-test("demo: si rifiuta di ascoltare su un host non loopback", async () => {
-  const child = spawn(process.execPath, [path.join(root, "src", "statuspage", "demo.mjs"), "--port", String(DEMO_PORT + 1)], { env: { ...env, HOST: "0.0.0.0" }, stdio: ["ignore", "ignore", "pipe"] });
+test("page serve: un host non ammesso è un errore", async () => {
+  const child = spawn(process.execPath, [path.join(root, "bin", "yano.mjs"), "page", "serve", "--host", "0.0.0.0", "--port", String(DEMO_PORT + 1)], { env, stdio: ["ignore", "ignore", "pipe"] });
   let err = "";
   child.stderr.on("data", (c) => (err += c));
   const code = await new Promise((resolve) => child.on("exit", resolve));
   assert.notEqual(code, 0);
-  assert.match(err, /host non ammesso|solo loopback/);
+  assert.match(err, /host non ammesso/);
 });
 
 const auth = (extra = {}) => ({ authorization: `Bearer ${key}`, ...extra });
@@ -139,6 +139,18 @@ test("?k= valida: 303, cookie HttpOnly/SameSite=Strict, poi 200 senza script", a
   assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1">/);
   assert.match(html, /<meta http-equiv="refresh" content="30">/);
   assert.ok(!html.includes("<script"), "la pagina non deve avere script");
+});
+
+test("sessions: quelle scadute vengono potato e non valgono più", async () => {
+  const login = () => fetch(`${base}/?k=${encodeURIComponent(key)}`, { redirect: "manual" });
+  const first = await login();
+  const cookie = first.headers.get("set-cookie").split(";")[0];
+  for (const id of server.sessions.keys()) server.sessions.set(id, Date.now() - 1000); // sessione di 12 h già scaduta
+  assert.equal((await login()).status, 303);
+  assert.equal(server.sessions.size, 1, "le sessioni scadute non vengono potate: la mappa cresce a ogni login");
+  // Un cookie scaduto non autentica e sparisce dalla mappa invece di restare per sempre.
+  assert.equal((await fetch(`${base}/`, { headers: { cookie } })).status, 401);
+  assert.equal(server.sessions.size, 1);
 });
 
 test("Bearer: biblioteca e CSS", async () => {

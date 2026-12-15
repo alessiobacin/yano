@@ -213,6 +213,11 @@ test("redazione: valori noti e forme riconoscibili, su righe, JSON e Telegram", 
   }
 });
 
+test("ordine: un kind sconosciuto finisce in fondo, non primo", () => {
+  assert.equal(pending.kindRank("boh"), 7); // ORDER.length: -1 lo metterebbe davanti a tutto
+  for (const kind of Object.keys(pending.KIND_LABEL)) assert.ok(pending.kindRank(kind) < 7, kind);
+});
+
 test("testo Telegram identico alle righe umane", () => {
   const home = mkHome();
   const task = makeTask("t12", [{ id: "work", role: "dev", needs: [] }]);

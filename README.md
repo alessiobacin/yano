@@ -1068,11 +1068,10 @@ Ogni riga finisce con il comando da lanciare; elenco vuoto: `niente in attesa: t
 yano page key add telefono      # stampa la chiave una volta sola e l'indirizzo
 yano page                       # accesa/spenta, indirizzo, chiavi
 yano page key rm telefono
-yano page serve --host 127.0.0.1 --port 3100   # prova locale, primo piano
-node src/statuspage/demo.mjs                    # pagina con dati finti, porta 3100 (PORT per cambiarla), solo loopback
+yano page serve --host 127.0.0.1 --port 3100   # prova locale, primo piano; senza chiavi serve dati finti
 ```
 
-Si apre solo sull'indirizzo IPv4 Tailscale e solo con almeno una chiave: senza Tailscale resta chiusa (l'unica eccezione è `--host 127.0.0.1`, mai `0.0.0.0` né la LAN). `?k=<chiave>` fa un `303` e diventa un cookie di sessione di 12 h, `HttpOnly` e `SameSite=Strict`; `Authorization: Bearer <chiave>` vale per `curl`. Mostra task, passi, coda, attese, durata e consumo. Solo `GET`: nessuna approvazione e nessuna modifica dalla pagina, `Cache-Control: no-store`, `nosniff`, `X-Frame-Options: DENY`, CSP senza script. La chiave sta in `~/.yano/page.json` come impronta sha256 (`0600`), si vede una volta sola. Per guardare la pagina senza chiave, senza Tailscale e senza toccare `~/.yano`: `node src/statuspage/demo.mjs` (dati finti, ascolta su `127.0.0.1:3100`, rifiuta ogni altro host; è la modalità che usa la QA visuale).
+Si apre solo sull'indirizzo IPv4 Tailscale e solo con almeno una chiave: senza Tailscale resta chiusa (l'unica eccezione è `--host 127.0.0.1`, mai `0.0.0.0` né la LAN). `?k=<chiave>` fa un `303` e diventa un cookie di sessione di 12 h, `HttpOnly` e `SameSite=Strict`; `Authorization: Bearer <chiave>` vale per `curl`. Mostra task, passi, coda, attese, durata e consumo. Solo `GET`: nessuna approvazione e nessuna modifica dalla pagina, `Cache-Control: no-store`, `nosniff`, `X-Frame-Options: DENY`, CSP senza script. La chiave sta in `~/.yano/page.json` come impronta sha256 (`0600`), si vede una volta sola. Per guardare la pagina senza chiave, senza Tailscale e senza toccare `~/.yano`: `yano page serve --host 127.0.0.1 --port 3100` con l'elenco delle chiavi vuoto — su loopback esplicito serve dati finti, in sola lettura (è la modalità che usa la QA visuale). Su un host Tailscale senza chiavi la pagina resta chiusa.
 
 **Richieste ricorrenti**
 

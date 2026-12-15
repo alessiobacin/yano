@@ -9096,6 +9096,13 @@ yano page serve [--port N] [--host 127.0.0.1]   # primo piano, per QA e prove (i
 Nome chiave: `^[a-z0-9-]{1,40}$`. Chiave: `yano_page_` + 32 byte base64url. Massimo 20 chiavi.
 `yano page key add` senza Tailscale attivo stampa `<ip-tailscale>` come fa `yano mcp`.
 
+**Modalità demo (solo per QA e prove).** `yano page serve --host 127.0.0.1 --port N` **con zero
+chiavi** serve dati finti in sola lettura (`demoData()`, stesso server e stesse rotte: `open: true`
+nel `listenPage`). È l'unico caso senza autenticazione, e solo su loopback esplicito; è il comando
+dichiarato alla QA visuale in `appCommand`, perché in un container non ci sono né Tailscale né chiavi.
+Con almeno una chiave, o su un host Tailscale, nulla cambia: senza chiavi la pagina Tailscale resta
+chiusa come prima. La demo non legge né scrive file: `YANO_HOME` non viene toccato.
+
 ### Indirizzo e porta
 
 Porta `YANO_PAGE_PORT`, default **3100**. Host: l'IPv4 Tailscale (100.64.0.0/10) letto dalle

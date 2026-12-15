@@ -90,7 +90,13 @@ export function waitingOfQueue(item) {
 }
 
 const sortWaiting = (list) => [...list].sort((a, b) =>
-  ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || String(a.since ?? "").localeCompare(String(b.since ?? "")));
+  kindRank(a.kind) - kindRank(b.kind) || String(a.since ?? "").localeCompare(String(b.since ?? "")));
+
+// Un kind futuro sconosciuto va in fondo, non primo: -1 lo metterebbe davanti a tutto.
+export const kindRank = (kind) => {
+  const i = ORDER.indexOf(kind);
+  return i < 0 ? ORDER.length : i;
+};
 
 const sumUsage = (task) => Object.values(task.steps ?? {}).reduce((acc, s) => addUsage(acc, s.usage), emptyUsage());
 
