@@ -129,7 +129,7 @@ const SECURITY = {
   "content-security-policy": "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'",
 };
 
-function handler({ home, sessions, log }) {
+function handler({ home, sessions, log, open = false, collectData }) {
   return (req, res) => {
     const send = (status, body, headers = {}) => {
       res.writeHead(status, { ...SECURITY, ...headers });
@@ -140,20 +140,22 @@ function handler({ home, sessions, log }) {
     const url = new URL(req.url ?? "/", "http://localhost");
     const pathname = url.pathname;
     if (!["/", "/api/status", "/page.css"].includes(pathname)) return fail(404, "non trovato");
-    const { keys } = readPage(home);
-    const queried = url.searchParams.get("k");
-    // La chiave esce dalla barra degli indirizzi: cookie di sessione, HttpOnly e SameSite=Strict.
-    if (pathname === "/" && queried && findKey(keys, queried)) {
-      const session = randomBytes(32).toString("base64url");
-      sessions.set(hash(session).toString("hex"), Date.now() + SESSION_MS);
-      return send(303, "", { location: "/", "set-cookie": `yano_page=${session}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200` });
+    if (!open) {
+      const { keys } = readPage(home);
+      const queried = url.searchParams.get("k");
+      // La chiave esce dalla barra degli indirizzi: cookie di sessione, HttpOnly e SameSite=Strict.
+      if (pathname === "/" && queried && findKey(keys, queried)) {
+        const session = randomBytes(32).toString("base64url");
+        sessions.set(hash(session).toString("hex"), Date.now() + SESSION_MS);
+        return send(303, "", { location: "/", "set-cookie": `yano_page=${session}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200` });
+      }
+      const cookie = /(?:^|;\s*)yano_page=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
+      const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
+      const ok = (cookie && (sessions.get(hash(cookie).toString("hex")) ?? 0) > Date.now()) || (bearer && findKey(keys, bearer));
+      if (!ok) return fail(401, "chiave mancante o non valida");
     }
-    const cookie = /(?:^|;\s*)yano_page=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
-    const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
-    const ok = (cookie && (sessions.get(hash(cookie).toString("hex")) ?? 0) > Date.now()) || (bearer && findKey(keys, bearer));
-    if (!ok) return fail(401, "chiave mancante o non valida");
     if (pathname === "/page.css") return send(200, pageCss, { "content-type": "text/css; charset=utf-8" });
-    const data = collect({ home });
+    const data = collectData(home);
     if (pathname === "/api/status") return send(200, JSON.stringify(data), { "content-type": "application/json; charset=utf-8" });
     log(`page: GET /`);
     return send(200, render(data), { "content-type": "text/html; charset=utf-8" });
@@ -161,10 +163,10 @@ function handler({ home, sessions, log }) {
 }
 
 /** Apre la porta e torna il server già in ascolto (per `yano page serve` e per i test). */
-export async function listenPage({ port = PORT, host = "127.0.0.1", home = HOME, log = console.log } = {}) {
+export async function listenPage({ port = PORT, host = "127.0.0.1", home = HOME, log = console.log, open = false, data } = {}) {
   // Le sessioni vivono in memoria: un riavvio fa reinserire la chiave una volta.
   const sessions = new Map();
-  const server = createServer(handler({ home, sessions, log }));
+  const server = createServer(handler({ home, sessions, log, open, collectData: data ?? ((h) => collect({ home: h })) }));
   await new Promise((resolve, reject) => {
     const fail = (err) => reject(err);
     server.once("error", fail);
@@ -174,6 +176,60 @@ export async function listenPage({ port = PORT, host = "127.0.0.1", home = HOME,
     });
   });
   return server;
+}
+
+// Dati finti per la demo della QA visuale: nessun file, nessun segreto, nessun motore.
+export function demoData() {
+  const generatedAt = new Date().toISOString();
+  const usage = (i, o, n) => ({ inferences: n, input: i, output: o, cacheRead: 0, cacheWrite: 0, maxContext: 60000, compactions: 0 });
+  const waiting = [
+    { kind: "approval", task: "t7", title: "migrazione del database", project: "gestionale", since: "2026-12-01T09:00:00.000Z", why: "rm -rf vecchio/ può perdere dati", commands: ["yano approve t7", "yano approve t7 --no"] },
+    { kind: "credentials", task: "t9", title: "invio email di prova", project: "sito", since: "2026-12-01T10:30:00.000Z", why: "servono credenziali: SMTP_KEY", commands: ["yano env set SMTP_KEY"] },
+    { kind: "question", task: "t8", title: "le note non si salvano", project: "app", since: "2026-12-02T08:15:00.000Z", why: "meglio SQLite o un file JSON?", commands: ['yano retry t8 "<risposta>"'] },
+    { kind: "blocked", task: "t8", title: "le note non si salvano", project: "app", since: "2026-12-02T08:40:00.000Z", why: "merge rimandato: conflitto su note.mjs", commands: ['yano retry t8 "<indicazione>"'] },
+    { kind: "review", task: "t6", title: "pagina di stato", project: "yano", since: "2026-12-02T11:00:00.000Z", why: null, commands: ["yano ok t6", 'yano no t6 "<cosa cambiare>"'] },
+    { kind: "queue", task: null, queue: "q3", title: "restyling del sito", project: "sito", since: "2026-12-02T07:00:00.000Z", why: "aspetta te", commands: ["yano queue start q3"] },
+  ];
+  const tasks = [
+    {
+      id: "t8", title: "le note non si salvano", team: "dev", project: "app", status: "running", since: "2026-12-02T07:30:00.000Z",
+      durationMs: 4 * 3600 * 1000,
+      steps: [{ id: "plan", status: "done", round: 0 }, { id: "backend", status: "blocked", round: 1 }, { id: "frontend", status: "working", round: 1 }, { id: "review", status: "pending", round: 0 }],
+      usage: usage(184000, 21000, 42), manager: { role: "cto", calls: 3 },
+      waiting: waiting.filter((w) => w.task === "t8"),
+    },
+    {
+      id: "t6", title: "pagina di stato", team: "dev", project: "yano", status: "review_pending", since: "2026-12-01T14:00:00.000Z",
+      durationMs: 26 * 3600 * 1000,
+      steps: [{ id: "plan", status: "done", round: 0 }, { id: "backend", status: "done", round: 2 }, { id: "security", status: "done", round: 1 }],
+      usage: usage(920000, 74000, 155), manager: { role: "cto", calls: 11 },
+      waiting: waiting.filter((w) => w.task === "t6"),
+    },
+    {
+      id: "t9", title: "invio email di prova", team: "ops", project: "sito", status: "running", since: "2026-12-02T10:00:00.000Z",
+      durationMs: 40 * 60 * 1000,
+      steps: [{ id: "work", status: "blocked", round: 0 }],
+      usage: usage(12000, 900, 4), manager: { role: "ops-lead", calls: 1 },
+      waiting: waiting.filter((w) => w.task === "t9"),
+    },
+  ];
+  const queue = {
+    max: 2,
+    blocked: { at: "2026-12-02T06:00:00.000Z", reason: "docker non risponde" },
+    items: [
+      { id: "q3", title: "restyling del sito", status: "waiting_user", reason: "aspetta te", project: "sito" },
+      { id: "q4", title: "backup settimanale", status: "queued", reason: null, project: "ops" },
+      { id: "q5", title: "pulizia log", status: "running", reason: null, project: "yano" },
+    ],
+  };
+  return {
+    version: 1,
+    generatedAt,
+    tasks,
+    queue,
+    waiting,
+    totals: { tasks: tasks.length, running: 2, waiting: waiting.length, usage: usage(1116000, 95900, 201), skipped: 0 },
+  };
 }
 
 // Nel motore: si apre solo con almeno una chiave e un indirizzo Tailscale (o loopback esplicito).

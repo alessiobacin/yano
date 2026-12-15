@@ -12,6 +12,7 @@
   },
   "scripts": {
     "test": "node --import ./test/scrub-env.mjs --test --test-force-exit --test-timeout=60000 --test-concurrency=1 test/*.test.mjs",
+    "dev": "node src/statuspage/demo.mjs",
     "bootstrap": "node bin/gen-bootstrap.mjs"
   },
   "dependencies": {

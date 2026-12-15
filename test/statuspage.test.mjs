@@ -4,8 +4,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-page-"));
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 process.env.YANO_HOME = path.join(tmp, "home");
 const home = process.env.YANO_HOME;
 fs.mkdirSync(home, { recursive: true });
@@ -46,6 +49,55 @@ const server = await statuspage.listenPage({ port: PORT, host: "127.0.0.1", home
 test.after(() => {
   server.closeAllConnections();
   server.close();
+});
+
+// QA visuale: l'app deve partire da sola, senza chiave, rete o servizi esterni, e senza toccare ~/.yano.
+const DEMO_PORT = 3157;
+const demoBase = `http://127.0.0.1:${DEMO_PORT}`;
+const demoHome = path.join(tmp, "demo-home");
+fs.mkdirSync(demoHome);
+const env = { ...process.env, YANO_HOME: demoHome, PORT: undefined };
+// Come la QA: `node src/statuspage/demo.mjs --port <porta>`.
+const demo = () =>
+  new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(root, "src", "statuspage", "demo.mjs"), "--port", String(DEMO_PORT)], { env, stdio: ["ignore", "ignore", "pipe"] });
+    let err = "";
+    child.stderr.on("data", (c) => (err += c));
+    const tries = Array.from({ length: 50 }, (_, i) => 120 * (i + 1));
+    for (const delay of tries)
+      setTimeout(async () => {
+        try {
+          const r = await fetch(`${demoBase}/`);
+          if (r.ok) resolve({ child, err: () => err });
+        } catch {
+          if (delay === tries.at(-1)) reject(new Error(`la pagina demo non parte: ${err}`));
+        }
+      }, delay);
+  });
+
+const demoApp = await demo();
+demoApp.child.on("exit", () => {});
+test.after(() => demoApp.child.kill());
+
+test("demo: la pagina parte senza chiave e mostra i dati finti", async () => {
+  const page = await fetch(`${demoBase}/`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /le note non si salvano/);
+  assert.equal((await fetch(`${demoBase}/page.css`)).status, 200);
+  const api = await fetch(`${demoBase}/api/status`);
+  assert.equal(api.status, 200);
+  assert.equal((await api.json()).version, 1);
+  assert.equal((await fetch(`${demoBase}/`, { method: "POST" })).status, 405);
+  assert.deepEqual(walk(demoHome), {}, "la demo non tocca YANO_HOME");
+});
+
+test("demo: si rifiuta di ascoltare su un host non loopback", async () => {
+  const child = spawn(process.execPath, [path.join(root, "src", "statuspage", "demo.mjs"), "--port", String(DEMO_PORT + 1)], { env: { ...env, HOST: "0.0.0.0" }, stdio: ["ignore", "ignore", "pipe"] });
+  let err = "";
+  child.stderr.on("data", (c) => (err += c));
+  const code = await new Promise((resolve) => child.on("exit", resolve));
+  assert.notEqual(code, 0);
+  assert.match(err, /host non ammesso|solo loopback/);
 });
 
 const auth = (extra = {}) => ({ authorization: `Bearer ${key}`, ...extra });

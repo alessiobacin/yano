@@ -310,6 +310,7 @@ yano page key add telefono     # stampa la chiave una volta sola e l'indirizzo
 yano page                      # accesa/spenta, indirizzo, chiavi
 yano page key rm telefono
 yano page serve --host 127.0.0.1 --port 3100   # prova locale, primo piano
+node src/statuspage/demo.mjs                    # dati finti, senza chiave, solo 127.0.0.1 (QA visuale)
 ```
 
 La pagina si apre solo sull'indirizzo IPv4 Tailscale (porta 3100, `YANO_PAGE_PORT` per cambiarla) e solo se c'è almeno una chiave: senza Tailscale resta chiusa. Si entra con l'indirizzo stampato da `yano page key add` (`?k=…`), che diventa un cookie di sessione di 12 h; `Authorization: Bearer <chiave>` vale per `curl`. Mostra task, passi, coda, attese, durata e consumo. Non ha nessun tasto: non si approva, non si scrive niente. I segreti sono redatti e i titoli escapati.
