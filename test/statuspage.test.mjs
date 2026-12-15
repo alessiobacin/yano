@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-page-"));
@@ -219,7 +219,32 @@ test("metodi e percorsi: 405 e 404", async () => {
   assert.deepEqual(await missing.json(), { error: "non trovato" });
 });
 
+test("CSS: misure lette, badge leggibili e colonna centrata sui desktop larghi", async () => {
+  const css = await (await fetch(`${base}/page.css`, { headers: auth() })).text();
+  assert.doesNotMatch(css, /<meta|<script/, "il CSS non deve contenere markup");
+  assert.match(css, /max-width: 1200px; margin-inline: auto/, "la colonna non era centrata: a 1920 px restava a sinistra");
+  assert.doesNotMatch(css, /text-transform: uppercase/, "i vecchi heading maiuscoli e tracciati tornerebbero");
+  // I badge stanno su sfondo var(--line): --muted e --warn devono restare >= 4.5:1 (erano 4.04 e 4.47).
+  const vars = Object.fromEntries([...css.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/g)].map(([, k, v]) => [k, v]));
+  const lum = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (a, b) => { const [hi, lo] = [lum(vars[a]), lum(vars[b])].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+  for (const name of ["muted", "warn", "accent", "bad"]) assert.ok(ratio(name, "line") >= 4.5, `${name} su --line sotto 4.5:1`);
+});
+
+test("misure reali: nessun overflow su telefono e tablet in emulazione touch", { skip: spawnSync("playwright-cli", ["--version"], { encoding: "utf8" }).status === 0 ? false : "playwright-cli non disponibile", timeout: 300_000, concurrency: false }, async () => {
+  const { newSession } = await import("../src/visual/checks.mjs");
+  const { MEASURES } = await import("../src/visual/measures.mjs");
+  const session = newSession(`${demoBase}/`, { cwd: tmp, mobile: true });
+  try {
+    for (const m of MEASURES.filter((x) => x.phase === "mobile")) {
+      assert.deepEqual(await session.page.overflow(m), [], `overflow a ${m.id}`);
+      assert.equal(await session.page.hscroll(m), false, `scorrimento orizzontale a ${m.id}`);
+    }
+  } finally { session.close(); }
+});
+
 test("intestazioni di sicurezza su ogni risposta", async () => {
+  await new Promise((r) => setTimeout(r, 100)); // dns.lookup del browser lascia una connessione in sospeso: attende il drain
   const r = await fetch(`${base}/`, { headers: auth() });
   assert.equal(r.headers.get("cache-control"), "no-store");
   assert.equal(r.headers.get("x-content-type-options"), "nosniff");
