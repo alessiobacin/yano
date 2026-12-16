@@ -481,7 +481,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         } else if (act.type === "orchestrator") {
           st.orch = now;
           save(task);
-          if (client.connected) await notifyOrch(task, { event: "task_stuck", reason: `${act.why}; riprese automatiche fatte: ${st.retries}. Decidi: dividere, rifare il task o chiedere al proprietario.` });
+          if (client.connected) await notifyOrch(task, { event: "task_stuck", reason: `${act.why}; riprese automatiche fatte: ${st.retries}. Sbloccalo tu ora: yano_status per capire, yano_retry con indicazioni precise, un altro modello o dividere in task più piccoli con yano_create_task. Al proprietario solo se per sbloccarlo servono azioni distruttive su database o dati.` });
         } else if (act.type === "owner") {
           st.owner = now;
           save(task);
