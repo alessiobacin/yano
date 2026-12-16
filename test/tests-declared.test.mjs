@@ -191,3 +191,39 @@ test("runDeclared non segue symlink per il rapporto dichiarato", async () => {
   assert.equal((await runDeclared(dir, [entry], { run })).ok, true);
   fs.rmSync(base, { recursive: true, force: true });
 });
+
+test("curl: hostname che risolvono a IP privati rifiutati prima del runner", async () => {
+  for (const command of [
+    "curl -sf https://localhost./admin",
+    "curl -sf http://127.0.0.1:3100/health https://localhost./admin",
+    "curl -sf https://localtest.me/admin",
+  ]) {
+    assert.equal(validProof(proof("backend", command)), false, command);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-dns-"));
+    let ran = false;
+    const lookup = async (host) => ({ address: host === "localtest.me" ? "127.0.0.1" : "::1", family: 6 });
+    const r = await runDeclared(dir, [proof("backend", command)], { lookup, run: async () => { ran = true; return { status: 0, stdout: "", stderr: "" }; } });
+    assert.equal(r.ok, false, command);
+    assert.equal(ran, false, `comando non passato al runner: ${command}`);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("runDeclared rifiuta symlink pendente e hard link del rapporto", async () => {
+  const run = async () => ({ status: 0, stdout: "ok", stderr: "" });
+  const entry = proof("backend");
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "yano-link-"));
+  const dir = path.join(base, "project");
+  fs.mkdirSync(path.dirname(declaredReportPath(dir)), { recursive: true });
+  const outside = path.join(base, "outside.json");
+  fs.symlinkSync(outside, declaredReportPath(dir));
+  assert.equal((await runDeclared(dir, [entry], { run })).ok, false);
+  assert.equal(fs.existsSync(outside), false, "symlink pendente non crea il file esterno");
+  fs.rmSync(declaredReportPath(dir));
+  const victim = path.join(base, "victim.json");
+  fs.writeFileSync(victim, "intatto");
+  fs.linkSync(victim, declaredReportPath(dir));
+  assert.equal((await runDeclared(dir, [entry], { run })).ok, false);
+  assert.equal(fs.readFileSync(victim, "utf8"), "intatto", "hard link non sovrascritto");
+  fs.rmSync(base, { recursive: true, force: true });
+});

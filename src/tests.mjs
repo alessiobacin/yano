@@ -6,6 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { readSecrets } from "./secrets.mjs";
 import { isPublicIp } from "./design.mjs";
+import dns from "node:dns";
 import { head, changedFiles, diffRange } from "./git.mjs";
 import { runIsolated, runLocal } from "./sandbox.mjs";
 import { installCommands } from "./deps.mjs";
@@ -64,7 +65,7 @@ const safeProofUrl = (arg) => {
   if (!/^https?:$/.test(u.protocol) || u.username || u.password) return false;
   const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (u.protocol === "http:") return host === "127.0.0.1" || host === "localhost";
-  if (/(^|\.)localhost$|\.(local|internal)$/.test(host)) return false;
+  if (/(^|\.)localhost\.?$|\.(local|internal)$|^localtest\.me$/.test(host)) return false;
   if (host.includes(":") || net.isIP(host)) return isPublicIp(host);
   return true;
 };
@@ -87,8 +88,16 @@ export function validProof(e) {
   return !proofIssue(e);
 }
 
-export async function runDeclared(dir, tests, { env, run, isolated, sandbox, timeoutMs: limit = timeoutMs() } = {}) {
+export async function runDeclared(dir, tests, { env, run, isolated, sandbox, lookup = dns.promises.lookup, timeoutMs: limit = timeoutMs() } = {}) {
   if (!Array.isArray(tests) || !tests.length || tests.length > 20 || tests.some((t) => !validProof(t))) return { ok: false, error: "prova non valida" };
+  for (const t of tests.filter((x) => x.command.trim().startsWith("curl"))) {
+    for (const a of t.command.trim().split(/\s+/).filter((x) => SAFE_URL.test(x))) {
+      const host = new URL(a).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      if (net.isIP(host)) continue;
+      const found = await lookup(host, { all: true }).catch(() => []);
+      if (!found.length || found.some((x) => !isPublicIp(x.address))) return { ok: false, error: "prova non valida" };
+    }
+  }
   const runEnv = suiteEnv(env);
   const reports = [];
   for (const t of tests) {
@@ -108,11 +117,13 @@ export async function runDeclared(dir, tests, { env, run, isolated, sandbox, tim
   }
   const file = declaredReportPath(dir);
   const folder = path.dirname(file);
-  const linked = (p) => fs.existsSync(p, { throwIfNoEntry: false }) && fs.lstatSync(p).isSymbolicLink();
-  if (linked(folder) || linked(file)) return { ok: false, error: "rapporto non scrivibile: symlink fuori dal progetto", reports };
+  const stat = (p) => { try { return fs.lstatSync(p); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
+  if (stat(folder)?.isSymbolicLink() || stat(file)?.isSymbolicLink() || (stat(file)?.nlink ?? 0) > 1) return { ok: false, error: "rapporto non scrivibile: link fuori dal progetto", reports };
   fs.mkdirSync(folder, { recursive: true });
   if (!fs.realpathSync(folder).startsWith(fs.realpathSync(dir) + path.sep)) return { ok: false, error: "rapporto non scrivibile: fuori dal progetto", reports };
-  fs.writeFileSync(file, JSON.stringify({ version: 1, reports }, null, 2) + "\n");
+  const tmp = path.join(folder, `.declared-${process.pid}-${Date.now()}`);
+  fs.writeFileSync(tmp, JSON.stringify({ version: 1, reports }, null, 2) + "\n", { flag: "wx" });
+  fs.renameSync(tmp, file);
   return { ok: reports.every((r) => r.exitCode === 0), reports, file };
 }
 

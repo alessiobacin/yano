@@ -121,7 +121,7 @@
         "test/daemon-parallel.test.mjs",
         "test/engine-plan-tests.test.mjs"
       ],
-      "reason": "t90-103: curl https verso IP privati/metadata rifiutato, rapporto declared.json non segue symlink, prove isolate e tetto giri"
+      "reason": "t90-108: DNS dei URL curl risolto prima del runner, symlink pendenti e hard link del rapporto rifiutati; HTTPS pubblico e HTTP loopback invariati"
     }
   ]
 }
