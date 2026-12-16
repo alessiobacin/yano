@@ -48,7 +48,9 @@ export async function runIsolated({ command, projectRoot, suiteDir, engineRoot =
   const work = tempDirs();
   try {
     if (!(await dockerUp())) {
-      // Nessun container: HOME e TMPDIR temporanee (mai la HOME vera) e l'avviso nel rapporto.
+      // Nessun container: niente rete host per curl (shortcut: nessuna rete isolata senza docker).
+      if (command[0] === "curl") return { r: { status: 1, error: { code: "ENOTSUP" }, stdout: "", stderr: "curl richiede un container con rete chiusa" }, isolation: { mode: "local", image: null, network: "host" } };
+      // HOME e TMPDIR temporanee (mai la HOME vera) e l'avviso nel rapporto.
       const r = await runLocal({ command, cwd: suiteDir, env: { ...env, HOME: work.home, TMPDIR: env.TMPDIR ?? work.tmp, TMP: env.TMP ?? work.tmp }, timeoutMs });
       const warning = `docker non disponibile: la suite è girata sul Mac, fuori da un container, con HOME temporanea ${work.home}`;
       return { r, isolation: { mode: "local", image: null, network: "host", warning } };

@@ -53,6 +53,8 @@ const PROOF_FLAGS = {
 };
 const SAFE_ARG = /^(?![a-z]+:\/)[^\s]*$/i;
 const SAFE_URL = /^https?:\/\//i;
+// curl può toccare la rete: fuori dal container solo https o loopback letterale, mai IP privati/metadata.
+const PROOF_CURL_URL = /^https:\/\/|^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/i;
 const badProofArg = (bin, arg) => arg.startsWith("-")
   ? !(PROOF_FLAGS[bin] ?? []).includes(arg)
   : (!SAFE_ARG.test(arg) && !(bin === "curl" && SAFE_URL.test(arg))) || arg.includes("..") || arg.startsWith("/");
@@ -62,7 +64,7 @@ export function proofIssue(e) {
     || typeof e.command !== "string" || !e.command.trim() || !PROOF_COMMANDS.includes(e.command.trim().split(/\s+/)[0]) || PROOF_FORBIDDEN.test(e.command)) return "command";
   const [bin, ...args] = e.command.trim().split(/\s+/);
   if (args.some((a) => badProofArg(bin, a))) return "command";
-  if (bin === "curl" && !args.some((a) => SAFE_URL.test(a))) return "command";
+  if (bin === "curl" && !args.some((a) => SAFE_URL.test(a) && PROOF_CURL_URL.test(a))) return "command";
   if (bin === "npm" && !["test", "run"].includes(args[0])) return "command";
   if (typeof e.expected !== "string" || e.expected.trim().length < 8 || /[\r\n]/.test(e.expected)) return "expected";
   return null;
@@ -74,6 +76,7 @@ export function validProof(e) {
 
 export async function runDeclared(dir, tests, { env, run, isolated, sandbox, timeoutMs: limit = timeoutMs() } = {}) {
   if (!Array.isArray(tests) || !tests.length || tests.length > 20 || tests.some((t) => !validProof(t))) return { ok: false, error: "prova non valida" };
+  if (sandbox === false && tests.some((t) => t.command.trim().split(/\s+/)[0] === "curl")) return { ok: false, error: "prova non valida" };
   const runEnv = suiteEnv(env);
   const reports = [];
   for (const t of tests) {

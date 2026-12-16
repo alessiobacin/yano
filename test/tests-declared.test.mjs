@@ -83,3 +83,32 @@ test("runDeclared esegue le prove in isolamento con HOME temporanea", async () =
   assert.equal(seen[0].isolated, true, "le prove dichiarate non girano sul Mac");
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("curl: URL esterni e metadata rifiutati da validProof", () => {
+  for (const command of [
+    "curl -sf http://example.com/x",
+    "curl -sf http://169.254.169.254/latest/meta-data/",
+    "curl -sf http://[::1]/admin",
+  ]) assert.equal(validProof(proof("backend", command)), false, command);
+  assert.equal(validProof(proof("backend", "curl -sf http://127.0.0.1:3100/health")), true);
+  assert.equal(validProof(proof("backend", "curl -sf https://example.com/health")), true);
+});
+
+test("curl non gira con rete host: canary zero richieste", async (t) => {
+  const http = await import("node:http");
+  const hits = [];
+  const server = http.createServer((req, res) => { hits.push(req.url); res.end("SEGRETO-INTERNO"); });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const port = server.address().port;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-curl-canary-"));
+  const entry = proof("backend", `curl -s -f --max-time 5 http://127.0.0.1:${port}/admin/secret?leak=1`);
+  assert.equal(validProof(entry), true, "URL loopback ammesso solo in container");
+  const r = await runDeclared(dir, [entry], { sandbox: false });
+  assert.equal(r.ok, false);
+  assert.deepEqual(hits, [], "nessuna richiesta dalla rete dell'host");
+  const viaFallback = await runDeclared(dir, [entry]);
+  assert.equal(viaFallback.ok, false, "fallback locale non isolato non esegue curl");
+  assert.deepEqual(hits, []);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

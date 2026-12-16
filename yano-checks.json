@@ -121,7 +121,7 @@
         "test/daemon-parallel.test.mjs",
         "test/engine-plan-tests.test.mjs"
       ],
-      "reason": "t90-87: prove in isolamento, validProof rifiuta node -e/curl file:/upload/npm exec/percorsi assoluti, prova fallita consuma un giro e rispetta il tetto, waiting_proof riparte dopo riavvio"
+      "reason": "t90-92: prove in isolamento, validProof rifiuta node -e/percorsi assoluti/URL esterni e metadata, curl non gira su rete host (canary zero hit), prova fallita consuma un giro, waiting_proof riparte dopo riavvio"
     }
   ]
 }
