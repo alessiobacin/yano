@@ -12003,3 +12003,48 @@ autore↔controllore uguali nello snapshot (§C.2). Il rapporto e il diario cont
 (configurazione, non segreti). L'operazione non esegue shell, non tocca git, non scrive fuori da
 `~/.yano/tasks/<id>.json`; il rilancio differito passa dalla `relaunch` esistente e solo per il ruolo e
 il passo interessati.
+
+# Contratto — prove pesanti una alla volta (task t91, sostituisce t81)
+
+Vale per il motore. **Nessuna rotta HTTP nuova, nessun argomento MQTT nuovo, nessuna dipendenza nuova**
+(solo `node:fs`, `node:path`, `node:crypto` e timer asincroni).
+
+## A. Un solo semaforo nel daemon
+
+In tutto il daemon al massimo UNA fra suite completa, suite/browser di stability/parity e QA visuale
+è in esecuzione alla volta; il resto del lavoro dei task resta parallelo. Un solo semaforo, posseduto
+dal daemon (`src/heavy.mjs`, factory `createHeavyGate`) e condiviso da task, aggiornamento automatico
+e QA visuale. Non sta in `tests.mjs` né in `visual.mjs` (girano in container diversi e non
+condividono lo stato del motore). Il daemon crea una sola istanza su
+`path.join(HOME, "run", "heavy.lock")`, con `gate.run({taskId, step, kind, onWait}, fn)`:
+acquisizione atomica con apertura `wx`, coda FIFO con sleep asincrono (nessun busy-wait, MQTT ed
+event loop mai bloccati), `onWait(owner)` una sola volta, esecuzione di `fn` solo dopo
+l'acquisizione con risultato/errore invariati, rilascio in `finally` anche su eccezione e timeout.
+Contenuto lock `{version:1, pid, token, taskId, step, kind, at}`, file `0600`; il token casuale
+impedisce a un vecchio proprietario di cancellare il lock altrui. PID vivo ⇒ lock mai rubato
+(copre la finestra vecchio/nuovo motore al riavvio). PID morto o lock stale ⇒ recupero e ripresa
+coda, anche all'acquisizione. Errori I/O non di contesa NON aprono un percorso non serializzato:
+l'errore risale ai gestori di `testsStep`/`visualStep`. `label` (es. "suite", "QA visuale") non è
+un parametro di `run` ma di `heavyWait(task, step, label)` del daemon, che compone il testo stabile
+`in attesa del turno: <prova>` per log e history.
+
+## B. Chi prende il turno
+
+Coperti dallo stesso gate: `testsStep` (suite reale locale e `testsInBox`), `updateDeps.suite`
+(self-update), `visualStep` solo quando `engine.visualApplicable(task)` è vero (QA skipped non
+prende il turno), `stabilityStep` (le due `runSide` un solo turno), `parityStep` (vecchia e nuova
+app un solo turno). `task.engineBusy` impostato prima dell'attesa e ripulito nei `finally`; il
+cronometro del passo parte solo nel dispatch successivo; `runSuite` inizia `durationMs` dopo
+l'acquisizione; attesa esclusa da tempi e timeout; cache per commit invariata.
+
+## C. Attesa visibile
+
+Su attesa il motore scrive il log e una voce history `heavy_wait` con testo stabile
+`in attesa del turno: <prova>` più `save(task)` per il diario `.yano/logs`.
+
+## Test nuovi
+
+- `test/heavy.test.mjs` (puro, tempo/liveness iniettabili): risultato/errore invariati e lock
+  rimosso anche su eccezione; contenuto lock e file `0600`; FIFO con `onWait` una sola volta;
+  PID vivo mai scavalcato; PID morto/stale recuperato anche all'acquisizione; I/O non di
+  contesa che risale senza percorso parallelo.
