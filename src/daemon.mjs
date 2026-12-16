@@ -1962,15 +1962,26 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         }
       }
       // Poteri del manager: due proroghe motivate (20% ciascuna) dentro un budget massimo (+100% del tetto). Oltre,
-      // decide il proprietario. Non basta avvisare: il manager che non può sbloccare non serve.
+      // passa all'orchestratore, poi al proprietario. Non basta avvisare: il manager che non può sbloccare non serve.
       if (s.kind === "task" && (task.managerExtensions ?? 0) < 2 && (task.extraTokens ?? 0) < consumption.limits().taskTokens) {
         const extra = Math.round(consumption.limits().taskTokens * 0.2);
         task.extraTokens = (task.extraTokens ?? 0) + extra;
         task.managerExtensions = (task.managerExtensions ?? 0) + 1;
         save(task);
         log(`[${task.id}] tetto del task: proroga del manager ${formatTokens(extra)} (${task.managerExtensions} di 2); ${s.why}`);
-        notifier?.raise(`cap:${a.id}`, `yano: ${task.id} — il manager ha prorogato di ${formatTokens(extra)} (${task.managerExtensions} di 2): ${s.why}. Dopo la seconda decide il proprietario.`);
+        notifier?.raise(`cap:${a.id}`, `yano: ${task.id} — il manager ha prorogato di ${formatTokens(extra)} (${task.managerExtensions} di 2): ${s.why}. Dopo la seconda decide l'orchestratore.`);
         try { remember(task, memory.entries.decision(task, { what: "proroga del manager", text: `${formatTokens(extra)} (${task.managerExtensions} di 2): ${s.why}` })); } catch { /* idem */ }
+        continue;
+      }
+      // Poi l'orchestratore: due proroghe (25% ciascuna) fino a +200% del tetto. Oltre, solo il proprietario.
+      if (s.kind === "task" && (task.orchestratorExtensions ?? 0) < 2 && (task.extraTokens ?? 0) < 2 * consumption.limits().taskTokens) {
+        const extra = Math.round(consumption.limits().taskTokens * 0.25);
+        task.extraTokens = (task.extraTokens ?? 0) + extra;
+        task.orchestratorExtensions = (task.orchestratorExtensions ?? 0) + 1;
+        save(task);
+        log(`[${task.id}] tetto del task: proroga dell'orchestratore ${formatTokens(extra)} (${task.orchestratorExtensions} di 2); ${s.why}`);
+        notifier?.raise(`cap:${a.id}`, `yano: ${task.id} — l'orchestratore ha prorogato di ${formatTokens(extra)} (${task.orchestratorExtensions} di 2): ${s.why}. Dopo la seconda decide il proprietario.`);
+        try { remember(task, memory.entries.decision(task, { what: "proroga dell'orchestratore", text: `${formatTokens(extra)} (${task.orchestratorExtensions} di 2): ${s.why}` })); } catch { /* idem */ }
         continue;
       }
       capped.add(a.id);
