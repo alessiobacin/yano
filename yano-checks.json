@@ -121,7 +121,7 @@
         "test/daemon-parallel.test.mjs",
         "test/engine-plan-tests.test.mjs"
       ],
-      "reason": "t90-113: operandi curl senza schema rifiutati, http loopback non filtrato dal DNS, pinning --resolve contro TOCTOU"
+      "reason": "t90-118: pin --resolve IPv6 tra parentesi quadre, IPv4 invariato"
     }
   ]
 }

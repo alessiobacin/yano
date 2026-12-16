@@ -258,3 +258,20 @@ test("curl: pin DNS degli URL https prima del runner", async () => {
   assert.equal(cmd.includes("127.0.0.1"), false);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("curl: pin DNS IPv6 con parentesi quadre", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-pin6-"));
+  const run = async ({ command }) => ({ status: 0, stdout: command.join(" "), stderr: "" });
+  const v6 = "2001:4860:4860::8888";
+  const r6 = await runDeclared(dir, [proof("backend", "curl -sf https://example.com/health")], {
+    lookup: async () => [{ address: v6, family: 6 }], run,
+  });
+  assert.equal(r6.ok, true);
+  assert.ok(r6.reports[0].output.includes(`--resolve=example.com:443:[${v6}]`), r6.reports[0].output);
+  assert.ok(!r6.reports[0].output.includes(`:443:${v6} `), r6.reports[0].output);
+  const r4 = await runDeclared(dir, [proof("backend", "curl -sf https://example.com/health")], {
+    lookup: async () => [{ address: "93.184.216.34", family: 4 }], run,
+  });
+  assert.ok(r4.reports[0].output.includes("--resolve=example.com:443:93.184.216.34"), r4.reports[0].output);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
