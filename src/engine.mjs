@@ -700,7 +700,8 @@ export function modelTaskCheck(task, { role, model, managers = [] } = {}) {
   if (task.status !== "running") return { ok: false, error: `il task ${task.id} non è in corso (stato: ${task.status})` };
   const controls = controlRoles(task);
   const lead = task.playbook.escalateTo;
-  const inConflict = controls.filter((c) => checkerHits(task, c.checks, "authorModels", c.role).length);
+  // Un controllore in conflitto con gli autori O con l'advisor del passo (stessa regola di `independent()`): prima il secondo caso non si poteva correggere.
+  const inConflict = controls.filter((c) => checkerHits(task, c.checks, "authorModels", c.role).length || (c.role !== lead && checkerHits(task, c.checks, "advisorModels", c.role).length));
   let roles;
   if (role) {
     if (!controls.some((c) => c.role === role)) return { ok: false, error: `ruolo non di controllo: ${role} (controllori: ${controls.map((c) => c.role).join(", ")})` };
