@@ -54,7 +54,7 @@ const PROOF_FORBIDDEN = /[;|`]|\$\(|[\r\n]|>|<|&/;
 const PROOF_FLAGS = {
   node: ["--test", "--test-force-exit", "--version"],
   npm: ["--silent", "--ignore-scripts"],
-  curl: ["-s", "-f", "-sf", "--silent", "--fail", "--max-time"],
+  curl: ["-s", "-f", "-sf", "--silent", "--fail", "--max-time", "--resolve"],
 };
 const SAFE_ARG = /^(?![a-z]+:\/)[^\s]*$/i;
 const SAFE_URL = /^https?:\/\//i;
@@ -69,16 +69,20 @@ const safeProofUrl = (arg) => {
   if (host.includes(":") || net.isIP(host)) return isPublicIp(host);
   return true;
 };
+const curlOperands = (args) => args.filter((a, i) => !a.startsWith("-") && (i === 0 || args[i - 1] !== "--max-time"));
 const badProofArg = (bin, arg) => arg.startsWith("-")
   ? !(PROOF_FLAGS[bin] ?? []).includes(arg)
-  : (!SAFE_ARG.test(arg) && !(bin === "curl" && SAFE_URL.test(arg))) || arg.includes("..") || arg.startsWith("/");
+  : (bin === "curl" ? !SAFE_URL.test(arg) : !SAFE_ARG.test(arg)) || arg.includes("..") || arg.startsWith("/");
 // Una sola fonte dei vincoli sul comando: il motore riusa questa validazione.
 export function proofIssue(e) {
   if (!e || typeof e !== "object" || Array.isArray(e) || typeof e.step !== "string" || !e.step.trim()
     || typeof e.command !== "string" || !e.command.trim() || !PROOF_COMMANDS.includes(e.command.trim().split(/\s+/)[0]) || PROOF_FORBIDDEN.test(e.command)) return "command";
   const [bin, ...args] = e.command.trim().split(/\s+/);
-  if (args.some((a) => badProofArg(bin, a))) return "command";
-  if (bin === "curl" && (!args.some((a) => SAFE_URL.test(a)) || args.some((a) => SAFE_URL.test(a) && !safeProofUrl(a)))) return "command";
+  if (args.some((a, i) => badProofArg(bin, a) && !(bin === "curl" && i > 0 && args[i - 1] === "--max-time"))) return "command";
+  if (bin === "curl") {
+    const operands = curlOperands(args);
+    if (!operands.length || operands.some((a) => !SAFE_URL.test(a) || !safeProofUrl(a))) return "command";
+  }
   if (bin === "npm" && !["test", "run"].includes(args[0])) return "command";
   if (typeof e.expected !== "string" || e.expected.trim().length < 8 || /[\r\n]/.test(e.expected)) return "expected";
   return null;
@@ -90,19 +94,25 @@ export function validProof(e) {
 
 export async function runDeclared(dir, tests, { env, run, isolated, sandbox, lookup = dns.promises.lookup, timeoutMs: limit = timeoutMs() } = {}) {
   if (!Array.isArray(tests) || !tests.length || tests.length > 20 || tests.some((t) => !validProof(t))) return { ok: false, error: "prova non valida" };
-  for (const t of tests.filter((x) => x.command.trim().startsWith("curl"))) {
-    for (const a of t.command.trim().split(/\s+/).filter((x) => SAFE_URL.test(x))) {
-      const host = new URL(a).hostname.replace(/^\[|\]$/g, "").toLowerCase();
-      if (net.isIP(host)) continue;
-      const found = await lookup(host, { all: true }).catch(() => []);
-      if (!found.length || found.some((x) => !isPublicIp(x.address))) return { ok: false, error: "prova non valida" };
-    }
-  }
   const runEnv = suiteEnv(env);
   const reports = [];
   for (const t of tests) {
     const started = Date.now();
-    const command = t.command.trim().split(/\s+/);
+    let command = t.command.trim().split(/\s+/);
+    if (command[0] === "curl") {
+      const urls = curlOperands(command.slice(1));
+      const pins = [];
+      for (const url of urls) {
+        const u = new URL(url);
+        if (u.protocol !== "https:") continue;
+        const host = u.hostname.replace(/^\[|\]$/g, "");
+        if (net.isIP(host)) continue;
+        const found = await lookup(host, { all: true }).catch(() => []);
+        if (!found.length || found.some((x) => !isPublicIp(x.address))) return { ok: false, error: "prova non valida" };
+        for (const a of found) pins.push(`--resolve=${host}:${u.port || "443"}:${a.address}`);
+      }
+      command = [...command.slice(0, 1), ...pins, ...command.slice(1)];
+    }
     const opts = { command, cwd: dir, env: runEnv, timeoutMs: limit };
     const r = run ? await run(opts)
       : sandbox === false ? await runLocal(opts)

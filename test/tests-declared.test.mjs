@@ -227,3 +227,34 @@ test("runDeclared rifiuta symlink pendente e hard link del rapporto", async () =
   assert.equal(fs.readFileSync(victim, "utf8"), "intatto", "hard link non sovrascritto");
   fs.rmSync(base, { recursive: true, force: true });
 });
+
+test("curl: operandi senza schema non sono ammessi", () => {
+  for (const command of [
+    "curl -sf http://127.0.0.1:46855/health 127.0.0.1:46855/admin",
+    "curl -sf https://example.com/health 169.254.169.254/latest/meta-data/",
+    "curl -sf http://127.0.0.1:3100/health localhost:3100/admin",
+  ]) assert.equal(validProof(proof("backend", command)), false, command);
+  assert.equal(validProof(proof("backend", "curl -sf http://127.0.0.1:3100/health")), true);
+});
+
+test("curl: http loopback arriva al runner anche con DNS che non risolve", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-loop-"));
+  let ran = false;
+  const lookup = async () => [];
+  const r = await runDeclared(dir, [proof("backend", "curl -sf http://localhost:3100/health")], { lookup, run: async () => { ran = true; return { status: 0, stdout: "", stderr: "" }; } });
+  assert.equal(r.ok, true);
+  assert.equal(ran, true);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("curl: pin DNS degli URL https prima del runner", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-pin-"));
+  let calls = 0;
+  let cmd = [];
+  const lookup = async () => (++calls === 1 ? [{ address: "93.184.216.34", family: 4 }] : [{ address: "127.0.0.1", family: 4 }]);
+  const r = await runDeclared(dir, [proof("backend", "curl -sf https://example.com/health")], { lookup, run: async ({ command }) => { cmd = command; return { status: 0, stdout: "", stderr: "" }; } });
+  assert.equal(r.ok, true);
+  assert.ok(cmd.includes("--resolve=example.com:443:93.184.216.34"), cmd.join(" "));
+  assert.equal(cmd.includes("127.0.0.1"), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

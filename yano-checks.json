@@ -121,7 +121,7 @@
         "test/daemon-parallel.test.mjs",
         "test/engine-plan-tests.test.mjs"
       ],
-      "reason": "t90-108: DNS dei URL curl risolto prima del runner, symlink pendenti e hard link del rapporto rifiutati; HTTPS pubblico e HTTP loopback invariati"
+      "reason": "t90-113: operandi curl senza schema rifiutati, http loopback non filtrato dal DNS, pinning --resolve contro TOCTOU"
     }
   ]
 }
