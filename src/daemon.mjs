@@ -598,10 +598,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } else if (e.type === "prove") {
         save(task);
         try {
-          const r = await runDeclared(task.worktree, e.tests, { env: task.tmp ? { TMPDIR: task.tmp } : {} });
+          const r = await runDeclared(task.worktree, e.tests, { env: task.tmp ? { TMPDIR: task.tmp } : {}, sandbox: tests.sandbox });
           const result = engine.proofResult(task, e.step, { report: r.reports.find((x) => x.step === e.step) });
+          const requeued = !result.ok && result.error === "prova non conforme";
           await run(task, result.effects);
-          if (!result.ok) await blockStep(task, e.step, `prova non riuscita: ${result.error}`, "proof");
+          if (!result.ok && !requeued) await blockStep(task, e.step, `prova non riuscita: ${result.error}`, "proof");
+          else if (!result.ok) log(`[${task.id}] prova fallita su ${e.step}, torna all'agente: ${result.error}`);
           else if (!r.ok) log(`[${task.id}] prova fallita su ${e.step}, torna all'agente: ${r.error ?? ""}`);
         } catch (err) {
           log(`[${task.id}] prova non riuscita su ${e.step}: ${err.message}`);

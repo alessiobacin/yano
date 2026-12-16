@@ -12074,11 +12074,13 @@ coordinatore per forzare un passo).
 
 ## D. Motore: esecuzione e file di prova
 
-`src/tests.mjs` acquista `runDeclared(dir, tests, { env, run })`: esegue i comandi dichiarati con lo
+`src/tests.mjs` acquista `runDeclared(dir, tests, { env, run, isolated, sandbox, timeoutMs })`: esegue i comandi dichiarati con lo
 stesso ambiente senza segreti della suite, registra `{step, command, expected, status, exitCode,
 durationMs, output}` redatto, scrive `<project>/.yano/tests/declared.json` (fuori da git, come il
-resto del rapporto). Il file è la prova prodotta dal motore, non scritta dall'agente. I controlli
-di §B valgono anche qui (difesa in profondità).
+resto del rapporto). Il file è la prova prodotta dal motore, non scritta dall'agente. I comandi
+vanno in isolamento come la suite (container con rete chiusa, HOME e TMPDIR temporanee, solo
+`/work` montato): non sono codice fidato, quindi non possono leggere o scrivere fuori dal progetto.
+I controlli di §B valgono anche qui (difesa in profondità).
 
 **Chiusura**: `yano_submit` mette il passo in `waiting_proof`; il motore esegue il comando e
 valida il rapporto. Report valido = `step`, `command` ed `expected` identici al piano, `exitCode: 0`
@@ -12096,7 +12098,7 @@ fallimento della prova: nessuna chiusura senza prova conforme.
 5. `yano_submit` da solo lascia il passo in `waiting_proof`: si chiude solo con rapporto valido
    prodotto dal motore (`exitCode: 0`, campi identici al piano); un rapporto scritto dall'agente
    non conta.
-6. Prova fallita o rapporto non valido → passo non chiuso, nessuna scrittura di `status: done`: il motore registra il fallimento con `proofResult` e rimette il passo all agente (`queued`), anche quando il comando esce non-zero.
+6. Prova fallita o rapporto non valido → passo non chiuso, nessuna scrittura di `status: done`: il motore registra il fallimento con `proofResult` e rimette il passo all agente; il `queued` viene subito riassegnato (`working`), ma il passo non diventa `blocked` né `done`, anche quando il comando esce non-zero.
 
 ## F. Test che il backend scriverà nel passo `backend`
 

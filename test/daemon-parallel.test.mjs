@@ -252,11 +252,12 @@ test("una modifica non committata a un file dichiarato da un altro ferma il seco
 test("prova dichiarata che fallisce rimanda il passo all'agente, non lo lascia in waiting_proof", async () => {
   const project = mkProject("prova-fallita");
   const t = taskOf(await create(project, "prova fallita"));
-  await submit(t, "cto", { assignmentId: t.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/"], models: ["a"], tests: [{ step: "backend", command: "node -e process.exit(1)", expected: "exit 0: i test passano" }] });
+  await submit(t, "cto", { assignmentId: t.assignments.cto.id, verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/"], models: ["a"], tests: [{ step: "backend", command: "node --test test/inesistente.test.mjs", expected: "exit 0: i test passano" }] });
   await submit(t, "reviewer", { assignmentId: t.assignments.reviewer.id, verdict: "approved", summary: "ok", models: ["b"] });
   await workDone(t, "backend", ["src/a.mjs"]);
   const end = Date.now() + 5000;
   while (t.steps.backend.status === "waiting_proof" && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
   assert.notEqual(t.steps.backend.status, "waiting_proof", "la prova fallita non può bloccare il passo per sempre");
   assert.match(t.steps.backend.feedback.join("\n"), /Prova non conforme/);
+  assert.ok(["queued", "working"].includes(t.steps.backend.status), `la prova fallita torna all'agente, non si blocca: ${t.steps.backend.status}`);
 });

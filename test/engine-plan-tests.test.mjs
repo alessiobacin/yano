@@ -138,3 +138,28 @@ test("rapporto valido chiude il passo; rapporto dell'agente o difforme non chiud
   assert.equal(ok.effects.some((e) => e.type === "commit"), false, "yano committa all'approvazione, non alla prova");
   assert.equal(engine.proofResult(t, "backend", { report: report(t, entry) }).ok, false, "una sola chiusura");
 });
+
+test("prova conforme su un passo perBlock senza review avanza il blocco senza assegnare un ruolo undefined", () => {
+  const t = engine.createTask({
+    ...chain([]).playbook,
+    blocks: ["backend"],
+    steps: [
+      chain([]).playbook.steps[0],
+      { id: "backend", role: "backend", needs: ["plan"], perBlock: true, goal: "b" },
+    ],
+  }, { id: "tpb", title: "x", description: "y", worktree: "/w", port: 3100 }).task;
+  t.blocks = { at: new Date().toISOString(), list: [{ id: "b1" }] };
+  t.cursor = { block: 0, step: 0 };
+  assert.ok(send(t, "backend", "done", { tests: [proof()] }).ok);
+  assert.ok(send(t, "cto", "approved").ok);
+  engine.admit(t);
+  send(t, "backend", "done");
+  assert.equal(t.steps.backend.status, "waiting_proof");
+  const entry = t.steps.plan.tests[0];
+  const r = engine.proofResult(t, "backend", { report: report(t, entry) });
+  assert.ok(r.ok, r.error);
+  assert.notEqual(t.steps.backend.status, "review_queued", "nessuna review: il passo non va in review");
+  assert.equal(t.assignments.undefined, undefined, "nessuna assegnazione a ruolo undefined");
+  assert.equal(r.effects.some((e) => e.type === "commit"), true);
+  assert.equal(t.steps.backend.blocks?.[0]?.status, "done");
+});

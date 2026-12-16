@@ -888,11 +888,20 @@ export function proofResult(task, id, { report, by } = {}) {
     record(task, { type: "proof", step: id, verdict: "failed", summary: "prova non conforme" });
     return { ok: false, error: "prova non conforme", effects: schedule(task) };
   }
-  step.status = "review_queued";
+  const d = def(task, id);
+  const effects = [];
+  if (d.review) step.status = "review_queued";
+  else if (d.perBlock) {
+    effects.push({ type: "commit", step: id, files: step.files });
+    advanceBlock(task, id);
+  } else {
+    step.status = "done";
+    effects.push({ type: "commit", step: id, files: step.files });
+  }
   step.proof = { at: new Date().toISOString(), command: report.command, exitCode: 0, output: String(report.output).slice(0, 4000) };
   log(task, `${id}: prova conforme (${entry.command})`);
   record(task, { type: "proof", step: id, verdict: "passed", summary: entry.command });
-  return { ok: true, effects: schedule(task) };
+  return { ok: true, effects: [...effects, ...schedule(task)] };
 }
 
 export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], frontend, paths, tests, visual = [], suppressions, findings: notes, usage, tools, actions, errors, oldBugs, suite, differences, unfreeze }) {

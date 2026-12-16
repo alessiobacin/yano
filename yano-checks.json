@@ -108,6 +108,20 @@
         "test/git-bin.test.mjs"
       ],
       "reason": "Controllo unit rosso t90-18 (spawnSync git ENOENT): test/git-bin.test.mjs deve passare con PATH ripulito, con GIT risolto all'avvio in src/git.mjs"
+    },
+    {
+      "id": "prove-piano-isolate-e-requeue-t90-28",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/tests-declared.test.mjs",
+        "test/daemon-parallel.test.mjs",
+        "test/engine-plan-tests.test.mjs"
+      ],
+      "reason": "t90-51: prove dichiarate in isolamento, validProof rifiuta node -e/curl file:/upload/npm exec, prova fallita rimanda all'agente, e proofResult su un passo perBlock senza review avanza il blocco senza assegnare un ruolo undefined"
     }
   ]
 }

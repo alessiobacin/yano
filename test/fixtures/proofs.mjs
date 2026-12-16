@@ -2,7 +2,7 @@
 export const planProofs = (task, skip = []) =>
   task.playbook.steps
     .filter((s) => !s.type && s.kind !== "gate" && !s.allowSkip && task.steps[s.id] && !skip.includes(s.id))
-    .map((s) => ({ step: s.id, command: "node -e process.exit(0)", expected: "exit 0: i test passano" }));
+    .map((s) => ({ step: s.id, command: "node --version", expected: "exit 0: i test passano" }));
 
 export const approveProofs = (engine, task, skip = []) => {
   for (const proof of planProofs(task, skip)) {
@@ -16,4 +16,4 @@ export const approveProofs = (engine, task, skip = []) => {
 export const playbookProofs = (playbook, skip = []) =>
   playbook.steps
     .filter((s) => !s.type && s.kind !== "gate" && !s.allowSkip && !skip.includes(s.id))
-    .map((s) => ({ step: s.id, command: "node -e process.exit(0)", expected: "exit 0: i test passano" }));
+    .map((s) => ({ step: s.id, command: "node --version", expected: "exit 0: i test passano" }));

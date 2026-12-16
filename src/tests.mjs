@@ -44,10 +44,26 @@ export const timeoutMs = () => Number(process.env.YANO_TESTS_TIMEOUT_MS ?? 600_0
 export const declaredReportPath = (root) => path.join(root, ".yano", "tests", "declared.json");
 const PROOF_COMMANDS = ["node", "npm", "curl"];
 const PROOF_FORBIDDEN = /[;|`]|\$\(|[\r\n]|>|<|&/;
+// I comandi del piano non sono codice fidato: solo percorsi relativi del progetto e poche opzioni note.
+// Senza questo, `node -e`, `curl file:` e `npm exec` leggono/scrivono fuori dal worktree.
+const PROOF_FLAGS = {
+  node: ["--test", "--test-force-exit", "--version"],
+  npm: ["--silent", "--ignore-scripts"],
+  curl: ["-s", "-f", "-sf", "--silent", "--fail", "--max-time"],
+};
+const SAFE_ARG = /^(?![a-z]+:\/)[^\s]*$/i;
+const SAFE_URL = /^https?:\/\//i;
+const badProofArg = (bin, arg) => arg.startsWith("-")
+  ? !(PROOF_FLAGS[bin] ?? []).includes(arg)
+  : (!SAFE_ARG.test(arg) && !(bin === "curl" && SAFE_URL.test(arg))) || arg.includes("..");
 // Una sola fonte dei vincoli sul comando: il motore riusa questa validazione.
 export function proofIssue(e) {
   if (!e || typeof e !== "object" || Array.isArray(e) || typeof e.step !== "string" || !e.step.trim()
     || typeof e.command !== "string" || !e.command.trim() || !PROOF_COMMANDS.includes(e.command.trim().split(/\s+/)[0]) || PROOF_FORBIDDEN.test(e.command)) return "command";
+  const [bin, ...args] = e.command.trim().split(/\s+/);
+  if (args.some((a) => badProofArg(bin, a))) return "command";
+  if (bin === "curl" && !args.some((a) => SAFE_URL.test(a))) return "command";
+  if (bin === "npm" && !["test", "run"].includes(args[0])) return "command";
   if (typeof e.expected !== "string" || e.expected.trim().length < 8 || /[\r\n]/.test(e.expected)) return "expected";
   return null;
 }
@@ -56,14 +72,17 @@ export function validProof(e) {
   return !proofIssue(e);
 }
 
-export async function runDeclared(dir, tests, { env, run, timeoutMs: limit = timeoutMs() } = {}) {
+export async function runDeclared(dir, tests, { env, run, isolated, sandbox, timeoutMs: limit = timeoutMs() } = {}) {
   if (!Array.isArray(tests) || !tests.length || tests.length > 20 || tests.some((t) => !validProof(t))) return { ok: false, error: "prova non valida" };
   const runEnv = suiteEnv(env);
   const reports = [];
   for (const t of tests) {
     const started = Date.now();
-    const r = run ? await run({ command: t.command.trim().split(/\s+/), cwd: dir, env: runEnv, timeoutMs: limit })
-      : await runLocal({ command: t.command.trim().split(/\s+/), cwd: dir, env: runEnv, timeoutMs: limit });
+    const command = t.command.trim().split(/\s+/);
+    const opts = { command, cwd: dir, env: runEnv, timeoutMs: limit };
+    const r = run ? await run(opts)
+      : sandbox === false ? await runLocal(opts)
+        : (await (isolated ?? runIsolated)({ ...opts, projectRoot: dir, suiteDir: dir })).r;
     const status = r.error?.code === "ENOENT" ? "not_run" : r.error?.code === "ETIMEDOUT" ? "timeout" : r.status === 0 ? "passed" : "failed";
     reports.push({ step: t.step, command: t.command.trim(), expected: t.expected.trim(), status, exitCode: status === "passed" ? 0 : r.status ?? null, durationMs: Date.now() - started, output: redact(`${r.stdout ?? ""}${r.stderr ?? ""}`, secretValues(env)).slice(0, 64 * 1024) });
   }
