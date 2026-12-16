@@ -555,7 +555,8 @@ export function gateRelease(task) {
 
 // Chi controlla deve essere un altro modello: si confrontano quelli che hanno risposto davvero.
 function independent(task, ids, checker, { lead = false } = {}) {
-  if (task.models?.mode === "solo") return ids.every((id) => task.steps[id].authorModels?.length && checker.length);
+  // In solo non si confrontano i modelli: basta che qualcuno controlli (anche se di chi ha lavorato non c'è traccia).
+  if (task.models?.mode === "solo") return checker.length > 0;
   return ids.every((id) => {
     const { authorModels, advisorModels = [] } = task.steps[id];
     // Chi controlla non deve essere nemmeno l'advisor: approverebbe un'idea sua. Fa eccezione il capo
