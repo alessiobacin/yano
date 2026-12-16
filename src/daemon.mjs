@@ -886,7 +886,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (report.status === "failed") remember(task, memory.entries.testsFailed(task, { step, role, command: report.command, errors: String(report.errors ?? "").slice(0, 240) }));
         else if (report.status === "passed" && before === "failed") remember(task, memory.entries.testsPassed(task, { step, pass: report.counts?.pass ?? 0, fail: report.counts?.fail ?? 0 }));
       }
-      log(`[${task.id}] test ${report.status} ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}`);
+      if (!r.cached) log(`[${task.id}] test ${report.status} ${String(report.commit).slice(0, 7)}`);
       engine.record(task, { type: "tests", commit: report.commit, status: report.status, cached: r.cached, text: `Test: ${report.status} sul commit ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}` });
     } catch (err) {
       // Un test non eseguito non è mai superato.

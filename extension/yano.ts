@@ -14,7 +14,7 @@ export default async function (pi: ExtensionAPI) {
   const { emptyUsage, addUsage } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "usage.mjs")).href);
   const { compactionSummary, worktreeFiles } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "summary.mjs")).href);
   const procs = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "procs.mjs")).href);
-  const { createToolGuard, timeoutText } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolguard.mjs")).href);
+  const { createToolGuard, timeoutText, wasteReason } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolguard.mjs")).href);
   const { cacheSessionId, mustForceCompaction, compactTokens } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
   const { shorten, saveFull, failedOf } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolout.mjs")).href);
   const memoryApi = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "memory.mjs")).href);
@@ -82,6 +82,8 @@ export default async function (pi: ExtensionAPI) {
   // pi conta i timeout in secondi e non ne ha uno: senza tetto il comando attende per sempre.
   pi.on("tool_call", async (event: any) => {
     if (event.toolName !== "bash") return;
+    const waste = wasteReason(event.input?.command);
+    if (waste) return { block: true, reason: waste };
     event.input.timeout = toolguard.cap(event.input?.timeout, event.input?.command);
   });
   // Ciò che l'agente fa durante l'incarico: finisce nel diario del progetto.
