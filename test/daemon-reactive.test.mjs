@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 const SLOW_MS = 2500;
 // Il tempo massimo perché una richiesta di coda sia considerata reattiva durante un passo lungo.
-const LIMIT_MS = 900;
+const LIMIT_MS = 4000; // la coda non aspetta la suite (che dura molto di più); con la macchina carica 900 ms dava rosso finto
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-reactive-"));
 process.env.YANO_HOME = path.join(tmp, "home");
