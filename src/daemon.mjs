@@ -419,13 +419,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   // La suite dell'aggiornamento passa dallo stesso turno delle prove dei task (t91),
   // ma la suite di default resta quella di selfupdate: il retry non riusa il rosso in cache.
+  const rawUpdateSuite = updateDeps.suite;
   const gatedUpdateDeps = {
     ...updateDeps,
     suite: (dir) => {
       const state = updateState();
       const task = state.taskId ? tasks.get(state.taskId) : undefined;
       const onWait = task ? heavyWait(task, null, "suite") : () => log("aggiornamento in attesa del turno: suite");
-      return heavy.run({ taskId: state.taskId ?? "self-update", step: null, kind: "suite", onWait }, () => updateDeps.suite(dir));
+      return heavy.run({ taskId: state.taskId ?? "self-update", step: null, kind: "suite", onWait }, () => rawUpdateSuite(dir));
     },
   };
 
