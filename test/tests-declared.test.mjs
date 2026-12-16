@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { runDeclared, declaredReportPath, validProof } from "../src/tests.mjs";
 
 const proof = (step, command = "node --test test/a.test.mjs") => ({ step, command, expected: "exit 0: i test passano" });
@@ -254,7 +255,7 @@ test("curl: pin DNS degli URL https prima del runner", async () => {
   const lookup = async () => (++calls === 1 ? [{ address: "93.184.216.34", family: 4 }] : [{ address: "127.0.0.1", family: 4 }]);
   const r = await runDeclared(dir, [proof("backend", "curl -sf https://example.com/health")], { lookup, run: async ({ command }) => { cmd = command; return { status: 0, stdout: "", stderr: "" }; } });
   assert.equal(r.ok, true);
-  assert.ok(cmd.includes("--resolve=example.com:443:93.184.216.34"), cmd.join(" "));
+  assert.ok(cmd.includes("--resolve") && cmd.includes("example.com:443:93.184.216.34"), cmd.join(" "));
   assert.equal(cmd.includes("127.0.0.1"), false);
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -267,11 +268,14 @@ test("curl: pin DNS IPv6 con parentesi quadre", async () => {
     lookup: async () => [{ address: v6, family: 6 }], run,
   });
   assert.equal(r6.ok, true);
-  assert.ok(r6.reports[0].output.includes(`--resolve=example.com:443:[${v6}]`), r6.reports[0].output);
+  assert.ok(r6.reports[0].output.includes(`example.com:443:[${v6}]`) && r6.reports[0].output.includes("--resolve"), r6.reports[0].output);
   assert.ok(!r6.reports[0].output.includes(`:443:${v6} `), r6.reports[0].output);
+  const real = spawnSync("curl", ["--resolve", `example.com:443:[${v6}]`, "--max-time", "1", "-sf", "https://example.com/health"], { encoding: "utf8" });
+  assert.notEqual(real.status, 2, real.stderr);
+  assert.equal(/option .* is unknown/.test(real.stderr), false, real.stderr);
   const r4 = await runDeclared(dir, [proof("backend", "curl -sf https://example.com/health")], {
     lookup: async () => [{ address: "93.184.216.34", family: 4 }], run,
   });
-  assert.ok(r4.reports[0].output.includes("--resolve=example.com:443:93.184.216.34"), r4.reports[0].output);
+  assert.ok(r4.reports[0].output.includes("example.com:443:93.184.216.34"), r4.reports[0].output);
   fs.rmSync(dir, { recursive: true, force: true });
 });

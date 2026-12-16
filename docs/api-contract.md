@@ -12009,7 +12009,7 @@ il passo interessati.
 # Contratto v39 — prova dichiarata nel piano (task t90)
 
 Versione: **39** (task t90, fase piano). Le v1–v38 restano **vincolanti e invariate** dove non
-toccate qui. Nessuna implementazione in questo passo.
+toccate qui. Implementata: `src/tests.mjs` esegue le prove, `src/engine.mjs` vincola la chiusura al rapporto del motore.
 
 ## A. Scelta (proposta 1, adottata)
 
