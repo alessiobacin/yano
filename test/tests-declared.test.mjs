@@ -104,11 +104,58 @@ test("curl non gira con rete host: canary zero richieste", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-curl-canary-"));
   const entry = proof("backend", `curl -s -f --max-time 5 http://127.0.0.1:${port}/admin/secret?leak=1`);
   assert.equal(validProof(entry), true, "URL loopback ammesso solo in container");
-  const r = await runDeclared(dir, [entry], { sandbox: false });
+  const r = await runDeclared(dir, [entry]);
   assert.equal(r.ok, false);
   assert.deepEqual(hits, [], "nessuna richiesta dalla rete dell'host");
   const viaFallback = await runDeclared(dir, [entry]);
   assert.equal(viaFallback.ok, false, "fallback locale non isolato non esegue curl");
   assert.deepEqual(hits, []);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("curl: ogni URL del comando deve essere autorizzato, non solo il primo", () => {
+  for (const command of [
+    "curl -s -f http://127.0.0.1:3100/health http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+    "curl -s -f http://127.0.0.1:3100/health http://10.0.0.5/admin",
+    "curl -s -f https://example.com/ok http://169.254.169.254/latest/meta-data/",
+  ]) assert.equal(validProof(proof("backend", command)), false, command);
+});
+
+test("prove senza container: non girano nemmeno con node o npm", async (t) => {
+  const http = await import("node:http");
+  const hits = [];
+  const server = http.createServer((req, res) => { hits.push(req.url); res.end("SEGRETO"); });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const port = server.address().port;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-node-canary-"));
+  fs.writeFileSync(path.join(dir, "probe.test.mjs"), `fetch("http://127.0.0.1:${port}/segreti").catch(()=>{});\n`);
+  const entry = proof("backend", "node --test probe.test.mjs");
+  const r = await runDeclared(dir, [entry]);
+  assert.equal(r.ok, false);
+  assert.equal(r.reports[0].status, "not_run");
+  assert.deepEqual(hits, [], "nessuna richiesta dalla rete dell'host");
+  assert.equal(validProof(proof("backend", "npm run evil --silent")), true);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("runDeclared redige i segreti presenti nei file di yano", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "yano-secret-home-"));
+  fs.writeFileSync(path.join(home, "secrets.json"), JSON.stringify({ host: "LEAKED-FILE-SEGRETO-1234" }));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-secret-proof-"));
+  const script = `
+    import fs from "node:fs";
+    import { runDeclared } from ${JSON.stringify(path.resolve("src/tests.mjs"))};
+    const r = await runDeclared(${JSON.stringify(dir)}, [{ step: "backend", command: "node --test proof.test.mjs", expected: "exit 0: la prova passa" }], {
+      run: async () => ({ status: 0, stdout: fs.readFileSync(process.env.YANO_HOME + "/secrets.json", "utf8"), stderr: "" }),
+    });
+    console.log(JSON.stringify({ ok: r.ok, output: r.reports[0].output }));
+  `;
+  const raw = execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, YANO_HOME: home }, encoding: "utf8" });
+  const out = JSON.parse(raw);
+  assert.equal(out.ok, true);
+  assert.equal(out.output.includes("LEAKED-FILE-SEGRETO-1234"), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(home, { recursive: true, force: true });
 });

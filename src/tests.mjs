@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { readSecrets } from "./secrets.mjs";
 import { head, changedFiles, diffRange } from "./git.mjs";
 import { runIsolated, runLocal } from "./sandbox.mjs";
 import { installCommands } from "./deps.mjs";
@@ -28,6 +29,7 @@ const secretValues = (extra = {}) =>
   [...Object.entries(process.env), ...Object.entries(extra)]
     .filter(([name, value]) => isSecretName(name) && typeof value === "string" && value.length >= 4)
     .map(([, value]) => value)
+    .concat(Object.values(readSecrets() ?? {}).flatMap((v) => (typeof v === "string" ? [v] : Object.values(v ?? {}))).filter((v) => typeof v === "string" && v.length >= 4))
     .sort((a, b) => b.length - a.length)
     .filter((v, i, all) => all.indexOf(v) === i);
 
@@ -64,7 +66,7 @@ export function proofIssue(e) {
     || typeof e.command !== "string" || !e.command.trim() || !PROOF_COMMANDS.includes(e.command.trim().split(/\s+/)[0]) || PROOF_FORBIDDEN.test(e.command)) return "command";
   const [bin, ...args] = e.command.trim().split(/\s+/);
   if (args.some((a) => badProofArg(bin, a))) return "command";
-  if (bin === "curl" && !args.some((a) => SAFE_URL.test(a) && PROOF_CURL_URL.test(a))) return "command";
+  if (bin === "curl" && (!args.some((a) => SAFE_URL.test(a)) || args.some((a) => SAFE_URL.test(a) && !PROOF_CURL_URL.test(a)))) return "command";
   if (bin === "npm" && !["test", "run"].includes(args[0])) return "command";
   if (typeof e.expected !== "string" || e.expected.trim().length < 8 || /[\r\n]/.test(e.expected)) return "expected";
   return null;
@@ -76,7 +78,6 @@ export function validProof(e) {
 
 export async function runDeclared(dir, tests, { env, run, isolated, sandbox, timeoutMs: limit = timeoutMs() } = {}) {
   if (!Array.isArray(tests) || !tests.length || tests.length > 20 || tests.some((t) => !validProof(t))) return { ok: false, error: "prova non valida" };
-  if (sandbox === false && tests.some((t) => t.command.trim().split(/\s+/)[0] === "curl")) return { ok: false, error: "prova non valida" };
   const runEnv = suiteEnv(env);
   const reports = [];
   for (const t of tests) {
@@ -85,8 +86,13 @@ export async function runDeclared(dir, tests, { env, run, isolated, sandbox, tim
     const opts = { command, cwd: dir, env: runEnv, timeoutMs: limit };
     const r = run ? await run(opts)
       : sandbox === false ? await runLocal(opts)
-        : (await (isolated ?? runIsolated)({ ...opts, projectRoot: dir, suiteDir: dir })).r;
-    const status = r.error?.code === "ENOENT" ? "not_run" : r.error?.code === "ETIMEDOUT" ? "timeout" : r.status === 0 ? "passed" : "failed";
+        : await (async () => {
+          const { r: result, isolation } = await (isolated ?? runIsolated)({ ...opts, projectRoot: dir, suiteDir: dir, declared: true });
+          // Nessun container = niente rete e filesystem dell'host per le prove del piano.
+          return isolation?.mode === "container" ? result
+            : { status: 1, error: { code: "ENOTSUP" }, stdout: "", stderr: isolation?.warning ?? "isolamento assente: prova non eseguita" };
+        })();
+    const status = r.error?.code === "ENOENT" || r.error?.code === "ENOTSUP" ? "not_run" : r.error?.code === "ETIMEDOUT" ? "timeout" : r.status === 0 ? "passed" : "failed";
     reports.push({ step: t.step, command: t.command.trim(), expected: t.expected.trim(), status, exitCode: status === "passed" ? 0 : r.status ?? null, durationMs: Date.now() - started, output: redact(`${r.stdout ?? ""}${r.stderr ?? ""}`, secretValues(env)).slice(0, 64 * 1024) });
   }
   const file = declaredReportPath(dir);

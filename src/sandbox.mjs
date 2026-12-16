@@ -44,12 +44,12 @@ const tempDirs = () => {
  * Esegue `command` per la suite di `suiteDir`. Ritorna `{ r, isolation }` con `r` come `run`:
  * il rapporto lo formatta tests.mjs, qui si sceglie solo dove si gira.
  */
-export async function runIsolated({ command, projectRoot, suiteDir, engineRoot = ENGINE_ROOT, env = {}, timeoutMs, build = true }) {
+export async function runIsolated({ command, projectRoot, suiteDir, engineRoot = ENGINE_ROOT, env = {}, timeoutMs, build = true, declared = false }) {
   const work = tempDirs();
   try {
     if (!(await dockerUp())) {
-      // Nessun container: niente rete host per curl (shortcut: nessuna rete isolata senza docker).
-      if (command[0] === "curl") return { r: { status: 1, error: { code: "ENOTSUP" }, stdout: "", stderr: "curl richiede un container con rete chiusa" }, isolation: { mode: "local", image: null, network: "host" } };
+      // Nessun container: le prove dichiarate non girano (rete e filesystem dell'host).
+      if (declared && (command[0] === "node" || command[0] === "npm" || command[0] === "curl")) return { r: { status: 1, error: { code: "ENOTSUP" }, stdout: "", stderr: "docker non disponibile: prova non eseguita, servono container con rete chiusa" }, isolation: { mode: "local", image: null, network: "host" } };
       // HOME e TMPDIR temporanee (mai la HOME vera) e l'avviso nel rapporto.
       const r = await runLocal({ command, cwd: suiteDir, env: { ...env, HOME: work.home, TMPDIR: env.TMPDIR ?? work.tmp, TMP: env.TMP ?? work.tmp }, timeoutMs });
       const warning = `docker non disponibile: la suite è girata sul Mac, fuori da un container, con HOME temporanea ${work.home}`;

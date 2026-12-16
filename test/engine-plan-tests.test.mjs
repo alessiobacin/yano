@@ -194,3 +194,19 @@ test("waiting_proof riparte dopo un riavvio", () => {
   assert.notEqual(t.steps.backend.status, "waiting_proof");
   assert.ok(effects.some((e) => e.type === "dispatch"), "il passo torna all'agente con un incarico");
 });
+
+test("al tetto dei giri la prova fallita dispatcha l'escalation", () => {
+  const t = staged();
+  const old = engine.proofResult;
+  assert.ok(send(t, "backend", "done", { tests: [proof()] }).ok);
+  assert.ok(send(t, "cto", "approved").ok);
+  engine.admit(t);
+  const entry = t.steps.plan.tests[0];
+  let effects = [];
+  for (let i = 0; i < 4; i++) {
+    send(t, "backend", "done");
+    const r = old(t, "backend", { report: { ...report(t, entry), exitCode: 1 } });
+    if (r.effects.length) effects = r.effects;
+  }
+  assert.ok(effects.some((e) => e.type === "dispatch" && e.role === "cto"), JSON.stringify(effects));
+});
