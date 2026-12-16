@@ -1,3 +1,4 @@
+process.env.YANO_CACHE_WEIGHT = "1"; // questi test contano ogni token letto allo stesso modo
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hardStops, limits } from "../src/consumption.mjs";
