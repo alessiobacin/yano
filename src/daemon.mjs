@@ -30,6 +30,7 @@ import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
 import { formatTokens } from "./usage.mjs";
 import * as oversight from "./oversight.mjs";
+import { askAdvisor } from "./advisor.mjs";
 import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
@@ -145,7 +146,7 @@ export function prepareOrchestrator({ runtime, promptSource, owner = "", model, 
   return { script, promptFile, agentDir, env: envMap };
 }
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {} } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {}, capAdvisor = askAdvisor } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -1963,7 +1964,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       // Poteri del manager: due proroghe motivate (20% ciascuna) dentro un budget massimo (+100% del tetto). Oltre,
       // passa all'orchestratore, poi al proprietario. Non basta avvisare: il manager che non può sbloccare non serve.
-      if (s.kind === "task" && (task.managerExtensions ?? 0) < 2 && (task.extraTokens ?? 0) < consumption.limits().taskTokens) {
+      if (s.kind === "task" && (task.managerExtensions ?? 0) < 2 && (task.extraTokens ?? 0) < consumption.limits().taskTokens && task.capAdvice?.verdict !== "dividi") {
+        const key = `manager${task.managerExtensions ?? 0}`;
+        if (task.models?.advisor && task.capAdvice?.key !== key) { void capAdvise(task, key, s.why).catch((err) => log(`parere sul tetto: ${err.message}`)); continue; }
+        if (task.capAdvice?.key === key && task.capAdvice.verdict === "pending") continue;
         const extra = Math.round(consumption.limits().taskTokens * 0.2);
         task.extraTokens = (task.extraTokens ?? 0) + extra;
         task.managerExtensions = (task.managerExtensions ?? 0) + 1;
@@ -1974,7 +1978,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         continue;
       }
       // Poi l'orchestratore: due proroghe (25% ciascuna) fino a +200% del tetto. Oltre, solo il proprietario.
-      if (s.kind === "task" && (task.orchestratorExtensions ?? 0) < 2 && (task.extraTokens ?? 0) < 2 * consumption.limits().taskTokens) {
+      if (s.kind === "task" && (task.orchestratorExtensions ?? 0) < 2 && (task.extraTokens ?? 0) < 2 * consumption.limits().taskTokens && task.capAdvice?.verdict !== "dividi") {
+        const key = `orchestrator${task.orchestratorExtensions ?? 0}`;
+        if (task.models?.advisor && task.capAdvice?.key !== key) { void capAdvise(task, key, s.why).catch((err) => log(`parere sul tetto: ${err.message}`)); continue; }
+        if (task.capAdvice?.key === key && task.capAdvice.verdict === "pending") continue;
         const extra = Math.round(consumption.limits().taskTokens * 0.25);
         task.extraTokens = (task.extraTokens ?? 0) + extra;
         task.orchestratorExtensions = (task.orchestratorExtensions ?? 0) + 1;
@@ -1992,6 +1999,28 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
     return r;
   };
+
+  // Parere dell'advisor prima di una proroga del tetto (manager/orchestratore). Asincrono: il lavoro non si ferma.
+  // Senza advisor, o se non risponde, la proroga procede. Se consiglia di dividere, il passo resta bloccato.
+  async function capAdvise(task, key, why) {
+    const model = task.models?.advisor;
+    if (!model || task.capAdvice?.key === key) return;
+    task.capAdvice = { key, verdict: "pending", at: new Date().toISOString() };
+    save(task);
+    let verdict = "proroga";
+    let text = "advisor non disponibile: proroga senza parere";
+    try {
+      const done = Object.entries(task.steps ?? {}).map(([id, st]) => `${id}:${st?.status}`).join(" ");
+      const r = await capAdvisor({ model, agentDir: path.join(orchestratorRuntime(), "agent"), timeoutMs: 180_000, attempts: 1, text: `# Il task ${task.id} ha raggiunto il tetto di consumo\n${task.title}\n\nMotivo: ${why}\nProroghe già concesse: ${formatTokens(task.extraTokens ?? 0)}\nPassi: ${done}\n\nDomanda: conviene prorogare il tetto o il lavoro va diviso/chiuso? Comincia la risposta con una sola parola: PROROGA oppure DIVIDI, poi spiega in poche righe.` });
+      text = String(r.advice ?? "").slice(0, 600);
+      verdict = /^\W*DIVIDI/i.test(text) ? "dividi" : "proroga";
+    } catch (err) { text = `advisor non ha risposto (${String(err.message).slice(0, 120)}): proroga senza parere`; }
+    task.capAdvice = { key, verdict, text, at: new Date().toISOString() };
+    task.log.push({ at: task.capAdvice.at, text: `parere dell'advisor sul tetto (${verdict}): ${text.slice(0, 300)}` });
+    save(task);
+    log(`[${task.id}] parere dell'advisor sul tetto: ${verdict}`);
+    try { remember(task, memory.entries.decision(task, { what: "parere advisor sul tetto", text: `${verdict}: ${text.slice(0, 300)}` })); } catch { /* idem */ }
+  }
 
   async function modelFallback() {
     if (!probe) return null;
