@@ -1942,6 +1942,25 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         try { remember(task, memory.entries.decision(task, { what: "proroga", text: `proroga automatica ${formatTokens(extra)}: ${s.why}` })); } catch { /* idem */ }
         continue;
       }
+      // Chiusura: il lavoro di scrittura è finito e restano solo controlli (revisione, QA, sicurezza) e merge. Fermarli sul
+      // tetto lascerebbe un task quasi pronto bloccato per sempre: una sola proroga di chiusura (15%), senza sorprese.
+      if (s.kind === "task" && !task.finishGrace) {
+        const closing = Object.entries(task.steps ?? {}).every(([sid, st]) => {
+          if (st?.status === "done" || st?.skipped) return true;
+          const d = task.playbook?.steps?.find((x) => x.id === sid);
+          return d?.kind === "gate" || sid === "reviewer" || ["scan", "visual", "merge", "parity", "stability"].includes(d?.type ?? sid);
+        });
+        if (closing) {
+          const extra = Math.round(consumption.limits().taskTokens * 0.15);
+          task.extraTokens = (task.extraTokens ?? 0) + extra;
+          task.finishGrace = Date.now();
+          save(task);
+          log(`[${task.id}] tetto del task: proroga di chiusura ${formatTokens(extra)} (restano solo controlli e merge, una sola); ${s.why}`);
+          notifier?.raise(`cap:${a.id}`, `yano: ${task.id} prorogato di ${formatTokens(extra)} per chiudere i controlli finali — ${s.why}.`);
+          try { remember(task, memory.entries.decision(task, { what: "proroga", text: `proroga di chiusura ${formatTokens(extra)}: ${s.why}` })); } catch { /* idem */ }
+          continue;
+        }
+      }
       capped.add(a.id);
       const text = `tetto di consumo raggiunto: ${s.why}. Agente fermato per non spendere altri token.`;
       log(`[${task.id}] ${s.role}: ${text}`);
