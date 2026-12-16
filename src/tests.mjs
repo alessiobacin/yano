@@ -109,10 +109,8 @@ export async function runDeclared(dir, tests, { env, run, isolated, sandbox, loo
         if (net.isIP(host)) continue;
         const found = await lookup(host, { all: true }).catch(() => []);
         if (!found.length || found.some((x) => !isPublicIp(x.address))) return { ok: false, error: "prova non valida" };
-        for (const a of found) {
-          const ip = net.isIP(a.address) === 6 ? `[${a.address}]` : a.address;
-          pins.push("--resolve", `${host}:${u.port || "443"}:${ip}`);
-        }
+        const ips = found.map((a) => net.isIP(a.address) === 6 ? `[${a.address}]` : a.address);
+        pins.push("--resolve", `${host}:${u.port || "443"}:${ips.join(",")}`);
       }
       command = [...command.slice(0, 1), ...pins, ...command.slice(1)];
     }

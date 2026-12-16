@@ -279,3 +279,18 @@ test("curl: pin DNS IPv6 con parentesi quadre", async () => {
   assert.ok(r4.reports[0].output.includes("example.com:443:93.184.216.34"), r4.reports[0].output);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("curl: pin DNS dual-stack aggregato in un solo --resolve", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-pinboth-"));
+  let argv = [];
+  const run = async ({ command }) => { argv = command; return { status: 0, stdout: "", stderr: "" }; };
+  const v6 = "2001:db8::1";
+  const v4 = "93.184.216.34";
+  const r = await runDeclared(dir, [proof("backend", "curl -sf https://example.com/health")], {
+    lookup: async () => [{ address: v6, family: 6 }, { address: v4, family: 4 }], run,
+  });
+  assert.equal(r.ok, true);
+  assert.equal(argv.filter((a) => a === "--resolve").length, 1, argv.join(" "));
+  assert.ok(argv.includes(`example.com:443:[${v6}],${v4}`), argv.join(" "));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
