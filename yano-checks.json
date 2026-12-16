@@ -42,7 +42,7 @@
         "--test-force-exit",
         "test/refactor-playbook.test.mjs"
       ],
-      "reason": "reachesMerge deve usare il passo allowSkip e simulare proofResult, altrimenti il playbook refactoring \u00e8 rifiutato"
+      "reason": "reachesMerge deve usare il passo allowSkip e simulare proofResult, altrimenti il playbook refactoring è rifiutato"
     },
     {
       "id": "prove-solo-passi-di-lavoro",
@@ -54,7 +54,7 @@
         "--test-force-exit",
         "test/engine-plan-tests.test.mjs"
       ],
-      "reason": "gate come qa non devono richiedere prove e proofResult non pu\u00f2 committare prima dell'approvazione"
+      "reason": "gate come qa non devono richiedere prove e proofResult non può committare prima dell'approvazione"
     },
     {
       "id": "commit-all-approvazione",
@@ -66,7 +66,7 @@
         "--test-force-exit",
         "test/daemon-tests.test.mjs"
       ],
-      "reason": "la prova che passa non pu\u00f2 cambiare commit: la suite del revisore deve riusare il rapporto"
+      "reason": "la prova che passa non può cambiare commit: la suite del revisore deve riusare il rapporto"
     },
     {
       "id": "prove-come-contratto",
@@ -121,7 +121,7 @@
         "test/daemon-parallel.test.mjs",
         "test/engine-plan-tests.test.mjs"
       ],
-      "reason": "t90-51: prove dichiarate in isolamento, validProof rifiuta node -e/curl file:/upload/npm exec, prova fallita rimanda all'agente, e proofResult su un passo perBlock senza review avanza il blocco senza assegnare un ruolo undefined"
+      "reason": "t90-87: prove in isolamento, validProof rifiuta node -e/curl file:/upload/npm exec/percorsi assoluti, prova fallita consuma un giro e rispetta il tetto, waiting_proof riparte dopo riavvio"
     }
   ]
 }

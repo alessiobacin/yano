@@ -3151,6 +3151,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     for (const task of tasks.values()) {
       if (task.status !== "running") continue;
       for (const [id, step] of Object.entries(task.steps)) if (step.status === "merging") await merge(task, id);
+      await run(task, engine.recoverProofWaits(task));
     }
   }).catch((err) => log(`errore: ${err.stack}`));
   client.on("close", () => online.clear());

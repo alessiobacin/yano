@@ -55,7 +55,7 @@ const SAFE_ARG = /^(?![a-z]+:\/)[^\s]*$/i;
 const SAFE_URL = /^https?:\/\//i;
 const badProofArg = (bin, arg) => arg.startsWith("-")
   ? !(PROOF_FLAGS[bin] ?? []).includes(arg)
-  : (!SAFE_ARG.test(arg) && !(bin === "curl" && SAFE_URL.test(arg))) || arg.includes("..");
+  : (!SAFE_ARG.test(arg) && !(bin === "curl" && SAFE_URL.test(arg))) || arg.includes("..") || arg.startsWith("/");
 // Una sola fonte dei vincoli sul comando: il motore riusa questa validazione.
 export function proofIssue(e) {
   if (!e || typeof e !== "object" || Array.isArray(e) || typeof e.step !== "string" || !e.step.trim()

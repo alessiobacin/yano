@@ -67,6 +67,8 @@ test("validProof rifiuta argomenti che leggono o scrivono fuori dal progetto", (
     "npm exec --yes evil",
     "curl http://x -o /tmp/yano-proof-pwned",
     "node -e require('fs').writeFileSync('/tmp/yano-proof-pwned3', 'x')",
+    "node /home/node/.yano/run/x.mjs",
+    "node /tmp/x.mjs",
   ]) assert.equal(validProof(proof("backend", command)), false, command);
 });
 

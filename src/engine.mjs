@@ -882,11 +882,10 @@ export function proofResult(task, id, { report, by } = {}) {
   const entry = planStep(task) ? task.steps[planStep(task)].tests?.find((t) => t.step === id) : null;
   if (!step || step.status !== "waiting_proof" || !entry || by) return { ok: false, error: "prova non in attesa", effects: [] };
   if (!report || typeof report !== "object" || Array.isArray(report) || report.step !== entry.step || report.command !== entry.command || report.expected !== entry.expected || report.exitCode !== 0 || typeof report.output !== "string") {
-    step.feedback.push("Prova non conforme: il rapporto del motore non corrisponde a quanto dichiarato nel piano o non è riuscito.");
-    step.status = "queued";
-    log(task, `${id}: prova non conforme, torna all'agente`);
     record(task, { type: "proof", step: id, verdict: "failed", summary: "prova non conforme" });
-    return { ok: false, error: "prova non conforme", effects: schedule(task) };
+    const effects = sendBack(task, id, "Prova non conforme: il rapporto del motore non corrisponde a quanto dichiarato nel piano o non è riuscito.");
+    log(task, `${id}: prova non conforme, torna all'agente`);
+    return { ok: false, error: "prova non conforme", effects: [...effects, ...schedule(task)] };
   }
   const d = def(task, id);
   const effects = [];
@@ -1903,6 +1902,13 @@ export { managerUse, managerLine } from "./usage.mjs";
 
 // La ricetta è cambiata (escalation): il daemon riprende la schedulazione da qui.
 export const reschedule = (task) => schedule(task);
+
+// Un riavvio fra consegna e prova non lasci il passo fermo in waiting_proof: torna all'agente.
+export const recoverProofWaits = (task) => {
+  const effects = [];
+  for (const step of Object.values(task.steps ?? {})) if (step.status === "waiting_proof") step.status = "queued";
+  return [...effects, ...schedule(task)];
+};
 
 export function summarize(task) {
   return {

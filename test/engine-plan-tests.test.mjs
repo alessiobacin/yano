@@ -119,6 +119,7 @@ test("rapporto valido chiude il passo; rapporto dell'agente o difforme non chiud
   const entry = t.steps.plan.tests[0];
   assert.ok(!engine.proofResult(t, "backend", { report: report(t, entry), by: "agent" }).ok);
   assert.equal(t.steps.backend.status, "waiting_proof");
+  t.playbook.maxRounds = 10;
   const bad = [
     report(t, entry, { exitCode: 1, status: "failed" }),
     report(t, entry, { command: "node --test altro.mjs" }),
@@ -162,4 +163,34 @@ test("prova conforme su un passo perBlock senza review avanza il blocco senza as
   assert.equal(t.assignments.undefined, undefined, "nessuna assegnazione a ruolo undefined");
   assert.equal(r.effects.some((e) => e.type === "commit"), true);
   assert.equal(t.steps.backend.blocks?.[0]?.status, "done");
+});
+
+test("la prova non conforme consuma un giro e rispetta il tetto", () => {
+  const t = staged();
+  assert.ok(send(t, "backend", "done", { tests: [proof()] }).ok);
+  assert.ok(send(t, "cto", "approved").ok);
+  engine.admit(t);
+  const entry = t.steps.plan.tests[0];
+  for (let i = 0; i < 3; i++) {
+    send(t, "backend", "done");
+    const r = engine.proofResult(t, "backend", { report: { ...report(t, entry), exitCode: 1 } });
+    assert.equal(r.ok, false);
+    assert.equal(t.steps.backend.round, i + 1, "ogni prova fallita è un giro");
+    if (i === 0) {
+      assert.equal(r.effects.some((e) => e.type === "dispatch"), true, "il passo torna all'agente");
+    }
+  }
+  assert.match(t.steps.backend.status, /escalat|blocked/, "al tetto il passo non riparte");
+});
+
+test("waiting_proof riparte dopo un riavvio", () => {
+  const t = staged();
+  assert.ok(send(t, "backend", "done", { tests: [proof()] }).ok);
+  assert.ok(send(t, "cto", "approved").ok);
+  engine.admit(t);
+  send(t, "backend", "done");
+  assert.equal(t.steps.backend.status, "waiting_proof");
+  const effects = engine.recoverProofWaits(t);
+  assert.notEqual(t.steps.backend.status, "waiting_proof");
+  assert.ok(effects.some((e) => e.type === "dispatch"), "il passo torna all'agente con un incarico");
 });
