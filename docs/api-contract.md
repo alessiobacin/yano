@@ -12331,3 +12331,102 @@ autore↔controllore uguali nello snapshot (§C.2). Il rapporto e il diario cont
 (configurazione, non segreti). L'operazione non esegue shell, non tocca git, non scrive fuori da
 `~/.yano/tasks/<id>.json`; il rilancio differito passa dalla `relaunch` esistente e solo per il ruolo e
 il passo interessati.
+
+# Contratto v39 — dipendenze Rust nel builder dei team (task t94)
+
+Il builder sapeva dichiarare solo `apt` e `npm`; un team che compila Rust (il team statico
+`refactoring-rust`, t93) non poteva avere la toolchain nell'immagine. Questa versione aggiunge **un
+campo**, `dependencies.rust`, e non cambia niente per chi non lo usa.
+
+## A. Schema
+
+`dependencies` in `team.json` e in `agent.json` accetta un campo in più, opzionale:
+
+```json
+{ "apt": ["jq"], "npm": [], "rust": "1.97.0" }
+```
+
+| Campo | Tipo | Valori ammessi | Default |
+|---|---|---|---|
+| `dependencies.rust` | stringa | versione **esatta** `x.y.z` (`^\d+\.\d+\.\d+$`) | assente = nessun Rust |
+
+I componenti **non si dichiarano**: `rustfmt`/`clippy` non sono campi, perché la toolchain serve
+sempre completa (formattazione e lint fanno parte del lavoro di un team Rust). Il campo si omette; un
+valore `null` o vuoto è `versione rust non valida`, non un modo per dire "niente Rust".
+
+## B. Errore (prima di scrivere qualsiasi cosa)
+
+`versione rust non valida: <valore> (serve x.y.z)` — per canali (`stable`, `nightly`), versioni
+approssimative (`1.97`), suffissi (`1.97.0-beta`), numeri o stringhe con spazi e metacaratteri.
+Lo emettono `validateTeam` (come errore di elenco), `validateAgent`, `dockerfileFor` (che lancia) e
+quindi `pack`, `unpack`, `importTeam`, `importAgent`, `yano team pack|import`, `yano agent pack`.
+
+## C. Dockerfile generato (`dockerfileFor`)
+
+Per `dependencies.rust = "1.97.0"` la parte aggiunta al `Dockerfile` del team è:
+
+```
+ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH=/opt/rust/cargo/bin:$PATH
+RUN apt-get update && apt-get install -y --no-install-recommends <apt dichiarati> curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/* \
+ && curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain 1.97.0 -c rustfmt -c clippy \
+ && chmod -R a+rX /opt/rust/rustup && chown -R node:node /opt/rust/cargo
+```
+
+1. Toolchain **fissata** (`--default-toolchain 1.97.0`, mai `stable`), profilo `minimal`, componenti
+   `rustfmt` e `clippy`; `--no-modify-path` perché il `PATH` lo mette l'`ENV` (l'utente del container
+   non è quello che installa).
+2. `apt` in **un solo** `apt-get update` insieme a `curl`, `ca-certificates` e `build-essential`
+   (il linker serve a `cargo build`): niente doppio `apt-get update` quando il team ha anche pacchetti
+   suoi, e nessun pacchetto duplicato.
+3. **Permessi separati per i due alberi**: `/opt/rust/rustup` è solo leggibile (`chmod -R a+rX`),
+   `/opt/rust/cargo` passa a `node` (`chown -R node:node`). Non basta `a+rX` su tutto `/opt/rust`:
+   l'agente gira come `USER node` e cargo **scrive** in `CARGO_HOME` (`registry/index`, `registry/cache`),
+   quindi un `cargo build|test` su un progetto con almeno una dipendenza moriva con
+   `failed to create directory '/opt/rust/cargo/registry/cache/...' Permission denied (os error 13)`,
+   EXIT 101. Con `chown` il cargo dir è scrivibile e la build passa (EXIT 0).
+4. Senza `dependencies.rust` il Dockerfile resta **identico** a prima (test di regressione in
+   `test/pack.test.mjs`): nessun `ENV`, nessun `rustup`, stesso `apt` di prima.
+5. I componenti. `rustfmt` e `clippy` finiscono nel `PATH` come `cargo fmt`/`rustfmt` e
+   `cargo clippy`/`cargo-clippy`; non serve dichiararli in `dependencies.apt`/`npm` né in `cli`.
+
+## D. Anteprima e import
+
+- `describe`/`describeAgent` mostrano il Rust che arriva: `…, rust 1.97.0 (rustfmt, clippy), …`
+  dentro `pacchetti nel container`.
+- `importAgent` somma le dipendenze come già faceva per `apt`/`npm`: se l'agente chiede un `rust` che
+  il team non ha, lo aggiunge; una versione **diversa** da quella del team la sostituisce (un solo
+  Rust per immagine). Se l'agente non lo chiede, il `rust` del team resta com'è.
+- `importTeam`/`pack`/`unpack` non cambiano: il campo viaggia dentro `team.json`.
+
+## E. File toccati
+
+`src/pack.mjs` (`RUST`, `dockerfileFor` con un solo `apt-get`, `describeDeps`), `src/teams.mjs`
+(`describe`, `describeAgent`, `importAgent` con `rust`),
+`teams/team-and-agent-builder/skills/yano-team-format/SKILL.md`, `README.md`, questo contratto,
+`test/pack.test.mjs`.
+
+## F. Criteri di accettazione (verificabili)
+
+1. `dockerfileFor({ rust: "1.97.0" })` contiene `--default-toolchain 1.97.0 -c rustfmt -c clippy`,
+   `PATH=/opt/rust/cargo/bin` e nessun `--default-toolchain stable|beta|nightly`.
+2. `dockerfileFor({ apt: ["jq"], rust: "1.97.0" })` ha **un** `apt-get update` e installa `jq`,
+   `curl`, `ca-certificates`, `build-essential`; e il `cargo` dir è di `node` (`chown -R node:node`),
+   non solo leggibile: senza, `cargo build` con una dipendenza fallisce per `Permission denied`.
+3. `dockerfileFor({})` e `dockerfileFor({ apt: [...] })` restituiscono il Dockerfile di prima,
+   invariato.
+4. `validateTeam`/`validateAgent` rifiutano `1.97`, `1.97.0.1`, `1.97.0-beta`, `123` e
+   `latest; rm -rf /` con `versione rust non valida`.
+5. `describe` mostra `rust 1.97.0 (rustfmt, clippy)` solo quando il campo c'è; `importAgent` porta il
+   `rust` dell'agente nel `team.json` di destinazione senza perdere `apt`/`npm`.
+6. **Prova d'immagine**: costruita l'immagine del team `refactoring-rust`, dentro il container
+   `rustc --version`, `cargo --version`, `rustfmt --version` e `cargo-clippy --version` rispondono
+   `1.97.0`/`1.9.0-stable`/`0.1.97` e `cargo build`/`cargo test` su un progetto Cargo minimo
+   funzionano. L'esito va in `consegne/refactoring-rust/immagine-prova.log`, output reale.
+
+## G. Limiti dichiarati
+
+- Una sola versione di Rust per team (non c'è `rustup toolchain link` né più canali).
+- Target: quello della base (`aarch64-unknown-linux-gnu` o `x86_64-unknown-linux-gnu` secondo
+  l'immagine); nessun cross-compile dichiarabile.
+- La build dell'immagine richiede rete (rustup) al momento della build: resta un passo di build, non
+  di esecuzione.
