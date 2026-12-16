@@ -441,7 +441,26 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Passi bloccati: ripresa automatica, poi orchestratore, poi tu (src/unfreeze.mjs, decideStuck).
+  // Dopo un riavvio del motore un passo eseguito dal motore (scansione, QA visuale) può restare "in corso" per sempre:
+  // la sua esecuzione è morta col processo e `engineBusy` si è salvato a true. Una volta, al primo giro, si ripulisce
+  // e si rilancia il passo.
+  let enginePassesRecovered = false;
+  async function recoverEnginePasses() {
+    for (const task of tasks.values()) {
+      if (task.status !== "running") continue;
+      const wasBusy = !!task.engineBusy;
+      delete task.engineBusy;
+      for (const [id, st] of Object.entries(task.steps ?? {})) {
+        try {
+          if (st?.status === "scanning") { log(`[${task.id}] ripresa dopo riavvio: scansione ${id}`); save(task); await scanStep(task, id); }
+          else if (st?.status === "visual_qa") { log(`[${task.id}] ripresa dopo riavvio: QA visuale ${id}`); save(task); await visualStep(task, id); }
+        } catch (err) { log(`[${task.id}] ripresa ${id}: ${err.message}`); }
+      }
+      if (wasBusy) save(task);
+    }
+  }
   async function stuckTick(now = Date.now()) {
+    if (!enginePassesRecovered) { enginePassesRecovered = true; await recoverEnginePasses(); }
     for (const task of tasks.values()) {
       if (task.status !== "running" || task.paused) continue;
       const blocked = Object.entries(task.steps ?? {}).filter(([, st]) => st?.status === "blocked").map(([id]) => id);
