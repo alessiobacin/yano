@@ -1249,6 +1249,22 @@ function scanBack(task, stepId, text) {
   return effects;
 }
 
+// Rinuncia esplicita del proprietario alla QA visuale bloccata: il passo si chiude come "NON ESEGUITA" (mai superata),
+// con chi l'ha decisa e perché. Vale solo per un passo visuale bloccato.
+export function waiveVisual(task, { by = "proprietario", reason = "" } = {}) {
+  const id = Object.keys(task.steps).find((k) => def(task, k)?.type === "visual" && task.steps[k].status === "blocked");
+  if (!id) return { ok: false, error: "nessun passo visuale bloccato", effects: [] };
+  if (!String(reason).trim()) return { ok: false, error: "serve il motivo", effects: [] };
+  const step = task.steps[id];
+  step.status = "done";
+  step.findings = [];
+  step.visualStatus = "waived";
+  step.summary = `QA visuale NON ESEGUITA: rinuncia di ${by}: ${reason}`;
+  record(task, { type: "deliver", step: id, kind: "visual", verdict: "not_run", summary: step.summary, by });
+  log(task, `QA visuale rinunciata su ${id} da ${by}: ${reason}`);
+  return { ok: true, effects: [{ type: "notify", event: "visual_not_run", step: id, reason: step.summary }, ...schedule(task)] };
+}
+
 // Esito della scansione fatta dal motore. Gli strumenti assenti non passano mai per pulito.
 export function scanResult(task, stepId, { status = "ok", findings = [], summary = "", clean = false, grave = false } = {}) {
   const step = task.steps[stepId];
@@ -1405,8 +1421,21 @@ export function visualResult(task, stepId, { status = "ok", summary = "", findin
     return { ok: true, effects: schedule(task) };
   }
   if (status === "failed") {
-    step.status = "blocked";
     const reason = summary || "QA visuale non eseguita";
+    // L'app non parte: è un difetto di chi l'ha scritta (comando, chiavi, porta), non un blocco da aspettare
+    // per sempre. Fino a due volte torna agli autori con il motivo; poi si ferma e avvisa.
+    const authors = (def(task, stepId)?.needs ?? []).filter((id) => task.steps[id] && !task.steps[id].skipped && def(task, id)?.role);
+    if (/app non avviata/.test(reason) && authors.length && (step.appFailRounds ?? 0) < 2) {
+      step.appFailRounds = (step.appFailRounds ?? 0) + 1;
+      step.status = "pending";
+      const text = `La QA visuale non ha potuto avviare l'app: ${reason}. Fai in modo che parta sulla porta indicata senza chiavi, rete o servizi esterni (modalità demo se serve) e dichiara il comando di avvio con yano_app.`;
+      record(task, { type: "deliver", step: stepId, kind: "visual", verdict: "app_failed", summary: text });
+      log(task, `QA visuale: app non avviata su ${stepId}, torna a ${authors.join(", ")} (giro ${step.appFailRounds})`);
+      const effects = resetDownstream(task, authors);
+      for (const id of authors) effects.push(...sendBack(task, id, text));
+      return { ok: true, effects: [...effects, ...schedule(task)] };
+    }
+    step.status = "blocked";
     record(task, { type: "blocked", step: stepId, kind: "visual", text: reason });
     log(task, `QA visuale fallita su ${stepId}: ${reason}`);
     return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason }, ...schedule(task)] };

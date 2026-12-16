@@ -99,7 +99,9 @@ export function hardStops(beats, tasks, lim = limits()) {
     const now = totalTokens(u);
     let why = null;
     let kind = "step";
-    if (now > lim.stepTokens * mult) why = `${k(now)} token in un passo (tetto ${k(lim.stepTokens * mult)})`;
+    // Ricerca e progettazione leggono molto prima di scrivere: tetto per passo doppio (il tetto del task resta lo stesso).
+    const stepCap = lim.stepTokens * mult * (/^(researcher|architect|designer)$/.test(role) ? 2 : 1);
+    if (now > stepCap) why = `${k(now)} token in un passo (tetto ${k(stepCap)})`;
     else if ((u.inferences ?? 0) > lim.stepInferences * mult) why = `${u.inferences} inferenze in un passo (tetto ${Math.round(lim.stepInferences * mult)})`;
     else {
       let sum = now;

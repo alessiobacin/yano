@@ -52,6 +52,8 @@ const CASES = {
   parity: { argv: ["t1", "--json"], values: { "--json": true }, positional: ["t1"] },
   release: { argv: ["reject", "t42", "--note", "il totale e' sbagliato"], values: { "--note": "il totale e' sbagliato" }, positional: ["reject", "t42"] },
   mcp: { argv: ["key", "add", "nome", "--team", "dev"], values: { "--team": "dev" }, positional: ["key", "add", "nome"] },
+  pending: { argv: ["--json", "--telegram"], values: { "--json": true, "--telegram": true }, positional: [] },
+  page: { argv: ["serve", "--port", "3100", "--host", "127.0.0.1"], values: { "--port": "3100", "--host": "127.0.0.1" }, positional: ["serve"] },
   memory: { argv: ["search", "testo", "--ns", "utente", "--limit", "5", "--json"], values: { "--ns": "utente", "--limit": "5", "--json": true }, positional: ["search", "testo"] },
   // Le chiavi finte si compongono a pezzi: qui è solo un nome di segreto.
   whatsapp: {
@@ -79,6 +81,7 @@ const CASES = {
   task: { argv: ["/tmp/p", "titolo", "descrizione", "ops", "feature", "--design", '{"a":1}', "--credentials", "A,B"], values: { "--design": '{"a":1}', "--credentials": "A,B" }, positional: ["/tmp/p", "titolo", "descrizione", "ops", "feature"] },
   retry: { argv: ["t1", "nota"], values: {}, positional: ["t1", "nota"] },
   extend: { argv: ["t1", "5m", "motivo"], values: {}, positional: ["t1", "5m", "motivo"] },
+  "waive": { argv: ["t1", "motivo"], values: {}, positional: ["t1", "motivo"] },
   ok: { argv: ["t1"], values: {}, positional: ["t1"] },
   no: { argv: ["t1", "nota"], values: {}, positional: ["t1", "nota"] },
   resume: { argv: ["t1", "backend", "nota"], values: {}, positional: ["t1", "backend", "nota"] },

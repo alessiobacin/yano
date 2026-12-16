@@ -8955,6 +8955,214 @@ file toccati (solo `await`), `docs/api-contract.md`, `README.md`.
 - La coda ha una corsia propria: è un cambio rispetto alla catena unica della v12. Non apre nuove
   rotte HTTP, nuovi messaggi MQTT o nuovi comandi `yano`.
 
+# Contratto — `yano pending` e pagina di stato in sola lettura (task t66)
+
+Versione: **del t66**. Le v1–v33 restano **vincolanti e invariate** dove non toccate qui. Nessuna
+implementazione in questo passo (fase piano): qui stanno struttura, dati, contratto HTTP e criteri
+verificabili.
+
+Due consegne, una sola fonte di verità:
+
+1. `yano pending` — tutto ciò che aspetta l'utente, con il comando da lanciare; lo stesso elenco su
+   Telegram.
+2. Pagina locale di stato (sola lettura, solo Tailscale, con chiave) — task, passi, coda, attese,
+   durata e consumo.
+
+Nessuna coda, nessun database, nessun file di stato nuovo per l'elenco: si leggono `~/.yano/tasks/*.json`
+e `~/.yano/queue.json`, che per contratto sono già la verità. Il progetto di prova `yano_t66` non
+serve: yano non ha database.
+
+## A. Struttura: chi fa cosa
+
+| File | Ruolo |
+|---|---|
+| `src/pending.mjs` (nuovo) | funzioni **pure**: `waitingOf(task)`, `waitingOfQueue(item)`, `lastStepEntry(task, id)`, `collect({ home, redact })`, `lines(waiting)`, `json(waiting)`, `telegramText(waiting)` |
+| `src/notify.mjs` | `splitText(text, max = 4000)`: impacchetta righe intere entro `max`; una **riga più lunga di `max`** viene spezzata duramente in segmenti ≤ `max`. Nessun tetto complessivo. `send` la usa e perde il tetto di 16 000 caratteri che oggi tronca (`src/notify.mjs:60`) |
+| `src/statuspage.mjs` (nuovo) | server HTTP: `collect` → HTML (template su file, escaping a valle della redazione) e `/api/status`; `bindHost()` (solo Tailscale o loopback); chiavi in `~/.yano/page.json`; `startPage()` come `startMcp()` |
+| `src/statuspage/page.html`, `src/statuspage/page.css` (nuovi) | presentazione: nessun `<script>`, CSS in file separato |
+| `src/daemon.mjs` | `startPage()` accanto a `startMcp()` e `page.stop()` in `shutdown()` (`src/daemon.mjs:2174-2181`) |
+| `src/telegram.mjs` | comando `/pending`: risposta con lo stesso elenco, senza passare dall'orchestratore |
+| `bin/yano.mjs` | comandi `pending` e `page` + righe di aiuto |
+| `test/pending.test.mjs`, `test/statuspage.test.mjs` (nuovi), `test/telegram.test.mjs` (+ casi su `splitText` e `/pending`) | prove |
+| `README.md`, `docs/CHEATSHEET.md` | documentazione utente |
+
+**Backend**: raccolta dati dai file, elenco, testo per CLI e Telegram, server HTTP, autenticazione,
+intestazioni, avvio/arresto col motore.
+**Frontend**: due file statici (HTML con `<meta name="viewport">`, CSS con due breakpoint) serviti dal
+backend. Il tipo dichiarato in `yano_submit` è **`nessuna`**: niente React, niente build, nessuna
+libreria nuova — il progetto yano non ha interfaccia e questo è l'equivalente senza dipendenze
+pesanti. QA visuale: **completo** (desktop e mobile), perché la pagina è responsive; il passo
+`visual` si applica perché `src/statuspage/page.html` e `page.css` rientrano in `UI_FILE`
+(`src/**.html`, `*.css`).
+
+## B. Dati e forma dell'elenco (comune a CLI, Telegram, pagina)
+
+Un elemento d'attesa:
+
+```json
+{
+  "kind": "approval | credentials | scan | question | blocked | review | queue",
+  "task": "t12",           // null per le voci di coda senza task
+  "queue": "q3",           // solo kind "queue"
+  "title": "le note non si salvano",
+  "project": "app",        // basename del progetto, null se sconosciuto: mai il percorso intero
+  "since": "2025-12-01T10:00:00.000Z",
+  "why": "una riga: perché aspetta (label, motivo del blocco, scadenza)",
+  "commands": ["yano approve t12", "yano approve t12 --no"]
+}
+```
+
+Regole deterministiche, una riga per fonte:
+
+| Fonte | kind | condizione | `commands` |
+|---|---|---|---|
+| `task.pending.kind === "command"` | `approval` | comando da autorizzare | `yano approve <t>`, `yano approve <t> --no` |
+| `task.pending.kind === "scan"` | `scan` | eccezioni alla scansione | `yano approve <t>`, `yano approve <t> --no` |
+| `task.pending.kind === "credentials"` | `credentials` | credenziali mancanti | `task.pending.commands` così com'è (es. `yano env set API_KEY`, `yano server check web`) |
+| passo `blocked` di un task `running` la cui **ultima voce** di `history` per quel passo è `type: "question"` | `question` | domanda ancora aperta dell'agente (`needs_user`) | `yano retry <t> "<risposta>"` |
+| ogni altro passo `blocked` di un task `running` | `blocked` | serve una tua indicazione: agente in stallo, merge rimandato, eccezioni alla scansione negate | `yano retry <t> "<indicazione>"` |
+| `task.status === "review_pending"` | `review` | attesa del tuo ok, con la scadenza `review.dueAt` | `yano ok <t>`, `yano no <t> "<cosa cambiare>"` |
+| voce di coda `status === "waiting_user"` (o `needsUser`) | `queue` | voce trattenuta per te | `yano queue start <q>` |
+
+**Regola dei passi bloccati: ogni passo `blocked` di un task `running` è un'attesa**, senza liste
+bianche di eventi. Non esistono i campi `verdict`/`needs_user` nella history: `src/engine.mjs:266-272`
+registra `{role, step, kind, since, models, usage, tools, actions, errors, type: "question", text}` e
+mette il passo a `blocked`. Quindi:
+
+- `lastStepEntry(task, id)` = l'ultima voce di `task.history` con `h.step === id`, **qualunque tipo**
+  (`assign`, `deliver`, `question`, `blocked`, `retry`, `touchup`, `merge_problem`, `judgment`, …).
+  Nessuna whitelist: un tipo nuovo non fa sparire un'attesa.
+- `kind`: `question` se `lastStepEntry(...)?.type === "question"` — cioè la domanda è l'ultima cosa
+  successa, quindi è ancora aperta; `blocked` in ogni altro caso. Dopo `yano retry` l'ultima voce
+  diventa `retry`/`assign`: la vecchia domanda non riappare.
+- `why`: `step.blockReason` se c'è, altrimenti il `text` dell'ultima voce, altrimenti `null` (una riga
+  comunque, nessuna frase inventata).
+- **Casi reali coperti** (riprodotti con le API del motore, fixture nel test):
+  `engine.merged(task, step, {ok:false, kind:"user"})` → passo `blocked` + `merge_problem`, riparte
+  con `yano retry`; `engine.decisionScan(task, {ok:false})` → passo `blocked`, `blockReason =
+  "eccezioni alla scansione negate da …"` + `judgment`; `engine.submit(..., "needs_user")` →
+  `question`; `engine.submit(..., "stalled")` → `blocked`.
+- L'unica eccezione è la precedenza già data a `task.pending`: **il passo indicato da
+  `task.pending.step`** non produce un elemento (approvazione, scansione o credenziali sono già
+  elencate una volta, con comandi propri); gli altri passi `blocked` dello stesso task restano.
+- Un passo `blocked` senza motivo né voce di history: elemento `blocked` con `why: null`. **Non**
+  finisce in `totals.skipped`: `yano retry <t>` è comunque il comando giusto, e saltarlo sarebbe il
+  difetto. `totals.skipped` conta solo i file di task illeggibili.
+- Task `cancelled`/`done`/`review_pending`: nessun elemento dai passi (per `review_pending` c'è
+  `review`). Task `paused`: i suoi passi `blocked` restano, perché `yano retry` è ciò che li riprende.
+
+Ordine: `review`, `approval`, `scan`, `credentials`, `question`, `blocked`, `queue`; dentro lo stesso
+tipo dal `since` più vecchio.
+
+`why` è testo già esistente (`label`, `blockReason`, `text` della voce, `reviewDueAt`): nessuna frase
+nuova inventata dal codice.
+
+**Redazione, un punto solo.** `collect()` passa **ogni** campo testuale emesso (`title`, `why`,
+`reason`, `blocked.reason`, e i `commands`) per `diary.redact` (`src/diary.mjs`) **prima** di
+costruire l'elemento: CLI, JSON, Telegram e pagina ricevono già testo redatto, e nessun altro punto
+redige. `redact` toglie i valori noti (variabili di `~/.yano/.env` con nome che contiene
+`KEY|TOKEN|SECRET|PASS|PWD|CREDENTIAL|URI|DSN`, host e chiavi di `secrets.json`) e i segreti
+riconoscibili dalla forma (`sk-…`, `yano_…`, `ghp_…`, `xox…-`, `AKIA…`, chiavi private,
+`Authorization:`/`password=`/`sshpass -p`). L'opzione `redact` di `collect` è iniettabile nei test.
+Un segreto **non riconoscibile** (testo libero senza forma nota e non presente in `.env`/cassaforte)
+resta: è il limite di `diary.redact`, scritto in I. L'escaping HTML è un passo **separato**, a valle,
+in `statuspage.mjs`.
+
+## C. `yano pending` — CLI e Telegram
+
+```
+yano pending [--json] [--telegram]
+```
+
+- Umano, una riga per elemento, con il comando allineato in fondo:
+
+  ```
+  t12  autorizzazione  le note non si salvano · app · serve autorizzare `rm -rf build`  → yano approve t12
+  t13  credenziali     export csv · app · servono credenziali: API_KEY             → yano env set API_KEY
+  q3   coda            restyling · sito · aspetta te                                → yano queue start q3
+  ```
+- Nessun elemento: una riga sola, `niente in attesa: tutto va avanti da solo` (nessuna lista vuota).
+- `--json`: `{"version":1,"generatedAt":"…","waiting":[…],"count":2}`, stessa forma della sezione B.
+- `--telegram`: manda lo **stesso testo** dell'output umano con `notify.send`, che ora spezza con
+  `notify.splitText(text, 4000)`: **uno o più** messaggi, ognuno ≤ 4000 caratteri (Telegram taglia a
+  4096), senza tetto complessivo e senza troncare. Regola di `splitText`, unica per tutti i canali:
+  le righe intere si impacchettano entro `max`; **solo una riga più lunga di `max` viene spezzata
+  duramente** in segmenti ≤ `max` (un titolo di 4500 caratteri esiste già: `queue.add` non limita la
+  lunghezza). Invariante: la concatenazione dei blocchi, **senza separatori aggiunti**, è esattamente
+  il testo in ingresso — tutti i caratteri e tutte le newline. Se manca la configurazione:
+  `Telegram non configurato (yano telegram setup)`, exit code 1. Senza `--telegram` non tocca la rete.
+- Legge i file, non parla col motore: funziona anche a motore fermo (proprietà voluta, testata).
+- Exit code 0 anche con elenco vuoto; 1 solo per errori veri (file illeggibili non sono errori: si
+  saltano e si scrive una riga `N file non leggibili, saltati` su stderr).
+
+Telegram, messaggio in chat: `/pending` → la stessa risposta, spezzata con lo **stesso**
+`notify.splitText` e inviata con una `sendMessage` per blocco (la `reply` che `handleUpdate` riceve
+già): con un elenco lungo arrivano N messaggi, il testo intero, nessun troncamento e nessuna
+riprova a vuoto; **non** viene inoltrato all'orchestratore. Un push periodico non si aggiunge: gli
+avvisi per evento (`question`, `blocked`, `credentials`) esistono già.
+
+## D. Pagina di stato — `yano page` e rotte HTTP
+
+### Chiavi (file `~/.yano/page.json`, `0600`)
+
+`{"version":1,"keys":[{"name":"telefono","hash":"<sha256 hex>","createdAt":"…"}]}` — solo impronte,
+come `mcp.json`. La chiave si vede una volta sola:
+
+```
+yano page                        # spenta/attiva, indirizzo, chiavi (nome, data)
+yano page key add <nome>         # stampa la chiave una volta + indirizzo
+yano page key rm <nome>
+yano page serve [--port N] [--host 127.0.0.1]   # primo piano, per QA e prove (il motore la avvia da sé)
+```
+
+Nome chiave: `^[a-z0-9-]{1,40}$`. Chiave: `yano_page_` + 32 byte base64url. Massimo 20 chiavi.
+`yano page key add` senza Tailscale attivo stampa `<ip-tailscale>` come fa `yano mcp`.
+
+**Modalità demo (solo per QA e prove).** `yano page serve --host 127.0.0.1 --port N` **con zero
+chiavi** serve dati finti in sola lettura (`demoData()`, stesso server e stesse rotte: `open: true`
+nel `listenPage`). È l'unico caso senza autenticazione, e solo su loopback esplicito; è il comando
+dichiarato alla QA visuale in `appCommand`, perché in un container non ci sono né Tailscale né chiavi.
+Con almeno una chiave, o su un host Tailscale, nulla cambia: senza chiavi la pagina Tailscale resta
+chiusa come prima. La demo non legge né scrive file: `YANO_HOME` non viene toccato.
+
+### Indirizzo e porta
+
+Porta `YANO_PAGE_PORT`, default **3100**. Host: l'IPv4 Tailscale (100.64.0.0/10) letto dalle
+interfacce, come `mcp.tailscaleAddress()`; se non c'è, la pagina sta **chiusa** (una riga nel log,
+nessun bind). L'unica eccezione, solo esplicita: `--host 127.0.0.1` (o `::1`). Mai `0.0.0.0`, mai un
+indirizzo di LAN: un host diverso è un errore della CLI. Con zero chiavi la pagina sta chiusa.
+
+### Autenticazione (input)
+
+Tre modi, tutti in sola lettura:
+
+| Ingresso | Comportamento |
+|---|---|
+| `GET /?k=<chiave>` | valida → `303` verso `/` con `Set-Cookie: yano_page=<sessione>; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200` (la chiave esce dalla barra degli indirizzi e dalla storia) |
+| `Cookie: yano_page=<sessione>` | sessione in memoria (12 h, si azzera al riavvio) → `200`. **Ogni sessione è legata all'impronta della chiave che l'ha emessa e si rivalida a ogni richiesta**: se quella chiave viene revocata (`yano page key rm`), il cookie smette subito di valere (`401`), anche con altre chiavi ancora attive. Un cookie scaduto viene potato dalla mappa. |
+| `Authorization: Bearer <chiave>` | per `curl` e i test → `200` |
+
+Confronto a tempo costante sull'impronta (`timingSafeEqual`), mai la chiave in chiaro sul disco, mai
+`?k=` nei log (la riga di log scrive il percorso senza query).
+
+### Rotte
+
+| Metodo | Percorso | Input | Output | Errori |
+|---|---|---|---|---|
+| GET | `/` | autorizzazione (sopra) | `200 text/html; charset=utf-8`, pagina con `<meta name="viewport" content="width=device-width, initial-scale=1">`, `<meta http-equiv="refresh" content="30">`, nessun `<script>` | `401` senza chiave valida, `303` se arriva `?k=`, `405` altri metodi |
+| GET | `/api/status` | autorizzazione | `200 application/json` con la forma della sezione E | `401`, `405`, `404` |
+| GET | `/page.css` | autorizzazione | `200 text/css` | `401`, `404` |
+| * | altro | — | — | `404 {"error":"non trovato"}` |
+
+`401 {"error":"chiave mancante o non valida"}`, `405 {"error":"solo GET"}`. La pagina non ha nessuna
+rotta di scrittura: nessun `POST`/`PUT`/`DELETE`, nessuna approvazione, nessuna modifica di file
+(il test confronta `~/.yano` prima e dopo: identico). Nessun header CORS, `Cache-Control: no-store`,
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Content-Security-Policy: default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'`.
+Ogni dato variabile nell'HTML è **escapato** (`&`, `<`, `>`, `"`, `'`): i titoli arrivano dai prompt.
+
+## E. `GET /api/status` — forma
+
 # Contratto — invio WhatsApp con coda e limiti (task t71)
 
 Ambito: yano invia messaggi WhatsApp **per conto di un progetto registrato** (`~/.yano/projects.json`),
@@ -10021,6 +10229,126 @@ accettano percorsi alternativi.
 ```json
 {
   "version": 1,
+  "generatedAt": "2025-12-01T10:00:00.000Z",
+  "tasks": [
+    {
+      "id": "t12", "title": "le note non si salvano", "team": "dev", "project": "app",
+      "status": "running", "since": "2025-12-01T09:00:00.000Z", "durationMs": 3600000,
+      "steps": [{ "id": "plan", "status": "done", "round": 0 }],
+      "usage": { "inferences": 2, "input": 1200, "output": 300, "cacheRead": 0, "cacheWrite": 0, "maxContext": 40000, "compactions": 0 },
+      "manager": { "role": "cto", "calls": 2 },
+      "waiting": [ /* elementi della sezione B di questo task */ ]
+    }
+  ],
+  "queue": { "max": 2, "blocked": null, "items": [{ "id": "q3", "title": "restyling", "status": "waiting_user", "reason": "aspetta te: yano queue start q3", "project": "sito" }] },
+  "waiting": [ /* tutti gli elementi della sezione B */ ],
+  "totals": { "tasks": 3, "running": 1, "waiting": 2, "usage": { "inferences": 4, "input": 5000, "output": 900, "cacheRead": 0, "cacheWrite": 0, "maxContext": 40000, "compactions": 0 } }
+}
+```
+
+- `durationMs`: da `createdAt` all'ultima voce di `history` per gli stati chiusi (`review_pending`,
+  `done`, `cancelled`), a `generatedAt` se il task è in corso. Niente timer nuovo: solo istanti già
+  scritti sul file.
+- `usage`: somma per passo con `usage.addUsage` (massimo per `maxContext`), più `totals.usage` fra i
+  task. `formatTokens` resta della CLI, il JSON ha i numeri veri.
+- **Mai**: valori della cassaforte, token, chiavi, variabili d'ambiente, contenuto dei file, prompt,
+  argomenti delle tool call, percorsi assoluti (solo `path.basename`).
+- `queue.blocked`: `null` oppure `{ "at": "ISO", "reason": "<redatto>" }` — la coppia esatta che
+  scrive `queue.block()` in `src/queue.mjs` (`state.blocked = { at: new Date(now).toISOString(),
+  reason: String(reason) }`). Niente `since`, niente `retryAt`: `retryAt` vive solo nella memoria del
+  daemon e non è leggibile a motore fermo, quindi non entra nel contratto e non si aggiunge stato.
+  Fixture del test costruita con `queue.block(state, "…")`.
+- Task il cui JSON è corrotto o illeggibile: saltato, e `totals.skipped` conta quanti (numero, non
+  percorso). È l'unico uso di `totals.skipped`: un passo `blocked` non ci finisce mai (sezione B).
+
+## F. Criteri di accettazione verificabili
+
+1. `yano pending` elenca i tipi della sezione B, ognuno con un comando eseguibile; elenco vuoto →
+   una riga sola; exit 0. La fixture dei tipi `question` e `blocked` si produce con
+   `engine.submit(..., verdict: "needs_user" | "stalled")`, non scritta a mano.
+2. Funziona a motore spento (i test non avviano MQTT) e non scrive nulla in `~/.yano`.
+3. **Redazione.** Con un segreto finto in `~/.yano/.env` (`FAKE_API_KEY=…`) e lo stesso valore
+   ripetuto dentro `task.title`, `task.pending.label`/`raw` e `queue.items[].reason`, il valore non
+   compare mai — output umano, `--json`, testo Telegram, HTML, `/api/status` — e al suo posto si
+   legge `***`. Un segreto riconoscibile dalla forma (`sk-…` finto, costruito a pezzi) è redatto
+   anche senza essere in `.env`.
+4. **Telegram.** `/pending` risponde con le stesse righe della CLI spezzate da `notify.splitText`:
+   con un elenco lungo (60 voci, oltre 8000 caratteri) e con un **unico elemento da 4500 caratteri**
+   (titolo reale: `queue.add` non lo limita) arriva il testo **completo** in più messaggi, ognuno
+   ≤ 4000, senza duplicazioni, e nulla viene inoltrato all'orchestratore (`api.telegram` mai
+   chiamata). `yano pending --telegram` fa lo stesso via `notify.send`, senza troncamenti.
+5. `GET /` senza chiave → `401` e zero dati; con `?k=` → `303` + `Set-Cookie` `HttpOnly`/
+   `SameSite=Strict`; poi `GET /` col cookie → `200` HTML con viewport e senza `<script>`.
+6. `GET /api/status` rispetta la forma E (task, passi, coda, attese, `durationMs`, `usage`,
+   `totals`) e porta le intestazioni di sicurezza elencate in D.
+7. `POST /` → `405`, percorso ignoto → `404`; `~/.yano` identico prima e dopo una raffica di
+   richieste.
+8. Bind: `bindHost()` restituisce solo IPv4 Tailscale o loopback esplicito; con Tailscale assente e
+   senza `--host`, la pagina resta chiusa e la CLI dice perché.
+9. Un titolo `<script>alert(1)</script>` arriva escapato (`&lt;script&gt;`) e non come tag.
+10. Responsive: a 360×740 e a 1440×900 si legge senza scorrimento orizzontale e senza testi troncati
+    (QA visuale, desktop e mobile).
+11. `README.md` (tabella comandi + sezione) e `docs/CHEATSHEET.md` documentano `yano pending` e
+    `yano page`; la chiave nei test si costruisce a pezzi (`["yano","page",tag].join("_")`).
+
+## G. Test che verranno scritti
+
+- `test/pending.test.mjs`: le regole una per una (fixture di task e coda in `YANO_HOME` temporaneo);
+  fixture **prodotte dalle API reali**, non scritte a mano: `question` da
+  `engine.submit(..., "needs_user")`, `blocked` da `"stalled"`, merge rimandato da
+  `engine.merged(..., {ok:false, kind:"user"})`, eccezioni negate da `engine.decisionScan(...,
+  {ok:false})`; ognuno presente con `why` e comando `yano retry`, e **nessuno** in
+  `totals.skipped`; dopo `engine.retry` la domanda **non riappare**; precedenza `pending` sul proprio
+  passo e non sugli altri; passo `blocked` senza voce → elemento con `why: null`; ordine; elenco
+  vuoto; `--json` con `count`; motore/MQTT mai contattato; nessun file scritto; redazione (env +
+  forma) su CLI, JSON e Telegram; testo CLI = testo Telegram; `queue.blocked` da `queue.block`.
+- `test/statuspage.test.mjs`: porta 3100 su `127.0.0.1` con `YANO_HOME` temporaneo; `401` senza
+  chiave / con chiave sbagliata; `?k=` → `303` + cookie; cookie → `200`; `Bearer` → `200`;
+  `/api/status` con forma, durata e consumi attesi; `queue.blocked` nella forma `{at, reason}`;
+  `405`, `404`; intestazioni di sicurezza; HTML senza `<script>` e con il titolo escapato
+  (`&lt;script&gt;`); redazione del segreto finto in HTML e JSON; `~/.yano` invariato; `bindHost()` con
+  interfacce finte (Tailscale, LAN, nessuna).
+- `test/telegram.test.mjs`: `notify.splitText` (testo ricomposto **identico** senza separatori,
+  blocchi ≤ 4000, righe intere, singola riga da 4500 spezzata duramente, nessun tetto a 16 000);
+  `/pending` con elenco lungo e con l'elemento da 4500 caratteri → N messaggi con il testo intero e
+  nessuna chiamata ad `api.telegram`; `send` un blocco in più del vecchio tetto senza troncare
+  (chiavi finte a pezzi).
+
+## H. Comandi nuovi, riepilogo
+
+```
+yano pending [--json] [--telegram]     cosa aspetta te, con il comando da lanciare
+yano page                              pagina di stato: accesa/spenta, indirizzo, chiavi
+yano page key add <nome> | key rm <nome>
+yano page serve [--port N] [--host 127.0.0.1]   primo piano (QA e prove)
+```
+
+## I. Limiti dichiarati
+
+- L'elenco legge `queue.json` **così com'è**: gli stati che il motore ricalcola con `refresh`
+  (`waiting_after`) possono essere vecchi di un giro. Le voci che aspettano l'utente
+  (`waiting_user`) le scrive già `queue add`/`refresh`, quindi restano giuste.
+- La pagina non si aggiorna da sola via JS (nessun `<script>`): ricarica ogni 30 s con `<meta refresh>`.
+- Le sessioni stanno in memoria: un riavvio del motore fa reinserire la chiave una volta.
+- Nessun limite di frequenza e nessun blocco dopo troppi tentativi: c'è una sola persona, su Tailscale,
+  con una chiave da 256 bit. Si aggiunge se un giorno la pagina esce dalla tailnet.
+- `yano health` non controlla la pagina: non è un servizio indispensabile al lavoro dei team.
+- La porta 3100 è anche quella del broker finto di `test/queue-list.test.mjs`; la suite gira con
+  `--test-concurrency=1`, quindi non si sovrappongono. Se un giorno girassero in parallelo, il test
+  della pagina deve usare `YANO_PAGE_PORT` diversa.
+- Il consumo è quello che gli agenti dichiarano (`usage` nei submit): se un modello non lo riporta,
+  il numero è più basso del vero, e non c'è modo di ricostruirlo dai file.
+- La redazione è quella di `diary.redact`: copre i segreti noti (`.env` con nome che sa di chiave,
+  `secrets.json`) e le forme riconoscibili. Un segreto in chiaro senza forma nota e fuori da `.env`
+  non viene riconosciuto. Non si aggiungono euristiche: un falso positivo su un titolo vero è
+  peggio di un `***` mancante, e il testo che finisce qui è quello che l'agente ha già scritto nel
+  diario, dove vale la stessa regola.
+- `notify.splitText` non ha tetto: un elenco enorme diventa decine di messaggi e Telegram può
+  rispondere `429` con `retry_after`. `send` lo rispetta, la chat si allunga ma non si perde niente.
+  Un tetto arbitrario tornerebbe a troncare, che è il difetto che questo contratto toglie.
+- Una riga più lunga di `max` viene spezzata a metà parola: è il fallback dichiarato, e vale solo per
+  quel caso (titoli enormi, non per le righe normali). Non si tronca mai.
+
   "apps": {
     "sito": {
       "project": "/Users/alessio/code/sito",

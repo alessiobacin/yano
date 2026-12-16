@@ -33,7 +33,7 @@ test.after(() => {
   server.close();
 });
 
-const { telegram, send, createNotifier } = await import("../src/notify.mjs");
+const { telegram, send, createNotifier, splitText } = await import("../src/notify.mjs");
 const { handleUpdate, startTelegram } = await import("../src/telegram.mjs");
 
 const message = (over = {}) => ({ message: { chat: { type: "private", id: 7 }, from: { id: 7 }, date: 1_000_000, text: "sì procedi", ...over } });
@@ -223,4 +223,66 @@ test("send con telegram.json sul disco: nessuna opzione config, una sola richies
   assert.equal(requests[0].body.text, "ciao");
   assert.equal(requests[0].body.chat_id, 7);
   assert.ok(requests[0].url.endsWith(`/bot${token}/sendMessage`), requests[0].url);
+});
+
+test("splitText: blocchi ≤ max, righe intere, testo ricomposto identico senza separatori", () => {
+  const lines = Array.from({ length: 60 }, (_, i) => `riga ${i} ${"x".repeat(120)}`);
+  const text = lines.join("\n");
+  const blocks = splitText(text, 4000);
+  assert.equal(blocks.join(""), text);
+  assert.ok(blocks.every((b) => b.length <= 4000), "blocco troppo lungo");
+  // Righe intere: ogni blocco finisce con una newline tranne l'ultimo.
+  assert.ok(blocks.slice(0, -1).every((b) => b.endsWith("\n")), "riga spezzata senza motivo");
+  // Nessun tetto a 16 000: il testo intero arriva.
+  const huge = Array.from({ length: 200 }, (_, i) => `riga ${i} ${"y".repeat(100)}`).join("\n");
+  const many = splitText(huge, 4000);
+  assert.equal(many.join(""), huge);
+  assert.ok(many.length > 4, `blocchi ${many.length}: il vecchio tetto taglierebbe`);
+});
+
+test("splitText: una riga più lunga di max viene spezzata duramente, mai troncata", () => {
+  const long = "z".repeat(4500);
+  const blocks = splitText(`prima\n${long}\ndopo`, 4000);
+  assert.equal(blocks.join(""), `prima\n${long}\ndopo`);
+  assert.ok(blocks.every((b) => b.length <= 4000));
+  assert.ok(blocks.some((b) => b === "z".repeat(4000)), "la riga lunga non è stata spezzata");
+  assert.deepEqual(splitText("", 4000), []);
+  assert.deepEqual(splitText("abc", 4000), ["abc"]);
+});
+
+test("/pending con elenco lungo: una sendMessage per blocco, testo intero, mai l'orchestratore", async () => {
+  const lines = Array.from({ length: 60 }, (_, i) => `riga ${i} ${"x".repeat(140)}`);
+  const text = lines.join("\n");
+  assert.ok(text.length > 8000);
+  const replies = [];
+  const api = { telegram: async () => assert.fail("l'orchestratore non va chiamato") };
+  const ctx = { chatId: 7, api, reply: async (t) => void replies.push(t), pending: () => text, now: () => 1_000_000_000, log: () => {} };
+  await handleUpdate(message({ text: "/pending" }), ctx);
+  assert.ok(replies.length > 1, "un solo messaggio: non ha spezzato");
+  assert.ok(replies.every((r) => r.length <= 4000));
+  assert.equal(replies.join(""), text);
+});
+
+test("/pending con un elemento da 4500 caratteri: spezzato duro, nessun troncamento", async () => {
+  const text = `t1  domanda  ${"z".repeat(4500)}  → yano retry t1 "<risposta>"`;
+  const replies = [];
+  const api = { telegram: async () => assert.fail("l'orchestratore non va chiamato") };
+  const ctx = { chatId: 7, api, reply: async (t) => void replies.push(t), pending: () => text, now: () => 1_000_000_000, log: () => {} };
+  await handleUpdate(message({ text: "/pending" }), ctx);
+  assert.ok(replies.every((r) => r.length <= 4000));
+  assert.equal(replies.join(""), text);
+});
+
+test("send: un blocco in più del vecchio tetto, senza troncamento", async () => {
+  const text = Array.from({ length: 240 }, (_, i) => `riga ${i} ${"k".repeat(100)}`).join("\n");
+  assert.ok(text.length > 16_000);
+  const texts = [];
+  handler = (method, body) => {
+    texts.push(body.text);
+    return { status: 200, body: { ok: true, result: { message_id: texts.length } } };
+  };
+  await send(text, { config: () => ({ token, chatId: 7 }), baseUrl: base, pause: async () => {} });
+  assert.ok(texts.length > 4, `messaggi ${texts.length}`);
+  assert.ok(texts.every((t) => t.length <= 4000));
+  assert.equal(texts.join(""), text);
 });
