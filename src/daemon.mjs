@@ -507,6 +507,32 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       await notifier.raise(`stuck:${task.id}`, `yano: ${task.id} (${task.title}) è fermo sul passo ${id} (${kind}) e l'orchestratore non l'ha sbloccato: serve una tua decisione.`);
     }
   }
+  async function autoFixIndependence(task, id, now) {
+    const st = (task.stuck ??= { since: {}, retries: 0 });
+    if ((st.indep ?? 0) >= 2) return; // dopo due tentativi decide l'orchestratore, come per ogni altro blocco
+    const role = task.steps[id].blockedBy?.role;
+    if (!role) return;
+    const team = loadTeam(task.team);
+    const managers = [...new Set([task.playbook.escalateTo, ...Object.entries(team.agents ?? {}).filter(([, a]) => a.level === "manager").map(([r]) => r)])];
+    const served = await listServed();
+    modelsOf(task);
+    const report = engine.modelTaskReport(task, { managers, served });
+    const options = report.candidates.filter((c) => c.per.includes(role)).map((c) => c.model);
+    st.indep = (st.indep ?? 0) + 1;
+    for (const model of options) {
+      const check = engine.modelTaskCheck(task, { role, model, managers });
+      if (!check.ok) continue;
+      const probe = await health.probeModel(model);
+      if (!probe?.ok) continue;
+      engine.applyModelTask(task, { roles: check.roles, model, by: "motore" });
+      save(task);
+      log(`[${task.id}] controllo non indipendente: ${role} passa a ${model}`);
+      await apply(task, engine.retry(task, `controllore cambiato in ${model} per l'indipendenza`, { auto: true }));
+      return;
+    }
+    log(`[${task.id}] nessun controllore alternativo per ${role} fra i modelli serviti`);
+    save(task);
+  }
   async function stuckTick(now = Date.now()) {
     if (!enginePassesRecovered) { enginePassesRecovered = true; await recoverEnginePasses(); }
     for (const task of tasks.values()) {
@@ -519,6 +545,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Tetto, giri esauriti, troppe consegne, divisione: non si riprova a tempo, si decide (capo, poi orchestratore).
       for (const id of blocked.filter((i) => engine.HOLD_KINDS.has(task.steps[i].blockedBy?.kind))) {
         try { await decideHeld(task, id, now); } catch (err) { log(`[${task.id}] decisione su ${id}: ${err.message}`); }
+      }
+      // Controllo non indipendente: il motore sceglie da solo un controllore servito che non ha lavorato né consigliato (niente attese a vuoto).
+      for (const id of blocked.filter((i) => task.steps[i].blockedBy?.kind === "independence")) {
+        try { await autoFixIndependence(task, id, now); } catch (err) { log(`[${task.id}] controllore alternativo per ${id}: ${err.message}`); }
       }
       const waiting = blocked.filter((i) => !engine.HOLD_KINDS.has(task.steps[i].blockedBy?.kind));
       if (!waiting.length) continue;
@@ -1996,7 +2026,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const text = `tetto di consumo raggiunto: ${s.why}. Agente fermato per non spendere altri token.`;
       log(`[${task.id}] ${s.role}: ${text}`);
       notifier?.raise(`cap:${a.id}`, `yano: ${s.id} fermato — ${s.why}`);
-      void block(task, s.role, a, text, task.tabs?.[s.role], beats.get(s.id), s.kind === "task" ? "cap" : "step").catch((err) => log(`tetto di consumo: ${err.message}`));
+      void block(task, s.role, a, text, task.tabs?.[s.role], beats.get(s.id), "cap").catch((err) => log(`tetto di consumo: ${err.message}`));
     }
     return r;
   };
