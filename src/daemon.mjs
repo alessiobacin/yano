@@ -342,6 +342,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         return;
       }
     }
+    // Controllo di seguito: l'ultimo commit esaminato diventa il punto di partenza del prossimo controllo.
+    if (a.kind === "review" || a.kind === "gate") {
+      try {
+        const st = task.steps?.[a.step];
+        const head = wtGit(task)("rev-parse", "HEAD");
+        if (st && head && st.reviewedHead !== head) { if (st.reviewedHead) st.prevHead = st.reviewedHead; st.reviewedHead = head; }
+      } catch {}
+    }
     const ref = task.tabs?.[role];
     // Passo diverso, tab aperta senza incarico, o nessuna tab (dopo `ok` o una sospensione): la tab si
     // riapre sul passo dell'incarico, quindi con la stessa sessione pi. L'incarico parte quando

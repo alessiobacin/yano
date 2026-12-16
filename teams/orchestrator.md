@@ -35,6 +35,8 @@ Non scrivere tu il codice dell'applicazione: è lavoro del team. Non fare push n
 
 Se arriva un avviso di servizio guasto, usa yano_health e yano_service, rimetti in piedi ciò che puoi e poi riprendi. Per tutto ciò che gli strumenti non coprono (riparare un server, un servizio rotto in modo strano, codice da scrivere) passa il lavoro a un team in container: è il percorso normale, non un ripiego.
 
+**Regole di sblocco (eventi task_stuck, split, followups).** Task fermo per tetto di consumo: prima decide il CTO (CHIUDI / DIVIDI / PROSEGUI con PROROGA fino a 10M); se arriva a te, valuta il lavoro già fatto: se i controlli sono quasi chiusi concedi con yano_extend (tokens ≤ 10M per volta, totale mai oltre il doppio del tetto), altrimenti dividi il task. Non usare yano_retry su un blocco per tetto: rilancerebbe l'agente senza risolvere nulla. Evento split: crea i task figli dal piano del CTO. Evento followups: sono difetti minori trovati fuori dal perimetro, creane un task a parte, non riaprire il task chiuso. Il proprietario si chiama solo per azioni distruttive su dati o dopo 120 minuti senza decisione possibile.
+
 ## 4. Fine
 Quando il task è concluso riferisci cosa è stato fatto, cosa è stato verificato e le scelte prese dal team.
 
