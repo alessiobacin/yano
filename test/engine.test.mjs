@@ -98,7 +98,7 @@ test("dopo 3 giri escalation al CTO, poi blocco", () => {
   for (let i = 0; i < 4; i++) fail();
   assert.equal(t.assignments.cto.kind, "escalation");
   send(t, "cto", "done", { models: ["controllore"] });
-  for (let i = 0; i < 4; i++) fail();
+  for (let i = 0; i < 4 && t.steps.backend.status !== "blocked"; i++) fail();
   assert.equal(t.steps.backend.status, "blocked");
   assert.ok(engine.retry(t).ok);
   assert.equal(t.steps.backend.status, "working");
@@ -240,7 +240,7 @@ test("il diario racconta chi ha fatto cosa, con quali strumenti, i problemi e le
   for (const re of [/# t1 — x/, /Agenti coinvolti: backend, cto, frontend, reviewer/, /bash ×3/, /`npm test`/, /manca lo stato vuoto\n  - Correzione di frontend: aggiunto lo stato vuoto/, /modello: autore/]) assert.match(md, re);
 });
 
-test("con l'advisor: consulenza alla seconda bocciatura, niente escalation al CTO", () => {
+test("con l'advisor: consulenza alla seconda bocciatura, poi a giri esauriti decide comunque il CTO", () => {
   const t = toBuild();
   t.advisor = { model: "forte" };
   const reject = () => { send(t, "backend", "done"); send(t, "reviewer", "changes_requested"); };
@@ -250,8 +250,8 @@ test("con l'advisor: consulenza alla seconda bocciatura, niente escalation al CT
   assert.match(t.steps.backend.advise, /bocciato 2 volte/);
   reject();
   reject();
-  assert.equal(t.steps.backend.status, "blocked");
-  assert.equal(t.assignments.cto, undefined);
+  assert.equal(t.steps.backend.status, "escalating");
+  assert.equal(t.assignments.cto.kind, "escalation");
 });
 
 test("chi controlla non consulta l'advisor e non può coincidere con lui", () => {

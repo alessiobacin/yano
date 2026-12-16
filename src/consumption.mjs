@@ -117,6 +117,16 @@ export function hardStops(beats, tasks, lim = limits()) {
   return out;
 }
 
+/** Il task è già oltre il tetto (somma pesata dei passi, con le proroghe)? Ritorna il motivo o null. */
+export function taskCapReason(task, lim = limits()) {
+  if (!task || task.status !== "running") return null;
+  const mult = envNum("YANO_HARD_FACTOR", 1);
+  let sum = 0;
+  for (const st of Object.values(task.steps ?? {})) if (st?.usage) sum += weightedTokens(st.usage);
+  const cap = lim.taskTokens * mult + Math.max(0, Number(task.extraTokens) || 0);
+  return sum > cap ? `${k(sum)} token in tutto il task (tetto ${k(cap)})` : null;
+}
+
 /** Task su disco: passi chiusi (nessuna regola "vivo") e somma del task. */
 export function checkTasks(tasks, lim = limits(), noCache = () => false) {
   const out = [];
