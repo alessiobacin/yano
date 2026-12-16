@@ -121,7 +121,7 @@
         "test/daemon-parallel.test.mjs",
         "test/engine-plan-tests.test.mjs"
       ],
-      "reason": "t90-97: prove dichiarate senza container non girano (canary node/curl zero hit), curl per-argomento, segreti da file redatti, tetto giri dispatcha escalation, waiting_proof riparte dopo riavvio"
+      "reason": "t90-103: curl https verso IP privati/metadata rifiutato, rapporto declared.json non segue symlink, prove isolate e tetto giri"
     }
   ]
 }

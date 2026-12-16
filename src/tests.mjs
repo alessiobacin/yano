@@ -1,9 +1,11 @@
 // La suite la esegue il motore, una volta per commit: il rapporto vive fuori da git, in .yano/tests.
 // Nessun I/O fuori dalla cartella del progetto: mai ~/.yano né ~/.ssh.
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { readSecrets } from "./secrets.mjs";
+import { isPublicIp } from "./design.mjs";
 import { head, changedFiles, diffRange } from "./git.mjs";
 import { runIsolated, runLocal } from "./sandbox.mjs";
 import { installCommands } from "./deps.mjs";
@@ -55,8 +57,17 @@ const PROOF_FLAGS = {
 };
 const SAFE_ARG = /^(?![a-z]+:\/)[^\s]*$/i;
 const SAFE_URL = /^https?:\/\//i;
-// curl può toccare la rete: fuori dal container solo https o loopback letterale, mai IP privati/metadata.
-const PROOF_CURL_URL = /^https:\/\/|^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/i;
+// curl può toccare la rete: http solo loopback letterale, https solo host pubblico.
+const safeProofUrl = (arg) => {
+  let u;
+  try { u = new URL(arg); } catch { return false; }
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password) return false;
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (u.protocol === "http:") return host === "127.0.0.1" || host === "localhost";
+  if (/(^|\.)localhost$|\.(local|internal)$/.test(host)) return false;
+  if (host.includes(":") || net.isIP(host)) return isPublicIp(host);
+  return true;
+};
 const badProofArg = (bin, arg) => arg.startsWith("-")
   ? !(PROOF_FLAGS[bin] ?? []).includes(arg)
   : (!SAFE_ARG.test(arg) && !(bin === "curl" && SAFE_URL.test(arg))) || arg.includes("..") || arg.startsWith("/");
@@ -66,7 +77,7 @@ export function proofIssue(e) {
     || typeof e.command !== "string" || !e.command.trim() || !PROOF_COMMANDS.includes(e.command.trim().split(/\s+/)[0]) || PROOF_FORBIDDEN.test(e.command)) return "command";
   const [bin, ...args] = e.command.trim().split(/\s+/);
   if (args.some((a) => badProofArg(bin, a))) return "command";
-  if (bin === "curl" && (!args.some((a) => SAFE_URL.test(a)) || args.some((a) => SAFE_URL.test(a) && !PROOF_CURL_URL.test(a)))) return "command";
+  if (bin === "curl" && (!args.some((a) => SAFE_URL.test(a)) || args.some((a) => SAFE_URL.test(a) && !safeProofUrl(a)))) return "command";
   if (bin === "npm" && !["test", "run"].includes(args[0])) return "command";
   if (typeof e.expected !== "string" || e.expected.trim().length < 8 || /[\r\n]/.test(e.expected)) return "expected";
   return null;
@@ -96,7 +107,11 @@ export async function runDeclared(dir, tests, { env, run, isolated, sandbox, tim
     reports.push({ step: t.step, command: t.command.trim(), expected: t.expected.trim(), status, exitCode: status === "passed" ? 0 : r.status ?? null, durationMs: Date.now() - started, output: redact(`${r.stdout ?? ""}${r.stderr ?? ""}`, secretValues(env)).slice(0, 64 * 1024) });
   }
   const file = declaredReportPath(dir);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const folder = path.dirname(file);
+  const linked = (p) => fs.existsSync(p, { throwIfNoEntry: false }) && fs.lstatSync(p).isSymbolicLink();
+  if (linked(folder) || linked(file)) return { ok: false, error: "rapporto non scrivibile: symlink fuori dal progetto", reports };
+  fs.mkdirSync(folder, { recursive: true });
+  if (!fs.realpathSync(folder).startsWith(fs.realpathSync(dir) + path.sep)) return { ok: false, error: "rapporto non scrivibile: fuori dal progetto", reports };
   fs.writeFileSync(file, JSON.stringify({ version: 1, reports }, null, 2) + "\n");
   return { ok: reports.every((r) => r.exitCode === 0), reports, file };
 }

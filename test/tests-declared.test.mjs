@@ -159,3 +159,35 @@ test("runDeclared redige i segreti presenti nei file di yano", async () => {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+test("curl: HTTPS verso IP privati, loopback e metadata rifiutati", () => {
+  for (const host of ["169.254.169.254", "10.0.0.5", "172.16.0.1", "192.168.1.1", "127.0.0.1", "[::1]", "[fd00::1]"]) {
+    const command = `curl -s -f https://${host}/internal`;
+    assert.equal(validProof(proof("backend", command)), false, command);
+  }
+  assert.equal(validProof(proof("backend", "curl -sf https://example.com/health")), true);
+  assert.equal(validProof(proof("backend", "curl -sf http://127.0.0.1:3100/health")), true);
+  assert.equal(validProof(proof("backend", "curl -sf http://localhost/health")), true);
+});
+
+test("runDeclared non segue symlink per il rapporto dichiarato", async () => {
+  const run = async () => ({ status: 0, stdout: "ok", stderr: "" });
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "yano-symlink-"));
+  const victim = path.join(base, "victim.json");
+  fs.writeFileSync(victim, "intatto");
+  const dir = path.join(base, "project");
+  fs.mkdirSync(path.dirname(declaredReportPath(dir)), { recursive: true });
+  const file = declaredReportPath(dir);
+  fs.symlinkSync(victim, file);
+  const entry = proof("backend");
+  assert.equal((await runDeclared(dir, [entry], { run })).ok, false);
+  assert.equal(fs.readFileSync(victim, "utf8"), "intatto");
+  fs.rmSync(file);
+  fs.rmSync(path.dirname(file), { recursive: true });
+  fs.symlinkSync(victim, path.dirname(file));
+  assert.equal((await runDeclared(dir, [entry], { run })).ok, false);
+  assert.equal(fs.readFileSync(victim, "utf8"), "intatto");
+  fs.rmSync(path.dirname(file));
+  assert.equal((await runDeclared(dir, [entry], { run })).ok, true);
+  fs.rmSync(base, { recursive: true, force: true });
+});
