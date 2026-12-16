@@ -1961,6 +1961,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           continue;
         }
       }
+      // Poteri del manager: due proroghe motivate (20% ciascuna) dentro un budget massimo (+100% del tetto). Oltre,
+      // decide il proprietario. Non basta avvisare: il manager che non può sbloccare non serve.
+      if (s.kind === "task" && (task.managerExtensions ?? 0) < 2 && (task.extraTokens ?? 0) < consumption.limits().taskTokens) {
+        const extra = Math.round(consumption.limits().taskTokens * 0.2);
+        task.extraTokens = (task.extraTokens ?? 0) + extra;
+        task.managerExtensions = (task.managerExtensions ?? 0) + 1;
+        save(task);
+        log(`[${task.id}] tetto del task: proroga del manager ${formatTokens(extra)} (${task.managerExtensions} di 2); ${s.why}`);
+        notifier?.raise(`cap:${a.id}`, `yano: ${task.id} — il manager ha prorogato di ${formatTokens(extra)} (${task.managerExtensions} di 2): ${s.why}. Dopo la seconda decide il proprietario.`);
+        try { remember(task, memory.entries.decision(task, { what: "proroga del manager", text: `${formatTokens(extra)} (${task.managerExtensions} di 2): ${s.why}` })); } catch { /* idem */ }
+        continue;
+      }
       capped.add(a.id);
       const text = `tetto di consumo raggiunto: ${s.why}. Agente fermato per non spendere altri token.`;
       log(`[${task.id}] ${s.role}: ${text}`);
