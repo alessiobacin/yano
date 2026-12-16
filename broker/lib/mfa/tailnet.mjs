@@ -18,9 +18,23 @@ export function isTailnetAddress(value) {
   return groups === V6_PREFIX;
 }
 
+/** Origine (schema://host:porta) il cui host è un IP letterale della tailnet: HTTPS non aggira il vincolo. */
+export function tailnetOrigin(origin) {
+  let u;
+  try {
+    u = new URL(String(origin));
+  } catch {
+    return false;
+  }
+  // URL tiene le parentesi quadre dell'IPv6
+  return isTailnetAddress(u.hostname.replace(/^\[|\]$/g, ''));
+}
+
 /** Bind dei webhook: assente = hook disabilitato; fuori range = il listener non parte. */
-export function assertTailnetBind(value) {
+export function assertTailnetBind(value, { allowAny = false } = {}) {
   if (value === undefined || value === null || value === '') return null;
+  // allowAny: solo per la fabbrica del listener nei test, su loopback isolato
+  if (allowAny && isIP(String(value))) return String(value);
   if (!isTailnetAddress(String(value))) {
     throw new YError('BAD_REQUEST', `YSECRET_HOOKS_BIND deve essere un IP della tailnet (100.64.0.0/10 o fd7a:115c:a1e0::/48): ${value}`);
   }

@@ -11,6 +11,7 @@ import { hashToken } from '../lib/broker/auth.mjs';
 import { recordApproval } from '../lib/broker/approvals.mjs';
 import { readAudit } from '../lib/audit.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
+import { addAgentToken, grantAgent } from '../lib/broker/policy.mjs';
 import { assertAllowedTarget } from '../lib/broker/net.mjs';
 import { httpCommand } from '../../src/classify.mjs';
 
@@ -392,5 +393,39 @@ test('rate limit: login e check oltre soglia rispondono 429 con retry-after, sen
     assert.ok(!log.includes('GEZDGNBVGY3TQOJQ'), 'il seed non deve finire nel registro');
   } finally {
     await broker.close();
+  }
+});
+
+// --- t79: un segreto riservato ai ruoli non si usa dalla rotta generica ---
+
+test('/v1/http: agentOnly col token del team è 403; col ruolo autorizzato resta 409, nessun bypass', async () => {
+  const upstream = await fakeUpstream();
+  const home = mkdtempSync(join(tmpdir(), 'ysecret-http-arc-'));
+  const data = emptyVault();
+  data.secrets.ANDROID_PHONE = normalizeSecret('ANDROID_PHONE', {
+    kind: 'api', origin: upstream.origin,
+    auth: { type: 'header', name: 'Authorization', scheme: 'Bearer' }, key: KEY,
+    allow: { methods: ['POST'], paths: ['/mcp'] }, allowPrivate: true,
+    mcp: { tools: ['android_notification_list', 'android_notification_action'], agentOnly: true },
+  });
+  // token del team con "*": non basta per un segreto riservato ai singoli ruoli
+  data.tokens['team-star'] = { hash: hashToken('tok-star'), allow: ['*'], createdAt: new Date().toISOString() };
+  writeVault(home, PASS, data);
+  const backend = addAgentToken(home, 'dev/backend').token;
+  grantAgent(home, 'dev/backend', ['ANDROID_PHONE']);
+  const broker = await startBroker({ home, passphrase: PASS, port: 0, socketPath: null });
+  try {
+    const url = `http://127.0.0.1:${broker.port}`;
+    const denied = await call(url, '/v1/http', 'tok-star', { secret: 'ANDROID_PHONE', method: 'POST', path: '/mcp' });
+    assert.equal(denied.status, 403);
+    assert.equal((await denied.json()).error.code, 'FORBIDDEN');
+    // col ruolo autorizzato la rotta generica è chiusa lo stesso: il filtro dei tool non si aggira
+    const bypass = await call(url, '/v1/http', backend, { secret: 'ANDROID_PHONE', method: 'POST', path: '/mcp' });
+    assert.equal(bypass.status, 409);
+    assert.equal((await bypass.json()).error.code, 'USAGE_UNDECLARED');
+    assert.deepEqual(upstream.seen, [], 'nessuna richiesta a monte');
+  } finally {
+    await broker.close();
+    await upstream.close();
   }
 });

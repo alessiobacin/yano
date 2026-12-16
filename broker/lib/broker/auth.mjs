@@ -25,12 +25,26 @@ export function requireClient(vault, token) {
   return id;
 }
 
+/**
+ * Lo stesso controllo per i metadati e per l'uso: un segreto `mcp.agentOnly` si apre solo
+ * con l'host o con il grant esplicito di un ruolo (`agentAllow`). Tutto il resto è
+ * fail-closed, comprese le identità legacy senza `kind` e i token team con il nome esatto.
+ */
+export function canUse(id, name, secret) {
+  if (secret?.mcp?.agentOnly) {
+    if (id.kind === 'host') return true;
+    return id.kind === 'agent' && (id.agentAllow ?? []).includes(name);
+  }
+  return id.allow.includes('*') || id.allow.includes(name);
+}
+
 export function scopedSecret(vault, id, name) {
   if (typeof name !== 'string' || !name) throw new YError('BAD_REQUEST', 'campo mancante: secret');
-  if (!id.allow.includes('*') && !id.allow.includes(name)) {
-    throw new YError('FORBIDDEN', `segreto non autorizzato per ${id.client}`);
-  }
   const secret = vault.secrets?.[name];
-  if (!secret) throw new YError('NOT_FOUND', `segreto "${name}" non registrato`);
+  if (!secret) {
+    if (!canUse(id, name, null)) throw new YError('FORBIDDEN', `segreto non autorizzato per ${id.client}`);
+    throw new YError('NOT_FOUND', `segreto "${name}" non registrato`);
+  }
+  if (!canUse(id, name, secret)) throw new YError('FORBIDDEN', `segreto non autorizzato per ${id.client}`);
   return secret;
 }

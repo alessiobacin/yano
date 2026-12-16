@@ -5,6 +5,7 @@ import https from 'node:https';
 import { YError } from '../errors.mjs';
 import { assertAllowedTarget } from './net.mjs';
 import { validatePath } from './http.mjs';
+import { assertTailnetTarget } from './androidmcp.mjs';
 
 const MAX_RESPONSE = 1024 * 1024;
 // Header inoltrati al server MCP: qualunque altro header del client è ignorato.
@@ -53,6 +54,8 @@ function requestOnce({ url, headers, body, timeoutMs }) {
  */
 export async function callMcpHttp({ secret, headers = {}, body = Buffer.alloc(0), timeoutMs = 60000, redact = (s) => s, lookup } = {}) {
   const { url } = mcpHttpTarget(secret);
+  // un segreto `mcp.tailnetOnly` non esce dalla tailnet nemmeno se il file cambia dopo il salvataggio
+  assertTailnetTarget(secret);
   await assertAllowedTarget(secret.origin, { allowPrivate: secret.allowPrivate, lookup });
   const out = {};
   for (const name of FORWARD) if (headers[name] !== undefined) out[name] = String(headers[name]);

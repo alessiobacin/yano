@@ -328,3 +328,64 @@ test('mfa: gruppo con quantificatore variabile reso opzionale è rifiutato (bypa
     assert.equal(normalizeSecret('X', { ...web, mfa: { method: 'sms', sms: { signingKey: 'k-firma-sms-1234', sender: '+390000000000', codePattern: good } } }).mfa.sms.codePattern, good);
   }
 });
+
+// --- t79: MCP remoto ristretto (telefono Android) e azione esatta del push ---
+
+const ARC_TOOLS = ['android_notification_list', 'android_notification_action'];
+const TAILNET = 'http://100.64.0.7:8080';
+
+const apiMcp = (extra = {}) =>
+  normalizeSecret('ANDROID_PHONE', {
+    kind: 'api',
+    origin: TAILNET,
+    auth: { type: 'header', name: 'Authorization', scheme: 'Bearer' },
+    key: ['chiave','arc','finta'].join('-'),
+    allow: { methods: ['POST'], paths: ['/mcp'] },
+    allowPrivate: true,
+    mcp: { tools: ARC_TOOLS, tailnetOnly: true, agentOnly: true },
+    ...extra,
+  });
+
+test('api senza mcp: nessun campo in più, comportamento invariato', () => {
+  const s = normalizeSecret('X', { kind: 'api', origin: 'https://a.test', auth: { type: 'header', name: 'X' }, key: 'k' });
+  assert.equal('mcp' in s, false);
+});
+
+test('api.mcp: tool deduplicati, flag booleani con default false', () => {
+  const s = apiMcp();
+  assert.deepEqual(s.mcp, { tools: ARC_TOOLS, tailnetOnly: true, agentOnly: true });
+  const plain = apiMcp({ mcp: { tools: ['android_notification_list', 'android_notification_list'] } });
+  assert.deepEqual(plain.mcp, { tools: ['android_notification_list'], tailnetOnly: false, agentOnly: false });
+});
+
+test('api.mcp: elenco vuoto, wildcard, prefissi e nomi strani rifiutati', () => {
+  for (const tools of [[], ['*'], ['android_*'], ['a b'], ['a/b'], ['x'.repeat(65)], new Array(65).fill('a')]) {
+    assert.throws(() => apiMcp({ mcp: { tools } }), /tool|mcp\.tools/, JSON.stringify(tools).slice(0, 30));
+  }
+  assert.throws(() => apiMcp({ mcp: { tools: 'x' } }), /mcp\.tools/);
+  assert.throws(() => apiMcp({ mcp: { tools: ['ok'], tailnetOnly: 'sì' } }), /tailnetOnly/);
+  assert.throws(() => apiMcp({ mcp: [] }), /mcp/);
+});
+
+test('api.mcp.tailnetOnly: solo IP letterale della tailnet, con allowPrivate', () => {
+  assert.equal(apiMcp().mcp.tailnetOnly, true);
+  assert.equal(apiMcp({ origin: 'https://100.64.0.7:8443' }).mcp.tailnetOnly, true);
+  assert.equal(apiMcp({ origin: 'http://[fd7a:115c:a1e0::5]:8080' }).mcp.tailnetOnly, true);
+  // LAN, loopback, MagicDNS, wildcard e altri privati non sono la tailnet
+  for (const origin of ['http://192.168.1.5:8080', 'http://127.0.0.1:8080', 'http://telefono.lan:8080', 'http://10.0.0.5:8080', 'https://app.example.com']) {
+    assert.throws(() => apiMcp({ origin }), /tailnet/, origin);
+  }
+  // CGNAT è privato per il controllo SSRF: senza allowPrivate non si salva nemmeno
+  assert.throws(() => apiMcp({ allowPrivate: false }), /allowPrivate/);
+  // senza tailnetOnly un api privato resta com'era
+  assert.equal('mcp' in normalizeSecret('X', { kind: 'api', origin: 'http://192.168.1.5:8080', auth: { type: 'header', name: 'X' }, key: 'k', allowPrivate: true }), false);
+});
+
+test('push.approveAction: opzionale, esatto e non vuoto', () => {
+  const web = { kind: 'web', origin: 'https://app.test', loginUrl: 'https://app.test/login', fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'u', password: 'p' };
+  const push = (over) => normalizeSecret('BANCA', { ...web, mfa: { method: 'push', push: { mcp: 'ANDROID_MCP', app: 'com.banca.app', textPattern: 'Conferma', ...over } } }).mfa.push;
+  assert.equal(push({ approveAction: 'Conferma' }).approveAction, 'Conferma');
+  assert.equal('approveAction' in push({}), false, 'senza il campo il comportamento resta quello legacy');
+  assert.throws(() => push({ approveAction: '' }), /approveAction/);
+  assert.throws(() => push({ approveAction: 'x'.repeat(201) }), /approveAction/);
+});

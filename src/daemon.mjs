@@ -1213,7 +1213,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // La sessione pi è quella del passo che l'agente sta per ricevere.
     const step = task.assignments?.[role]?.step;
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
-    const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url());
+    const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url(), role);
     const command = herdr.agentCommand({ id, role, step, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
     // L'agente non vede la HOME del motore: la chiave di supermemory (`~/.supermemory/...`) non è
     // raggiungibile per costruzione, non per una blacklist di comandi. Il container ha già la sua.
@@ -1228,7 +1228,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Nel container l'indirizzo e il token li mette box.mjs; sul Mac questo helper.
       ...(task.box || task.memory?.enabled !== true ? {} : memoryAgentEnv(task.team)),
     });
-    if (!task.box && vaultInfo) Object.assign(command.env, { YANO_VAULT_URL: vaultInfo.url, YANO_VAULT_TOKEN: vaultInfo.token });
+    // Stesso token del ruolo sul Mac e dentro il docker exec del container.
+    if (vaultInfo) Object.assign(command.env, { YANO_VAULT_URL: vaultInfo.url, YANO_VAULT_TOKEN: vaultInfo.token });
     const script = herdr.launchScript({ ...command, secrets });
     task.tabs ??= {};
     // La tab di Herdr sta sul Mac: per un task nel container parte dal progetto.

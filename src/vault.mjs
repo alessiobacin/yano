@@ -13,8 +13,8 @@ import { normalizeSecret } from "../broker/lib/model.mjs";
 import { assertAllowedTarget } from "../broker/lib/broker/net.mjs";
 import { readAudit } from "../broker/lib/audit.mjs";
 import {
-  addHostToken, addOrchestratorToken, addTeamToken, agentToken, authenticate, grant, grantOrchestrator, loadPolicy,
-  orchestratorToken, removeTeamToken, revoke, revokeOrchestrator, savePolicy, setWeb,
+  addAgentToken, addHostToken, addOrchestratorToken, addTeamToken, agentToken, authenticate, grant as grantTeamPolicy, grantAgent, grantOrchestrator, loadPolicy,
+  orchestratorToken, removeTeamToken, revoke, revokeAgent, revokeOrchestrator, savePolicy, setWeb,
 } from "../broker/lib/broker/policy.mjs";
 import { recordApproval as record } from "../broker/lib/broker/approvals.mjs";
 
@@ -27,7 +27,13 @@ export const PORT = Number(process.env.YANO_VAULT_PORT || 3200);
 export const url = () => `http://127.0.0.1:${PORT}`;
 export const urlForContainer = () => `http://host.docker.internal:${PORT}`;
 
-export { loadPolicy, savePolicy, grant, revoke, setWeb, addTeamToken, removeTeamToken, addHostToken, agentToken, authenticate, addOrchestratorToken, orchestratorToken, grantOrchestrator, revokeOrchestrator };
+export { loadPolicy, savePolicy, revoke, setWeb, addTeamToken, removeTeamToken, addHostToken, agentToken, authenticate, addOrchestratorToken, orchestratorToken, grantOrchestrator, revokeOrchestrator, grantAgent, revokeAgent, addAgentToken };
+
+/** Grant ai team: i segreti riservati ai ruoli non finiscono nella policy del team. */
+export function grant(home, team, secrets) {
+  const reserved = list().filter((s) => s.agentOnly).map((s) => s.name);
+  return grantTeamPolicy(home, team, secrets, reserved);
+}
 
 export const initialized = () => fs.existsSync(vaultFile(home)) && fs.existsSync(keyFile);
 
@@ -69,6 +75,9 @@ export function list() {
     agents: s.kind !== 'generic' || !!s.use,
     use: s.use ? { mode: s.use.mode, env: s.use.env, command: s.use.command } : null,
     teams: Object.entries(policy.teams).filter(([, r]) => r.secrets.includes('*') || r.secrets.includes(name)).map(([t]) => t),
+    // segreto con MCP ristretto: serve il grant del ruolo, non basta il team
+    agentOnly: !!s.mcp?.agentOnly,
+    roles: Object.entries(policy.agents ?? {}).filter(([, r]) => r.secrets.includes('*') || r.secrets.includes(name)).map(([a]) => a),
   }));
 }
 
@@ -87,7 +96,8 @@ function mergeSecret(old, patch) {
   if (old.kind === 'ssh') return { ...old, ...patch, auth: { ...old.auth, ...(patch.auth ?? {}) } };
   if (old.kind === 'web') return { ...old, ...patch, fields: { ...old.fields, ...(patch.fields ?? {}) } };
   if (old.kind === 'api') {
-    return { ...old, ...patch, auth: { ...old.auth, ...(patch.auth ?? {}) }, allow: { ...old.allow, ...(patch.allow ?? {}) }, rate: { ...old.rate, ...(patch.rate ?? {}) } };
+    // il patch parziale dell'MCP conserva i flag già dichiarati, come per auth e allow
+    return { ...old, ...patch, auth: { ...old.auth, ...(patch.auth ?? {}) }, allow: { ...old.allow, ...(patch.allow ?? {}) }, rate: { ...old.rate, ...(patch.rate ?? {}) }, ...(patch.mcp !== undefined ? { mcp: { ...(old.mcp ?? {}), ...patch.mcp } } : {}) };
   }
   return { ...old, ...patch };
 }
@@ -214,8 +224,10 @@ export function removeSecret(name) {
   if (!data.secrets[name]) throw new Error(`segreto "${name}" non registrato`);
   delete data.secrets[name];
   writeVault(home, pass, data);
-  // un permesso su un segreto che non esiste più è rumore: si toglie
-  for (const [team, rules] of Object.entries(loadPolicy(dir).teams)) revoke(dir, team, [name]);
+  // un permesso su un segreto che non esiste più è rumore: si toglie, anche ai ruoli
+  const policy = loadPolicy(dir);
+  for (const [team, rules] of Object.entries(policy.teams)) revoke(dir, team, [name]);
+  for (const agent of Object.keys(policy.agents ?? {})) revokeAgent(dir, agent, [name]);
   return name;
 }
 
@@ -257,15 +269,18 @@ export async function call(pathname, body = {}, { timeoutMs = 600000 } = {}) {
   return data;
 }
 
-export function vaultEnv(team, base = urlForContainer()) {
+export function vaultEnv(team, base = urlForContainer(), role) {
   // L'orchestratore sta sul Mac: usa il loopback, il socket unix del broker è di chi lo avvia.
   if (team === "orchestrator") {
     const token = orchestratorToken(dir);
     return token ? { YANO_VAULT_URL: url(), YANO_VAULT_TOKEN: token } : {};
   }
+  // Il team deve essere nel playbook: senza voce non c'è nessun collegamento al broker.
   const rules = loadPolicy(dir).teams[team];
-  const token = agentToken(dir, team);
-  if (!rules || !token) return {};
+  if (!rules) return {};
+  // Il ruolo ha un token suo ed è l'unico che apre un segreto `mcp.agentOnly`: si preferisce sempre.
+  const token = (role && agentToken(dir, `${team}/${role}`)) || agentToken(dir, team);
+  if (!token) return {};
   return { YANO_VAULT_URL: base, YANO_VAULT_TOKEN: token };
 }
 
@@ -434,17 +449,23 @@ export function importEnv(name, { use, teams = listTeams() } = {}) {
   return { name, mode: mode?.mode ?? null };
 }
 
-/** Ciò che serve a usableMcp per instradare gli MCP al broker: url, token e segreti del team. */
-export function agentVault(team, base = urlForContainer()) {
+/** Ciò che serve a usableMcp per instradare gli MCP al broker: url, token e segreti del team o del ruolo. */
+export function agentVault(team, base = urlForContainer(), role) {
   try {
     if (!initialized()) return null;
-    const e = vaultEnv(team, base);
+    const e = vaultEnv(team, base, role);
     if (!e.YANO_VAULT_TOKEN) return null;
     if (team === "orchestrator") {
       const allowed = new Set(loadPolicy(dir).orchestrator?.secrets ?? []);
-      return { url: e.YANO_VAULT_URL, token: e.YANO_VAULT_TOKEN, secrets: list().filter((s) => allowed.has("*") || allowed.has(s.name)) };
+      // i segreti riservati ai ruoli non sono mai dell'orchestratore, nemmeno col nome esatto
+      const visibile = (s) => !s.agentOnly && (allowed.has("*") || allowed.has(s.name));
+      return { url: e.YANO_VAULT_URL, token: e.YANO_VAULT_TOKEN, secrets: list().filter(visibile) };
     }
-    return { url: e.YANO_VAULT_URL, token: e.YANO_VAULT_TOKEN, secrets: list().filter((s) => s.teams.includes(team)) };
+    const agentName = role ? `${team}/${role}` : null;
+    // solo il token del ruolo apre un segreto riservato: quello del team no, nemmeno con "*"
+    const granted = agentName && agentToken(dir, agentName) === e.YANO_VAULT_TOKEN ? (loadPolicy(dir).agents?.[agentName]?.secrets ?? []) : [];
+    const visible = (s) => granted.includes(s.name) || (!s.agentOnly && s.teams.includes(team));
+    return { url: e.YANO_VAULT_URL, token: e.YANO_VAULT_TOKEN, secrets: list().filter(visible) };
   } catch {
     return null;
   }

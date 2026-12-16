@@ -1,5 +1,6 @@
 import http from 'node:http';
-import { chmodSync, existsSync, unlinkSync } from 'node:fs';
+import https from 'node:https';
+import { chmodSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { YError } from '../errors.mjs';
 import { appendAudit, readAudit } from '../audit.mjs';
@@ -7,7 +8,7 @@ import { makeRedactor, redactDeep } from '../redact.mjs';
 import { secretValues } from '../model.mjs';
 import { loadVault, vaultStamp, home as defaultHome } from '../vault.mjs';
 import { bearer, json, readJson, readRaw, sendError } from '../proto.mjs';
-import { requireClient, scopedSecret } from './auth.mjs';
+import { requireClient, canUse, scopedSecret } from './auth.mjs';
 import { authenticate } from './policy.mjs';
 import { classify, classifyHttp, dbReadOnly, digest, httpCommand } from '../../../src/classify.mjs';
 import { REV } from '../../../src/rev.mjs';
@@ -20,6 +21,7 @@ import { callHttp } from './http.mjs';
 import { classifyDbBody, dbCommand, defaultConnect, runDb, validateDb } from './db.mjs';
 import { McpProxy, runProgram, useOf } from './program.mjs';
 import { callMcpHttp } from './mcphttp.mjs';
+import { checkRpc, filterToolsList } from './androidmcp.mjs';
 import { makeRateLimiter } from './ratelimit.mjs';
 import { createSmsStore, handleSmsHook } from '../mfa/sms.mjs';
 import { assertTailnetBind } from '../mfa/tailnet.mjs';
@@ -70,6 +72,33 @@ function timeout(body, def, max) {
 }
 
 /**
+ * TLS del listener dei webhook: obbligatorio col bind, rifiutato senza. Nessuna verifica disattivata.
+ * Con bind configurato e certificato mancante l'avvio fallisce (fail-closed).
+ */
+export function hooksTls({ address, cert, key }) {
+  if (!address) {
+    if (cert || key) throw new YError('BAD_REQUEST', 'certificato/chiave TLS senza YSECRET_HOOKS_BIND: configurazione non valida');
+    return null;
+  }
+  if (!cert || !key) throw new YError('BAD_REQUEST', 'il webhook SMS richiede HTTPS: servono YSECRET_HOOKS_TLS_CERT e YSECRET_HOOKS_TLS_KEY');
+  try {
+    return { cert: readFileSync(cert), key: readFileSync(key) };
+  } catch (e) {
+    throw new YError('BAD_REQUEST', `certificato o chiave TLS non leggibili: ${e.message}`);
+  }
+}
+
+/** Fabbrica del listener HTTPS dei webhook: provabile su loopback isolato, senza guard Tailscale. */
+export async function startHooksListener({ bind, port, tls, handler }) {
+  const server = https.createServer(tls, handler);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, bind, resolve);
+  });
+  return server;
+}
+
+/**
  * Broker: unico detentore della cassaforte. Nessuna rotta amministrativa.
  * Due trasporti (socket Unix e 127.0.0.1) sullo stesso handler, più il listener dei webhook SMS
  * che sta solo sulla tailnet.
@@ -86,6 +115,9 @@ export async function startBroker({
   lookup,
   hooksBind = process.env.YSECRET_HOOKS_BIND,
   hooksPort = Number(process.env.YSECRET_HOOKS_PORT || 3201),
+  hooksTlsCert = process.env.YSECRET_HOOKS_TLS_CERT,
+  hooksTlsKey = process.env.YSECRET_HOOKS_TLS_KEY,
+  allowLoopbackHooks = false, // solo per i test: il guard Tailscale resta davanti al wiring vero
   login = runLogin,
   mfaDeps = {},
   // Rilascio (contratto t67): i test iniettano le loro dipendenze, nessun ssh vero.
@@ -94,7 +126,8 @@ export async function startBroker({
 } = {}) {
   let vault = loadVault(home, passphrase);
   // un bind fuori dalla tailnet va rifiutato prima di aprire qualunque listener
-  const hooksAddr = assertTailnetBind(hooksBind);
+  const hooksAddr = assertTailnetBind(hooksBind, { allowAny: allowLoopbackHooks });
+  const hooksCrypto = hooksTls({ address: hooksAddr, cert: hooksTlsCert, key: hooksTlsKey });
   let stamp = vaultStamp(home);
   const startedAt = Date.now();
   const limiter = makeRateLimiter();
@@ -241,7 +274,7 @@ export async function startBroker({
 
       if (req.method === 'GET' && path === '/v1/secrets') {
         const secrets = Object.entries(vaultNow.secrets)
-          .filter(([n]) => id.allow.includes('*') || id.allow.includes(n))
+          .filter(([n, s]) => canUse(id, n, s))
           .map(([name, s]) => ({ name, kind: s.kind, target: targetOf(s), lastUsedAt: lastUsed(home, name), usable: usable(s), use: s.kind === 'generic' ? (s.use ? { mode: s.use.mode } : null) : null }));
         return json(res, 200, { secrets });
       }
@@ -393,6 +426,8 @@ export async function startBroker({
         const secret = scopedSecret(vaultNow, id, body.secret);
         if (secret.kind === 'generic') useOf(secret);
         if (secret.kind !== 'api') throw new YError('BAD_REQUEST', 'il segreto non è di tipo api');
+        // un segreto MCP ristretto si usa solo dalla sua rotta, altrimenti il filtro dei tool si aggira
+        if (secret.mcp) throw new YError('USAGE_UNDECLARED', 'questo segreto è dichiarato per MCP HTTP: usa /v1/mcp-http/<nome>');
         if (!secret.origin) throw new YError('USAGE_UNDECLARED', 'il segreto non ha un origine dichiarata');
         const method = String(body.method ?? 'GET').toUpperCase();
         // l'autorizzazione lega metodo, percorso, query, header e corpo: il digest non copre solo il path
@@ -463,7 +498,11 @@ export async function startBroker({
           res.setHeader('retry-after', String(rate.retryAfterSec));
           throw new YError('RATE_LIMITED', `troppe richieste: riprova fra ${rate.retryAfterSec} s`, { retryAfterSec: rate.retryAfterSec });
         }
+        // elenco chiuso: metodo o tool fuori lista non arrivano al telefono
+        const rpc = secret.mcp ? checkRpc(secret, body) : null;
         const out = await callMcpHttp({ secret, headers: req.headers, body, redact, lookup });
+        // il client vede solo i tool dichiarati, non quelli che il telefono offre davvero
+        if (rpc?.method === 'tools/list') out.body = Buffer.from(filterToolsList(secret, out.body.toString('utf8')));
         audit({ secret: secretName, action, status: out.status, result: 'ok' });
         // 202: notifica accettata, nessun corpo. Il resto torna tal quale all'upstream.
         if (out.status === 202) {
@@ -561,23 +600,27 @@ export async function startBroker({
     servers.push(sock);
   }
 
-  // Listener dei webhook: solo tailnet, verificato qui. Assente = hook disabilitato.
+  // Listener dei webhook: solo tailnet, verificato qui, e solo HTTPS (il gateway lo pretende).
+  // Assente = hook disabilitato.
+  let hooksServer = null;
   if (hooksAddr) {
-    const hooks = http.createServer(async (req, res) => {
-      const path = new URL(req.url, 'http://broker').pathname;
-      if (!/^\/v1\/hooks\/sms\/[^/]+$/.test(path)) return sendError(res, new YError('NOT_FOUND', `rotta non disponibile: ${req.method} ${path}`));
-      return handler(req, res, { hooks: true });
+    hooksServer = await startHooksListener({
+      bind: hooksAddr,
+      port: hooksPort,
+      tls: hooksCrypto,
+      handler: async (req, res) => {
+        const path = new URL(req.url, 'http://broker').pathname;
+        if (!/^\/v1\/hooks\/sms\/[^/]+$/.test(path)) return sendError(res, new YError('NOT_FOUND', `rotta non disponibile: ${req.method} ${path}`));
+        return handler(req, res, { hooks: true });
+      },
     });
-    await new Promise((resolve, reject) => {
-      hooks.once('error', reject);
-      hooks.listen(hooksPort, hooksAddr, resolve);
-    });
-    servers.push(hooks);
+    servers.push(hooksServer);
   }
 
   const addr = tcp ? server.address() : null;
   return {
     port: addr ? addr.port : null,
+    hooksPort: hooksServer ? hooksServer.address().port : null,
     socketPath: seenSocket,
     engine,
     close: async () => {

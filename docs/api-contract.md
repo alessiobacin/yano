@@ -12095,17 +12095,18 @@ già esistenti, senza un secondo servizio né un header identitario falsificabil
   `<team>/<ruolo>`, validato; la CLI verifica che il ruolo esista in `team.json`.
 - `yano vault allow dev/backend ANDROID_PHONE`, `deny` e `token dev/backend [--rotate]` instradano
   alle funzioni per agente; i nomi senza `/` mantengono il comportamento team. Un grant team o
-  orchestrator `*` non apre un segreto `agentOnly`: serve il nome esplicito. Il grant al team di un
-  segreto `agentOnly` è rifiutato con il suggerimento `team/ruolo`. L'orchestratore, identità singola
-  già esistente, usa il suo grant esplicito attuale.
+  orchestrator (anche con il nome esatto) non apre un segreto `agentOnly`: serve il grant esplicito
+  di un ruolo `team/ruolo`. Il grant al team di un segreto `agentOnly` è rifiutato con il suggerimento
+  `team/ruolo`. L'orchestratore, identità singola già esistente, non può usare segreti riservati ai ruoli.
 - `authenticate()` riconosce il token `agents` e restituisce
   `{kind:"agent", client:"agent:dev/backend", team:"dev", agent:"dev/backend", allow,
   agentAllow, web}`. `allow` è l'unione dei permessi ordinari del team e di quelli del ruolo;
   `agentAllow` contiene **solo** i grant espliciti del ruolo. `web` resta quello del team. La revoca
   del solo Android ha effetto subito, senza riavvio.
 - `scopedSecret()` e `GET /v1/secrets` condividono lo stesso controllo: per `agentOnly`, host resta
-  amministratore; un agente/orchestratore deve avere il nome in `agentAllow`/grant esplicito; un token
-  team riceve `403 FORBIDDEN` anche con `*` o con il nome concesso al team. Gli altri segreti conservano
+  amministratore; solo un agente con il nome in `agentAllow` passa. Team, orchestratore, token legacy
+  senza `kind` e identità sconosciute ricevono `403 FORBIDDEN` anche con `*` o con il nome esatto.
+  Gli altri segreti conservano
   errori e precedenza attuali.
 - `src/vault.mjs`: `vaultEnv(team, base, role?)` e `agentVault(team, base, role?)` accettano il ruolo
   opzionale. Con ruolo autorizzato scelgono il token del ruolo e l'unione dei permessi; senza grant
