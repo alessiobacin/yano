@@ -1,0 +1,47 @@
+{
+  "features": [
+    {
+      "id": "status-page",
+      "title": "Pagina di stato in sola lettura",
+      "steps": [
+        { "goto": "/" },
+        { "wait": 200 }
+      ],
+      "expect": [
+        { "text": "In attesa di te" },
+        { "text": "Coda" },
+        { "text": "Task" },
+        { "text": "yano approve t7" },
+        { "text": "yano retry t8" },
+        { "text": "yano queue start q3" },
+        { "text": "184 000 in / 21 000 out" }
+      ]
+    },
+    {
+      "id": "status-page-no-script",
+      "title": "Nessuna approvazione dalla pagina",
+      "steps": [
+        { "goto": "/" }
+      ],
+      "expect": [
+        { "noText": "Approva" },
+        { "noText": "Rifiuta" },
+        { "text": "si ricarica ogni 30 s" }
+      ]
+    },
+    {
+      "id": "status-page-state-labels",
+      "title": "Stati, attese e consumo leggibili in chiaro e scuro",
+      "steps": [
+        { "goto": "/" },
+        { "wait": 100 }
+      ],
+      "expect": [
+        { "text": "SMTP_KEY" },
+        { "text": "yano ok t6" },
+        { "text": "42 chiamate · manager cto: 3 interventi" },
+        { "text": "920 000 in / 74 000 out" }
+      ]
+    }
+  ]
+}

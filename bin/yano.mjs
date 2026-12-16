@@ -19,6 +19,8 @@ import * as queueFile from "../src/queue.mjs";
 import * as notify from "../src/notify.mjs";
 import * as whatsapp from "../src/whatsapp.mjs";
 import * as mcp from "../src/mcp.mjs";
+import * as pendingApi from "../src/pending.mjs";
+import * as statuspage from "../src/statuspage.mjs";
 import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
 import * as appsApi from "../src/apps.mjs";
@@ -151,6 +153,10 @@ yano inventory <progetto|task> [--json]  inventario deterministico (exit 2 se in
 yano parity <task> [--json] referto del gate di parità
 yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
 yano mcp key add <nome> [--team <team>] | yano mcp key rm <nome>
+yano pending [--json] [--telegram]   cosa aspetta te, con il comando da lanciare
+yano page                    pagina di stato: accesa/spenta, indirizzo, chiavi
+yano page key add <nome> | yano page key rm <nome>
+yano page serve [--port N] [--host 127.0.0.1]   primo piano (QA e prove)
 yano memory                  memoria degli agenti: stato, indirizzo, ricordi per namespace
 yano memory list [--ns N] [--task ID] [--limit N]   cosa ha scritto yano, e cosa non è ancora salvato (indice locale, anche offline)
 yano memory search "<testo>" [--ns N] [--limit N]    ricerca vera in supermemory
@@ -1635,6 +1641,62 @@ function mcpCommand(sub, action, name, ...rest) {
   } else throw new Error("uso: yano mcp  |  yano mcp key add <nome> [--team <team>]  |  yano mcp key rm <nome>");
 }
 
+function pageArgs(list) {
+  const { values } = splitArgs(list, SPECS.page);
+  const port = values["--port"] === undefined ? statuspage.PORT : Number(values["--port"]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("porta non valida");
+  return { port, host: values["--host"] };
+}
+
+function pendingCommand(...rest) {
+  const { values } = splitArgs(rest, SPECS.pending);
+  const data = pendingApi.collect();
+  if (data.totals.skipped) console.error(`${data.totals.skipped} file non leggibili, saltati`);
+  if (values["--json"]) return console.log(JSON.stringify(pendingApi.json(data.waiting, data.generatedAt), null, 2));
+  const text = pendingApi.telegramText(data.waiting);
+  if (values["--telegram"]) return notify.send(text).then(() => console.log("inviato"));
+  console.log(text);
+}
+
+async function pageCommand(...rest) {
+  const [sub, action, name] = rest;
+  const address = () => mcp.tailscaleAddress();
+  if (sub === "key" && action === "add") {
+    if (!name) throw new Error("uso: yano page key add <nome>");
+    const key = statuspage.addKey(name);
+    console.log(`Chiave "${name}". La vedi solo ora:\n\n  ${key}\n`);
+    console.log(`Indirizzo: http://${address() ?? "<ip-tailscale>"}:${statuspage.PORT}/`);
+    return;
+  }
+  if (sub === "key" && action === "rm") {
+    if (!name) throw new Error("uso: yano page key rm <nome>");
+    statuspage.removeKey(name);
+    console.log(`chiave "${name}" revocata`);
+    return;
+  }
+  if (sub === "serve") {
+    const { port, host } = pageArgs(rest.slice(1));
+    const bind = statuspage.bindHost({ host });
+    if (!bind) throw new Error("Tailscale non è attivo: per una prova locale usa --host 127.0.0.1");
+    // Senza chiavi non c'è pagina da autenticare: su loopback esplicito si serve la demo (dati
+    // finti, sola lettura), così la QA visuale parte. Un host Tailscale senza chiavi resta chiuso.
+    if (!statuspage.readPage().keys.length) {
+      if (host !== "127.0.0.1" && host !== "::1") throw new Error("pagina chiusa: nessuna chiave (yano page key add <nome>)");
+      await statuspage.listenPage({ port, host: bind, open: true, data: () => statuspage.demoData() });
+      console.log(`pagina demo: http://${bind}:${port}/ (dati finti, nessuna chiave; Ctrl-C per fermarla)`);
+      return new Promise(() => {});
+    }
+    await statuspage.listenPage({ port, host: bind });
+    console.log(`pagina di stato: http://${bind}:${port}/ (Ctrl-C per fermarla)`);
+    return new Promise(() => {});
+  }
+  if (sub && sub !== "status") throw new Error("uso: yano page | page key add <nome> | page key rm <nome> | page serve [--port N] [--host 127.0.0.1]");
+  const { keys } = statuspage.readPage();
+  if (!keys.length) return console.log("pagina di stato: chiusa (nessuna chiave: yano page key add <nome>)");
+  console.log(address() ? `pagina di stato: http://${address()}:${statuspage.PORT}/` : "pagina di stato: in attesa (Tailscale non è attivo)");
+  for (const k of keys) console.log(`  ${k.name.padEnd(20)} (${k.createdAt.slice(0, 10)})`);
+}
+
 function demo(target) {
   if (!target) throw new Error("uso: yano demo <cartella>");
   const dir = path.resolve(target);
@@ -1775,6 +1837,8 @@ try {
   else if (cmd === "inventory") inventoryCommand(...args);
   else if (cmd === "parity") await parityCommand(...args);
   else if (cmd === "mcp") mcpCommand(...args);
+  else if (cmd === "pending") await pendingCommand(...args);
+  else if (cmd === "page") await pageCommand(...args);
   else if (cmd === "memory") await memoryCommand(...args);
   else if (cmd === "down") await down();
   else if (cmd === "requirements" || cmd === "install") {

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="30">
+<title>yano — stato</title>
+<link rel="stylesheet" href="/page.css">
+</head>
+<body>
+<header class="top">
+  <h1>yano</h1>
+  <p class="when">aggiornata {{generated}} · si ricarica ogni 30 s</p>
+</header>
+<main>
+  <section id="attese">
+    <h2>In attesa di te</h2>
+    {{waiting}}
+  </section>
+  <section id="coda">
+    <h2>Coda</h2>
+    {{queue}}
+  </section>
+  <section id="task">
+    <h2>Task</h2>
+    {{tasks}}
+  </section>
+</main>
+<footer class="bottom">{{totals}}</footer>
+</body>
+</html>

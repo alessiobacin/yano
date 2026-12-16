@@ -209,6 +209,8 @@ export const SPECS = {
   inventory: { flags: { "--json": false } },
   parity: { flags: { "--json": false } },
   mcp: { flags: { "--team": true } },
+  pending: { flags: { "--json": false, "--telegram": false } },
+  page: { flags: { "--port": true, "--host": true } },
   memory: MEMORY,
   whatsapp: WHATSAPP,
   down: { flags: {} },

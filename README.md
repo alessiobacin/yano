@@ -1116,6 +1116,27 @@ yano mcp key rm telefono
 
 `/mcp`: `send_request`, `read_replies`, `status`, `cancel`. `/mcp/team/<nome>`: `create_task`, `status`, `cancel`, `approve` (solo per i propri task; progetti solo sotto `~/Development`). Una chiave orchestratore equivale a far lavorare Yano sul tuo Mac: trattala come una password.
 
+**Cosa aspetta te** (funziona anche a motore fermo)
+
+```bash
+yano pending                    # approvazioni, credenziali, domande, blocchi, verifiche, coda
+yano pending --json             # la stessa lista in JSON
+yano pending --telegram         # la manda su Telegram, spezzata a 4000 caratteri
+```
+
+Ogni riga finisce con il comando da lanciare; elenco vuoto: `niente in attesa: tutto va avanti da solo`. Legge `~/.yano/tasks/*.json` e `~/.yano/queue.json`, non parla col motore. In chat: `/pending` risponde con lo stesso elenco, senza passare dall'orchestratore. I testi passano da `diary.redact`: i segreti noti e quelli riconoscibili diventano `***`.
+
+**Pagina di stato** (sola lettura, solo Tailscale, con chiave, porta 3100)
+
+```bash
+yano page key add telefono      # stampa la chiave una volta sola e l'indirizzo
+yano page                       # accesa/spenta, indirizzo, chiavi
+yano page key rm telefono
+yano page serve --host 127.0.0.1 --port 3100   # prova locale, primo piano; senza chiavi serve dati finti
+```
+
+Si apre solo sull'indirizzo IPv4 Tailscale e solo con almeno una chiave: senza Tailscale resta chiusa (l'unica eccezione è `--host 127.0.0.1`, mai `0.0.0.0` né la LAN). `?k=<chiave>` fa un `303` e diventa un cookie di sessione di 12 h, `HttpOnly` e `SameSite=Strict`; `Authorization: Bearer <chiave>` vale per `curl`. Mostra task, passi, coda, attese, durata e consumo. Solo `GET`: nessuna approvazione e nessuna modifica dalla pagina, `Cache-Control: no-store`, `nosniff`, `X-Frame-Options: DENY`, CSP senza script. La chiave sta in `~/.yano/page.json` come impronta sha256 (`0600`), si vede una volta sola. Per guardare la pagina senza chiave, senza Tailscale e senza toccare `~/.yano`: `yano page serve --host 127.0.0.1 --port 3100` con l'elenco delle chiavi vuoto — su loopback esplicito serve dati finti, in sola lettura (è la modalità che usa la QA visuale). Su un host Tailscale senza chiavi la pagina resta chiusa.
+
 **Richieste ricorrenti**
 
 ```bash
@@ -1309,6 +1330,9 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano ok`, `yano no`, `yano resume` | verifica di un task unito: conferma e chiude, rifiuta con nota, riesuma un agente o il team |
 | `yano team …`, `model …`, `cli …`, `build` | team e modelli |
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |
+| `yano pending [--json\|--telegram]` | tutto ciò che aspetta te (approvazioni, credenziali, domande, blocchi, verifiche, coda) con il comando da lanciare; funziona a motore fermo |
+| `yano page`, `yano page key add\|rm <nome>`, `yano page serve` | pagina di stato in sola lettura, solo Tailscale e con chiave |
+
 | `yano whatsapp setup\|status\|consent\|optout\|send\|approve\|list\|cancel\|off` | invio WhatsApp per progetto: canale, coda, intervallo e tetto, consenso e opt-out, approvazione dal terminale |
 | `yano memory [status\|list\|search\|retry\|rm\|stats\|start]` | memoria degli agenti: salvati/in attesa/falliti, cosa ha scritto yano, ricerca, recupero e riscrittura, cancellazione a monte, misura, avvio |
 | `yano shots <url>`, `yano demo <cartella>` | screenshot e app di prova |
