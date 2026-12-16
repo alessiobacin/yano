@@ -737,6 +737,20 @@ export function applyModelTask(task, { roles, model, by = "coordinatore" }) {
 }
 
 /**
+ * Ingresso esplicito nella modalità "solo" (decisione del proprietario, registrata): il controllo di indipendenza
+ * non blocca più il task. Quando tornano modelli indipendenti `leaveSolo` rimette le regole.
+ */
+export function enterSolo(task, { by = "proprietario", reason = "" } = {}) {
+  if (task.status !== "running") return { ok: false, error: "il task non è in corso", effects: [] };
+  if (!String(reason).trim()) return { ok: false, error: "serve il motivo", effects: [] };
+  if (task.models?.mode === "solo") return { ok: false, error: "il task è già in modalità solo", effects: [] };
+  task.models = { ...(task.models ?? {}), mode: "solo" };
+  record(task, { type: "models", text: `modalità solo richiesta da ${by}: ${reason}` });
+  log(task, `modalità solo (${by}): ${reason}`);
+  return { ok: true, effects: [] };
+}
+
+/**
  * Uscita dalla modalità "solo": tornati almeno due modelli a pagamento indipendenti, i ruoli di controllo
  * (review, gate) passano a un modello diverso da chi ha scritto i passi che controllano, nel solo snapshot
  * del task. Se il controllo incrociato non si ricostruisce, il task resta com'è. Non rilancia processi:

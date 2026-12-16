@@ -50,3 +50,13 @@ test("uscita da solo: il modello costoso va solo al capo, gli altri ruoli restan
   assert.equal(r.ok, true);
   for (const role of ["reviewer", "qa", "security", "backend"]) assert.notEqual(t.models.agents[role], C, `${role} non deve usare il modello costoso`);
 });
+
+test("enterSolo: serve il motivo, mette il task in solo e lo registra; non due volte", async () => {
+  const engine = await import("../src/engine.mjs");
+  const { loadPlaybook } = await import("../src/config.mjs");
+  const t = engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
+  assert.equal(engine.enterSolo(t, { by: "x", reason: "" }).ok, false);
+  assert.ok(engine.enterSolo(t, { by: "Alessio", reason: "pochi modelli" }).ok);
+  assert.equal(t.models.mode, "solo");
+  assert.equal(engine.enterSolo(t, { by: "x", reason: "y" }).ok, false);
+});

@@ -236,6 +236,7 @@ export const SPECS = {
   retry: { flags: {} },
   extend: { flags: {} },
   "waive": { flags: {} },
+  solo: { flags: {} },
   ok: { flags: {} },
   no: { flags: {} },
   resume: { flags: {} },

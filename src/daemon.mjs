@@ -2839,6 +2839,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       try { remember(task, memory.entries.decision(task, { what: "rinuncia QA visuale", text: String(reason ?? "") })); } catch { /* idem */ }
       return apply(task, engine.waiveVisual(task, { by, reason }));
     },
+    // Modalità solo decisa dal proprietario: il controllo di indipendenza non blocca; poi riprende i passi bloccati.
+    async solo({ taskId, reason, by }) {
+      const task = need(taskId);
+      const r = engine.enterSolo(task, { by, reason });
+      if (!r.ok) throw new Error(r.error);
+      save(task);
+      return apply(task, engine.retry(task, `modalità solo: ${reason}`));
+    },
     async retry({ taskId, note }) {
       const task = need(taskId);
       if (note) {
