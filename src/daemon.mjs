@@ -2398,6 +2398,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         outcomes.push({ id: job.id, status: "started", taskId: job.taskId });
       } catch (err) {
         if (err?.env) { envFailed = true; outcomes.push({ id: job.id, status: "env", message: String(err.message) }); }
+        // Lancio rimandato (motore da aggiornare): il task esiste già e ripartirà da solo, la voce non si perde.
+        else if (err?.postponed && tasks.has(job.taskId)) outcomes.push({ id: job.id, status: "started", taskId: job.taskId });
         else outcomes.push({ id: job.id, status: "stopped", reason: String(err.message).split("\n")[0] });
       }
     }
