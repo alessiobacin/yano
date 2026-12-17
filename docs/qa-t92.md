@@ -1,8 +1,9 @@
 # QA — Collegamento del telefono Android (task t92)
 
-Commit provato: `728d1524a` (`yano(backend): Collegamento del telefono Android`), piano `d2d9174ab`.
-(Giro 0 precedente: `8e3f73d09`; fra i due sono arrivati i ritocchi R1–R5 sulla gestione del token di
-lancio, il deadline del ramo ARC e la normalizzazione del timestamp. Ricontrollati tutti qui.)
+Commit provato: `962519836` (`yano(backend): Collegamento del telefono Android`), piano `d2d9174ab`.
+(Giri precedenti: `8e3f73d09` → `728d1524a` con i ritocchi R1–R5 su token di lancio, deadline ARC e
+timestamp; poi merge da main e fix backend su `src/herdr.mjs` per la regressione SECRET_ENV. Tutto
+ricontrollato qui.)
 Ambiente: container Linux, Node 24, HOME/TMPDIR su directory temporanee isolate (`/work/tmp/t92-*`).
 
 Il passo `frontend` è escluso dal contratto: nessuna UI web, nessuna pagina. La QA visuale
@@ -35,8 +36,8 @@ Blocco broker — `node --test --test-force-exit --test-timeout=60000 --test-con
 → **124 pass, 0 fail** (~16,5 s).
 
 Blocco yano — `node --import ./test/scrub-env.mjs --test …`:
-`vault-cli`, `vault`, `secrets`, `daemon`, `readme` → **43 pass, 0 fail** (~15,9 s).
-In più `test/cli-args.test.mjs` → 59 pass, 0 fail.
+`vault-cli`, `vault`, `secrets`, `daemon`, `readme`, `cli-args` → **108 pass, 0 fail** (~15,6 s).
+In più `test/daemon-box.test.mjs` (regressione del fix herdr) → 2 pass, 0 fail.
 
 ### 3. Avvio reale del broker (smoke)
 
@@ -56,8 +57,8 @@ Broker avviato davvero su porta effimera: `/v1/health` senza token → `401 UNAU
 - **R4/R5 — stato onesto senza dispositivo**: nessun esito inventato; i casi restano coperti da
   `broker/test/mfa-push.test.mjs` e `broker/test/android-mcp.test.mjs`.
 
-Blocco broker (9 file) → **124 pass, 0 fail**. Blocco yano (5 file) → **43 pass, 0 fail**.
-`test/cli-args.test.mjs` → **59 pass, 0 fail**. Script criteri → **7 PASS**.
+Blocco broker (9 file) → **124 pass, 0 fail**. Blocco yano (6 file) → **108 pass, 0 fail**.
+`test/daemon-box.test.mjs` → 2 pass, 0 fail. Script criteri → **7 PASS**.
 
 ## Cosa non ho provato
 
@@ -71,6 +72,16 @@ Blocco broker (9 file) → **124 pass, 0 fail**. Blocco yano (5 file) → **43 p
   `tailscale cert`.
 - **QA visuale / browser**: non applicabile (nessuna UI, `frontend:"nessuna"`). Nessuno screenshot, e
   nessun file `.yano/visual/*.md` per questo passo.
+
+### 5. Fix backend SECRET_ENV su `src/herdr.mjs` (giro corrente, `962519836`)
+
+Il backend ha corretto una regressione del fix B1: spostare incondizionatamente `YANO_MCP` nel file
+0600 generava un `--env-file` col percorso del Mac dentro il `docker exec` anche senza segreti
+(`YANO_MCP='{}'` è sempre presente). Aggiunta la guardia `trivial()`: valore vuoto o `'{}'` resta in
+`env`; solo i valori sensibili finiscono nel file. Provato direttamente con `launchScript`:
+- MCP vuoto `'{}'` → **nessun** `--env-file`, **nessun** file `.secrets`, nessun percorso Mac in argv;
+- MCP con bearer → `--env-file` presente, token **solo** nel file 0600, assente dallo script/argv.
+`test/daemon-box.test.mjs` → 2/2 verdi (era il test rosso del reviewer).
 
 ## Difetti
 
