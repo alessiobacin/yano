@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path';
 import { YError } from './errors.mjs';
 import { seedBytes } from './mfa/totp.mjs';
 import { assertSafePattern } from './mfa/rules.mjs';
+import { tailnetOrigin } from './mfa/tailnet.mjs';
 
 // v13: maiuscole ammesse (i server si chiamano COMMON), resto invariato
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -101,6 +102,7 @@ const ENV_NAME_RE = /^[A-Z][A-Z0-9_]{1,80}$/;
 const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 const PATH_RE = /^\/[A-Za-z0-9._~\-/*]*$/;
 const DB_ENGINES = new Set(['postgres', 'mongodb']);
+const TOOL_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
 function bool(value, field, def) {
   if (value === undefined) return def;
@@ -112,6 +114,17 @@ function secretText(value, field, max) {
   if (typeof value !== 'string' || !value) throw new YError('BAD_REQUEST', `campo mancante: ${field}`);
   if (Buffer.byteLength(value) > max) throw new YError('BAD_REQUEST', `${field}: massimo ${max} byte`);
   return value;
+}
+
+/** MCP remoto ristretto: elenco chiuso di tool, solo tailnet, solo ruoli autorizzati. */
+function normalizeMcp(mcp) {
+  if (typeof mcp !== 'object' || Array.isArray(mcp) || mcp === null) throw new YError('BAD_REQUEST', 'mcp non valido: serve {tools, …}');
+  const raw = mcp.tools;
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 64) throw new YError('BAD_REQUEST', 'mcp.tools deve avere tra 1 e 64 nomi');
+  // niente wildcard né prefissi: un nome o non c'è
+  const tools = [...new Set(raw.map((t) => String(t)))];
+  for (const t of tools) if (!TOOL_RE.test(t)) throw new YError('BAD_REQUEST', `tool non valido: ${t}`);
+  return { tools, tailnetOnly: bool(mcp.tailnetOnly, 'mcp.tailnetOnly', false), agentOnly: bool(mcp.agentOnly, 'mcp.agentOnly', false) };
 }
 
 /** api: origine fissa, autenticazione inserita dal broker, metodi/percorsi/limite dichiarati. */
@@ -143,7 +156,7 @@ function normalizeApi(def) {
   const windowSec = rateIn.windowSec ?? 60;
   if (!Number.isInteger(max) || max < 1 || max > 10000) throw new YError('BAD_REQUEST', 'rate.max deve essere tra 1 e 10000');
   if (!Number.isInteger(windowSec) || windowSec < 1 || windowSec > 86400) throw new YError('BAD_REQUEST', 'rate.windowSec deve essere tra 1 e 86400');
-  return {
+  const out = {
     kind: 'api',
     origin,
     auth: outAuth,
@@ -152,6 +165,16 @@ function normalizeApi(def) {
     rate: { max, windowSec },
     allowPrivate: bool(def.allowPrivate, 'allowPrivate', false),
   };
+  // assenza di mcp = proxy generico di oggi, nessun campo in più
+  if (def.mcp !== undefined) out.mcp = normalizeMcp(def.mcp);
+  if (out.mcp?.tailnetOnly) {
+    if (!out.allowPrivate) throw new YError('BAD_REQUEST', 'mcp.tailnetOnly richiede allowPrivate:true');
+    // hostname, MagicDNS, LAN, loopback, IPv4-mapped: nessuno è un indirizzo della tailnet
+    if (!tailnetOrigin(origin)) {
+      throw new YError('BAD_REQUEST', 'mcp.tailnetOnly: l origine deve essere un IP letterale della tailnet (100.64.0.0/10 o fd7a:115c:a1e0::/48)');
+    }
+  }
+  return out;
 }
 
 /** db: il broker si autentica al posto dell'agente; in sola lettura finché l'utente non dice il contrario. */
@@ -278,6 +301,8 @@ export function normalizeMfa(mfa) {
     timeoutSec: int(p.timeoutSec, 'mfa.push.timeoutSec', 90, 5, 600),
     clockSkewSec: int(p.clockSkewSec, 'mfa.push.clockSkewSec', 60, 0, 600),
   };
+  // titolo del bottone da premere: esatto, mai il primo che capita
+  if (p.approveAction !== undefined) out.push.approveAction = secretText(p.approveAction, 'mfa.push.approveAction', 200);
   return out;
 }
 

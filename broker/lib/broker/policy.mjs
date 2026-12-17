@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { YError } from '../errors.mjs';
 
 const TEAM_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const AGENT_RE = /^[a-z0-9][a-z0-9-]{0,31}\/[a-z0-9][a-z0-9-]{0,31}$/;
 const SECRET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/; // v13: maiuscole ammesse
 
 export const policyFile = (home) => join(home, 'policy.json');
@@ -45,6 +46,22 @@ function secretNames(list) {
   return names;
 }
 
+function agentName(agent) {
+  if (!AGENT_RE.test(String(agent ?? ''))) throw new YError('BAD_REQUEST', `nome dell agente non valido: ${agent} (serve team/ruolo)`);
+  return agent;
+}
+
+/** Ruoli autorizzati (`team/ruolo`): stessi nomi di segreto dei team, nessun web. */
+function agentRules(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new YError('BAD_REQUEST', 'agents deve essere un oggetto');
+  const out = {};
+  for (const [agent, rules] of Object.entries(input)) {
+    agentName(agent);
+    out[agent] = { secrets: secretNames(rules?.secrets ?? []) };
+  }
+  return out;
+}
+
 /** Normalizza l'identità `orchestrator`: permessi propri, `web` sempre false. */
 function orchestratorRules(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new YError('BAD_REQUEST', 'orchestrator deve essere un oggetto');
@@ -66,6 +83,7 @@ export function validatePolicy(input = {}) {
   const out = { version: 1, default: 'deny', teams };
   // assente = com'era: nessuna chiave in più nel file
   if (input.orchestrator !== undefined) out.orchestrator = orchestratorRules(input.orchestrator);
+  if (input.agents !== undefined) out.agents = agentRules(input.agents);
   return out;
 }
 
@@ -79,10 +97,11 @@ export function savePolicy(home, policy) {
   return normalized;
 }
 
-export function grant(home, team, secrets) {
+/** `reserved` sono i nomi `mcp.agentOnly`: non vanno mai ai team, nemmeno se già presenti. */
+export function grant(home, team, secrets, reserved = []) {
   const policy = loadPolicy(home);
   const rules = (policy.teams[team] ??= { secrets: [], web: false });
-  rules.secrets = secretNames([...rules.secrets, ...secrets]);
+  rules.secrets = secretNames([...rules.secrets.filter((s) => !reserved.includes(s)), ...secrets.filter((s) => !reserved.includes(s))]);
   return savePolicy(home, policy);
 }
 
@@ -116,13 +135,44 @@ export function setWeb(home, team, allowed) {
   return savePolicy(home, policy);
 }
 
+// --- Permessi per singolo ruolo: il team da solo non apre un segreto agentOnly ---
+
+export function grantAgent(home, agent, secrets) {
+  const policy = loadPolicy(home);
+  const rules = policy.agents ?? (policy.agents = {});
+  const rec = (rules[agent] ??= { secrets: [] });
+  rec.secrets = secretNames([...rec.secrets, ...secrets]);
+  return savePolicy(home, policy);
+}
+
+export function revokeAgent(home, agent, secrets) {
+  const policy = loadPolicy(home);
+  const rules = policy.agents?.[agent];
+  if (!rules) return policy;
+  rules.secrets = secrets.includes('*') ? [] : rules.secrets.filter((s) => s !== '*' && !secrets.includes(s));
+  return savePolicy(home, policy);
+}
+
 // --- Token: il broker vede solo gli hash, yano tiene il valore per il container ---
 
 const hashToken = (token) => createHash('sha256').update(token).digest('hex');
 
 function readTokens(home) {
   const data = readJson(tokensFile(home), {});
-  return { version: 1, teams: data.teams ?? {}, host: data.host ?? null, orchestrator: data.orchestrator ?? null };
+  return { version: 1, teams: data.teams ?? {}, host: data.host ?? null, orchestrator: data.orchestrator ?? null, agents: data.agents ?? {} };
+}
+
+/** Token del ruolo (es. `dev/backend`): hash nel broker, valore in chiaro accanto come per i team. */
+export function addAgentToken(home, agent) {
+  agentName(agent);
+  const tokens = readTokens(home);
+  const token = randomBytes(24).toString('base64url');
+  tokens.agents[agent] = { hash: hashToken(token), createdAt: new Date().toISOString() };
+  writeJson(tokensFile(home), tokens);
+  const plain = readJson(agentTokensFile(home), {});
+  plain[agent] = token;
+  writeJson(agentTokensFile(home), plain);
+  return { token };
 }
 
 /** Nuovo token per il team (sostituisce il precedente): mostrato una volta, hash nel broker. */
@@ -197,15 +247,26 @@ function matches(hash, token) {
 export function authenticate({ home, token }) {
   if (!token || typeof token !== 'string') return null;
   const tokens = readTokens(home);
+  const policy = loadPolicy(home);
   if (tokens.host && matches(tokens.host.hash, token)) return { client: 'host', kind: 'host', team: null, allow: ['*'], web: true };
   // L'orchestratore ha permessi propri: senza voce nella policy vale niente, e il web è sempre negato.
   if (tokens.orchestrator && matches(tokens.orchestrator.hash, token)) {
-    const rules = loadPolicy(home).orchestrator;
+    const rules = policy.orchestrator;
     return { client: 'orchestrator', kind: 'orchestrator', team: null, allow: rules?.secrets ?? [], web: false };
+  }
+  // Ruolo di un team: i permessi ordinari del team più i grant espliciti del ruolo.
+  for (const [agent, rec] of Object.entries(tokens.agents)) {
+    if (!matches(rec.hash, token)) continue;
+    // i permessi ordinari del team si uniscono, ma per `agentOnly` conta solo `agentAllow`
+    const rules = policy.agents?.[agent] ?? { secrets: [] };
+    const team = agent.split('/')[0];
+    const teamRules = policy.teams[team];
+    const union = teamRules?.secrets.includes('*') ? ['*'] : [...new Set([...(teamRules?.secrets ?? []), ...rules.secrets])];
+    return { kind: 'agent', client: `agent:${agent}`, team, agent, allow: union, agentAllow: rules.secrets, web: teamRules?.web === true };
   }
   for (const [team, rec] of Object.entries(tokens.teams)) {
     if (!matches(rec.hash, token)) continue;
-    const rules = loadPolicy(home).teams[team];
+    const rules = policy.teams[team];
     if (!rules) return null; // team senza regole: negato tutto
     return { client: `team:${team}`, kind: 'team', team, allow: rules.secrets, web: rules.web === true };
   }

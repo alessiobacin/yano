@@ -256,16 +256,34 @@ Metodi:
 | `totp` | genera il codice dal seed cifrato (RFC 6238) e lo digita | `424 MFA_UNAVAILABLE` se il seed manca |
 | `email` | legge via **IMAP+TLS** la posta del mittente dichiarato entro `maxAgeSec` | `503 MFA_CODE_NOT_FOUND`, `409 MFA_CODE_AMBIGUOUS` |
 | `sms` | riceve il webhook di un gateway sul telefono (`/v1/hooks/sms/{servizio}`), estrae il codice e lo usa **una volta** | `503 MFA_CODE_NOT_FOUND` |
-| `push` | approva la notifica che il **servizio** ha già inviato, via Android MCP, solo per `app` + sottostringa di testo in allowlist | `424 MFA_UNAVAILABLE` senza telefono, `403 MFA_APPROVAL_DENIED` se rifiuti, `504 TIMEOUT` |
+| `push` | approva la notifica che il **servizio** ha già inviato, via Android MCP, solo per `app` + sottostringa di testo in allowlist | `424 MFA_UNAVAILABLE` senza telefono, `403 MFA_APPROVAL_DENIED` se rifiuti (solo ramo legacy), `502 MFA_RESOLVER_FAILED` se l'azione è ambigua, `504 TIMEOUT` |
 
 Regole che non cambiano:
 
 - Vale **solo** per i servizi registrati e presenti in `allow` per il token dell'agente.
 - `mfa.push.mcp` è il nome di un segreto **`api`** del vault: il broker lo usa per sé, non va concesso a
   nessun team.
+- Con **ARC 1.13.0** il ramo push si riconosce da `tools/list`: se ci sono
+  `android_notification_list` e `android_notification_action` si usa l'adattatore nuovo
+  (`androidmcp.mjs`), altrimenti resta il ramo legacy (`get_device_status`/`wait_notification`/
+  `approve_notification`). `mfa.push.approveAction` è il titolo **esatto** del bottone: senza, è
+  ammesso un solo bottone non testuale, mai il primo di molti. Una notifica sparita vale come timeout:
+  ARC non espone un esito di diniego.
+- Un segreto `api` con il blocco `mcp` è usabile **solo** da `/v1/mcp-http/<nome>`: `tools/list`
+  mostra i soli tool dichiarati, un `tools/call` fuori elenco risponde `403` **senza** arrivare
+  all'upstream, e `/v1/http` risponde `409 USAGE_UNDECLARED` per non aggirare il filtro. Con
+  `tailnetOnly` l'origine deve essere un IP letterale della tailnet, controllato anche a ogni
+  richiesta.
+- `agentOnly`: il segreto si apre solo col grant del **ruolo** (`yano vault allow dev/backend …`),
+  non col token del team né con un `*`. La guida completa è
+  [`docs/android-phone.md`](../docs/android-phone.md).
 - Il listener dei webhook SMS sta **solo sulla tailnet** (`YSECRET_HOOKS_BIND` dentro
   `100.64.0.0/10` o `fd7a:115c:a1e0::/48`): su loopback e sul socket unix la rotta risponde `404`,
   e un bind fuori range fa fallire l'avvio. La firma HMAC del gateway resta obbligatoria.
+- Il gateway SMS richiede webhook **HTTPS**: col bind attivo servono `YSECRET_HOOKS_TLS_CERT` e
+  `YSECRET_HOOKS_TLS_KEY` (certificato `tailscale cert` del nome MagicDNS del Mac, chiave 0600). Se
+  mancano o non si leggono il broker **non parte**; certificato o chiave senza bind sono un errore di
+  configurazione. Nessuna verifica TLS viene mai disattivata.
 - Nessun codice viene salvato su disco: solo in memoria del processo, monouso.
 - Il registro (`audit.log`) annota `mfa:"<metodo>"` e l'esito, **mai** il codice, il seed o la chiave.
 - Nessuna funzione crea account o aggira CAPTCHA/anti-bot: se il metodo non c'è o non riesce, il login

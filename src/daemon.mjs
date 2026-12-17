@@ -147,6 +147,22 @@ export function prepareOrchestrator({ runtime, promptSource, owner = "", model, 
   return { script, promptFile, agentDir, env: envMap };
 }
 
+/**
+ * Il token del broker non passa mai da argv: dentro un container `launchScript` lo serializza in `-e`
+ * e chiunque legge /proc. Lo si sposta nel file 0600 dei segreti, che è già il canale riservato.
+ * `YANO_MCP` porta il bearer del broker negli header, quindi stesso trattamento.
+ */
+export function splitBrokerEnv(env, vaultInfo, secrets = {}) {
+  const clean = { ...env };
+  const hidden = { ...secrets };
+  if (vaultInfo?.token) {
+    hidden.YANO_VAULT_URL = vaultInfo.url;
+    hidden.YANO_VAULT_TOKEN = vaultInfo.token;
+    if (clean.YANO_MCP) { hidden.YANO_MCP = clean.YANO_MCP; delete clean.YANO_MCP; }
+  }
+  return { env: clean, secrets: hidden };
+}
+
 export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {}, capAdvisor = askAdvisor } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
@@ -1470,7 +1486,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // La sessione pi è quella del passo che l'agente sta per ricevere.
     const step = task.assignments?.[role]?.step;
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
-    const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url());
+    const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url(), role);
     const command = herdr.agentCommand({ id, role, step, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
     // L'agente non vede la HOME del motore: la chiave di supermemory (`~/.supermemory/...`) non è
     // raggiungibile per costruzione, non per una blacklist di comandi. Il container ha già la sua.
@@ -1485,8 +1501,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Nel container l'indirizzo e il token li mette box.mjs; sul Mac questo helper.
       ...(task.box || task.memory?.enabled !== true ? {} : memoryAgentEnv(task.team)),
     });
-    if (!task.box && vaultInfo) Object.assign(command.env, { YANO_VAULT_URL: vaultInfo.url, YANO_VAULT_TOKEN: vaultInfo.token });
-    const script = herdr.launchScript({ ...command, secrets });
+    // Stesso token del ruolo sul Mac e dentro il docker exec; argv resta pulito (vedi splitBrokerEnv).
+    const launched = splitBrokerEnv(command.env, vaultInfo, secrets);
+    const script = herdr.launchScript({ ...command, env: launched.env, secrets: launched.secrets });
     task.tabs ??= {};
     // La tab di Herdr sta sul Mac: per un task nel container parte dal progetto.
     // step dice con quale sessione è stata aperta: se cambia, va riaperta (vedi dispatch).

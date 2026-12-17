@@ -208,3 +208,74 @@ test('sms: la chiave di firma del gateway arriva da stdin, mai in output', () =>
   assert.ok(!r.stdout.includes(key));
   assert.ok(!yano(['list']).stdout.includes(key));
 });
+
+// --- t79: telefono Android, flag MCP e permessi del singolo ruolo ---
+
+const ARC_KEY = ['k', 'arc', 'cli', '0001'].join('-');
+const ARC_TOOLS = 'android_notification_list,android_notification_action';
+const arcAdd = (extra = []) => ['add', 'ANDROID_PHONE', '--kind', 'api', '--origin', 'http://100.64.0.7:8080',
+  '--header', 'Authorization', '--scheme', 'Bearer', '--methods', 'POST', '--paths', '/mcp', '--allow-private',
+  '--tailnet-only', '--agent-only', '--mcp-tools', ARC_TOOLS, '--password-stdin', ...extra];
+
+test('mcp: flag dei tool, tailnet obbligatoria, merge parziale che conserva i flag', async () => {
+  const added = yano(arcAdd(), { input: `${ARC_KEY}\n` });
+  assert.equal(added.status, 0, added.stderr);
+  assert.ok(!added.stdout.includes(ARC_KEY), 'la chiave non compare in output');
+  // elenco di tool non valido: wildcard e voci vuote rifiutate
+  for (const tools of ['*', 'android_*']) {
+    const bad = yano(['add', 'ALTRO_PHONE', '--kind', 'api', '--origin', 'http://100.64.0.8:8080', '--header', 'X', '--methods', 'POST', '--paths', '/mcp', '--allow-private', '--mcp-tools', tools, '--password-stdin'], { input: 'k\n' });
+    assert.notEqual(bad.status, 0, tools);
+  }
+  // con --tailnet-only una LAN non si salva
+  const lan = yano(['add', 'ALTRO_PHONE', '--kind', 'api', '--origin', 'http://192.168.1.5:8080', '--header', 'X', '--methods', 'POST', '--paths', '/mcp', '--allow-private', '--tailnet-only', '--mcp-tools', ARC_TOOLS, '--password-stdin'], { input: 'k\n' });
+  assert.notEqual(lan.status, 0);
+  assert.match(lan.stderr, /tailnet/);
+
+  // edit parziale: i flag non si perdono e la chiave resta quella custodita
+  const edited = yano(['edit', 'ANDROID_PHONE', '--mcp-tools', 'android_notification_list']);
+  assert.equal(edited.status, 0, edited.stderr);
+  const vault = await import('../src/vault.mjs');
+  assert.deepEqual(vault.secret('ANDROID_PHONE').mcp, { tools: ['android_notification_list'], tailnetOnly: true, agentOnly: true });
+  assert.ok(!yano(['list']).stdout.includes(ARC_KEY));
+  yano(['edit', 'ANDROID_PHONE', '--mcp-tools', ARC_TOOLS]);
+});
+
+test('ruoli: grant al team rifiutato, token del ruolo mostrato una volta, deny immediato', () => {
+  // un segreto riservato agli agenti non si apre al team intero
+  const teamGrant = yano(['allow', 'dev', 'ANDROID_PHONE']);
+  assert.notEqual(teamGrant.status, 0);
+  assert.match(teamGrant.stderr, /riservato ai singoli ruoli/);
+  // ruolo inesistente: nessun permesso a nessuno
+  assert.notEqual(yano(['allow', 'dev/nonesiste', 'ANDROID_PHONE']).status, 0);
+
+  const granted = yano(['allow', 'dev/backend', 'ANDROID_PHONE']);
+  assert.equal(granted.status, 0, granted.stderr);
+  assert.match(granted.stdout, /dev\/backend: ANDROID_PHONE/);
+  const token = /token di dev\/backend[^\n]*\n\n\s+(\S+)/.exec(granted.stdout)?.[1];
+  assert.ok(token && token.length > 20, 'il token del ruolo va mostrato una volta');
+  // il valore non sta nei file che leggono il broker né nel diario
+  const tokens = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, 'broker', 'tokens.json'), 'utf8'));
+  const plain = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, 'broker', 'agent-tokens.json'), 'utf8'));
+  assert.equal(tokens.agents['dev/backend'].hash.length, 64);
+  assert.equal(plain['dev/backend'], token);
+  assert.ok(!JSON.stringify(tokens).includes(token), 'il broker vede solo l\'hash');
+  const policy = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, 'broker', 'policy.json'), 'utf8'));
+  assert.deepEqual(policy.agents['dev/backend'].secrets, ['ANDROID_PHONE']);
+  assert.ok(!JSON.stringify(policy).includes(token), 'la policy non contiene credenziali');
+  // il token già esistente non si ristampa
+  assert.match(yano(['token', 'dev/backend']).stderr, /esiste già/);
+  const rotated = yano(['token', 'dev/backend', '--rotate']);
+  assert.equal(rotated.status, 0, rotated.stderr);
+  const fresh = /token di dev\/backend[^\n]*\n\n\s+(\S+)/.exec(rotated.stdout)?.[1];
+  assert.ok(fresh && fresh !== token, 'la rotazione cambia il token');
+  // e nessuno dei due finisce nel registro o nell'elenco
+  const audit = yano(['audit', '10']);
+  for (const value of [token, fresh]) {
+    assert.ok(!audit.stdout.includes(value));
+    assert.ok(!yano(['list']).stdout.includes(value));
+  }
+  // deny del ruolo: il permesso sparisce senza toccare quelli del team
+  assert.match(yano(['deny', 'dev/backend', 'ANDROID_PHONE']).stdout, /dev\/backend: -/);
+  const after = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, 'broker', 'policy.json'), 'utf8'));
+  assert.deepEqual(after.agents['dev/backend'].secrets, []);
+});

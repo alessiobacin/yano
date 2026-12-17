@@ -20,3 +20,12 @@ test("README: chi approva, backup e rollback, limiti", () => {
   assert.match(readme, /\/health\/environments/);
   assert.match(readme, /stesso commit/);
 });
+
+test("README: telefono Android, link alla guida e limiti dichiarati", () => {
+  assert.match(readme, /docs\/android-phone\.md/);
+  assert.match(readme, /GPL-3\.0-or-later/);
+  assert.match(readme, /Apache-2\.0/);
+  // la prova reale è dell'utente: nessun test la dichiara fatta
+  assert.match(readme, /127\.0\.0\.1/);
+  assert.ok(!/NODE_TLS_REJECT_UNAUTHORIZED|rejectUnauthorized:\s*false/i.test(readme));
+});

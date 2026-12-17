@@ -107,8 +107,12 @@ test("avvio: prompt, script e strumenti vivono nel runtime, niente sandbox di si
   assert.ok(script.includes(`'--tools' '${herdr.ORCHESTRATOR_TOOLS.join(",")}'`), "--tools non è l'elenco unico");
   assert.ok(!script.includes(KEY), "la chiave del gateway non deve comparire nel comando");
   for (const bad of ["LLMPROXY_API_KEY", "DOCKER_HOST", "SSH_AUTH_SOCK", "HERDR_SOCKET", "DOCKER_CONTEXT"]) assert.doesNotMatch(script, new RegExp(bad));
-  assert.match(script, /YANO_VAULT_TOKEN/);
+  // Il token del broker non sta in argv: viaggia solo nel file 0600 che lo script sorgiuto (t92 B1).
+  assert.doesNotMatch(script, /YANO_VAULT_TOKEN/);
   assert.match(script, /PI_CODING_AGENT_DIR=/);
+  const secretFile = plan.script.replace(/\.sh$/, ".secrets");
+  assert.equal(fs.statSync(secretFile).mode & 0o777, 0o600);
+  assert.match(fs.readFileSync(secretFile, "utf8"), /YANO_VAULT_TOKEN=/);
 });
 
 test("permessi del runtime dell'orchestratore: dir 0700 e file 0600", () => {

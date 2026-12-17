@@ -286,6 +286,9 @@ yano mcp key add telefono
 yano mcp key add monitoraggio --team remediation
 yano mcp key rm telefono
 
+# telefono Android per 2FA push e SMS: guida e prova con l'utente
+# docs/android-phone.md
+
 yano cron                      # elenco
 yano cron add "0 9 * * 1" "Fammi il riepilogo della settimana"
 yano cron add "09:00" "Controlla la coda"

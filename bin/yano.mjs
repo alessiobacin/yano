@@ -139,10 +139,11 @@ yano projects                cartelle che l'orchestratore può leggere (yano pro
 yano vault list              nomi, destinazioni, usabilità e team autorizzati
 yano vault edit <nome> [opzioni] [--password-stdin]   modifica destinazione o credenziale
 yano vault rm <nome>         elimina
-yano vault allow <team> <segreto…|*>         concede (crea il token del container se manca)
-yano vault deny <team> <segreto…|*>          revoca
+yano vault allow <team|team/ruolo> <segreto…|*>  concede (crea il token se manca; un segreto
+                                             mcp.agentOnly va solo a team/ruolo)
+yano vault deny <team|team/ruolo> <segreto…|*>   revoca
 yano vault web <team> on|off                 concede o nega il login web
-yano vault token <team> | --host | --rotate  mostra una volta il token del container
+yano vault token <team|team/ruolo> | --host | --rotate  mostra una volta il token del container
 yano vault hostkey add <host[:porta]>        host key da stdin (formato known_hosts)
 yano server add <nome> [--host …] [--user …] [--auth key|password] [--key-file …] [--sudo password|nopasswd]
                              prepara il server per gli agenti: utente deploy, chiave, sudo chiuso
@@ -1238,11 +1239,12 @@ const SECRET_FLAGS = {
   "--secret": "secret", "--from": "from", "--mailbox": "mailbox", "--code-pattern": "codePattern",
   "--max-age": "maxAgeSec", "--sender": "sender", "--max-skew": "maxSkewSec", "--ttl": "codeTtlSec",
   "--mcp": "mcp", "--app": "app", "--text": "textPattern", "--timeout": "timeoutSec", "--skew": "clockSkewSec",
+  "--approve-action": "approveAction", "--mcp-tools": "mcpTools",
   "--use-program": "useProgram", "--use-env": "useEnv", "--use-mode": "useMode", "--use-args": "useArgs", "--use-cwd": "useCwd", "--allow-args": "allowArgs",
   // yano vault use: gli stessi campi con i nomi brevi del contratto
   "--program": "useProgram", "--env": "useEnv", "--mode": "useMode", "--args": "useArgs", "--cwd": "useCwd",
 };
-const BOOL_FLAGS = new Set(["--password-stdin", "--rotate", "--host-token", "--allow-private", "--tls", "--no-tls", "--read-only", "--writable", "--seed-stdin", "--key-stdin", "--clear"]);
+const BOOL_FLAGS = new Set(["--password-stdin", "--rotate", "--host-token", "--allow-private", "--tls", "--no-tls", "--read-only", "--writable", "--seed-stdin", "--key-stdin", "--clear", "--tailnet-only", "--agent-only"]);
 
 function secretFlags(argv) {
   const out = {};
@@ -1317,6 +1319,13 @@ async function secretDef(f, { partial = false, kind: fallbackKind } = {}) {
       def.rate = { max, windowSec };
     }
     if (f["allow-private"]) def.allowPrivate = true;
+    // MCP remoto ristretto: elenco chiuso di tool, solo tailnet, solo ruoli autorizzati
+    if (f.mcpTools !== undefined || f["tailnet-only"] || f["agent-only"]) {
+      def.mcp = {};
+      if (f.mcpTools !== undefined) def.mcp.tools = splitList(f.mcpTools);
+      if (f["tailnet-only"]) def.mcp.tailnetOnly = true;
+      if (f["agent-only"]) def.mcp.agentOnly = true;
+    }
     return def;
   }
   if (kind === "db") {
@@ -1351,6 +1360,14 @@ async function secretDef(f, { partial = false, kind: fallbackKind } = {}) {
 const teamOrThrow = (team) => {
   if (!team || (team !== "orchestrator" && !existsTeam(team))) throw new Error(`team sconosciuto: ${team ?? "(nessuno)"}`);
   return team;
+};
+
+// `team/ruolo`: il ruolo deve esistere nel team.json, altrimenti si concede a nessuno
+const roleOrThrow = (team, role) => {
+  teamOrThrow(team);
+  const known = Object.keys(loadTeam(team).agents ?? {});
+  if (!role || !known.includes(role)) throw new Error(`ruolo sconosciuto: ${team}/${role} (ruoli: ${known.join(", ") || "nessuno"})`);
+  return `${team}/${role}`;
 };
 
 const orchestratorRuntime = () => path.join(process.env.YANO_WORK || path.join(os.homedir(), "yano-work"), "orchestrator");
@@ -1424,7 +1441,7 @@ async function vaultCommand(sub, ...rest) {
   if (sub === "list") {
     const items = vault.list();
     if (!items.length) return console.log("nessun segreto: yano vault add <nome>");
-    for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(7)} ${s.target.padEnd(38)} agents: ${s.agents ? "sì" : "no"}   team: ${s.teams.join(", ") || "-"}`);
+    for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(7)} ${s.target.padEnd(38)} agents: ${s.agents ? "sì" : "no"}   team: ${s.teams.join(", ") || "-"}${s.roles?.length ? `   ruoli: ${s.roles.join(", ")}` : ""}${s.agentOnly ? "   (solo ruoli)" : ""}`);
     console.log(`\nCassaforte: ${vault.home} (i valori non vengono mai mostrati)`);
     return;
   }
@@ -1452,7 +1469,7 @@ async function vaultCommand(sub, ...rest) {
     } else if (method === "sms") {
       mfa = { method, sms: { sender: f.sender, codePattern: f.codePattern, maxSkewSec: num(f.maxSkewSec), codeTtlSec: num(f.codeTtlSec), signingKey: await secretValue("chiave di firma del gateway SMS") } };
     } else if (method === "push") {
-      mfa = { method, push: { mcp: f.mcp, app: f.app, textPattern: f.textPattern, timeoutSec: num(f.timeoutSec), clockSkewSec: num(f.clockSkewSec) } };
+      mfa = { method, push: { mcp: f.mcp, app: f.app, textPattern: f.textPattern, timeoutSec: num(f.timeoutSec), clockSkewSec: num(f.clockSkewSec), approveAction: f.approveAction } };
     } else {
       throw new Error(`metodo sconosciuto: ${method} (totp, email, sms, push)`);
     }
@@ -1480,11 +1497,33 @@ async function vaultCommand(sub, ...rest) {
     return;
   }
   if (sub === "allow" || sub === "deny") {
-    const [team, ...names] = rest;
-    if (!team || !names.length) throw new Error(`uso: yano vault ${sub} <team> <segreto…|*>`);
-    teamOrThrow(team);
-    const existing = new Set(vault.list().map((s) => s.name));
+    const [who, ...names] = rest;
+    if (!who || !names.length) throw new Error(`uso: yano vault ${sub} <team|team/ruolo> <segreto…|*>`);
+    const items = vault.list();
+    const existing = new Set(items.map((s) => s.name));
     for (const name of names) if (name !== "*" && !existing.has(name)) throw new Error(`segreto sconosciuto: ${name} (yano vault list)`);
+    const agentOnly = new Set(items.filter((s) => s.agentOnly).map((s) => s.name));
+    const [maybeTeam, role] = who.split("/");
+    // Permesso al singolo ruolo: è l'unico che apre un segreto riservato agli agenti.
+    if (role) {
+      const agent = roleOrThrow(maybeTeam, role);
+      if (sub === "allow") {
+        const policy = vault.grantAgent(vault.dir, agent, names);
+        console.log(`${agent}: ${policy.agents[agent].secrets.join(", ")}`);
+        if (!vault.agentToken(vault.dir, agent)) {
+          const { token } = vault.addAgentToken(vault.dir, agent);
+          console.log(`token di ${agent} (mostrato una volta, va al suo processo):\n\n  ${token}\n`);
+          console.log("Riavvia l'agente perché lo riceva (yano down e up).");
+        } else console.log("Il processo dell'agente riceve il permesso al prossimo avvio.");
+      } else {
+        const policy = vault.revokeAgent(vault.dir, agent, names);
+        console.log(`${agent}: ${policy.agents?.[agent]?.secrets.join(", ") || "-"}`);
+      }
+      return;
+    }
+    const team = teamOrThrow(who);
+    // Il team intero non apre un segreto riservato: serve il ruolo esplicito.
+    if (sub === "allow") for (const name of names) if (agentOnly.has(name)) throw new Error(`${name} è riservato ai singoli ruoli: yano vault allow ${team}/<ruolo> ${name}`);
     // L'orchestratore ha permessi propri, non quelli di un team.
     if (team === "orchestrator") {
       if (sub === "allow") {
@@ -1531,7 +1570,17 @@ async function vaultCommand(sub, ...rest) {
       return;
     }
     const f = { rotate: flags.includes("--rotate") };
-    const team = teamOrThrow(rest.find((a) => !a.startsWith("--")));
+    const who = rest.find((a) => !a.startsWith("--"));
+    // Token del singolo ruolo: identità diversa da quella del team.
+    const [maybeTeam, role] = String(who ?? "").split("/");
+    if (role) {
+      const agent = roleOrThrow(maybeTeam, role);
+      if (vault.agentToken(vault.dir, agent) && !f.rotate) throw new Error(`il token di ${agent} esiste già: per cambiarlo usa --rotate (l'agente va riavviato)`);
+      const { token } = vault.addAgentToken(vault.dir, agent);
+      console.log(`token di ${agent} (mostrato una volta sola):\n\n  ${token}\n\nRiavvia l'agente (yano down e up).`);
+      return;
+    }
+    const team = teamOrThrow(who);
     if (team === "orchestrator") {
       if (vault.orchestratorToken(vault.dir) && !f.rotate) throw new Error("il token dell'orchestratore esiste già: per cambiarlo usa --rotate (va riavviato)");
       const { token } = vault.addOrchestratorToken(vault.dir);
