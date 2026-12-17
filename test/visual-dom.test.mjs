@@ -26,13 +26,20 @@ function serve() {
 }
 
 // Due tentativi da 120 s del runner più gli altri controlli: sotto carico un comando può essere lento.
-test("i controlli leggono overflow, errore console, axe, rettangolo e hit-test", { timeout: 300_000, skip: hasPw ? false : "playwright-cli non disponibile" }, async () => {
+test("i controlli leggono overflow, errore console, axe, rettangolo e hit-test", { timeout: 300_000, skip: hasPw ? false : "playwright-cli non disponibile" }, async (t) => {
   const server = await serve();
   let session;
   try {
-    session = newSession(`http://127.0.0.1:${server.port}/`, { cwd: os.tmpdir() });
-    const page = session.page;
-    const p = await page.probe({ label: "Salva", axe: axeFile() });
+    let p, page;
+    try {
+      session = newSession(`http://127.0.0.1:${server.port}/`, { cwd: os.tmpdir() });
+      page = session.page;
+      p = await page.probe({ label: "Salva", axe: axeFile() });
+    } catch (err) {
+      const txt = String(err?.message ?? err) + String(err?.stack ?? "") + String(err?.stderr ?? "") + String(err?.output ?? "");
+      if (/is not installed|Executable doesn.t exist/.test(txt)) { t.skip("browser di prova non installato su questa macchina"); return; }
+      throw err;
+    }
     assert.ok(p.consoleErrors >= 1, JSON.stringify(p));
     assert.ok(p.overflow.some((o) => o.selector.includes("wide")), JSON.stringify(p.overflow));
     assert.equal(p.labelRect.present, true);

@@ -12397,3 +12397,228 @@ Su attesa il motore scrive il log e una voce history `heavy_wait` con testo stab
   attesa esclusa da `durationMs`, turno restituito e task che prosegue; QA visuale che prende lo
   stesso turno della suite (mai insieme) e turno libero dopo.
 - `test/daemon-heavy.test.mjs`: self-update che aspetta un lock vivo e poi riprende.
+
+---
+
+# Contratto v39 — prova dichiarata nel piano (task t90)
+
+Versione: **39** (task t90, fase piano). Le v1–v38 restano **vincolanti e invariate** dove non
+toccate qui. Implementata: `src/tests.mjs` esegue le prove, `src/engine.mjs` vincola la chiusura al rapporto del motore.
+
+## A. Scelta (proposta 1, adottata)
+
+Ogni passo di lavoro dichiara la prova nel piano: `command` (un solo comando) ed `expected`
+(esito atteso). `yano_submit` consegna il lavoro, ma il passo resta **in attesa della prova**:
+si chiude solo quando il motore ha eseguito il comando dichiarato e prodotto un rapporto valido
+con esito conforme (almeno `exitCode: 0`). Il file è prodotto dal motore, non scritto
+ dall'agente: la fiducia di `yano_submit` resta intatta come firma della consegna, non come
+chiave di chiusura. Nessun comando arbitrario del piano: primo token e caratteri vietati sono
+limitati in §B (confine v33 E8).
+
+## B. Piano: campo `tests` (solo passo `plan`)
+
+Il piano consegna in `yano_submit`, oltre a `paths`, `skip`, `frontend`:
+
+```
+tests: [
+  { step: "backend", command: "node --test test/engine-plan-tests.test.mjs test/tests-declared.test.mjs", expected: "exit 0: i test dei due file nuovi passano" }
+]
+```
+
+- Una voce per passo di lavoro non saltato che produce codice (`backend`, `frontend`…); non per gate (`qa`, `security`) né passi automatici: `step`
+  = id del passo, `command` = comando di prova, `expected` = esito atteso (testo).
+  Massimo 20 voci, un solo `step` ciascuno.
+- `command`: non vuoto, primo token tra `node`, `npm`, `curl`; vietati `;`, `&&`, `||`, `|`,
+  backtick, `$()`, newline. Nessun redirect. Eseguito con `suiteEnv()` (`src/tests.mjs`),
+  `cwd` = radice del progetto.
+- `expected`: non vuoto, almeno 8 caratteri, una riga.
+- `skip` non può contenere uno `step` dichiarato in `tests`.
+
+Validazione deterministica in `src/engine.mjs` (il piano non si chiude se fallisce):
+
+| caso | errore |
+|---|---|
+| `tests` fuori dal piano | `tests vale solo quando consegni il piano` |
+| piano senza una voce | `manca la prova per il passo <step> del piano` |
+| prova per un gate o un passo automatico | `prova non valida per <step>: passo sconosciuto` |
+| voce incompleta | `prova non valida per <step>: servono step, command e expected` |
+| `step` sconosciuto/senza ruolo | `prova non valida per <step>: passo sconosciuto` |
+| `step` duplicato | `prova non valida per <step>: duplicato` |
+| comando non valido | `prova non valida per <step>: comando non valido` |
+| `expected` corto | `prova non valida per <step>: expected non valido` |
+| `step` saltato | `prova non valida per <step>: passo saltato` |
+| oltre 20 voci | `prova non valida: massimo 20 voci` |
+
+A consegna accettata: `task.steps.plan.tests` (ordinato per `step`), `deliver.tests`, prove nel
+brief dei passi successivi e della review del piano. La prova che passa non committa: yano committa
+all'approvazione della review.
+
+## C. Superfici (metodo, percorso, input, output, errori)
+
+| Dove | Metodo/percorso | Input | Output | Errori |
+|---|---|---|---|---|
+| MCP `yano_submit` | tool, incarico `plan` | `tests: [{step, command, expected}]` | consegna accettata; passo `waiting_proof` finché il rapporto non è valido | tabella §B |
+| `src/engine.mjs` | `submit(task, role, …)` | come sopra | `steps.plan.tests`, `deliver.tests` | come sopra |
+| `src/pack.mjs` | pacchetto incarico `plan` | come sopra | prove nel brief | piano senza prove → rifiuto |
+| `extension/yano.ts` | parametro `tests` di `yano_submit` | array di oggetti | inoltrato a `engine.submit` | schema `Type.Object` |
+| `docs/api-contract.md` | questa sezione v39 | — | — | — |
+
+Nessuna rotta HTTP nuova: broker invariato. `tests` non è campo utente (non si accetta dal
+coordinatore per forzare un passo).
+
+## D. Motore: esecuzione e file di prova
+
+`src/tests.mjs` acquista `runDeclared(dir, tests, { env, run, isolated, sandbox, timeoutMs })`: esegue i comandi dichiarati con lo
+stesso ambiente senza segreti della suite, registra `{step, command, expected, status, exitCode,
+durationMs, output}` redatto, scrive `<project>/.yano/tests/declared.json` (fuori da git, come il
+resto del rapporto). Il file è la prova prodotta dal motore, non scritta dall'agente. I comandi
+vanno in isolamento come la suite (container con rete chiusa, HOME e TMPDIR temporanee, solo
+`/work` montato): non sono codice fidato, quindi non possono leggere o scrivere fuori dal progetto.
+I controlli di §B valgono anche qui (difesa in profondità).
+
+**Chiusura**: `yano_submit` mette il passo in `waiting_proof`; il motore esegue il comando e
+valida il rapporto. Report valido = `step`, `command` ed `expected` identici al piano, `exitCode: 0`
+e output redatto. Solo allora il passo diventa `done`. Con `exitCode != 0`, comando mancante,
+segreto nell'output o rapporto incompleto il passo resta fermo e torna all'agente con il
+fallimento della prova: nessuna chiusura senza prova conforme.
+
+## E. Criteri di accettazione verificabili
+
+1. Piano con `tests` per ogni passo di lavoro → accettato, ordinato, presente in `deliver`.
+2. Piano senza `tests` o `tests` fuori dal piano → rifiutato con i messaggi di §B.
+3. `step` sconosciuto/duplicato/saltato, comando concatenato, `expected` corto → rifiutato.
+4. `runDeclared` con `run` finto → `declared.json` con stato per passo, output redatto, comandi
+   identici ai dichiarati, nessun segreto.
+5. `yano_submit` da solo lascia il passo in `waiting_proof`: si chiude solo con rapporto valido
+   prodotto dal motore (`exitCode: 0`, campi identici al piano); un rapporto scritto dall'agente
+   non conta.
+6. Prova fallita o rapporto non valido → passo non chiuso, nessuna scrittura di `status: done`: il motore registra il fallimento con `proofResult` e rimette il passo all agente; il `queued` viene subito riassegnato (`working`), ma il passo non diventa `blocked` né `done`, anche quando il comando esce non-zero.
+
+## F. Test che il backend scriverà nel passo `backend`
+
+- `test/engine-plan-tests.test.mjs` (nuovo, puro): validazione §B, ordinamento, persistenza,
+  rifiuto fuori piano, coerenza con `skip`, `deliver`.
+- `test/tests-declared.test.mjs` (nuovo): `runDeclared` con `run` finto, redazione, forma del
+  `declared.json`, comandi validi/invalidi, nessuna esecuzione reale.
+- Esecuzione: `node --test` dei soli due file; la suite intera la esegue il motore.
+
+## G. File da toccare in implementazione (non ora)
+
+`src/engine.mjs`, `src/tests.mjs`, `src/daemon.mjs`, `extension/yano.ts`, `src/pack.mjs`, i due test nuovi,
+`docs/api-contract.md`. Nessun frontend, nessuna API HTTP, nessuna migrazione, dipendenze nuove:
+nessuna. Porta 3100, DB `yano_t90`, `YANO_TASK_TMP=/work/tmp/t90`. Chiavi finte nei test a pezzi
+(`["sk","finta",tag].join("-")`).
+
+## H. Piano di lavoro in parallelo
+
+- Backend: validazione e persistenza di `tests`, `runDeclared`, test puri con `run` finto, TDD.
+- Frontend: **nessuno** (`frontend: "nessuna"`): solo motore e test, nessuna interfaccia.
+- QA visuale: **solo desktop** (nessuna pagina: criteri provati con `node --test`, senza browser).
+- Scan/security: invariati, sul commit del backend.
+
+## I. Limiti dichiarati
+
+- `expected` non è interpretato letteralmente: il motore verifica `exitCode: 0` e registra
+  l'output; la corrispondenza del testo atteso resta verificata dalla review.
+- Nessun comando shell, variabile o redirect: il piano non può leggere segreti né uscire dalla
+  cartella di prova del motore.
+- `declared.json` è un rapporto in `.yano/`, non un artefatto da consegnare.
+
+# Contratto v40 — dipendenze Rust nel builder dei team (task t94)
+
+Il builder sapeva dichiarare solo `apt` e `npm`; un team che compila Rust (il team statico
+`refactoring-rust`, t93) non poteva avere la toolchain nell'immagine. Questa versione aggiunge **un
+campo**, `dependencies.rust`, e non cambia niente per chi non lo usa.
+
+## A. Schema
+
+`dependencies` in `team.json` e in `agent.json` accetta un campo in più, opzionale:
+
+```json
+{ "apt": ["jq"], "npm": [], "rust": "1.97.0" }
+```
+
+| Campo | Tipo | Valori ammessi | Default |
+|---|---|---|---|
+| `dependencies.rust` | stringa | versione **esatta** `x.y.z` (`^\d+\.\d+\.\d+$`) | assente = nessun Rust |
+
+I componenti **non si dichiarano**: `rustfmt`/`clippy` non sono campi, perché la toolchain serve
+sempre completa (formattazione e lint fanno parte del lavoro di un team Rust). Il campo si omette; un
+valore `null` o vuoto è `versione rust non valida`, non un modo per dire "niente Rust".
+
+## B. Errore (prima di scrivere qualsiasi cosa)
+
+`versione rust non valida: <valore> (serve x.y.z)` — per canali (`stable`, `nightly`), versioni
+approssimative (`1.97`), suffissi (`1.97.0-beta`), numeri o stringhe con spazi e metacaratteri.
+Lo emettono `validateTeam` (come errore di elenco), `validateAgent`, `dockerfileFor` (che lancia) e
+quindi `pack`, `unpack`, `importTeam`, `importAgent`, `yano team pack|import`, `yano agent pack`.
+
+## C. Dockerfile generato (`dockerfileFor`)
+
+Per `dependencies.rust = "1.97.0"` la parte aggiunta al `Dockerfile` del team è:
+
+```
+ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH=/opt/rust/cargo/bin:$PATH
+RUN apt-get update && apt-get install -y --no-install-recommends <apt dichiarati> curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/* \
+ && curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain 1.97.0 -c rustfmt -c clippy \
+ && chmod -R a+rX /opt/rust/rustup && chown -R node:node /opt/rust/cargo
+```
+
+1. Toolchain **fissata** (`--default-toolchain 1.97.0`, mai `stable`), profilo `minimal`, componenti
+   `rustfmt` e `clippy`; `--no-modify-path` perché il `PATH` lo mette l'`ENV` (l'utente del container
+   non è quello che installa).
+2. `apt` in **un solo** `apt-get update` insieme a `curl`, `ca-certificates` e `build-essential`
+   (il linker serve a `cargo build`): niente doppio `apt-get update` quando il team ha anche pacchetti
+   suoi, e nessun pacchetto duplicato.
+3. **Permessi separati per i due alberi**: `/opt/rust/rustup` è solo leggibile (`chmod -R a+rX`),
+   `/opt/rust/cargo` passa a `node` (`chown -R node:node`). Non basta `a+rX` su tutto `/opt/rust`:
+   l'agente gira come `USER node` e cargo **scrive** in `CARGO_HOME` (`registry/index`, `registry/cache`),
+   quindi un `cargo build|test` su un progetto con almeno una dipendenza moriva con
+   `failed to create directory '/opt/rust/cargo/registry/cache/...' Permission denied (os error 13)`,
+   EXIT 101. Con `chown` il cargo dir è scrivibile e la build passa (EXIT 0).
+4. Senza `dependencies.rust` il Dockerfile resta **identico** a prima (test di regressione in
+   `test/pack.test.mjs`): nessun `ENV`, nessun `rustup`, stesso `apt` di prima.
+5. I componenti. `rustfmt` e `clippy` finiscono nel `PATH` come `cargo fmt`/`rustfmt` e
+   `cargo clippy`/`cargo-clippy`; non serve dichiararli in `dependencies.apt`/`npm` né in `cli`.
+
+## D. Anteprima e import
+
+- `describe`/`describeAgent` mostrano il Rust che arriva: `…, rust 1.97.0 (rustfmt, clippy), …`
+  dentro `pacchetti nel container`.
+- `importAgent` somma le dipendenze come già faceva per `apt`/`npm`: se l'agente chiede un `rust` che
+  il team non ha, lo aggiunge; una versione **diversa** da quella del team la sostituisce (un solo
+  Rust per immagine). Se l'agente non lo chiede, il `rust` del team resta com'è.
+- `importTeam`/`pack`/`unpack` non cambiano: il campo viaggia dentro `team.json`.
+
+## E. File toccati
+
+`src/pack.mjs` (`RUST`, `dockerfileFor` con un solo `apt-get`, `describeDeps`), `src/teams.mjs`
+(`describe`, `describeAgent`, `importAgent` con `rust`),
+`teams/team-and-agent-builder/skills/yano-team-format/SKILL.md`, `README.md`, questo contratto,
+`test/pack.test.mjs`.
+
+## F. Criteri di accettazione (verificabili)
+
+1. `dockerfileFor({ rust: "1.97.0" })` contiene `--default-toolchain 1.97.0 -c rustfmt -c clippy`,
+   `PATH=/opt/rust/cargo/bin` e nessun `--default-toolchain stable|beta|nightly`.
+2. `dockerfileFor({ apt: ["jq"], rust: "1.97.0" })` ha **un** `apt-get update` e installa `jq`,
+   `curl`, `ca-certificates`, `build-essential`; e il `cargo` dir è di `node` (`chown -R node:node`),
+   non solo leggibile: senza, `cargo build` con una dipendenza fallisce per `Permission denied`.
+3. `dockerfileFor({})` e `dockerfileFor({ apt: [...] })` restituiscono il Dockerfile di prima,
+   invariato.
+4. `validateTeam`/`validateAgent` rifiutano `1.97`, `1.97.0.1`, `1.97.0-beta`, `123` e
+   `latest; rm -rf /` con `versione rust non valida`.
+5. `describe` mostra `rust 1.97.0 (rustfmt, clippy)` solo quando il campo c'è; `importAgent` porta il
+   `rust` dell'agente nel `team.json` di destinazione senza perdere `apt`/`npm`.
+6. **Prova d'immagine**: costruita l'immagine del team `refactoring-rust`, dentro il container
+   `rustc --version`, `cargo --version`, `rustfmt --version` e `cargo-clippy --version` rispondono
+   `1.97.0`/`1.9.0-stable`/`0.1.97` e `cargo build`/`cargo test` su un progetto Cargo minimo
+   funzionano. L'esito va in `consegne/refactoring-rust/immagine-prova.log`, output reale.
+
+## G. Limiti dichiarati
+
+- Una sola versione di Rust per team (non c'è `rustup toolchain link` né più canali).
+- Target: quello della base (`aarch64-unknown-linux-gnu` o `x86_64-unknown-linux-gnu` secondo
+  l'immagine); nessun cross-compile dichiarabile.
+- La build dell'immagine richiede rete (rustup) al momento della build: resta un passo di build, non
+  di esecuzione.

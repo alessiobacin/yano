@@ -36,7 +36,7 @@ export function decide({ phase = "idle", phaseAtMs = 0, retries = 0, driftMs = 0
  * 20 min e 50 min: ripresa automatica (molti blocchi passano da soli: credito, rete, limite temporaneo);
  * 80 min: l'orchestratore riceve il caso; 150 min: avviso a te. Ogni scalino scatta una volta sola.
  */
-export const STUCK = { retry1: 20 * 60_000, retry2: 50 * 60_000, orchestrator: 80 * 60_000, owner: 150 * 60_000 };
+export const STUCK = { retry1: 20 * 60_000, retry2: 50 * 60_000, orchestrator: 80 * 60_000, owner: 300 * 60_000 };
 
 export function decideStuck({ blockedMs = 0, retries = 0, orchestratorNotified = false, ownerNotified = false } = {}) {
   if (blockedMs >= STUCK.owner && !ownerNotified) return { type: "owner", why: `passo bloccato da ${Math.round(blockedMs / 60000)} min` };

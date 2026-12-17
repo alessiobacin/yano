@@ -3,7 +3,7 @@
 import fs from "node:fs";
 
 // 80k: ogni inferenza rilegge tutto il contesto; i dati reali (2,7 miliardi di token letti dalla cache) lo pagano.
-export const DEFAULT_TOKENS = 80000;
+export const DEFAULT_TOKENS = 50000;
 // La finestra che pi attribuisce a un modello che non conosce: quella del provider llmproxy.
 export const DEFAULT_WINDOW = 1000000;
 // Il minimo che pi tiene da parte per la risposta: sotto, la soglia scenderebbe troppo.

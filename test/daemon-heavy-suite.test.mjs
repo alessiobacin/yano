@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 
 const VERDICT = { work: "done", review: "approved", gate: "passed", cleanup: "done", conflict: "done", judgment: "done" };
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-heavy-suite-"));
@@ -135,7 +136,7 @@ const newTask = async ({ ui = false } = {}) => {
       briefs.push({ role: name, text: m.text });
       const [, step, type] = /passo "(\w+)" \((\w+)\)/.exec(m.text);
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, models: [type === "review" || type === "gate" ? "b" : "a"] };
-      if (step === "plan" && type === "work") Object.assign(result, { ...(t.steps.frontend ? { skip: ["frontend"] } : { frontend: "app" }), paths: ["src/"] });
+      if (step === "plan" && type === "work") { const sk = t.steps.frontend ? ["frontend"] : []; Object.assign(result, { ...(sk.length ? { skip: sk } : { frontend: "app" }), paths: ["src/"], tests: playbookProofs(t.playbook, sk) }); }
       // Il foglio di stile dichiarato rende il task "con interfaccia": la QA visuale è applicabile.
       if (uiFiles && type === "work") result.files = ["src/app.css"];
       await request(agent, { op: "submit", taskId: task.id, role: name, result }, 30_000).catch(() => {});

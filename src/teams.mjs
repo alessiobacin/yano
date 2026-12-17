@@ -269,6 +269,13 @@ function convertPaperclip(pkg, out, { name, dockerfile }) {
   return notes;
 }
 
+// Cosa arriva nell'immagine, in una riga: lo leggono l'anteprima del team e quella dell'agente.
+const describeDeps = (dependencies) => [
+  ...(dependencies?.apt ?? []).map((p) => `apt ${p}`),
+  ...(dependencies?.rust ? [`rust ${dependencies.rust} (rustfmt, clippy)`] : []),
+  ...(dependencies?.npm ?? []).map((p) => `npm ${p}`),
+].join(", ") || "nessuno oltre alla base";
+
 // Cosa si porta dentro un team: da mostrare prima di installarlo.
 export function describe(pkg) {
   const team = readJson(path.join(pkg.dir, "team.json"));
@@ -277,7 +284,7 @@ export function describe(pkg) {
   return [
     `${team.name}: ${team.description}`,
     `  agenti: ${Object.entries(team.agents).map(([r, a]) => `${r} (${a.model ? a.model : `livello ${a.level ?? "inferito"}`})`).join(", ")}`,
-    `  pacchetti nel container: ${[...(team.dependencies?.apt ?? []).map((p) => `apt ${p}`), ...(team.dependencies?.npm ?? []).map((p) => `npm ${p}`)].join(", ") || "nessuno oltre alla base"}`,
+    `  pacchetti nel container: ${describeDeps(team.dependencies)}`,
     `  server MCP: ${[...mcp].map(([n, c]) => `${n} → ${c}`).join("; ") || "nessuno"}`,
     `  variabili: ${(team.variables ?? []).map((v) => `${v.name}${v.required ? " (necessaria)" : ""}`).join(", ") || "nessuna"}`,
   ].join("\n");
@@ -290,7 +297,7 @@ export function describeAgent(pkg) {
   return [
     `${pkg.role}: ${pkg.description ?? ""}`,
     `  modello: ${pkg.agent?.model ?? `livello ${pkg.agent?.level ?? "inferito"}`}`,
-    `  pacchetti nel container: ${[...(pkg.dependencies?.apt ?? []).map((p) => `apt ${p}`), ...(pkg.dependencies?.npm ?? []).map((p) => `npm ${p}`)].join(", ") || "nessuno oltre alla base"}`,
+    `  pacchetti nel container: ${describeDeps(pkg.dependencies)}`,
     `  server MCP: ${[...mcp].map(([n, c]) => `${n} → ${c}`).join("; ") || "nessuno"}`,
     `  variabili: ${(pkg.variables ?? []).map((v) => v.name).join(", ") || "nessuna"}`,
     `  estensioni: ${(pkg.extensions ?? []).join(", ") || "nessuna"}`,
@@ -400,7 +407,8 @@ export function importAgent(pkg, { into, check = false, root = ROOT } = {}) {
     ...team,
     agents: { ...team.agents, [pkg.role]: pkg.agent },
     ...(variables.length ? { variables: [...(team.variables ?? []), ...variables] } : {}),
-    ...(pkg.dependencies ? { dependencies: { ...team.dependencies, apt: union(team.dependencies?.apt, pkg.dependencies.apt), npm: union(team.dependencies?.npm, pkg.dependencies.npm) } } : {}),
+    // Anche il rust chiesto dall'agente arriva nel team: se no la sua immagine non lo avrebbe.
+    ...(pkg.dependencies ? { dependencies: { ...team.dependencies, apt: union(team.dependencies?.apt, pkg.dependencies.apt), npm: union(team.dependencies?.npm, pkg.dependencies.npm), ...(pkg.dependencies.rust && pkg.dependencies.rust !== team.dependencies?.rust ? { rust: pkg.dependencies.rust } : {}) } } : {}),
     ...(pkg.extensions?.length ? { extensions: union(team.extensions, pkg.extensions) } : {}),
   });
   return { role: pkg.role, files: written, variables: variables.map((v) => v.name), plan };

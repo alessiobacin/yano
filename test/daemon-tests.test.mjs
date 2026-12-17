@@ -3,6 +3,7 @@
 // Il broker finto ascolta su una porta effimera scelta dal sistema.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -126,7 +127,7 @@ const newTask = async () => {
       briefs.push({ role: name, text: m.text, runs: runs() });
       const [, step, type] = /passo "(\w+)" \((\w+)\)/.exec(m.text);
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, models: [type === "review" || type === "gate" ? "b" : "a"] };
-      if (step === "plan" && type === "work") Object.assign(result, { ...(t.steps.frontend ? { skip: ["frontend"] } : {}), paths: ["src/"] });
+      if (step === "plan" && type === "work") Object.assign(result, { ...(t.steps.frontend ? { skip: ["frontend"] } : {}), paths: ["src/"], tests: playbookProofs(daemon.tasks.get(task.id).playbook, result.skip) });
       // Ogni consegna di lavoro cambia un file davvero: il commit fa cambiare il rapporto.
       if (step !== "plan" && type !== "review" && type !== "gate") {
         const file = path.join(task.worktree, "src", `${step}-${++counters.writes}.js`);

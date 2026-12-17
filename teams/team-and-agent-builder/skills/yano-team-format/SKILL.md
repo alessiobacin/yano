@@ -12,7 +12,7 @@ description: Formato esatto dei team e degli agenti di yano (team.json, agent.js
   "name": "seo-italia", "label": "seo", "description": "cosa fa e quando usarlo",
   "playbook": "audit", "playbooks": ["audit"], "workspace": "documents",
   "extensions": ["caveman"],
-  "dependencies": { "apt": [], "npm": [] },
+  "dependencies": { "apt": [], "npm": [], "rust": "1.97.0" },
   "variables": [{ "name": "SERP_API_KEY", "description": "a cosa serve e dove si ottiene", "required": true, "secret": true }],
   "agents": {
     "lead": { "level": "manager", "prompt": "lead.md", "skills": ["..."], "cli": { "curl": "a cosa serve" },
@@ -25,7 +25,7 @@ description: Formato esatto dei team e degli agenti di yano (team.json, agent.js
 - Chi controlla ha un modello diverso da chi ha fatto: lo garantiscono i livelli (controllori da `workers[0]`, autori da `workers[1]`). Se due ruoli che si controllano hanno lo stesso `model` esplicito, il pacchetto viene bocciato.
 - `cli`: solo comandi che esistono nel container (git, rg, curl, node, npm, npx) o portati da `dependencies`.
 - MCP remoti: `{ "url": "https://…", "headers": { "Authorization": "Bearer ${NOME}" } }`. In env e headers solo `${NOME}`, mai valori.
-- `dependencies`: nomi di pacchetti Debian (apt) e npm globali. Il container lo genera yano.
+- `dependencies`: nomi di pacchetti Debian (apt) e npm globali; il container lo genera yano. Per un team che compila Rust si aggiunge `dependencies.rust`, con la versione **esatta** `x.y.z` (es. `"1.97.0"`), non un canale (`stable`, `nightly`) né una versione approssimativa (`1.97`): altrimenti la build si ferma con `versione rust non valida`. Se il team non usa Rust il campo si **omette**: un `rust: null` esplicito è una versione non valida e fa fallire la validazione del pacchetto. L'immagine porta `rustc`/`cargo` a quella versione più i componenti `rustfmt` e `clippy` (sempre presenti, non si dichiarano), in `/opt/rust` e sul `PATH`, con il cargo dir intestato all'utente `node` che esegue l'agente (cargo ci scrive registry e cache). Si usano `cargo build|test`, `cargo fmt` e `cargo clippy` senza altri pacchetti (build-essential e curl li aggiunge yano).
 
 ## playbook
 ```json
@@ -63,7 +63,7 @@ agent.json  prompts/<ruolo>.md  skills/<skill>/SKILL.md  README.md (facoltativo)
 - `prompt` è il nome del file dentro `prompts/`; ogni skill ha `skills/<skill>/SKILL.md`.
 - `agent.level` (`manager` o `worker`) basta; `agent.model` è l'eccezione. Senza né `level` né `model` il pacchetto non passa.
 - Soliti vincoli: MCP con `command` o `url`, in env/headers solo `${NOME}`, `variables` senza valori.
-- L'import aggiunge solo il ruolo e i file: non tocca gli altri agenti, le variabili esistenti, i permessi o i segreti del team.
+- L'import aggiunge solo il ruolo e i file: non tocca gli altri agenti, le variabili esistenti, i permessi o i segreti del team. Le dipendenze si sommano: se l'agente chiede `dependencies.rust` e il team non ne ha una, la porta lui (una versione diversa da quella del team la sostituisce).
 
 ## Controllo
 `node "$YANO_ROOT/bin/yano.mjs" team pack <cartella>` valida un team e simula il flusso;

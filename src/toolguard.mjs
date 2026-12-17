@@ -37,6 +37,20 @@ function testTokens(tokens) {
   }
 }
 
+// Ricerche sul disco intero (find / , find ~ , grep -r su /): bruciano minuti e token senza dare nulla. Si rifiutano con un invito a restringere.
+export function wasteReason(command) {
+  for (const tokens of segments(command)) {
+    const t = commandTokens(tokens);
+    if (!t.length) continue;
+    const prog = base(t[0]);
+    const args = t.slice(1).filter((x) => !x.startsWith("-"));
+    if (prog === "find" && args.length && /^(\/|~|\$HOME|\/Users|\/Users\/[^/]+|\/home|\/home\/[^/]+)\/?$/.test(args[0])) {
+      return "find sul disco intero: indica la cartella del progetto (es. find . oppure find src) o usa lo strumento di ricerca.";
+    }
+  }
+  return null;
+}
+
 export const isTestCommand = (command) => segments(command).some(testTokens);
 
 // Solo `node --test` senza flag: è il caso in cui il runner resta in ascolto e va detto all'agente.

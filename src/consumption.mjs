@@ -35,6 +35,9 @@ export function limits(threshold = compactTokens()) {
 // Il contesto di una inferenza = quello che il modello ha letto (nuovo + cache) più quello che ha scritto.
 export const readTokens = (u = {}) => (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
 export const totalTokens = (u = {}) => readTokens(u) + (u.output ?? 0);
+// Per i tetti: i token riletti dalla cache costano circa un decimo (YANO_CACHE_WEIGHT), quindi pesano meno.
+// Un passo con tanti giri sullo stesso contesto non sfora per ciò che costa poco.
+export const weightedTokens = (u = {}) => (u.input ?? 0) + (u.cacheWrite ?? 0) + (u.output ?? 0) + Math.round((u.cacheRead ?? 0) * envNum("YANO_CACHE_WEIGHT", 0.1));
 
 const finding = (key, severity, text, extra = {}) => ({ key, severity, text, ...extra });
 const k = formatTokens;
@@ -59,8 +62,8 @@ export function checkUsage(who, usage, lim = limits(), { live = false, cacheExpe
   if ((u.inferences ?? 0) > lim.stepInferences) {
     out.push(finding(`inferences:${who}`, "media", `${who}: ${u.inferences} inferenze in un passo (limite ${lim.stepInferences}).`, { rule: "inferences" }));
   }
-  if (totalTokens(u) > lim.stepTokens) {
-    out.push(finding(`tokens:${who}`, "alta", `${who}: ${k(totalTokens(u))} token in un passo (limite ${k(lim.stepTokens)}).`, { rule: "tokens" }));
+  if (weightedTokens(u) > lim.stepTokens) {
+    out.push(finding(`tokens:${who}`, "alta", `${who}: ${k(weightedTokens(u))} token in un passo (limite ${k(lim.stepTokens)}).`, { rule: "tokens" }));
   }
   const read = readTokens(u);
   if (cacheExpected && (u.inferences ?? 0) >= lim.minInferencesForCache && read > 0 && (u.cacheRead ?? 0) / read < lim.cacheMinRatio) {
@@ -96,7 +99,7 @@ export function hardStops(beats, tasks, lim = limits()) {
     const task = byId.get(taskId);
     if (!task || task.status !== "running" || !task.assignments?.[role]) continue;
     const u = b.usage;
-    const now = totalTokens(u);
+    const now = weightedTokens(u);
     let why = null;
     let kind = "step";
     // Ricerca e progettazione leggono molto prima di scrivere: tetto per passo doppio (il tetto del task resta lo stesso).
@@ -105,13 +108,23 @@ export function hardStops(beats, tasks, lim = limits()) {
     else if ((u.inferences ?? 0) > lim.stepInferences * mult) why = `${u.inferences} inferenze in un passo (tetto ${Math.round(lim.stepInferences * mult)})`;
     else {
       let sum = now;
-      for (const s of Object.values(task.steps ?? {})) if (s?.usage) sum += totalTokens(s.usage);
+      for (const s of Object.values(task.steps ?? {})) if (s?.usage) sum += weightedTokens(s.usage);
       const cap = lim.taskTokens * mult + Math.max(0, Number(task.extraTokens) || 0);
       if (sum > cap) { why = `${k(sum)} token in tutto il task (tetto ${k(cap)})`; kind = "task"; }
     }
     if (why) out.push({ id, taskId, role, why, kind });
   }
   return out;
+}
+
+/** Il task è già oltre il tetto (somma pesata dei passi, con le proroghe)? Ritorna il motivo o null. */
+export function taskCapReason(task, lim = limits()) {
+  if (!task || task.status !== "running") return null;
+  const mult = envNum("YANO_HARD_FACTOR", 1);
+  let sum = 0;
+  for (const st of Object.values(task.steps ?? {})) if (st?.usage) sum += weightedTokens(st.usage);
+  const cap = lim.taskTokens * mult + Math.max(0, Number(task.extraTokens) || 0);
+  return sum > cap ? `${k(sum)} token in tutto il task (tetto ${k(cap)})` : null;
 }
 
 /** Task su disco: passi chiusi (nessuna regola "vivo") e somma del task. */
@@ -126,8 +139,8 @@ export function checkTasks(tasks, lim = limits(), noCache = () => false) {
       const model = (task.history ?? []).filter((h) => h.step === stepId && h.models?.length).at(-1)?.models?.[0];
       out.push(...checkUsage(`${task.id} passo ${stepId}`, step.usage, lim, { live: false, cacheExpected: !noCache(model) }));
     }
-    if (totalTokens(sum) > lim.taskTokens) {
-      out.push(finding(`task:${task.id}`, "alta", `${task.id}: ${k(totalTokens(sum))} token in tutto il task (limite ${k(lim.taskTokens)}).`, { rule: "task" }));
+    if (weightedTokens(sum) > lim.taskTokens) {
+      out.push(finding(`task:${task.id}`, "alta", `${task.id}: ${k(weightedTokens(sum))} token in tutto il task (limite ${k(lim.taskTokens)}).`, { rule: "task" }));
     }
   }
   return out;
@@ -149,7 +162,7 @@ export function byRole(tasks) {
     ...r,
     avgReadPerInference: r.usage.inferences ? Math.round(readTokens(r.usage) / r.usage.inferences) : 0,
     cacheRatio: readTokens(r.usage) ? r.usage.cacheRead / readTokens(r.usage) : 0,
-  })).sort((a, b) => totalTokens(b.usage) - totalTokens(a.usage));
+  })).sort((a, b) => weightedTokens(b.usage) - weightedTokens(a.usage));
 }
 
 // ---- stato su file: i problemi aperti, con la prima volta che si sono visti ------------------------

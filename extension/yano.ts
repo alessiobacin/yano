@@ -14,7 +14,7 @@ export default async function (pi: ExtensionAPI) {
   const { emptyUsage, addUsage } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "usage.mjs")).href);
   const { compactionSummary, worktreeFiles } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "summary.mjs")).href);
   const procs = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "procs.mjs")).href);
-  const { createToolGuard, timeoutText } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolguard.mjs")).href);
+  const { createToolGuard, timeoutText, wasteReason } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolguard.mjs")).href);
   const { cacheSessionId, mustForceCompaction, compactTokens } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
   const { shorten, saveFull, failedOf } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolout.mjs")).href);
   const memoryApi = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "memory.mjs")).href);
@@ -82,6 +82,8 @@ export default async function (pi: ExtensionAPI) {
   // pi conta i timeout in secondi e non ne ha uno: senza tetto il comando attende per sempre.
   pi.on("tool_call", async (event: any) => {
     if (event.toolName !== "bash") return;
+    const waste = wasteReason(event.input?.command);
+    if (waste) return { block: true, reason: waste };
     event.input.timeout = toolguard.cap(event.input?.timeout, event.input?.command);
   });
   // Ciò che l'agente fa durante l'incarico: finisce nel diario del progetto.
@@ -310,6 +312,12 @@ export default async function (pi: ExtensionAPI) {
           ? "Leggi yano_status e riferisci a " + owner + " il risultato in poche righe, con il percorso del diario, senza fare domande."
           : m.event === "slow"
           ? "Controlla con yano_status. Se sta avanzando non fare nulla; se gira a vuoto, annullalo o dai indicazioni."
+          : m.event === "task_stuck"
+          ? "Sbloccalo tu ora, senza chiedere a " + owner + ": yano_status per capire; se il lavoro è quasi chiuso yano_extend (motivata) e poi riprendi; se è troppo grande o gira in cerchio dividilo in task più piccoli con yano_create_task e chiudi l'originale; altrimenti yano_retry con indicazioni precise. A " + owner + " solo per azioni distruttive su database o dati."
+          : m.event === "split"
+          ? "Il capo ha deciso di dividere: crea con yano_create_task i task più piccoli indicati nel motivo (uno per voce, stesso progetto, in sequenza con after se toccano gli stessi file), poi chiudi l'originale con yano_close. Non chiedere a " + owner + "."
+          : m.event === "followups"
+          ? "Il capo ha chiuso il passo con difetti residui: crea un task di seguito per i difetti elencati in yano_status (followups), in coda dopo il merge. Non bloccare il task."
           : m.event === "still_blocked"
           ? "È ancora fermo: leggi yano_status, capisci perché e sbloccalo ora con yano_retry e indicazioni nuove. Se serve una sua decisione, chiedigliela."
           : "Occupatene tu (yano_status, controlli da shell, yano_retry con indicazioni). Interpella " + owner + " solo se serve davvero una sua decisione.";
@@ -364,6 +372,7 @@ export default async function (pi: ExtensionAPI) {
     tool("yano_retry", "Riprende un task bloccato, passando un'indicazione o la decisione dell'utente", Type.Object({ taskId: Type.String(), note: Type.String() }), (p) => call({ op: "retry", ...p }));
     tool("yano_app_environments", "Configura gli ambienti obbligatori di un'app (sviluppo, staging, production): chiede prima dove girano staging e production", Type.Object({ name: Type.String({ description: "nome dell'app" }), config: Type.Object({}, { description: "la configurazione degli ambienti (vedi docs/api-contract.md §A). Il target di production e production.live sono obbligatori: nessun default" }) }), (p) => call({ op: "appEnvironments", ...p }));
     tool("yano_approve", "Registra la risposta di chi ha chiesto il lavoro su un comando rischioso o sulle eccezioni alla scansione (mai di tua iniziativa)", Type.Object({ taskId: Type.String(), ok: Type.Boolean(), by: Type.String({ description: "chi ha deciso e da dove, es. nome via chat o Telegram" }) }), (p) => call({ op: "approve", ...p }));
+    tool("yano_extend", "Proroga il tetto di token di un task bloccato dal tetto (motivata, al massimo 10M alla volta, mai oltre il doppio del tetto) e riprende i passi fermi", Type.Object({ taskId: Type.String(), tokens: Type.Number({ description: "token da aggiungere, al massimo 10000000" }), reason: Type.String({ description: "perché serve e cosa manca per chiudere" }) }), (p) => call({ op: "orchExtend", ...p }));
     tool("yano_close", "Annulla un task e chiude i suoi agenti", Type.Object({ taskId: Type.String() }), (p) => call({ op: "close", ...p }));
     tool("yano_recurring", "Richieste ricorrenti (quando l'utente chiede di fare qualcosa a cadenza fissa): list, add, edit, remove. `when`: \"HH:MM\" (ogni giorno) o cron a 5 campi in ora locale, es. \"0 9 * * 1\" = lunedì alle 9", Type.Object({ action: Type.String({ description: "list | add | edit | remove" }), id: Type.Optional(Type.String()), when: Type.Optional(Type.String()), text: Type.Optional(Type.String({ description: "la richiesta completa, comprensibile senza questa conversazione" })), enabled: Type.Optional(Type.Boolean()) }), (p) => call({ op: "recurring", ...p }));
     // Letture sul disco: codice deterministico, dentro i progetti registrati (niente shell).
@@ -694,8 +703,10 @@ export default async function (pi: ExtensionAPI) {
       skip: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: passi che non servono (contract, backend, frontend)" }))),
       frontend: Type.Optional(Type.String({ description: "solo nel piano: tipo del lavoro frontend — app | vetrina | rifacimento | nessuna (altra libreria o non React)" })),
       paths: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: file e cartelle che il task toccherà, relativi al progetto (una cartella finisce con /)" }))),
+      tests: Type.Optional(Type.Array(Type.Object({ step: Type.String({ description: "id del passo di lavoro" }), command: Type.String({ description: "un solo comando: node, npm o curl" }), expected: Type.String({ description: "esito atteso, almeno 8 caratteri" }) }), { description: "solo nel piano: prova dichiarata per ogni passo di lavoro non saltato" })),
       defects: Type.Optional(Type.Array(Type.Object({ step: Type.String(), text: Type.String() }))),
       visual: Type.Optional(Type.Array(Type.Object({ id: Type.String({ description: "id del rilievo della QA visuale" }), verdict: Type.String({ description: "true | false" }), reason: Type.String({ description: "perché è vero o falso, mai vuoto" }) }))),
+      followups: Type.Optional(Type.Array(Type.String(), { description: "solo nei controlli: rilievi nuovi su codice che il task non ha toccato; non bocciano, diventano lavoro successivo" })),
       findings: Type.Optional(Type.Array(Type.Object({ text: Type.String({ description: "il rilievo, con file e riga" }), blocking: Type.Boolean({ description: "true solo per difetto riprodotto, sicurezza, perdita di dati o criterio di accettazione mancato" }) }, { description: "solo nella review: i rilievi classificati; i ritocchi (blocking false) non rimandano indietro il passo" }))),
       suppressions: Type.Optional(Type.Array(Type.Object({ tool: Type.String(), rule: Type.String(), file: Type.String(), line: Type.Optional(Type.Union([Type.Number(), Type.Null()])), commit: Type.Optional(Type.Union([Type.String(), Type.Null()])), reason: Type.String({ description: "un motivo concreto, senza valori" }) }, { description: "solo nel giudizio della scansione: le eccezioni che proponi, mai scritte da te" }))),
       oldBugs: Type.Optional(Type.Array(Type.Object({ id: Type.String(), title: Type.String(), test: Type.String({ description: "id di un test già nella suite: il bug della vecchia app è un test che fallisce su old" }), observed: Type.String(), expected: Type.String() }), { description: "solo in baseline/stability/rewrite/blockqa: i bug trovati nella vecchia app, con un test già nella suite" })),

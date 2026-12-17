@@ -1,6 +1,7 @@
 // Macchina a stati refactoring: inventario, proposta+ok umano, pauseBefore, blocchi, summarize (K1, K2).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { planProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,7 +18,7 @@ const id = (task, role) => task.assignments[role]?.id;
 function toApproval(task) {
   engine.inventoryResult(task, "inventory", { complete: true, hash: "h", entries: [{ id: "e1" }] });
   const a = task.assignments.architect;
-  engine.submit(task, "architect", { assignmentId: a.id, verdict: "done", summary: "proposta", files: ["consegne/refactoring/proposta.md"], paths: ["src/"], models: ["m/arch"] });
+  engine.submit(task, "architect", { assignmentId: a.id, verdict: "done", summary: "proposta", files: ["consegne/refactoring/proposta.md"], paths: ["src/"], models: ["m/arch"], tests: planProofs(task) });
   const r = task.assignments.cto;
   return engine.submit(task, "cto", { assignmentId: r.id, verdict: "approved", summary: "ok", models: ["m/cto"] });
 }
@@ -76,7 +77,7 @@ test("refactoring: blocchi che non coprono l'inventario sono rifiutati", () => {
   const task = mk();
   engine.inventoryResult(task, "inventory", { complete: true, hash: "h", entries: [{ id: "e1" }, { id: "e2" }] });
   const a = task.assignments.architect;
-  engine.submit(task, "architect", { assignmentId: a.id, verdict: "done", summary: "p", paths: ["src/"], models: ["m/arch"] });
+  engine.submit(task, "architect", { assignmentId: a.id, verdict: "done", summary: "p", paths: ["src/"], models: ["m/arch"], tests: planProofs(task) });
   engine.submit(task, "cto", { assignmentId: task.assignments.cto.id, verdict: "approved", summary: "ok", models: ["m/cto"] });
   const r = engine.decisionAwait(task, { kind: "proposal", ok: true, by: "ale", blocks: [{ id: "b1", inventory: ["e1"], paths: ["src/"] }] });
   assert.equal(r.ok, false);
