@@ -19,7 +19,11 @@ export const chosenByOf = (value) => (value === undefined || value === null || v
 const UI_FILE = [/^(app|pages|src)\/.+\.(tsx|jsx|vue|svelte|astro|html)$/, /\.(css|scss|sass|less)$/, /^public\//];
 const UI_DEPS = ["react", "react-dom", "next", "vue", "nuxt", "svelte", "@sveltejs/kit", "astro", "vite", "@angular/core", "solid-js", "preact"];
 
-export function backendOnlyOf(files = [], pkg) {
+// Progetto nuovo (nessun file di codice): i file non dicono niente, decide il brief dell'utente.
+const UI_BRIEF = /\b(gui|interfacc[ia]a|pagin[ae]|schermat[ae]|dashboard|frontend|front-end|next\.?js|react|shadcn|pannello web|sito web|app web|web app)\b/i;
+const CODE_FILE = /\.(m?[jt]sx?|cjs|py|go|rs|rb|php|java|kt|swift|vue|svelte)$/i;
+export function backendOnlyOf(files = [], pkg, { brief = "" } = {}) {
+  if (!files.some((f) => CODE_FILE.test(String(f))) && !pkg && UI_BRIEF.test(String(brief))) return { backendOnly: false, evidence: ["brief: progetto nuovo con interfaccia"] };
   const evidence = [];
   for (const raw of files) {
     const file = String(raw).replace(/^\.\//, "").replace(/\\/g, "/");

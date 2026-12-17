@@ -2702,7 +2702,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       for (const s of playbook.steps) for (const r of [s.role, s.review].filter(Boolean)) if (!team.agents[r]) throw envError(new Error(`il team ${teamName} non ha il ruolo ${r}`));
       // «Solo backend» lo decide il motore sui file del progetto, mai il piano (contratto v37, B).
-      const shape = developmentApi.backendOnlyOf(projectFiles(project), readPackage(project));
+      const shape = developmentApi.backendOnlyOf(projectFiles(project), readPackage(project), { brief: `${title ?? ""}\n${description ?? ""}` });
       const active = developmentApi.recipe(playbook, { type: devType, backendOnly: shape.backendOnly });
       for (const s of active.steps) for (const r of [s.role, s.review].filter(Boolean)) if (!team.agents[r]) throw envError(new Error(`il team ${teamName} non ha il ruolo ${r}`));
       const potential = developmentApi.potential(playbook, { type: devType, backendOnly: shape.backendOnly });

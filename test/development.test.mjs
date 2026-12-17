@@ -344,3 +344,10 @@ test("eccezioni del progetto: le parole ignorate non scattano, quelle forti sì,
   assert.equal(dev.sensitivePaths([dev.IGNORE_FILE], ignore)[0]?.category, "permessi");
   assert.deepEqual(dev.ignoreListOf("non json"), []);
 });
+
+test("progetto nuovo e vuoto: il brief con un'interfaccia lo rende non solo backend; con codice decidono i file", async () => {
+  const dev = await import("../src/development.mjs");
+  assert.equal(dev.backendOnlyOf(["README.md"], undefined, { brief: "pannello web Next.js con dashboard" }).backendOnly, false);
+  assert.equal(dev.backendOnlyOf(["README.md"], undefined, { brief: "script che sincronizza due database" }).backendOnly, true);
+  assert.equal(dev.backendOnlyOf(["src/a.mjs"], undefined, { brief: "aggiungi una dashboard" }).backendOnly, true, "con codice decidono i file");
+});
