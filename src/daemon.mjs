@@ -39,6 +39,7 @@ import { ensureReport, cachedReport, firstFailure, reportPath, readReport, write
 import { preflight } from "./preflight.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as codeMapApi from "./codemap.mjs";
+import { run as childRun } from "./child.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
 import * as analystApi from "./analyst.mjs";
@@ -341,18 +342,23 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const list = Array.isArray(mems) ? mems : [];
     task.steps[a.step].memory = { used: list.length, chars: list.reduce((n, m) => n + m.text.length, 0) };
     const text = engine.brief(task, a, pkg, mems);
-    const map = mapFor(task, a);
+    const map = await mapFor(task, a);
     return map.length ? `${text}\n\n${map.join("\n")}` : text;
   };
   // Mappa del codice (src/codemap.mjs): nei passi di lavoro i file del piano, nei controlli quelli toccati.
   // Il piano non la riceve: non sa ancora quali file. YANO_CODEMAP=off la spegne.
-  const mapFor = (task, a) => {
+  const mapFor = async (task, a) => {
     if (process.env.YANO_CODEMAP === "off" || !task.worktree || a.step === task.playbook?.steps?.[0]?.id) return [];
     try {
-      const run = wtGit(task) ?? ((...x) => git(task.worktree, ...x));
       const files = a.kind === "work" ? task.paths ?? [] : [...new Set([...(task.touched ?? []), ...(task.paths ?? [])])];
       if (!files.length) return [];
-      const out = codeMapApi.codeMap(files, (f) => run("show", `HEAD:${f}`), { budgetTokens: a.kind === "work" ? 1500 : 1000, query: `${task.title} ${task.description ?? ""}`.slice(0, 2000) });
+      // Letture asincrone e in parallelo: git sincrono qui fermava il motore per tutta la costruzione del brief.
+      const show = (f) => (task.box
+        ? childRun("docker", ["exec", boxes.boxName(task.team), "git", "-C", task.worktree, "show", `HEAD:${f}`], { timeout: 10_000 })
+        : childRun("git", ["-C", task.worktree, "show", `HEAD:${f}`], { timeout: 10_000 })).then((r) => (r.status === 0 ? String(r.stdout) : null));
+      const list = [...new Set(files)].slice(0, 12);
+      const texts = new Map(await Promise.all(list.map(async (f) => [f, await show(f).catch(() => null)])));
+      const out = codeMapApi.codeMap(list, (f) => texts.get(f) ?? null, { budgetTokens: a.kind === "work" ? 1500 : 1000, query: `${task.title} ${task.description ?? ""}`.slice(0, 2000) });
       task.steps[a.step].codemap = { files: files.length, tokens: Math.ceil(out.join("\n").length / 4) };
       return out;
     } catch (err) {
