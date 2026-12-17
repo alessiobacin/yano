@@ -31,6 +31,9 @@ const tryDocker = (args) => run("docker", args, { encoding: "utf8", maxBuffer: M
 // Comando dentro il container di un team.
 export const exec = async (team, args, { cwd, input } = {}) =>
   docker(["exec", ...(input === undefined ? [] : ["-i"]), ...(cwd ? ["-w", cwd] : []), boxName(team), ...args], input === undefined ? {} : { input });
+// Comando dentro il container con esito (mai un'eccezione): le prove dichiarate dei task in container.
+export const execStatus = (team, command, { cwd, env = {}, timeoutMs } = {}) =>
+  run("docker", ["exec", ...(cwd ? ["-w", cwd] : []), ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), boxName(team), ...command], { encoding: "utf8", maxBuffer: MAX, ...(timeoutMs ? { timeout: timeoutMs } : {}) });
 export const writeFile = (team, file, content) => exec(team, ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", file], { input: content });
 
 // L'immagine cambia solo se cambia ciò che ci finisce dentro. Per un team fuori dalla repo i suoi file

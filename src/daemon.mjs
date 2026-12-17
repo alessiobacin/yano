@@ -854,7 +854,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } else if (e.type === "prove") {
         save(task);
         try {
-          const r = await runDeclared(task.worktree, e.tests, { env: task.tmp ? { TMPDIR: task.tmp } : {}, sandbox: tests.sandbox });
+          // Task in container: la prova gira nel container del team, nel worktree del task (sul Mac quel percorso non esiste).
+          const boxRun = task.box ? { run: (o) => boxes.execStatus(task.team, o.command, { cwd: o.cwd, env: task.tmp ? { TMPDIR: task.tmp } : {}, timeoutMs: o.timeoutMs }), reportDir: (fs.mkdirSync(path.join(task.root, ".yano", "proofs", task.id), { recursive: true }), path.join(task.root, ".yano", "proofs", task.id)) } : {};
+          const r = await runDeclared(task.worktree, e.tests, { env: task.tmp ? { TMPDIR: task.tmp } : {}, sandbox: tests.sandbox, ...boxRun });
           const result = engine.proofResult(task, e.step, { report: r.reports.find((x) => x.step === e.step) });
           const requeued = !result.ok && result.error === "prova non conforme";
           await run(task, result.effects);

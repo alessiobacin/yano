@@ -312,3 +312,17 @@ test("senza yano-checks.json gli script typecheck e lint del progetto sono contr
   assert.deepEqual(readChecks(dir).checks.map((c) => c.id), ["x"], "il file del progetto prevale");
   fsx.rmSync(dir, { recursive: true, force: true });
 });
+
+test("prove dichiarate con run esterno e rapporto altrove: il worktree può non esistere sul Mac (task in container)", async () => {
+  const { runDeclared } = await import("../src/tests.mjs");
+  const fsx = await import("node:fs"); const osx = await import("node:os"); const px = await import("node:path");
+  const out = fsx.mkdtempSync(px.join(osx.tmpdir(), "yano-proof-"));
+  const seen = [];
+  const r = await runDeclared("/work/tasks/t9", [{ step: "backend", command: "node --test test/a.test.mjs", expected: "tutti i test passano" }], {
+    run: async (o) => { seen.push(o.cwd); return { status: 0, stdout: "ok", stderr: "" }; }, reportDir: out,
+  });
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(seen, ["/work/tasks/t9"]);
+  assert.ok(fsx.existsSync(px.join(out, ".yano", "tests", "declared.json")));
+  fsx.rmSync(out, { recursive: true, force: true });
+});

@@ -92,7 +92,7 @@ export function validProof(e) {
   return !proofIssue(e);
 }
 
-export async function runDeclared(dir, tests, { env, run, isolated, sandbox, lookup = dns.promises.lookup, timeoutMs: limit = timeoutMs() } = {}) {
+export async function runDeclared(dir, tests, { env, run, isolated, sandbox, lookup = dns.promises.lookup, timeoutMs: limit = timeoutMs(), reportDir = dir } = {}) {
   if (!Array.isArray(tests) || !tests.length || tests.length > 20 || tests.some((t) => !validProof(t))) return { ok: false, error: "prova non valida" };
   const runEnv = suiteEnv(env);
   const reports = [];
@@ -126,12 +126,13 @@ export async function runDeclared(dir, tests, { env, run, isolated, sandbox, loo
     const status = r.error?.code === "ENOENT" || r.error?.code === "ENOTSUP" ? "not_run" : r.error?.code === "ETIMEDOUT" ? "timeout" : r.status === 0 ? "passed" : "failed";
     reports.push({ step: t.step, command: t.command.trim(), expected: t.expected.trim(), status, exitCode: status === "passed" ? 0 : r.status ?? null, durationMs: Date.now() - started, output: redact(`${r.stdout ?? ""}${r.stderr ?? ""}`, secretValues(env)).slice(0, 64 * 1024) });
   }
-  const file = declaredReportPath(dir);
+  // Nei task in container il worktree non è sul Mac: il rapporto va in una cartella del Mac (reportDir).
+  const file = declaredReportPath(reportDir);
   const folder = path.dirname(file);
   const stat = (p) => { try { return fs.lstatSync(p); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
   if (stat(folder)?.isSymbolicLink() || stat(file)?.isSymbolicLink() || (stat(file)?.nlink ?? 0) > 1) return { ok: false, error: "rapporto non scrivibile: link fuori dal progetto", reports };
   fs.mkdirSync(folder, { recursive: true });
-  if (!fs.realpathSync(folder).startsWith(fs.realpathSync(dir) + path.sep)) return { ok: false, error: "rapporto non scrivibile: fuori dal progetto", reports };
+  if (!fs.realpathSync(folder).startsWith(fs.realpathSync(reportDir) + path.sep)) return { ok: false, error: "rapporto non scrivibile: fuori dal progetto", reports };
   const tmp = path.join(folder, `.declared-${process.pid}-${Date.now()}`);
   fs.writeFileSync(tmp, JSON.stringify({ version: 1, reports }, null, 2) + "\n", { flag: "wx" });
   fs.renameSync(tmp, file);
