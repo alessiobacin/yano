@@ -578,7 +578,9 @@ export function gateRelease(task) {
 function independent(task, ids, checker, { lead = false } = {}) {
   // In solo non si confrontano i modelli: basta che qualcuno controlli (anche se di chi ha lavorato non c'è traccia).
   if (task.models?.mode === "solo") return checker.length > 0;
-  return ids.every((id) => {
+  // Un passo senza autori (merge, piano chiuso dal capo, passi saltati) non ha chi confrontare: non rende impossibile il controllo degli altri.
+  const withAuthors = ids.filter((id) => task.steps[id].authorModels?.length);
+  return withAuthors.length > 0 && withAuthors.every((id) => {
     const { authorModels, advisorModels = [] } = task.steps[id];
     // Chi controlla non deve essere nemmeno l'advisor: approverebbe un'idea sua. Fa eccezione il capo
     // del team (escalateTo), che per scelta può usare lo stesso modello dell'advisor; l'autore mai.
