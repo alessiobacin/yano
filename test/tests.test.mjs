@@ -299,3 +299,16 @@ test("la suite eredita il TMPDIR che le passa il motore, e nient'altro di segret
     assert.equal(JSON.parse(report.errors.trim()).tmp, taskTmp, "TMPDIR è quello del task");
   });
 });
+
+test("senza yano-checks.json gli script typecheck e lint del progetto sono controlli della suite", async () => {
+  const { readChecks } = await import("../src/tests.mjs");
+  const fsx = await import("node:fs"); const osx = await import("node:os"); const px = await import("node:path");
+  const dir = fsx.mkdtempSync(px.join(osx.tmpdir(), "yano-chk-"));
+  fsx.writeFileSync(px.join(dir, "package.json"), JSON.stringify({ scripts: { test: "node --test", typecheck: "tsc --noEmit", lint: "" } }));
+  const r = readChecks(dir);
+  assert.equal(r.error, null);
+  assert.deepEqual(r.checks.map((c) => [c.id, c.command.join(" ")]), [["typecheck", "npm run --silent typecheck"]]);
+  fsx.writeFileSync(px.join(dir, "yano-checks.json"), JSON.stringify({ checks: [{ id: "x", command: "node x.mjs" }] }));
+  assert.deepEqual(readChecks(dir).checks.map((c) => c.id), ["x"], "il file del progetto prevale");
+  fsx.rmSync(dir, { recursive: true, force: true });
+});

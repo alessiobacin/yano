@@ -235,11 +235,20 @@ export async function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, 
 // comando è una lista di argomenti. Un controllo rosso rende rossa la suite, con un nome riconoscibile.
 export const CHECKS_FILE = "yano-checks.json";
 export const STAGES = ["static", "unit", "suite"];
+// Senza yano-checks.json: gli script typecheck e lint del package.json, se ci sono, sono controlli statici
+// del motore (deterministici e gratis): un errore di tipo torna allo sviluppatore senza passare da un reviewer.
+export function scriptChecks(dir, stage) {
+  if (stage !== undefined && stage !== "suite" && stage !== "static") return [];
+  let scripts;
+  try { scripts = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).scripts ?? {}; } catch { return []; }
+  return ["typecheck", "lint"].filter((n) => typeof scripts[n] === "string" && scripts[n].trim())
+    .map((n) => ({ id: n, command: ["npm", "run", "--silent", n], reason: `script ${n} del progetto`, stage: "suite" }));
+}
 export function readChecks(dir, { stage } = {}) {
   if (stage !== undefined && !STAGES.includes(stage)) return { checks: [], error: `stage non valido: ${stage} (${STAGES.join("|")})` };
   let raw;
   try { raw = JSON.parse(fs.readFileSync(path.join(dir, CHECKS_FILE), "utf8")); } catch (err) {
-    if (err.code === "ENOENT") return { checks: [], error: null };
+    if (err.code === "ENOENT") return { checks: scriptChecks(dir, stage), error: null };
     return { checks: [], error: `${CHECKS_FILE} non leggibile: ${err.message}` };
   }
   const list = Array.isArray(raw) ? raw : raw?.checks;
