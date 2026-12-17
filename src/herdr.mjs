@@ -114,6 +114,7 @@ export function agentCommand({ id, role, cwd, team, spec, promptFile, step, sess
   const args = ["--extension", inside(path.join(ROOT, "extension", "yano.ts")), "--no-approve"];
   // Orchestratore: niente strumenti base, estensioni, skill o file di contesto scoperti da soli.
   if (allowTools) args.push("--no-builtin-tools", "--no-extensions", "--no-context-files");
+  if (role === "reviewer") args.push("--no-context-files");
   args.push("--no-skills", "--name", id, "--session-id", sessionId(id, role === "reviewer" && session ? session : step));
   for (const e of extensions) args.push("--extension", inside(EXTENSIONS[e]));
   args.push("--append-system-prompt", promptFile);

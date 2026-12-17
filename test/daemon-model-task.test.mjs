@@ -45,6 +45,7 @@ const closed = [];
 const opened = [];
 const fail = new Set();
 const down = new Set(["group:altro-controllore"]);
+let listDown = false;
 const herdr = {
   agentCommand: (spec) => {
     if (fail.has(spec.id)) throw new Error("herdr non risponde");
@@ -64,7 +65,10 @@ const herdr = {
 const ok = async () => ({ ok: true });
 const health = {
   checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {},
-  listModels: async () => SERVED,
+  listModels: async () => {
+    if (listDown) throw new Error("modelli non rispondono");
+    return SERVED;
+  },
   probeModel: async (model) => ({ ok: !down.has(model) }),
 };
 
@@ -129,8 +133,21 @@ t64.models.agents.reviewer = KIMI;
 t64.steps.backend.authorModels = [KIMI, MUSE];
 t64.steps.backend.blockedPhase = "review";
 t64.steps.backend.blockReason = "review da ripetere";
+// Il modello dell'advisor non può diventare quello del revisore.
+const t65 = structuredClone(t62);
+t65.id = "t65";
+t65.assignments = { reviewer: { id: "t65-1", role: "reviewer", step: "backend", kind: "review" } };
+t65.models.agents.reviewer = MUSE;
+t65.steps.backend.authorModels = [MUSE];
+t65.steps.backend.advisorModels = [KIMI];
+// Lista modelli giù: niente fallback sulla stessa famiglia.
+const t66 = structuredClone(t62);
+t66.id = "t66";
+t66.assignments = { reviewer: { id: "t66-1", role: "reviewer", step: "backend", kind: "review" } };
+t66.models.agents.reviewer = MUSE;
+t66.steps.backend.authorModels = [MUSE];
 
-for (const task of [t59, t60, t61, t62, t63, t64]) fs.writeFileSync(path.join(tasksDir, `${task.id}.json`), JSON.stringify(task, null, 2) + "\n");
+for (const task of [t59, t60, t61, t62, t63, t64, t65, t66]) fs.writeFileSync(path.join(tasksDir, `${task.id}.json`), JSON.stringify(task, null, 2) + "\n");
 const levelsFile = path.join(HOME, "levels.json");
 fs.writeFileSync(levelsFile, JSON.stringify({ version: 1, orchestrator: KIMI, manager: KIMI, workers: [MUSE, DEEP], advisor: KIMI }, null, 2) + "\n");
 const teamFile = path.join(teamDir("dev"), "team.json");
@@ -209,6 +226,8 @@ test("retry: riparte dal controllo e il dispatch consuma il marker con una sola 
   const script = fs.readFileSync(opened.at(-1), "utf8");
   assert.match(script, /'--model' 'group:kimi-k3\.1-pro'/);
   assert.match(script, new RegExp(`'--session-id' 'yano-t59-reviewer-${t.assignments.reviewer.id}'`));
+  assert.match(script, /'--no-context-files'/, "il revisore non carica file di contesto dalla worktree");
+  assert.match(script, /'--no-skills'/);
   assert.doesNotMatch(script, /-idle/);
 
   // Presenza successiva: nessun marker, quindi nessun nuovo rilancio forzato dal marker.
@@ -257,4 +276,25 @@ test("review: senza famiglie diverse sane conserva il configurato e dichiara il 
   assert.equal(t.assignments.reviewer.reviewer.fallback, true);
   assert.equal(t.assignments.reviewer.reviewer.reason, "no-healthy-different-family");
   assert.equal(spawned.filter((s) => s.id === "t63.reviewer").at(-1).model, MUSE);
+});
+
+test("review: il modello dell'advisor del passo non viene scelto come revisore", async () => {
+  await present("t65.reviewer");
+  const t = saved("t65");
+  assert.equal(t.assignments.reviewer.reviewer.model, DEEP);
+  assert.equal(t.assignments.reviewer.reviewer.reason, "selected-different-family");
+  assert.equal(spawned.filter((s) => s.id === "t65.reviewer").at(-1).model, DEEP);
+});
+
+test("review: lista modelli non disponibile non apre il fallback sulla stessa famiglia", async () => {
+  listDown = true;
+  try {
+    await present("t66.reviewer");
+  } finally {
+    listDown = false;
+  }
+  const t = saved("t66");
+  assert.equal(t.assignments.reviewer.reviewer.model, MUSE);
+  assert.equal(t.assignments.reviewer.reviewer.fallback, false);
+  assert.equal(t.assignments.reviewer.reviewer.reason, "model-list-unavailable");
 });

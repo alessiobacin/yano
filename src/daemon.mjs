@@ -326,15 +326,20 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     let served = [];
     let listError;
     try { served = await listServed(); } catch (err) { listError = err; }
+    const step = task.steps?.[a.step];
     const selected = await selectReviewer({
       configured,
-      authorModels: task.steps?.[a.step]?.authorModels ?? [],
+      authorModels: step?.authorModels ?? [],
+      advisorModels: step?.advisorModels ?? [],
+      lead: role === task.playbook?.escalateTo,
       served,
       isHealthy: modelUp,
     });
     if (listError && selected.reason !== "configured-different-family") {
       selected.reason = "model-list-unavailable";
       selected.detail = listError.message;
+      // Lista non disponibile ≠ nessuna alternativa: niente fallback sulla stessa famiglia.
+      selected.fallback = false;
     }
     a.reviewer = { ...selected, assignmentId: a.id };
     modelsOf(task).agents[role] = selected.model;
@@ -802,7 +807,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } else if (e.type === "prove") {
         save(task);
         try {
-          const r = await runDeclared(task.worktree, e.tests, { env: task.tmp ? { TMPDIR: task.tmp } : {}, sandbox: tests.sandbox });
+          const r = task.box ? await suiteLock(() => declaredInBox(task, e.tests)) : await runDeclared(task.worktree, e.tests, { env: task.tmp ? { TMPDIR: task.tmp } : {}, sandbox: tests.sandbox });
           const result = engine.proofResult(task, e.step, { report: r.reports.find((x) => x.step === e.step) });
           const requeued = !result.ok && result.error === "prova non conforme";
           await run(task, result.effects);
@@ -988,6 +993,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // rapporto deve dire che era isolata.
     const report = { ...out, isolation: { mode: "container", image: null, network: null, warning: null } };
     return { report, file: writeReport(task.root, report), cached: false, ...(cached.invalidated ? { invalidated: cached.invalidated } : {}) };
+  }
+
+  // Il worktree di un task nel box non esiste sul Mac: anche le prove del piano girano nel container.
+  async function declaredInBox(task, proofs) {
+    const dir = task.worktree ?? task.root;
+    await boxes.exec(task.team, ["mkdir", "-p", path.join(dir, ".yano", "tests")]);
+    const env = task.tmp === boxes.tmpDir(task.id) ? ["env", `TMPDIR=${task.tmp}`] : [];
+    const module = JSON.stringify(pathToFileURL(path.join(boxes.APP, "src", "tests.mjs")).href);
+    const script = `import { runDeclared } from ${module}; const out = await runDeclared(process.argv[1], JSON.parse(process.argv[2]), { sandbox: false }); process.stdout.write(JSON.stringify(out));`;
+    return JSON.parse(await boxes.exec(task.team, [...env, "node", "--input-type=module", "--eval", script, dir, JSON.stringify(proofs)]));
   }
 
   // Piramide dei controlli: dal più economico al più caro, si ferma al primo rosso. L'ultima tappa

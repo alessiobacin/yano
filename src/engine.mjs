@@ -582,7 +582,7 @@ export function gateRelease(task) {
 // Chi controlla deve essere un altro modello: si confrontano quelli che hanno risposto davvero.
 function independent(task, ids, checker, { lead = false, family = false, allowFallback = false } = {}) {
   // In solo non si confrontano i modelli: basta che qualcuno controlli (anche se di chi ha lavorato non c'è traccia).
-  if (task.models?.mode === "solo" || allowFallback) return checker.length > 0;
+  if (task.models?.mode === "solo") return checker.length > 0;
   // Un passo senza autori (merge, piano chiuso dal capo, passi saltati) non ha chi confrontare: non rende impossibile il controllo degli altri.
   const withAuthors = ids.filter((id) => task.steps[id].authorModels?.length);
   return withAuthors.length > 0 && withAuthors.every((id) => {
@@ -592,7 +592,7 @@ function independent(task, ids, checker, { lead = false, family = false, allowFa
     const normalize = family ? modelFamily : leafModel;
     const authors = authorModels.map(normalize);
     const advisors = (lead ? [] : advisorModels).map(leafModel);
-    return authorModels.length && checker.length && !checker.some((m) => authors.includes(normalize(m)) || advisors.includes(leafModel(m)));
+    return authorModels.length && checker.length && !checker.some((m) => (!allowFallback && authors.includes(normalize(m))) || advisors.includes(leafModel(m)));
   });
 }
 

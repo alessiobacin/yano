@@ -14,22 +14,33 @@ export function modelFamily(model) {
   const routed = ["azure", "bedrock", "vertex", "openrouter", "opencode-go", "group", "custom"].includes(tokens[0]) ? tokens.slice(1) : tokens;
   const leaf = routed.at(-1);
   const found = FAMILY_TOKENS.find(([needle]) => leaf === needle || leaf?.startsWith(`${needle}-`) || leaf?.startsWith(`${needle}.`));
-  return found?.[1] ?? leaf ?? "unknown";
+  // Le famiglie ignote: la versione non è identità (muse-spark-1.3 ≡ muse-spark-1.4).
+  const base = leaf?.replace(/[-_.]v?\d+(?:\.\d+)+(?:[-_.]\d+)*/g, "").replace(/[-_.]v\d+(?!\d)/g, "").replace(/[-_.]\d{4}-\d{2}-\d{2}/g, "");
+  return found?.[1] ?? (base || leaf) ?? "unknown";
 }
+
+// Come leafModel del motore: provider e routing fuori, il nome foglia resta.
+const leafOf = (model) => {
+  let value = String(model ?? "").trim().toLowerCase().replace(/@[^@]*$/, "");
+  const colon = value.indexOf(":");
+  if (colon > -1) value = value.slice(colon + 1);
+  return value.split("/").pop();
+};
 
 const distinct = (items) => [...new Set(items.filter(Boolean))];
 
 /** Conserva il configurato quando è indipendente; altrimenti usa il primo sano in ordine lessicografico. */
-export async function selectReviewer({ configured, authorModels = [], served = [], isHealthy = async () => false }) {
+export async function selectReviewer({ configured, authorModels = [], advisorModels = [], lead = false, served = [], isHealthy = async () => false }) {
   const family = modelFamily(configured);
   const authorFamilies = distinct(authorModels.map(modelFamily)).sort();
+  const advisorLeaves = new Set((lead ? [] : advisorModels).map(leafOf).filter(Boolean));
   const result = (model, reason, fallback = false) => ({ model, family: modelFamily(model), authorFamilies, reason, fallback });
-  if (family !== "unknown" && !authorFamilies.includes(family)) return result(configured, "configured-different-family");
+  if (family !== "unknown" && !authorFamilies.includes(family) && !advisorLeaves.has(leafOf(configured))) return result(configured, "configured-different-family");
   const candidates = distinct(served)
     .filter((model) => model !== configured)
     .filter((model) => {
       const candidateFamily = modelFamily(model);
-      return candidateFamily !== "unknown" && !authorFamilies.includes(candidateFamily);
+      return candidateFamily !== "unknown" && !authorFamilies.includes(candidateFamily) && !advisorLeaves.has(leafOf(model));
     })
     .sort();
   for (const model of candidates) {
