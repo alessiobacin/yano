@@ -23,6 +23,7 @@ import * as memory from "./memory.mjs";
 import { startOmShim, omConfig, yanoScope } from "./omshim.mjs";
 import { PORT as GATEWAY_PORT } from "./gateway.mjs";
 import { startMcp } from "./mcp.mjs";
+import { createHeavyGate } from "./heavy.mjs";
 import { startPage } from "./statuspage.mjs";
 import { scan, writeScan } from "./scan.mjs";
 import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
@@ -177,6 +178,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     try { diary.write(t); } catch (err) { log(`[${t.id}] diario non scritto: ${err.message}`); }
   };
   for (const task of tasks.values()) if (engine.migrateStartCommand(task)) save(task);
+  // Prove pesanti una alla volta (t91): un solo semaforo per suite, stability, parity e QA visuale.
+  // Il resto del lavoro dei task resta parallelo. Lock su file: vale anche fra vecchio e nuovo motore.
+  const heavy = createHeavyGate({ file: path.join(HOME, "run", "heavy.lock") });
+  const heavyWait = (task, step, label) => () => {
+    const text = `in attesa del turno: ${label}`;
+    log(`[${task.id}] ${text}`);
+    engine.record(task, { type: "heavy_wait", step: step ?? null, text });
+    save(task);
+  };
   // Pausa = cronometro azzerato (v35, A): il tempo fermo non entra mai nel conteggio del passo.
   const pauseStretch = (task, role) => {
     const a = task?.assignments?.[role];
@@ -425,6 +435,19 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     log,
   };
 
+  // La suite dell'aggiornamento passa dallo stesso turno delle prove dei task (t91),
+  // ma la suite di default resta quella di selfupdate: il retry non riusa il rosso in cache.
+  const rawUpdateSuite = updateDeps.suite;
+  const gatedUpdateDeps = {
+    ...updateDeps,
+    suite: (dir) => {
+      const state = updateState();
+      const task = state.taskId ? tasks.get(state.taskId) : undefined;
+      const onWait = task ? heavyWait(task, null, "suite") : () => log("aggiornamento in attesa del turno: suite");
+      return heavy.run({ taskId: state.taskId ?? "self-update", step: null, kind: "suite", onWait }, () => rawUpdateSuite(dir));
+    },
+  };
+
   // Sblocco automatico (src/unfreeze.mjs): il codice a mano e l'aggiornamento fermo non aspettano una persona.
   const unfreezeState = { driftAt: null, retries: 0, key: null };
   async function unfreezeTick(now = Date.now()) {
@@ -579,8 +602,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
-  const applyUpdate = () => { postponedIds.clear(); return selfUpdateApi.execute(selfUpdateApi.load(), updateDeps); };
-  const settleUpdate = () => selfUpdateApi.settle(selfUpdateApi.load(), updateDeps);
+  const applyUpdate = () => { postponedIds.clear(); return selfUpdateApi.execute(selfUpdateApi.load(), gatedUpdateDeps); };
+  const settleUpdate = () => selfUpdateApi.settle(selfUpdateApi.load(), gatedUpdateDeps);
 
   // Dopo un merge riuscito sul repository del motore: la coda si ferma finché non gira il codice nuovo.
   async function markUpdate(task, from) {
@@ -690,8 +713,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (check.errors.length) return blockStep(task, stepId, check.errors[0], "stability");
     const port = (task.port ?? 3100) + 20;
     const opts = { config, appRoot: wt, suiteDir: snap, port, databaseUrl: `yano_${task.id}_old`, timeoutMs: 120000 };
-    const a = await parityApi.runSide({ side: "old", ...opts });
-    const b = await parityApi.runSide({ side: "old", ...opts });
+    // Le due runSide sono un solo turno del semaforo (t91); l'attesa è fuori da tempi e timeout.
+    task.engineBusy = true;
+    let a;
+    let b;
+    try {
+      ({ a, b } = await heavy.run({ taskId: task.id, step: stepId, kind: "stability", onWait: heavyWait(task, stepId, "stability") }, async () => ({ a: await parityApi.runSide({ side: "old", ...opts }), b: await parityApi.runSide({ side: "old", ...opts }) })));
+    } finally {
+      delete task.engineBusy;
+    }
     let r;
     if (!a.ok || !b.ok) r = engine.stabilityResult(task, stepId, { ok: false, reason: a.error ?? b.error ?? "suite non eseguita" });
     else if (JSON.stringify(a.results) !== JSON.stringify(b.results)) {
@@ -724,8 +754,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
     }
     const base = task.port ?? 3100;
-    const a = await parityApi.runSide({ side: "old", config, appRoot: roots.old, suiteDir: snap, port: base + 20, databaseUrl: `yano_${task.id}_old`, timeoutMs: 120000 });
-    const b = await parityApi.runSide({ side: "new", config, appRoot: roots.new, suiteDir: snap, port: base + 21, databaseUrl: `yano_${task.id}`, timeoutMs: 120000 });
+    // Vecchia e nuova app sono un solo turno del semaforo (t91); l'attesa è fuori da tempi e timeout.
+    task.engineBusy = true;
+    let a;
+    let b;
+    try {
+      ({ a, b } = await heavy.run({ taskId: task.id, step: stepId, kind: "parity", onWait: heavyWait(task, stepId, "parità") }, async () => ({
+        a: await parityApi.runSide({ side: "old", config, appRoot: roots.old, suiteDir: snap, port: base + 20, databaseUrl: `yano_${task.id}_old`, timeoutMs: 120000 }),
+        b: await parityApi.runSide({ side: "new", config, appRoot: roots.new, suiteDir: snap, port: base + 21, databaseUrl: `yano_${task.id}`, timeoutMs: 120000 }),
+      })));
+    } finally {
+      delete task.engineBusy;
+    }
     if (!a.ok || !b.ok) return blockStep(task, stepId, a.error ?? b.error ?? "suite non eseguita", "parity");
     const probes = (config.probes ?? []).filter((p) => p.kind === "http").map((p) => ({ id: p.id, old: a.values[p.id] ?? null, new: b.values[p.id] ?? null }));
     // Effetti sul DB: hash del dump per lato e, per ogni probe db, il valore osservato (G3, K12).
@@ -907,8 +947,6 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
-  let suiteChain = Promise.resolve();
-  const suiteLock = (fn) => { const p = suiteChain.then(fn, fn); suiteChain = p.catch(() => {}); return p; };
   async function testsStep(task, a, { startedAt = 0, reuseFailed = true } = {}) {
     const dir = task.worktree ?? task.root;
     const previousCommit = task.tests?.commit ?? null;
@@ -916,8 +954,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     task.engineBusy = true;
     try {
       // Un solo await: `r` è il risultato (rapporto, file, cache), non la promessa.
-      // Una suite alla volta: due suite nello stesso container si pestano (porte e file fissi) e danno rosso finto.
-      const r = await suiteLock(() => task.box ? testsInBox(task, { startedAt, reuseFailed }) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, reuseFailed, startedAt }));
+      // Una prova pesante alla volta in tutto il daemon (t91); il resto del lavoro resta parallelo.
+      // L'attesa è fuori da tempi e timeout: durationMs parte dentro la prova, dopo l'acquisizione.
+      const r = await heavy.run({ taskId: task.id, step: a?.step ?? null, kind: "suite", onWait: heavyWait(task, a?.step ?? null, "suite") }, () => task.box ? testsInBox(task, { startedAt, reuseFailed }) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, reuseFailed, startedAt }));
       const { report } = r;
       const invalidated = r.invalidated ?? (startedAt && previousCommit && previousCommit !== report.commit ? { reason: "commit vecchio", sha: previousCommit } : null);
       if (invalidated) {
@@ -942,8 +981,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       task.tests = { commit: null, status: "not_run", file: null, durationMs: 0, command: null, counts: null, isolation: null };
       log(`[${task.id}] test non eseguiti: ${err.message}`);
       engine.record(task, { type: "tests", status: "not_run", text: `suite non eseguita: ${err.message}` });
+    } finally {
+      delete task.engineBusy;
     }
-    delete task.engineBusy;
     save(task);
   }
 
@@ -1201,12 +1241,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // La QA visuale la esegue il motore: nel frattempo nessun agente lavora per questo task.
     task.engineBusy = true;
     try {
-      report = engine.visualApplicable(task) ? await (visual ?? runVisualTask)(task, step) : { status: "skipped" };
+      // Solo la QA vera prende il turno (t91): lo skip non passa mai dal semaforo.
+      report = engine.visualApplicable(task)
+        ? await heavy.run({ taskId: task.id, step, kind: "visual", onWait: heavyWait(task, step, "QA visuale") }, () => (visual ?? runVisualTask)(task, step))
+        : { status: "skipped" };
       if (report.status !== "skipped") writeVisual(task.root, report, step);
     } catch (err) {
       report = { status: "failed", findings: [], probes: [], models: [], calls: 0, errors: [`QA visuale non eseguita: ${err.message}`] };
+    } finally {
+      delete task.engineBusy;
     }
-    delete task.engineBusy;
     await run(task, engine.visualResult(task, step, visualResultOf(report)).effects);
   }
 
@@ -2670,7 +2714,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         // I modelli si congelano qui: un cambio di livello vale per i task nuovi, non per questo (v32, B-bis).
         models: snapshotModels(team, potential, levels), manager: { role: active.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...(target ? { app: target.name, project } : {}), ...(appConfigured ? { enforceApp: true } : {}), ...wt });
       // Preflight deterministico, prima di qualunque agente: sonde a costo zero e baseline della suite.
-      task.preflight = await preflight({ root: task.root, worktree: task.worktree ?? project, task, scripts: readPackage(project)?.scripts ?? {} });
+      task.preflight = await preflight({ root: task.root, worktree: task.worktree ?? project, task, scripts: readPackage(project)?.scripts ?? {}, heavy: (info, fn) => heavy.run({ ...info, kind: "suite", onWait: heavyWait(task, "baseline", "baseline") }, fn) });
       for (const c of task.preflight.checks) {
         engine.record(task, { type: "preflight", id: c.id, ok: c.ok, text: `preflight ${c.id}: ${c.ok ? "ok" : "attenzione"} — ${c.detail}` });
         task.log.push({ at: task.preflight.at, text: `preflight ${c.id}: ${c.ok ? "ok" : "attenzione"} — ${c.detail}` });

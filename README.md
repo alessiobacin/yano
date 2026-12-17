@@ -392,6 +392,12 @@ normale, non un ripiego.
    sviluppatore in un solo giro; dopo la correzione i controlli si rifanno con le regole di sempre.
    Security resta saltabile dal piano come prima.
 
+   Le prove pesanti girano **una alla volta** in tutto il motore: suite completa (compresa la baseline
+   del preflight), suite/browser di stability/parity e QA visuale condividono un solo turno, il resto
+   del lavoro dei task resta parallelo. Chi aspetta il turno lo vede nel diario come
+   `in attesa del turno: <prova>`, e quel tempo non entra nella durata del passo né nei timeout. Un
+   lock lasciato da un motore morto si recupera da solo; nessun test viene saltato per la contesa.
+
    La review classifica ogni rilievo in `yano_submit` (`findings: [{text, blocking}]`): **bloccante** solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato; il resto è un **ritocco** che non rimanda indietro il passo e l'autore applica al primo giro successivo. Il motore lo rende coercibile: un bloccante non si approva, soli ritocchi non si bocciano. QA, gate, scansioni e revisione di sicurezza non cambiano.
 
 4. **Merge automatico** nel branch del progetto. I commit che scrive yano (passi e merge) sono firmati con l'identità git **della repo del progetto**: `user.name`/`user.email` come li risolve git, con la config locale che vince sulla globale. Se nel progetto non c'è nessuna identità yano firma `yano <yano@localhost>` invece di fermarsi. La cartella dei documenti che crea lui resta `yano`. File non committati, conflitti o progetto andato avanti vengono gestiti e ricontrollati. Yano non fa push né deploy se non sono nel brief.

@@ -80,3 +80,17 @@ test("baseline rossa: newFailures distingue i fallimenti preesistenti", async ()
   assert.equal(verdict.blocking, true);
   assert.equal(newFailures(now, { ...now }).blocking, false);
 });
+
+test("la baseline passa dal semaforo delle prove pesanti, una sola volta", async () => {
+  const root = repo();
+  const task = { id: "t90", port: 3101, base: "main", playbook: { steps: [{ id: "visual" }] } };
+  const seen = [];
+  const ensure = async () => ({ report: { commit: "b".repeat(40), status: "passed" }, file: path.join(root, "r.json"), cached: false });
+  const heavy = (info, fn) => {
+    seen.push(info);
+    return fn();
+  };
+  const r = await preflight({ root, worktree: root, task, base: "b".repeat(40), scripts: { dev: "vite" }, env: { HOME: process.env.HOME }, ensure, heavy, probePort: async () => false });
+  assert.equal(r.baseline.status, "passed");
+  assert.deepEqual(seen, [{ taskId: "t90", step: "baseline" }], "baseline dentro il gate, con il task");
+});

@@ -12332,6 +12332,72 @@ autore↔controllore uguali nello snapshot (§C.2). Il rapporto e il diario cont
 `~/.yano/tasks/<id>.json`; il rilancio differito passa dalla `relaunch` esistente e solo per il ruolo e
 il passo interessati.
 
+# Contratto — prove pesanti una alla volta (task t91, sostituisce t81)
+
+Vale per il motore. **Nessuna rotta HTTP nuova, nessun argomento MQTT nuovo, nessuna dipendenza nuova**
+(solo `node:fs`, `node:path`, `node:crypto` e timer asincroni).
+
+## A. Un solo semaforo nel daemon
+
+In tutto il daemon al massimo UNA fra suite completa, suite/browser di stability/parity e QA visuale
+è in esecuzione alla volta; il resto del lavoro dei task resta parallelo. Un solo semaforo, posseduto
+dal daemon (`src/heavy.mjs`, factory `createHeavyGate`) e condiviso da task, aggiornamento automatico
+e QA visuale. Non sta in `tests.mjs` né in `visual.mjs` (girano in container diversi e non
+condividono lo stato del motore). Il daemon crea una sola istanza su
+`path.join(HOME, "run", "heavy.lock")`, con `gate.run({taskId, step, kind, onWait}, fn)`:
+acquisizione atomica con apertura `wx`, coda FIFO con sleep asincrono (nessun busy-wait, MQTT ed
+event loop mai bloccati), `onWait(owner)` una sola volta, esecuzione di `fn` solo dopo
+l'acquisizione con risultato/errore invariati, rilascio in `finally` anche su eccezione e timeout.
+Contenuto lock `{version:1, pid, token, taskId, step, kind, at}`, file `0600`; il token casuale
+impedisce a un vecchio proprietario di cancellare il lock altrui. Il corpo si scrive **completo** in
+un file temporaneo `0600` e si pubblica con `link` atomico: non esiste una finestra a 0 byte in cui
+un altro gate legga il lock come stale e lo scavalchi. Un corpo illeggibile o vuoto è "in creazione"
+e vale come contesa dentro una grazia (`graceMs`, 5 s); oltre la grazia si recupera. PID vivo ⇒ lock
+mai rubato
+(copre la finestra vecchio/nuovo motore al riavvio). PID morto ⇒ recupero **immediato** (il corpo è
+sempre completo). Il recupero di uno stale gira in una sezione critica `<lock>.recover`, anche lei con
+`{version,pid,token,at}`: `open`+`link` atomico, rilettura del lock **dentro** la sezione, `unlink`
+solo se ancora stale, cancella solo il proprio token. Se il processo che recupera muore dentro la
+sezione (crash, riavvio del container) un `<lock>.recover` resta orfano, ma oltre la grazia è stale
+come il lock e si recupera: un solo crash non lascia la coda appesa per sempre. La coda riprende
+anche all'acquisizione. Errori I/O non di contesa NON aprono un percorso non serializzato:
+l'errore risale ai gestori di `testsStep`/`visualStep`. Scadenza dell'attesa: il proprietario
+rinfresca l'`mtime` del lock ogni `heartbeatMs` (5 s), e un lock con PID vivo ma fermo oltre
+`staleMs` (60 s) è un PID riusato da un altro processo: si recupera e la coda riprende, così
+l'attesa non resta appesa per sempre. Una prova lunga non viene scavalcata perché il suo
+heartbeat è fresco. `label` (es. "suite", "QA visuale") non è
+un parametro di `run` ma di `heavyWait(task, step, label)` del daemon, che compone il testo stabile
+`in attesa del turno: <prova>` per log e history.
+
+## B. Chi prende il turno
+
+Coperti dallo stesso gate: `testsStep` (suite reale locale e `testsInBox`), la baseline del
+`preflight` (una suite completa alla creazione, `heavy` iniettata dal daemon: `step: "baseline"`),
+`updateDeps.suite` (self-update), `visualStep` solo quando `engine.visualApplicable(task)` è
+vero (QA skipped non prende il turno), `stabilityStep` (le due `runSide` un solo turno), `parityStep` (vecchia e nuova
+app un solo turno). `task.engineBusy` impostato prima dell'attesa e ripulito nei `finally`; il
+cronometro del passo parte solo nel dispatch successivo; `runSuite` inizia `durationMs` dopo
+l'acquisizione; attesa esclusa da tempi e timeout; cache per commit invariata.
+
+## C. Attesa visibile
+
+Su attesa il motore scrive il log e una voce history `heavy_wait` con testo stabile
+`in attesa del turno: <prova>` più `save(task)` per il diario `.yano/logs`.
+
+## Test nuovi
+
+- `test/heavy.test.mjs` (puro, tempo/liveness iniettabili): risultato/errore invariati e lock
+  rimosso anche su eccezione; contenuto lock e file `0600`; FIFO con `onWait` una sola volta;
+  PID vivo mai scavalcato; PID morto recuperato subito; corpo illeggibile in creazione dentro la
+  grazia; `.recover` orfano di un recuperatore morto recuperato oltre la grazia; I/O non di
+  contesa che risale senza percorso parallelo; PID vivo ma lock fermo oltre la scadenza
+  (riuso PID) che riparte, e heartbeat che protegge una prova lunga.
+- `test/daemon-heavy-suite.test.mjs` (motore e broker veri, suite finta con contatore di
+  concorrenza): due task sulla suite mai insieme, attesa nel log e nella history `heavy_wait`,
+  attesa esclusa da `durationMs`, turno restituito e task che prosegue; QA visuale che prende lo
+  stesso turno della suite (mai insieme) e turno libero dopo.
+- `test/daemon-heavy.test.mjs`: self-update che aspetta un lock vivo e poi riprende.
+
 ---
 
 # Contratto v39 — prova dichiarata nel piano (task t90)
