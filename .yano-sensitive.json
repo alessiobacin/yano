@@ -1,0 +1,4 @@
+{
+  "perché": "In yano queste parole hanno un altro significato: token dei modelli, ruoli degli agenti, proprietario del task, sessioni di pi, politiche di retry. Segreti, autenticazione e password restano sensibili.",
+  "ignora": ["token", "role", "roles", "owner", "owners", "session", "policy", "policies", "allow"]
+}

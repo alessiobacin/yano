@@ -332,3 +332,15 @@ test("helper di autorizzazione (access/policy/allow): la rimozione non sfugge al
     { file: "src/api/handler.ts", line: 1, category: "permessi" },
   ]);
 });
+
+test("eccezioni del progetto: le parole ignorate non scattano, quelle forti sì, il file stesso è sensibile", async () => {
+  const dev = await import("../src/development.mjs");
+  const diff = "diff --git a/src/x.mjs b/src/x.mjs\n@@ -1 +1,2 @@\n+const token = usage.tokens;\n+const role = a.role;\n";
+  assert.ok(dev.sensitiveDiff(diff).length > 0);
+  const ignore = new Set(dev.ignoreListOf(JSON.stringify({ ignora: ["token", "role", "password"] })));
+  assert.equal(ignore.has("password"), false, "le parole forti non si ignorano mai");
+  assert.deepEqual(dev.sensitiveDiff(diff, ignore), []);
+  assert.ok(dev.sensitiveDiff("diff --git a/a.mjs b/a.mjs\n@@ -1 +1 @@\n+const password = x;\n", ignore).length);
+  assert.equal(dev.sensitivePaths([dev.IGNORE_FILE], ignore)[0]?.category, "permessi");
+  assert.deepEqual(dev.ignoreListOf("non json"), []);
+});

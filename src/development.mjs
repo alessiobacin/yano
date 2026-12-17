@@ -23,6 +23,8 @@ export function backendOnlyOf(files = [], pkg) {
   const evidence = [];
   for (const raw of files) {
     const file = String(raw).replace(/^\.\//, "").replace(/\\/g, "/");
+    // I materiali delle skill degli agenti (esempi, CSS di riferimento) non sono l'interfaccia del prodotto.
+    if (/(^|\/)skills\//.test(file)) continue;
     if (/^[^/]+\.html$/.test(file) || UI_FILE.some((re) => re.test(file))) evidence.push(file);
   }
   const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
@@ -57,16 +59,20 @@ export const tokens = (text) => String(text)
   .map((t) => t.toLowerCase());
 
 /** Categoria di un percorso, per token e per forma del nome. Niente altro esce da qui. */
-export function sensitivePaths(paths = []) {
+// Il file delle eccezioni del progetto: chi lo tocca è sempre sensibile (non si allarga da solo il perimetro).
+export const IGNORE_FILE = ".yano-sensitive.json";
+
+export function sensitivePaths(paths = [], ignore = new Set()) {
   const out = [];
   const seen = new Set();
   for (const raw of paths) {
     const file = String(raw).replace(/^\.\//, "").replace(/\\/g, "/");
     const base = file.split("/").pop();
-    const category = SECRET_FILE.test(base) ? "segreti"
+    const category = file === IGNORE_FILE ? "permessi"
+      : SECRET_FILE.test(base) ? "segreti"
       : MIGRATIONS.test(file) ? "dati_personali"
       : DOC.test(base) ? null // la documentazione si nomina, non si esegue
-      : tokens(file).map((t) => PATH_TOKENS[t]).find(Boolean) ?? null;
+      : tokens(file).filter((t) => !ignore.has(t)).map((t) => PATH_TOKENS[t]).find(Boolean) ?? null;
     if (!category || seen.has(file)) continue;
     seen.add(file);
     out.push({ file, category });
@@ -74,10 +80,10 @@ export function sensitivePaths(paths = []) {
   return out;
 }
 
-const categoryOfLine = (line) => {
+const categoryOfLine = (line, ignore = new Set()) => {
   const list = tokens(line);
   for (const [i, t] of list.entries()) {
-    if (LINE_TOKENS[t]) return LINE_TOKENS[t];
+    if (LINE_TOKENS[t] && !ignore.has(t)) return LINE_TOKENS[t];
     const pair = `${t}_${list[i + 1] ?? ""}`;
     if (LINE_TOKENS[pair]) return LINE_TOKENS[pair];
   }
@@ -88,7 +94,7 @@ const categoryOfLine = (line) => {
  * Righe aggiunte e rimosse di un diff unificato (`git diff -U0`): file, numero di riga e categoria.
  * Le intestazioni `+++`/`---` non sono righe, i file di documentazione non si leggono.
  */
-export function sensitiveDiff(diff = "") {
+export function sensitiveDiff(diff = "", ignore = new Set()) {
   const out = [];
   let file = null;
   let oldLine = 0;
@@ -111,7 +117,7 @@ export function sensitiveDiff(diff = "") {
     const body = line.slice(1);
     const at = added ? newLine++ : oldLine++;
     if (!body.trim() || DOC.test(file.split("/").pop())) continue;
-    const category = categoryOfLine(body);
+    const category = categoryOfLine(body, ignore);
     if (category) out.push({ file, line: at, category });
   }
   return out;
@@ -198,9 +204,10 @@ const keyOf = (found) => found.map((f) => `${f.file}|${f.line ?? ""}|${f.categor
  * Valuta percorsi e diff. Deterministico e idempotente: la stessa valutazione non aggiunge niente.
  * Con un diff sensibile nuovo rispetto all'ultima scansione, la scansione si rifà (contratto v37, D).
  */
-export function escalate(task, { paths = [], diff = "" } = {}) {
+export function escalate(task, { paths = [], diff = "", ignore = [] } = {}) {
   const dev = developmentOf(task);
-  const found = [...sensitivePaths(paths), ...sensitiveDiff(diff)];
+  const skip = new Set(ignore);
+  const found = [...sensitivePaths(paths, skip), ...sensitiveDiff(diff, skip)];
   const key = keyOf(found);
   const added = found.length ? addGates(task) : [];
   if (found.length) {
@@ -221,4 +228,15 @@ export function escalate(task, { paths = [], diff = "" } = {}) {
   const merge = stepOf(task, "merge");
   if ((added.length || reset) && merge && task.steps[merge.id]?.status === "merging") task.steps[merge.id].status = "pending";
   return { ok: true, added, reset, sensitive: !!dev.sensitive, locations: dev.locations ?? [], effects: [] };
+}
+
+/** Le parole che in questo progetto non indicano zone sensibili ({"ignora": ["token", ...]}). Solo minuscole, mai le parole forti. */
+const NEVER_IGNORE = new Set(["password", "passwd", "secret", "secrets", "credential", "credentials", "private_key", "api_key", "jwt", "oauth", "bcrypt", "argon2", "stripe", "paypal", "iban", "ssn", "payment", "payments"]);
+export function ignoreListOf(text) {
+  try {
+    const list = JSON.parse(text)?.ignora;
+    return Array.isArray(list) ? [...new Set(list.map((t) => String(t).toLowerCase()).filter((t) => /^[a-z0-9_]+$/.test(t) && !NEVER_IGNORE.has(t)))] : [];
+  } catch {
+    return [];
+  }
 }

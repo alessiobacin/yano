@@ -1135,7 +1135,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       log(`[${task.id}] diff non leggibile per l'escalation: ${err.message}`);
       return false;
     }
-    const esc = developmentApi.escalate(task, { paths, diff });
+    // Le eccezioni si leggono dalla copia principale del progetto, mai dal worktree del task.
+    let ignore = [];
+    try { ignore = developmentApi.ignoreListOf(fs.readFileSync(path.join(task.root, developmentApi.IGNORE_FILE), "utf8")); } catch { /* nessun file: nessuna eccezione */ }
+    const esc = developmentApi.escalate(task, { paths, diff, ignore });
     if (!esc.added.length && !esc.reset) return false;
     if (esc.added.length) engine.record(task, { type: "escalation", text: `diff sensibile: aggiunti ${esc.added.join(", ")} (${esc.locations.map((l) => l.file).join(", ")})` });
     save(task);
