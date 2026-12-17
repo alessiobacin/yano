@@ -105,16 +105,16 @@ export function usableMcp(mcp = {}, values = {}, { vault } = {}) {
 }
 
 // box: l'agente gira nel container del team; percorsi e collegamenti sono quelli di dentro.
-export function agentCommand({ id, role, cwd, team, spec, promptFile, step, extensions = [], agentDir = AGENT_DIR, box, allowTools }) {
+export function agentCommand({ id, role, cwd, team, spec, promptFile, step, session, extensions = [], agentDir = AGENT_DIR, box, allowTools }) {
   // Nessun agente parte senza un modello esplicito: il routing automatico non si sa chi lo serve.
   if (!spec.model || spec.model === AUTO_MODEL) throw Object.assign(new Error(`nessun modello esplicito per ${role} (${id}): lancio rifiutato`), { id, role });
   const root = box?.root ?? ROOT;
   const inside = (p) => (box ? path.posix.join(root, path.relative(ROOT, p)) : p);
-  // --session-id: la sessione è del passo; un agente riavviato riprende la sua conversazione.
+  // Review pulita per assignment; gli altri ruoli riprendono la sessione del passo.
   const args = ["--extension", inside(path.join(ROOT, "extension", "yano.ts")), "--no-approve"];
   // Orchestratore: niente strumenti base, estensioni, skill o file di contesto scoperti da soli.
   if (allowTools) args.push("--no-builtin-tools", "--no-extensions", "--no-context-files");
-  args.push("--no-skills", "--name", id, "--session-id", sessionId(id, step));
+  args.push("--no-skills", "--name", id, "--session-id", sessionId(id, role === "reviewer" && session ? session : step));
   for (const e of extensions) args.push("--extension", inside(EXTENSIONS[e]));
   args.push("--append-system-prompt", promptFile);
   if (allowTools) args.push("--tools", allowTools.join(","));

@@ -44,6 +44,7 @@ const spawned = [];
 const closed = [];
 const opened = [];
 const fail = new Set();
+const down = new Set(["group:altro-controllore"]);
 const herdr = {
   agentCommand: (spec) => {
     if (fail.has(spec.id)) throw new Error("herdr non risponde");
@@ -64,7 +65,7 @@ const ok = async () => ({ ok: true });
 const health = {
   checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {},
   listModels: async () => SERVED,
-  probeModel: async () => ({ ok: true }),
+  probeModel: async (model) => ({ ok: !down.has(model) }),
 };
 
 const project = fs.mkdtempSync(path.join(tmp, "progetto-"));
@@ -97,7 +98,7 @@ t59.steps.merge.authorModels = [MUSE];
 const t60 = structuredClone(t59);
 t60.id = "t60";
 t60.assignments = { reviewer: { id: "t60-1", role: "reviewer", step: "frontend", kind: "review" } };
-t60.tabs = { reviewer: { step: "frontend", tab: "w:t60 reviewer" } };
+t60.tabs = { reviewer: { step: "frontend", tab: "w:t60 reviewer", assignment: "t60-1" } };
 t60.pendingModels = { reviewer: { model: KIMI, step: "backend", at: new Date().toISOString(), by: "coordinatore" } };
 
 // Rilancio che fallisce: snapshot e marker restano su file.
@@ -109,7 +110,17 @@ t61.tabs = { reviewer: { step: "backend", tab: "w:t61 reviewer" } };
 t61.models.agents.reviewer = KIMI;
 t61.pendingModels = { reviewer: { model: KIMI, step: "backend", at: new Date().toISOString(), by: "coordinatore" } };
 
-for (const task of [t59, t60, t61]) fs.writeFileSync(path.join(tasksDir, `${task.id}.json`), JSON.stringify(task, null, 2) + "\n");
+// Review automatica: t62 ha un'alternativa sana, t63 ricade sul configurato quando non ce n'è.
+const t62 = structuredClone(t59);
+t62.id = "t62";
+t62.assignments = { reviewer: { id: "t62-1", role: "reviewer", step: "backend", kind: "review" } };
+t62.tabs = {};
+const t63 = structuredClone(t62);
+t63.id = "t63";
+t63.assignments = { reviewer: { id: "t63-1", role: "reviewer", step: "backend", kind: "review" } };
+t63.steps.backend.authorModels = [MUSE, DEEP, KIMI, "group:altro-controllore"];
+
+for (const task of [t59, t60, t61, t62, t63]) fs.writeFileSync(path.join(tasksDir, `${task.id}.json`), JSON.stringify(task, null, 2) + "\n");
 const levelsFile = path.join(HOME, "levels.json");
 fs.writeFileSync(levelsFile, JSON.stringify({ version: 1, orchestrator: KIMI, manager: KIMI, workers: [MUSE, DEEP], advisor: KIMI }, null, 2) + "\n");
 const teamFile = path.join(teamDir("dev"), "team.json");
@@ -120,6 +131,7 @@ const daemon = startDaemon({ boxed: () => false, herdr, health, log: () => {}, g
 const client = connect();
 await new Promise((r) => client.once("connect", r));
 await new Promise((r) => setTimeout(r, 150));
+after(() => { client.end(true); server.close(); });
 const call = async (msg) => {
   const r = await request(client, msg, 20_000);
   if (!r.ok) throw new Error(r.error);
@@ -186,7 +198,7 @@ test("retry: riparte dal controllo e il dispatch consuma il marker con una sola 
   assert.equal(spawn.model, KIMI);
   const script = fs.readFileSync(opened.at(-1), "utf8");
   assert.match(script, /'--model' 'group:kimi-k3\.1-pro'/);
-  assert.match(script, /'--session-id' 'yano-t59-reviewer-backend'/);
+  assert.match(script, new RegExp(`'--session-id' 'yano-t59-reviewer-${t.assignments.reviewer.id}'`));
   assert.doesNotMatch(script, /-idle/);
 
   // Presenza successiva: nessun marker, quindi nessun nuovo rilancio forzato dal marker.
@@ -209,4 +221,22 @@ test("rilancio fallito: snapshot e marker restano su file", async () => {
   assert.equal(t.pendingModels.reviewer.step, "backend");
   assert.equal(t.models.agents.reviewer, KIMI);
   assert.equal(t.assignments.reviewer.step, "backend");
+});
+
+test("review: sceglie un worker sano di famiglia diversa e registra la scelta", async () => {
+  await present("t62.reviewer");
+  const t = saved("t62");
+  assert.equal(t.assignments.reviewer.reviewer.model, KIMI);
+  assert.equal(t.assignments.reviewer.reviewer.family, "moonshot");
+  assert.equal(t.assignments.reviewer.reviewer.fallback, false);
+  assert.equal(spawned.filter((s) => s.id === "t62.reviewer").at(-1).model, KIMI);
+});
+
+test("review: senza famiglie diverse sane conserva il configurato e dichiara il fallback", async () => {
+  await present("t63.reviewer");
+  const t = saved("t63");
+  assert.equal(t.assignments.reviewer.reviewer.model, MUSE);
+  assert.equal(t.assignments.reviewer.reviewer.fallback, true);
+  assert.equal(t.assignments.reviewer.reviewer.reason, "no-healthy-different-family");
+  assert.equal(spawned.filter((s) => s.id === "t63.reviewer").at(-1).model, MUSE);
 });

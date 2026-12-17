@@ -9,6 +9,7 @@ import { entries as memoryEntries, section as memorySection } from "./memory.mjs
 import { fileFor as diaryFile } from "./diary.mjs";
 import * as celeris from "./celeris.mjs";
 import { proofIssue, validProof } from "./tests.mjs";
+import { modelFamily } from "./review.mjs";
 // Motore del playbook: funzioni pure, nessun LLM e nessun I/O.
 // Ogni operazione muta il task e restituisce gli effetti da eseguire.
 // Stati di un passo: pending, queued, working, review_queued, reviewing,
@@ -579,17 +580,18 @@ export function gateRelease(task) {
 }
 
 // Chi controlla deve essere un altro modello: si confrontano quelli che hanno risposto davvero.
-function independent(task, ids, checker, { lead = false } = {}) {
+function independent(task, ids, checker, { lead = false, family = false, allowFallback = false } = {}) {
   // In solo non si confrontano i modelli: basta che qualcuno controlli (anche se di chi ha lavorato non c'è traccia).
-  if (task.models?.mode === "solo") return checker.length > 0;
+  if (task.models?.mode === "solo" || allowFallback) return checker.length > 0;
   // Un passo senza autori (merge, piano chiuso dal capo, passi saltati) non ha chi confrontare: non rende impossibile il controllo degli altri.
   const withAuthors = ids.filter((id) => task.steps[id].authorModels?.length);
   return withAuthors.length > 0 && withAuthors.every((id) => {
     const { authorModels, advisorModels = [] } = task.steps[id];
     // Chi controlla non deve essere nemmeno l'advisor: approverebbe un'idea sua. Fa eccezione il capo
     // del team (escalateTo), che per scelta può usare lo stesso modello dell'advisor; l'autore mai.
-    const involved = [...authorModels, ...(lead ? [] : advisorModels)].map(leafModel);
-    return authorModels.length && checker.length && !checker.some((m) => involved.includes(leafModel(m)));
+    const authors = authorModels.map(family ? modelFamily : leafModel);
+    const involved = [...authors, ...(lead || family ? [] : advisorModels).map(leafModel)];
+    return authorModels.length && checker.length && !checker.some((m) => involved.includes((family ? modelFamily : leafModel)(m)));
   });
 }
 
@@ -1134,7 +1136,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   }
   if (a.kind === "review" || a.kind === "gate") {
     const checked = (a.kind === "gate" ? d.fixes : [id]).filter((c) => !task.steps[c].skipped);
-    if (!independent(task, checked, models, { lead: role === task.playbook.escalateTo })) {
+    if (!independent(task, checked, models, { lead: role === task.playbook.escalateTo, family: a.kind === "review", allowFallback: a.kind === "review" && a.reviewer?.fallback === true })) {
       delete task.assignments[role];
       step.status = "blocked";
       step.blockedBy = { kind: "independence", control: a.kind, role, at: new Date().toISOString() };
@@ -1157,6 +1159,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     step.authorModels = [...new Set([...step.authorModels, ...models])];
   }
   delete task.assignments[role];
+  if (a.kind === "review" && notes !== undefined) step.reviewFindings = notes.map((f) => ({ text: String(f.text).trim(), blocking: f.blocking }));
   // Il consumo si somma sul passo: somma dei giri, contesto massimo, compattazioni comprese.
   count();
   record(task, { ...entry, type: "deliver", verdict, summary, files, defects });
@@ -2018,7 +2021,9 @@ export const usages = (task) => Object.fromEntries(Object.entries(task.steps).fi
 export function contextOf(task, a) {
   const d = def(task, a.step);
   const step = task.steps[a.step];
-  return { title: task.title, step: a.step, round: step.round, kind: a.kind, goal: d.goal, feedback: step.feedback.slice(-3), delivered: step.files.slice(-20) };
+  return a.kind === "review"
+    ? { title: task.title, step: a.step, round: step.round, kind: a.kind, findings: (step.reviewFindings ?? []).slice(-10) }
+    : { title: task.title, step: a.step, round: step.round, kind: a.kind, goal: d.goal, feedback: step.feedback.slice(-3), delivered: step.files.slice(-20) };
 }
 
 // Il gate dei percorsi (v17, C): funzione pura, nessun I/O. Per ogni task vivo il fermo o null.
@@ -2198,7 +2203,7 @@ export function brief(task, a, pkg, mems = []) {
     task.pending?.kind === "bugs" ? `Bug della vecchia app in attesa di decisione: ${task.pending.bugs.map((b) => b.id).join(", ")}.` : "",
     a.kind === "cleanup" ? `Prima del merge nel worktree ci sono file non committati:\n${step.fix.detail}\nOccupatene tu: i file che servono al progetto elencali in files (li committa yano); gli altri cancellali oppure aggiungili a .gitignore (ed elenca .gitignore in files). Ciò che sta in consegne/ sono risultati del task: non si cancella mai, anche se si può rigenerare.`
     : a.kind === "conflict" ? `Il merge di ${task.base} nel branch del task va in conflitto:\n${step.fix.detail}\nNel worktree esegui "git merge ${task.base}", risolvi i conflitti, verifica e chiudi il merge con git commit (solo in questo caso il commit lo fai tu).`
-    : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", `Classifica ogni rilievo in findings di yano_submit: [{text, blocking}]. blocking true (bloccante) solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato, e allora il verdetto è changes_requested. Ogni altro rilievo è blocking false (ritocco): resta nel diario e non rimanda indietro il passo (si applica al giro successivo, se c'è), e con soli ritocchi il verdetto è approved.`, step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Consegna (dichiarazione dell'autore, non è una prova: verificala sul diff e sui test): ${step.summary}`].filter(Boolean).join("\n") : d.goal,
+    : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", `Classifica ogni rilievo in findings di yano_submit: [{text, blocking}]. blocking true (bloccante) solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato, e allora il verdetto è changes_requested. Ogni altro rilievo è blocking false (ritocco): resta nel diario e non rimanda indietro il passo (si applica al giro successivo, se c'è), e con soli ritocchi il verdetto è approved.`, step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Verifica la richiesta e i criteri sul diff e sulle prove qui sotto; non usare memorie o ragionamenti dell'autore.`].filter(Boolean).join("\n") : d.goal,
     a.kind === "escalation" ? [`Il passo non si chiude (${step.escalateWhy ?? "giri di correzione esauriti"}). Sei il capo: decidi, non rifare il lavoro. Apri summary con UNA di queste parole:`,
       `CHIUDI — il lavoro è abbastanza buono: i difetti residui diventano lavoro successivo (elencali, ognuno con file e riga).`,
       `DIVIDI — il compito è troppo grande o gira in cerchio: scrivi i task più piccoli da creare (titolo e brief di ciascuno) e cosa tenere di questo.`,
@@ -2206,16 +2211,17 @@ export function brief(task, a, pkg, mems = []) {
       task.capAdvice?.text ? `Parere dell'advisor (${task.capAdvice.verdict}): ${task.capAdvice.text}` : "",
       (task.followups ?? []).length ? `Lavoro successivo già accumulato: ${task.followups.length} voci.` : ""].filter(Boolean).join("\n") : "",
   ];
-  if (task.credentials?.length) lines.push(`Credenziali richieste e verificate: ${task.credentials.join(", ")}.`);
+  if (task.credentials?.length && a.kind !== "review") lines.push(`Credenziali richieste e verificate: ${task.credentials.join(", ")}.`);
   if (task.pending?.kind === "credentials") {
     lines.push(`Manca una credenziale: ${task.pending.label}. Nel terminale va lanciato: ${task.pending.commands.join("; ")}. Password e chiavi non si chiedono in chat.`);
   }
   lines.push(...designLines(task, a));
   // Posizione fissa: dopo l'obiettivo, prima dei risultati dei passi precedenti.
-  lines.push(...memorySection(mems));
-  for (const n of d.needs ?? []) {
+  if (a.kind !== "review") lines.push(...memorySection(mems));
+  if (a.kind !== "review") for (const n of d.needs ?? []) {
     if (task.steps[n].summary) lines.push(``, `Risultato di "${n}":`, task.steps[n].summary);
   }
+  if (a.kind === "review" && step.reviewFindings?.length) lines.push(``, `Rilievi precedenti da verificare:`, ...step.reviewFindings.map((f) => `- ${f.blocking ? "bloccante" : "ritocco"}: ${f.text}`));
   // Ciò che gli scanner non possono decidere: falsi positivi, autorizzazioni, logica, dati altrui.
   for (const n of (d.needs ?? []).filter((id) => def(task, id)?.type === "scan")) {
     lines.push(``, `La scansione "${n}" è deterministica e non conosce falsi positivi: decidi tu, con un motivo, cosa è vero e cosa no. Proponi le eccezioni in suppressions di yano_submit (le salva yano solo dopo l'ok dell'utente) solo per i falsi positivi dimostrati (è compito tuo, non di chi ha scritto il codice). Cerca ciò che gli scanner non vedono: autorizzazioni, logica, dati di altri utenti. Per ogni difetto indica la correzione e il test che la dimostra: la correzione la fa il team dev in TDD.`);
@@ -2263,14 +2269,14 @@ export function brief(task, a, pkg, mems = []) {
   if (a.kind === "gate" && !visualApplicable(task)) lines.push(`Questo task non ha interfaccia: prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.`);
   // Giri successivi di un controllo: solo i difetti già segnalati e le righe cambiate, non il diff intero da capo.
   if ((a.kind === "review" || a.kind === "gate") && ((step.pastDefects ?? []).length || (a.kind === "review" && step.round > 0))) {
-    const past = a.kind === "gate" ? step.pastDefects ?? [] : step.feedback.slice(-3);
+    const past = a.kind === "gate" ? step.pastDefects ?? [] : (step.reviewFindings ?? []).map((f) => f.text);
     lines.push(``, `CONTROLLO DI SEGUITO (non è il primo giro). Non rileggere tutto il diff da capo. Verifica solo: (1) che questi difetti già segnalati siano chiusi:`, ...past.map((p) => `- ${p}`),
       `(2) che le righe cambiate dall'ultimo controllo non abbiano introdotto regressioni${step.prevHead ? ` (git diff ${step.prevHead}..HEAD)` : ""}.`,
       `Un rilievo nuovo su codice che il task non ha toccato NON è bloccante: mettilo in followups di yano_submit (lavoro successivo) e consegna comunque. Boccia solo per difetti dimostrati nelle righe cambiate o falle sfruttabili introdotte dal task. Non rilanciare la suite e non cercare nel disco (niente find /): massimo ${GATE_INFERENCES} inferenze.`);
   }
   lines.push(...packageLines(task, a, pkg));
   if (d.role !== a.role && a.kind !== "review") lines.push(`Ruolo originale: ${d.role}.`);
-  if (step.feedback.length) lines.push(``, `Da correggere (più recente in fondo):`, ...step.feedback.slice(-3).map((f) => `- ${f}`));
+  if (step.feedback.length && a.kind !== "review") lines.push(``, `Da correggere (più recente in fondo):`, ...step.feedback.slice(-3).map((f) => `- ${f}`));
   if (task.images?.length) lines.push(``, `Immagini allegate dall'utente: aprile con read per vederle.`, ...task.images.map((f) => `- ${f}`));
   lines.push(``, task.playbook.autonomy ?? `Lavora in autonomia: nessuno risponde a domande durante il task, nelle scelte ordinarie decidi tu e dichiaralo in summary. Usa verdict "needs_user" (domanda in summary) solo per azioni distruttive o irreversibili, spese, credenziali mancanti o requisiti in contraddizione.`);
   lines.push(`In summary scrivi cosa hai fatto, i problemi incontrati e come li hai risolti: finisce nel diario del progetto.`);

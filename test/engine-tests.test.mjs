@@ -78,6 +78,30 @@ test("un test non eseguito, fallito o vecchio non è mai contato come superato",
   assert.equal(stale.includes("Test: passed"), false);
 });
 
+test("brief review: solo richiesta, criteri, diff, prove e rilievi precedenti", () => {
+  const t = make();
+  t.title = "RICHIESTA_UTENTE";
+  t.description = "CRITERIO_RICHIESTO";
+  t.steps.plan.summary = "SUMMARY_PIANO_AUTORE";
+  t.steps.plan.tests = [{ step: "backend", command: "node --test test/a.mjs", expected: "PROVA_VERDE" }];
+  t.steps.backend.summary = "SUMMARY_AUTORE_SEGRETO";
+  t.steps.backend.reviewFindings = [{ text: "RILIEVO_PRECEDENTE", blocking: true }];
+  t.credentials = [{ name: "CREDENZIALE_DA_NON_MOSTRARE", value: "valore" }];
+  const a = assign(t, "reviewer", "backend", "review");
+  const brief = engine.brief(t, a, pkg(), [{ kind: "lesson", text: "MEMORIA_DA_ESCLUDERE" }]);
+  for (const wanted of ["RICHIESTA_UTENTE", "CRITERIO_RICHIESTO", "node --test test/a.mjs", "PROVA_VERDE", "RILIEVO_PRECEDENTE", pkg().diff]) assert.ok(brief.includes(wanted), brief);
+  for (const excluded of ["SUMMARY_PIANO_AUTORE", "SUMMARY_AUTORE_SEGRETO", "MEMORIA_DA_ESCLUDERE", "CREDENZIALE_DA_NON_MOSTRARE", "# Memoria", "Esito passo precedente"]) assert.ok(!brief.includes(excluded), brief);
+});
+
+test("review follow-up: rilievi strutturati, non summary o feedback liberi", () => {
+  const t = make();
+  t.steps.backend.reviewFindings = [{ text: "difetto mirato", blocking: false }];
+  t.steps.backend.feedback = ["SUMMARY_LIBERO_DA_ESCLUDERE"];
+  const brief = engine.brief(t, assign(t, "reviewer", "backend", "review"), pkg());
+  assert.ok(brief.includes("difetto mirato"));
+  assert.ok(!brief.includes("SUMMARY_LIBERO_DA_ESCLUDERE"));
+});
+
 test("in sviluppo si eseguono solo i test dei file toccati", () => {
   const t = make();
   const brief = engine.brief(t, assign(t, "backend", "backend", "work"), pkg());
