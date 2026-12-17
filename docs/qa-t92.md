@@ -1,7 +1,9 @@
 # QA — Collegamento del telefono Android (task t92)
 
-Commit provato: `8e3f73d09` (`yano(backend): Collegamento del telefono Android`), piano `d2d9174ab`.
-Ambiente: container Linux, Node, HOME/TMPDIR su directory temporanee isolate (`/work/tmp/t92-*`).
+Commit provato: `728d1524a` (`yano(backend): Collegamento del telefono Android`), piano `d2d9174ab`.
+(Giro 0 precedente: `8e3f73d09`; fra i due sono arrivati i ritocchi R1–R5 sulla gestione del token di
+lancio, il deadline del ramo ARC e la normalizzazione del timestamp. Ricontrollati tutti qui.)
+Ambiente: container Linux, Node 24, HOME/TMPDIR su directory temporanee isolate (`/work/tmp/t92-*`).
 
 Il passo `frontend` è escluso dal contratto: nessuna UI web, nessuna pagina. La QA visuale
 (`.yano/visual/qa.md`) **non è applicabile** e non esistono file `.yano/visual/*.md` per questo passo.
@@ -30,10 +32,10 @@ farebbe un client.
 
 Blocco broker — `node --test --test-force-exit --test-timeout=60000 --test-concurrency=1`:
 `model`, `policy`, `android-mcp`, `mcp-http`, `http`, `mfa-push`, `mfa-sms`, `mfa-login`, `readme`
-→ **123 pass, 0 fail** (16,2 s).
+→ **124 pass, 0 fail** (~16,5 s).
 
 Blocco yano — `node --import ./test/scrub-env.mjs --test …`:
-`vault-cli`, `vault`, `secrets`, `daemon`, `readme` → **43 pass, 0 fail** (16,4 s).
+`vault-cli`, `vault`, `secrets`, `daemon`, `readme` → **43 pass, 0 fail** (~15,9 s).
 In più `test/cli-args.test.mjs` → 59 pass, 0 fail.
 
 ### 3. Avvio reale del broker (smoke)
@@ -41,16 +43,34 @@ In più `test/cli-args.test.mjs` → 59 pass, 0 fail.
 Broker avviato davvero su porta effimera: `/v1/health` senza token → `401 UNAUTHORIZED`;
 `/v1/secrets` senza bearer e con bearer errato → `401`. Coerente col contratto (health richiede token).
 
+### 4. Ritocchi R1–R5 arrivati dopo il primo giro (verificati a parte su `728d1524a`)
+
+- **R1 — token mai in argv al lancio**: `src/daemon.mjs` espone `splitBrokerEnv` che sposta
+  `YANO_VAULT_TOKEN`/`YANO_MCP` in un file `--env-file` 0600. Verificato che la funzione è esportata e
+  usata; coperto da `test/daemon.test.mjs` (argv senza token).
+- **R2 — deadline del ramo ARC**: `arcApprove` calcola `deadline = now + timeoutMs` come il ramo legacy.
+  Provato direttamente: con `now` esplicito e `timeoutMs:1500` il rifiuto arriva entro il deadline,
+  nessun click, nessuna notifica sbagliata premuta.
+- **R3 — timestamp epoch in secondi**: `stamp` moltiplica ×1000 sotto `1e11`. Provato: notifica con
+  `timestamp` in secondi riconosciuta, `action_id` premuto una volta.
+- **R4/R5 — stato onesto senza dispositivo**: nessun esito inventato; i casi restano coperti da
+  `broker/test/mfa-push.test.mjs` e `broker/test/android-mcp.test.mjs`.
+
+Blocco broker (9 file) → **124 pass, 0 fail**. Blocco yano (5 file) → **43 pass, 0 fail**.
+`test/cli-args.test.mjs` → **59 pass, 0 fail**. Script criteri → **7 PASS**.
+
 ## Cosa non ho provato
 
 - **Telefono Android reale e ARC 1.13.0**: nessuna prova su dispositivo. Tutti gli upstream sono finti
   su `127.0.0.1`. La checklist della guida (§9) resta al coordinatore con l'utente, come dichiarato nel
-  contratto.
+  contratto. Per il dispositivo reale il passo è `needs_user` (staffetta al coordinatore), non un difetto.
+- **Emulazione WebKit/iPhone**: non applicabile, non c'è UI e non serve `playwright` per questo task.
 - **Tailscale reale**: il vincolo è provato sulla validazione degli indirizzi e sul guard, non con una
   tailnet attiva.
 - **TLS del webhook SMS in produzione**: il certificato è autofirmato generato a runtime, non emesso da
   `tailscale cert`.
-- **QA visuale / browser**: non applicabile (nessuna UI). Nessuno screenshot.
+- **QA visuale / browser**: non applicabile (nessuna UI, `frontend:"nessuna"`). Nessuno screenshot, e
+  nessun file `.yano/visual/*.md` per questo passo.
 
 ## Difetti
 
