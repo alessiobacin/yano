@@ -128,6 +128,12 @@
       "stage": "unit",
       "command": ["node", "test/helpers/engine-git-path-check.mjs"],
       "reason": "Riproduce 'unit non eseguito: spawnSync git ENOENT': con PATH del launcher limitato a node, changedFiles e diffRange del motore devono trovare git e i test mirati devono partire."
+    },
+    {
+      "id": "pack-rust-dockerfile",
+      "stage": "unit",
+      "command": ["node", "--test", "test/pack.test.mjs"],
+      "reason": "Il Dockerfile generato per dependencies.rust deve pinnare 1.97.0 con rustfmt e clippy, e il CARGO_HOME deve essere di node (chown): senza chown cargo fallisce con Permission denied (os error 13). Fallisce se il difetto torna."
     }
   ]
 }

@@ -1002,7 +1002,21 @@ yano team rm <team>
 
 I pacchetti Paperclip vengono convertiti (flussi → playbook, procedure → skill); i passi restano nell'ordine originale, con parallelismo solo dove il flusso lo prevedeva. I team importati non entrano nel git di Yano.
 
-In `team.json`, per ruolo: `level` (`manager` o `worker`), `prompt`, `skills`, `cli`, `mcp` (formato mcpServers di pi; `requires: ["NOME"]` spegne il server se la variabile manca), `excludeTools`. `model` resta ammesso come eccezione dichiarata per un ruolo. Per il team: `playbooks`, `workspace: "documents"`, `onDemand`, `container`, `variables`, `dependencies: {apt, npm}`.
+In `team.json`, per ruolo: `level` (`manager` o `worker`), `prompt`, `skills`, `cli`, `mcp` (formato mcpServers di pi; `requires: ["NOME"]` spegne il server se la variabile manca), `excludeTools`. `model` resta ammesso come eccezione dichiarata per un ruolo. Per il team: `playbooks`, `workspace: "documents"`, `onDemand`, `container`, `variables`, `dependencies: {apt, npm, rust}`.
+
+Un team che compila Rust dichiara la versione esatta, mai un canale:
+
+```json
+"dependencies": { "apt": [], "npm": [], "rust": "1.97.0" }
+```
+
+L'immagine porta `rustc`/`cargo` a quella versione più `rustfmt` e `clippy` in `/opt/rust` (sul `PATH`),
+con `build-essential` per il linker: `cargo build`, `cargo test`, `cargo fmt` e `cargo clippy`
+funzionano senza altri pacchetti. Il cargo dir è intestato all'utente `node` che esegue l'agente: cargo ci scrive
+registry e cache, quindi senza (`chown`) ogni build con una dipendenza fallirebbe per `Permission denied`.
+Una versione approssimativa (`1.97`) o un canale (`stable`) fermano il
+controllo con `versione rust non valida`. I componenti non si dichiarano: ci sono sempre. Senza `rust`
+il Dockerfile resta quello di prima (contratto v40 in `docs/api-contract.md`).
 
 Per dare una CLI in più a un agente: `yano cli add dev backend supabase "gestire il database"`.
 
