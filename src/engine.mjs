@@ -603,6 +603,8 @@ export function advisorEligible(task, a) {
 // Contratto v38: un modello della storia degli autori non può controllare. Si ricalcola dalla
 // storia, mai da un campo dichiarato (confine di sicurezza, §I).
 const INDEPENDENCE = "controllo non indipendente";
+// QA di un task senza interfaccia: niente browser, viewport o screenshot. Solo i criteri di accettazione, da riga di comando.
+const NO_GUI_QA_GOAL = "Questo task non ha interfaccia grafica. Verifica ogni criterio di accettazione del piano con un solo script o pochi comandi (node, npm, curl), partendo dalla prova dichiarata nel piano. Non avviare browser, non fare screenshot, non rieseguire la suite intera (la esegue il motore). Riporta solo i criteri non soddisfatti, con comando ed esito.";
 
 // I ruoli di controllo del playbook, uno per ruolo: i `checks` di un gate sono i `fixes` non saltati.
 export function controlRoles(task) {
@@ -2018,7 +2020,7 @@ export const usages = (task) => Object.fromEntries(Object.entries(task.steps).fi
 export function contextOf(task, a) {
   const d = def(task, a.step);
   const step = task.steps[a.step];
-  return { title: task.title, step: a.step, round: step.round, kind: a.kind, goal: d.goal, feedback: step.feedback.slice(-3), delivered: step.files.slice(-20) };
+  return { title: task.title, step: a.step, round: step.round, kind: a.kind, goal: a.kind === "gate" && d.id === "qa" && !visualApplicable(task) ? NO_GUI_QA_GOAL : d.goal, feedback: step.feedback.slice(-3), delivered: step.files.slice(-20) };
 }
 
 // Il gate dei percorsi (v17, C): funzione pura, nessun I/O. Per ogni task vivo il fermo o null.

@@ -326,6 +326,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return engine.brief(task, a, pkg, mems);
   };
 
+  // Un team è occupato solo se un altro suo task ha un incarico aperto o un passo in corso: le tab ferme non contano.
+  const BUSY_STEP = /^(working|reviewing|escalating|judging|scanning|testing)/;
+  const teamBusy = (team, exceptId) => [...tasks.values()].some((t) => t.team === team && t.id !== exceptId && t.status === "running" && !t.paused &&
+    (Object.keys(t.assignments ?? {}).length > 0 || Object.values(t.steps ?? {}).some((st) => BUSY_STEP.test(String(st?.status ?? "")))));
   const dispatch = async (task, role) => {
     const a = task.assignments[role];
     if (!a) return;
@@ -1456,7 +1460,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const prompt = `${owned(fs.readFileSync(path.join(teamDir(task.team), "prompts", spec.prompt), "utf8"))}\n## CLI assegnate al tuo ruolo\n${clis}\n\n## Regole\nLavori solo sugli incarichi che arrivano da yano. Ogni incarico si chiude con yano_submit.\n`;
     let where = { cwd: task.worktree, promptFile };
     if (task.box) {
-      await boxes.ensureBox(task.team, { log, build: false });
+      await boxes.ensureBox(task.team, { log, build: false, busy: () => teamBusy(task.team) });
       where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: boxes.AGENT_DIR } };
       await boxes.writeFile(task.team, where.promptFile, prompt);
     } else fs.writeFileSync(promptFile, prompt);
@@ -2659,7 +2663,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         try {
           // Un team appena importato deve avere il suo accesso al broker.
           await health.startBroker?.();
-          await boxes.ensureBox(teamName, { log });
+          await boxes.ensureBox(teamName, { log, busy: () => teamBusy(teamName) });
         } catch (err) {
           // Broker o container non pronti: l'ambiente non è pronto, non la voce.
           throw envError(err);
