@@ -70,11 +70,19 @@ function reachesMerge(playbook, team) {
     // Consegne valide: il piano allowSkip esige paths e, se c'è design, il tipo frontend.
     if (a.kind === "work" && d.allowSkip) {
       args.paths = ["src/"];
+      const plan = playbook.steps.find((s) => s.allowSkip)?.id;
+      args.tests = (playbook.steps ?? []).filter((s) => !s.type && s.kind !== "gate" && !s.allowSkip && s.id !== plan).map((s) => ({ step: s.id, command: "node --test test/a.test.mjs", expected: "exit 0: i test passano" }));
       if (task.design?.types) args.frontend = "nessuna";
     }
     // I file finti di migration: servono all'ok di produzione (I2).
     if (d.id === "migration") args.files = ["consegne/refactoring/migrazione.md", "consegne/refactoring/rollback.md"];
-    if (!engine.submit(task, role, args).ok) return false;
+    const sent = engine.submit(task, role, args);
+    if (!sent.ok) return false;
+    for (const e of sent.effects.filter((x) => x.type === "prove")) {
+      const t = e.tests[0];
+      const report = { step: e.step, command: t.command, expected: t.expected, status: "passed", exitCode: 0, durationMs: 1, output: "ok" };
+      if (!engine.proofResult(task, e.step, { report }).ok) return false;
+    }
   }
   return task.status === "done" || task.status === "review_pending";
 }

@@ -3,6 +3,7 @@
 // Broker vero, rete finta: nessun agente parla.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -67,7 +68,7 @@ after(async () => {
 // Veloce backend-only: piano e sviluppo sullo stesso agente, la review la fa il reviewer.
 const toScan = async (created) => {
   const task = daemon.tasks.get(created.id);
-  await submit(task, "backend", { verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/"] });
+  await submit(task, "backend", { verdict: "done", summary: "piano", frontend: "nessuna", paths: ["src/"], tests: playbookProofs(task.playbook) });
   await submit(task, "reviewer", { verdict: "approved", summary: "ok" });
   await daemon.gate();
   return task;

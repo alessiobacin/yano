@@ -2,6 +2,7 @@
 // Motore e MQTT veri, progetti git finti, agenti finti, nessun worktree di task reali.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -129,7 +130,7 @@ console.log("# pass 1\\n# fail 0");
       const [, step, type] = match;
       if (step === "security") injectOld();
       const result = { assignmentId: m.assignmentId, verdict: verdict[type], summary: `ok ${step}`, models: [type === "review" || type === "gate" ? "b" : "a"] };
-      if (step === "plan" && type === "work") Object.assign(result, { ...(t.steps.frontend ? { skip: ["frontend"] } : {}), paths: ["src/"] });
+      if (step === "plan" && type === "work") Object.assign(result, { ...(t.steps.frontend ? { skip: ["frontend"] } : {}), paths: ["src/"], tests: playbookProofs(t.playbook, result.skip) });
       if (type === "work" && step !== "plan") {
         const file = path.join(t.worktree, "src", `${step}.js`);
         fs.mkdirSync(path.dirname(file), { recursive: true });

@@ -703,6 +703,7 @@ export default async function (pi: ExtensionAPI) {
       skip: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: passi che non servono (contract, backend, frontend)" }))),
       frontend: Type.Optional(Type.String({ description: "solo nel piano: tipo del lavoro frontend — app | vetrina | rifacimento | nessuna (altra libreria o non React)" })),
       paths: Type.Optional(Type.Array(Type.String({ description: "solo nel piano: file e cartelle che il task toccherà, relativi al progetto (una cartella finisce con /)" }))),
+      tests: Type.Optional(Type.Array(Type.Object({ step: Type.String({ description: "id del passo di lavoro" }), command: Type.String({ description: "un solo comando: node, npm o curl" }), expected: Type.String({ description: "esito atteso, almeno 8 caratteri" }) }), { description: "solo nel piano: prova dichiarata per ogni passo di lavoro non saltato" })),
       defects: Type.Optional(Type.Array(Type.Object({ step: Type.String(), text: Type.String() }))),
       visual: Type.Optional(Type.Array(Type.Object({ id: Type.String({ description: "id del rilievo della QA visuale" }), verdict: Type.String({ description: "true | false" }), reason: Type.String({ description: "perché è vero o falso, mai vuoto" }) }))),
       followups: Type.Optional(Type.Array(Type.String(), { description: "solo nei controlli: rilievi nuovi su codice che il task non ha toccato; non bocciano, diventano lavoro successivo" })),

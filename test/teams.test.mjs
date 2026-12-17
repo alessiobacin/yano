@@ -1,6 +1,7 @@
 // Importazione di team come pacchetti autonomi.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { approveProofs, planProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -91,8 +92,9 @@ test("conversione: prompt senza Paperclip, playbook valido, modelli diversi, MCP
   const give = (role, extra) => {
     const a = task.assignments[role];
     const plan = playbook.steps.find((s) => s.id === a.step)?.allowSkip;
-    const res = engine.submit(task, role, { assignmentId: a.id, summary: "ok", models: [model(role)], ...(plan && a.kind === "work" ? { paths: ["src/"] } : {}), ...extra });
+    const res = engine.submit(task, role, { assignmentId: a.id, summary: "ok", models: [model(role)], ...(plan && a.kind === "work" ? { paths: ["src/"], tests: planProofs(task, extra.skip) } : {}), ...extra });
     assert.ok(res.ok, res.error);
+    approveProofs(engine, task);
     if (plan && a.kind === "review" && extra.verdict === "approved") engine.admit(task);
     return res;
   };

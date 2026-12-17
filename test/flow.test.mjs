@@ -1,6 +1,7 @@
 // Motore vero + MQTT vero + git vero; gli agenti e Herdr sono simulati.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -101,7 +102,7 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
       for (const f of files) fs.writeFileSync(path.join(task.worktree, f), step);
       if (type === "cleanup") files.push("AGENTS.md");
       const verdict = { work: "done", review: "approved", gate: "passed", cleanup: "done" }[type];
-      await request(agent, { op: "submit", taskId: task.id, role, result: { assignmentId: m.assignmentId, verdict, summary: `ok ${step}`, files, ...(step === "plan" && type === "work" ? { frontend: "app", paths: ["src/"] } : {}), models: [type === "review" || type === "gate" ? "b" : "a"] } });
+      await request(agent, { op: "submit", taskId: task.id, role, result: { assignmentId: m.assignmentId, verdict, summary: `ok ${step}`, files, ...(step === "plan" && type === "work" ? { frontend: "app", paths: ["src/"], tests: playbookProofs(daemon.tasks.get(task.id).playbook) } : {}), models: [type === "review" || type === "gate" ? "b" : "a"] } });
     });
     await agent.subscribeAsync(T.inbox(id), { qos: 1 });
     live.set(id, agent);

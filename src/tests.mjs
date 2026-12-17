@@ -1,8 +1,12 @@
 // La suite la esegue il motore, una volta per commit: il rapporto vive fuori da git, in .yano/tests.
 // Nessun I/O fuori dalla cartella del progetto: mai ~/.yano né ~/.ssh.
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { readSecrets } from "./secrets.mjs";
+import { isPublicIp } from "./design.mjs";
+import dns from "node:dns";
 import { head, changedFiles, diffRange } from "./git.mjs";
 import { runIsolated, runLocal } from "./sandbox.mjs";
 import { installCommands } from "./deps.mjs";
@@ -28,6 +32,7 @@ const secretValues = (extra = {}) =>
   [...Object.entries(process.env), ...Object.entries(extra)]
     .filter(([name, value]) => isSecretName(name) && typeof value === "string" && value.length >= 4)
     .map(([, value]) => value)
+    .concat(Object.values(readSecrets() ?? {}).flatMap((v) => (typeof v === "string" ? [v] : Object.values(v ?? {}))).filter((v) => typeof v === "string" && v.length >= 4))
     .sort((a, b) => b.length - a.length)
     .filter((v, i, all) => all.indexOf(v) === i);
 
@@ -39,6 +44,99 @@ export function redact(text, secrets = secretValues()) {
 }
 
 export const timeoutMs = () => Number(process.env.YANO_TESTS_TIMEOUT_MS ?? 600_000);
+
+// Prove dichiarate nel piano (contratto v39): un solo comando, senza shell, redirect o segreti.
+export const declaredReportPath = (root) => path.join(root, ".yano", "tests", "declared.json");
+const PROOF_COMMANDS = ["node", "npm", "curl"];
+const PROOF_FORBIDDEN = /[;|`]|\$\(|[\r\n]|>|<|&/;
+// I comandi del piano non sono codice fidato: solo percorsi relativi del progetto e poche opzioni note.
+// Senza questo, `node -e`, `curl file:` e `npm exec` leggono/scrivono fuori dal worktree.
+const PROOF_FLAGS = {
+  node: ["--test", "--test-force-exit", "--version"],
+  npm: ["--silent", "--ignore-scripts"],
+  curl: ["-s", "-f", "-sf", "--silent", "--fail", "--max-time", "--resolve"],
+};
+const SAFE_ARG = /^(?![a-z]+:\/)[^\s]*$/i;
+const SAFE_URL = /^https?:\/\//i;
+// curl può toccare la rete: http solo loopback letterale, https solo host pubblico.
+const safeProofUrl = (arg) => {
+  let u;
+  try { u = new URL(arg); } catch { return false; }
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password) return false;
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (u.protocol === "http:") return host === "127.0.0.1" || host === "localhost";
+  if (/(^|\.)localhost\.?$|\.(local|internal)$|^localtest\.me$/.test(host)) return false;
+  if (host.includes(":") || net.isIP(host)) return isPublicIp(host);
+  return true;
+};
+const curlOperands = (args) => args.filter((a, i) => !a.startsWith("-") && (i === 0 || args[i - 1] !== "--max-time"));
+const badProofArg = (bin, arg) => arg.startsWith("-")
+  ? !(PROOF_FLAGS[bin] ?? []).includes(arg)
+  : (bin === "curl" ? !SAFE_URL.test(arg) : !SAFE_ARG.test(arg)) || arg.includes("..") || arg.startsWith("/");
+// Una sola fonte dei vincoli sul comando: il motore riusa questa validazione.
+export function proofIssue(e) {
+  if (!e || typeof e !== "object" || Array.isArray(e) || typeof e.step !== "string" || !e.step.trim()
+    || typeof e.command !== "string" || !e.command.trim() || !PROOF_COMMANDS.includes(e.command.trim().split(/\s+/)[0]) || PROOF_FORBIDDEN.test(e.command)) return "command";
+  const [bin, ...args] = e.command.trim().split(/\s+/);
+  if (args.some((a, i) => badProofArg(bin, a) && !(bin === "curl" && i > 0 && args[i - 1] === "--max-time"))) return "command";
+  if (bin === "curl") {
+    const operands = curlOperands(args);
+    if (!operands.length || operands.some((a) => !SAFE_URL.test(a) || !safeProofUrl(a))) return "command";
+  }
+  if (bin === "npm" && !["test", "run"].includes(args[0])) return "command";
+  if (typeof e.expected !== "string" || e.expected.trim().length < 8 || /[\r\n]/.test(e.expected)) return "expected";
+  return null;
+}
+
+export function validProof(e) {
+  return !proofIssue(e);
+}
+
+export async function runDeclared(dir, tests, { env, run, isolated, sandbox, lookup = dns.promises.lookup, timeoutMs: limit = timeoutMs() } = {}) {
+  if (!Array.isArray(tests) || !tests.length || tests.length > 20 || tests.some((t) => !validProof(t))) return { ok: false, error: "prova non valida" };
+  const runEnv = suiteEnv(env);
+  const reports = [];
+  for (const t of tests) {
+    const started = Date.now();
+    let command = t.command.trim().split(/\s+/);
+    if (command[0] === "curl") {
+      const urls = curlOperands(command.slice(1));
+      const pins = [];
+      for (const url of urls) {
+        const u = new URL(url);
+        if (u.protocol !== "https:") continue;
+        const host = u.hostname.replace(/^\[|\]$/g, "");
+        if (net.isIP(host)) continue;
+        const found = await lookup(host, { all: true }).catch(() => []);
+        if (!found.length || found.some((x) => !isPublicIp(x.address))) return { ok: false, error: "prova non valida" };
+        const ips = found.map((a) => net.isIP(a.address) === 6 ? `[${a.address}]` : a.address);
+        pins.push("--resolve", `${host}:${u.port || "443"}:${ips.join(",")}`);
+      }
+      command = [...command.slice(0, 1), ...pins, ...command.slice(1)];
+    }
+    const opts = { command, cwd: dir, env: runEnv, timeoutMs: limit };
+    const r = run ? await run(opts)
+      : sandbox === false ? await runLocal(opts)
+        : await (async () => {
+          const { r: result, isolation } = await (isolated ?? runIsolated)({ ...opts, projectRoot: dir, suiteDir: dir, declared: true });
+          // Nessun container = niente rete e filesystem dell'host per le prove del piano.
+          return isolation?.mode === "container" ? result
+            : { status: 1, error: { code: "ENOTSUP" }, stdout: "", stderr: isolation?.warning ?? "isolamento assente: prova non eseguita" };
+        })();
+    const status = r.error?.code === "ENOENT" || r.error?.code === "ENOTSUP" ? "not_run" : r.error?.code === "ETIMEDOUT" ? "timeout" : r.status === 0 ? "passed" : "failed";
+    reports.push({ step: t.step, command: t.command.trim(), expected: t.expected.trim(), status, exitCode: status === "passed" ? 0 : r.status ?? null, durationMs: Date.now() - started, output: redact(`${r.stdout ?? ""}${r.stderr ?? ""}`, secretValues(env)).slice(0, 64 * 1024) });
+  }
+  const file = declaredReportPath(dir);
+  const folder = path.dirname(file);
+  const stat = (p) => { try { return fs.lstatSync(p); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
+  if (stat(folder)?.isSymbolicLink() || stat(file)?.isSymbolicLink() || (stat(file)?.nlink ?? 0) > 1) return { ok: false, error: "rapporto non scrivibile: link fuori dal progetto", reports };
+  fs.mkdirSync(folder, { recursive: true });
+  if (!fs.realpathSync(folder).startsWith(fs.realpathSync(dir) + path.sep)) return { ok: false, error: "rapporto non scrivibile: fuori dal progetto", reports };
+  const tmp = path.join(folder, `.declared-${process.pid}-${Date.now()}`);
+  fs.writeFileSync(tmp, JSON.stringify({ version: 1, reports }, null, 2) + "\n", { flag: "wx" });
+  fs.renameSync(tmp, file);
+  return { ok: reports.every((r) => r.exitCode === 0), reports, file };
+}
 
 // Quale comando esegue la suite: YANO_TESTS_CMD vince, altrimenti lo script test del progetto.
 export function suiteCommand(dir) {

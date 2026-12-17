@@ -3,14 +3,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as engine from "../src/engine.mjs";
 import { loadPlaybook } from "../src/config.mjs";
+import { planProofs, approveProofs } from "./fixtures/proofs.mjs";
 
 const make = () => engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 3110 }).task;
 const send = (t, role, verdict, extra = {}) => {
   const a = t.assignments[role];
   const models = [a?.kind === "review" || a?.kind === "gate" ? "controllore" : "autore"];
-  const plan = a?.kind === "work" && t.playbook.steps.find((s) => s.id === "plan" && s.id === a.step) ? { paths: ["src/", "test/"] } : {};
+  const plan = a?.kind === "work" && t.playbook.steps.find((s) => s.id === "plan" && s.id === a.step) ? { paths: ["src/", "test/"], tests: planProofs(t, extra.skip) } : {};
   const r = engine.submit(t, role, { assignmentId: a?.id, verdict, summary: "s", models, ...plan, ...extra });
   assert.ok(r.ok, r.error);
+  if (a?.kind === "work" && t.steps[a.step].status === "waiting_proof") approveProofs(engine, t, extra.skip);
   if (a?.kind === "review" && verdict === "approved" && a.step === "plan") engine.admit(t);
   return r;
 };

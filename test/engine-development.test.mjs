@@ -37,18 +37,19 @@ test("skip: rifiutato quando lascia zero passi di sviluppo", () => {
   // Backend-only medio: l'unico passo di sviluppo è `backend`.
   const be = start("medio", true);
   const a = be.assignments.cto;
-  const r = engine.submit(be, "cto", { assignmentId: a.id, verdict: "done", summary: "piano", models: ["m1"], paths: ["src/"], frontend: "nessuna", skip: ["backend"] });
+  const proofs = (task, skip) => task.playbook.steps.filter((x) => !x.type && x.kind !== "gate" && !x.allowSkip && task.steps[x.id] && !skip.includes(x.id)).map((x) => ({ step: x.id, command: "node --test test/a.test.mjs", expected: "exit 0: i test passano" }));
+  const r = engine.submit(be, "cto", { assignmentId: a.id, verdict: "done", summary: "piano", models: ["m1"], paths: ["src/"], frontend: "nessuna", skip: ["backend"], tests: proofs(be, ["backend"]) });
   assert.equal(r.ok, false);
   assert.match(r.error, /almeno un passo di sviluppo/);
   // Con due passi di sviluppo saltarne uno resta valido.
   const ui = start("medio", false);
   const b = ui.assignments.cto;
-  const ok = engine.submit(ui, "cto", { assignmentId: b.id, verdict: "done", summary: "piano", models: ["m1"], paths: ["src/"], frontend: "nessuna", skip: ["frontend"] });
+  const ok = engine.submit(ui, "cto", { assignmentId: b.id, verdict: "done", summary: "piano", models: ["m1"], paths: ["src/"], frontend: "nessuna", skip: ["frontend"], tests: proofs(ui, ["frontend"]) });
   assert.ok(ok.ok, ok.error);
   // In veloce `fullstack` non è saltabile.
   const fast = start("veloce", false);
   const c = fast.assignments.backend;
-  const no = engine.submit(fast, "backend", { assignmentId: c.id, verdict: "done", summary: "piano", models: ["m1"], paths: ["src/"], frontend: "nessuna", skip: ["fullstack"] });
+  const no = engine.submit(fast, "backend", { assignmentId: c.id, verdict: "done", summary: "piano", models: ["m1"], paths: ["src/"], frontend: "nessuna", skip: ["fullstack"], tests: proofs(fast, ["fullstack"]) });
   assert.equal(no.ok, false);
 });
 

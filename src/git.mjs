@@ -2,10 +2,17 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-// Il launcher dei controlli può passare un PATH con solo node: git resta nelle sedi standard.
+// Il motore cerca git all'avvio: se PATH è ripulito (container, ambiente di check) il nome da solo
+// non basta e i controlli muoiono con ENOENT prima ancora di girare. Risolto una volta, qui.
+export const GIT = (() => {
+  const candidates = [...(process.env.PATH ?? "").split(path.delimiter).filter(Boolean).map((d) => path.join(d, "git")), "/usr/bin/git", "/bin/git", "/usr/local/bin/git"];
+  return candidates.find((f) => { try { fs.accessSync(f, fs.constants.X_OK); return true; } catch { return false; } }) ?? "git";
+})();
+
+// Anche i figli di git ricevono le sedi standard quando il launcher ha un PATH limitato.
 const gitEnv = () => ({ ...process.env, PATH: [process.env.PATH, "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(path.delimiter) });
 
-export const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: gitEnv() }).trim();
+export const git = (cwd, ...args) => execFileSync(GIT, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: gitEnv() }).trim();
 
 export function branchExists(cwd, name) {
   try {
@@ -59,7 +66,7 @@ export function commitFiles(worktree, files, message, wt = (...a) => git(worktre
 export const removeWorktree = (task) => git(task.root, "worktree", "remove", task.worktree);
 
 // Pacchetto di revisione: il diff può essere grande, il resto di git resta com'è.
-const rawGit = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], env: gitEnv() });
+const rawGit = (cwd, args) => execFileSync(GIT, args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], env: gitEnv() });
 export const head = (repo) => git(repo, "rev-parse", "HEAD");
 // File cambiati fra due commit: serve a capire se un merge ha toccato il motore (v14, A).
 export const changedBetween = (repo, from, to) => git(repo, "diff", "--name-only", `${from}..${to}`).split("\n").filter(Boolean);
@@ -95,7 +102,7 @@ export const diffRange = (repo, from) => {
   const untracked = rawGit(repo, ["ls-files", "--others", "--exclude-standard"]).trimEnd().split("\n").filter(Boolean);
   const parts = [rawGit(repo, ["diff", from]).trimEnd()];
   for (const f of untracked) {
-    const r = spawnSync("git", ["diff", "--no-index", "--", "/dev/null", f], { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: gitEnv() });
+    const r = spawnSync(GIT, ["diff", "--no-index", "--", "/dev/null", f], { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: gitEnv() });
     if (r.stdout) parts.push(r.stdout.trimEnd());
   }
   return parts.filter(Boolean).join("\n");
