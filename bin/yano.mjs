@@ -193,6 +193,20 @@ async function check({ boxes = true } = {}) {
 
 // Consumi: problemi aperti (file del motore) e token per ruolo. `--check` rilegge i task da disco e
 // esce con 1 se una regola scatta: si può mettere in uno script o in CI.
+async function scorecardCommand(args = []) {
+  const { card, table } = await import("../src/scorecard.mjs");
+  const days = Number(args[args.indexOf("--days") + 1]) || 14;
+  const dir = path.join(HOME, "tasks");
+  let prices = {};
+  try { prices = JSON.parse(fs.readFileSync(path.join(HOME, "models.json"), "utf8")).prices ?? {}; } catch { /* senza prezzi niente costo */ }
+  const tasks = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { return null; } }).filter(Boolean) : [];
+  const recent = tasks.filter((t) => t.status !== "cancelled" && Date.now() - (Date.parse(t.createdAt ?? "") || 0) < days * 86400_000)
+    .sort((x, y) => (Date.parse(x.createdAt) || 0) - (Date.parse(y.createdAt) || 0));
+  const cards = recent.map((t) => card(t, { prices }));
+  if (args.includes("--json")) console.log(JSON.stringify(cards, null, 2));
+  else console.log(cards.length ? table(cards) : "nessun task negli ultimi giorni");
+}
+
 async function usageCommand(args = []) {
   const consumption = await import("../src/consumption.mjs");
   const { formatTokens } = await import("../src/usage.mjs");
@@ -1924,7 +1938,15 @@ try {
     await engine({ op: "extend", taskId: a, tokens: n, reason: args.slice(2).join(" ") });
   }
   // La verifica dell'utente (contratto v29): conferma, ripresa, rifiuto con nota.
-  else if (cmd === "ok") await engine({ op: "ok", taskId: a, by: `${env.owner()} da terminale` });
+  else if (cmd === "ok") {
+    // yano ok t5 [difetti N] ["nota"]: i difetti trovati in verifica misurano la qualità (yano scheda).
+    const i = args.indexOf("difetti");
+    const defects = i >= 0 ? Number(args[i + 1]) : undefined;
+    if (i >= 0 && !(Number.isInteger(defects) && defects >= 0)) throw new Error("uso: yano ok <task> [difetti N] [\"nota\"]");
+    const note = args.slice(1).filter((x, k) => i < 0 || (k + 1 !== i && k + 1 !== i + 1)).join(" ").trim();
+    await engine({ op: "ok", taskId: a, by: `${env.owner()} da terminale`, ...(defects !== undefined ? { defects } : {}), ...(note ? { note } : {}) });
+  }
+  else if (cmd === "scheda") await scorecardCommand(args);
   else if (cmd === "no") await engine({ op: "resume", taskId: a, roles: [], note: b, by: `${env.owner()} da terminale` });
   else if (cmd === "resume") {
     const r = parseResume(args);

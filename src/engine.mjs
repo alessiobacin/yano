@@ -1802,12 +1802,12 @@ export function promoteDone(task, { commit, digest = null, backup = null } = {})
 }
 
 /** L'utente conferma: da qui il task è chiuso, come prima della v29. */
-export function okReview(task, { by = "utente" } = {}) {
+export function okReview(task, { by = "utente", defects, note } = {}) {
   // In modalità rilascio la verifica è il rilascio: non si chiude dal terminale.
   if (task.app) return { ok: false, error: `il task ${task.id} si verifica in staging: usa yano release approve|reject`, effects: [] };
   if (task.status !== "review_pending") return { ok: false, error: `il task ${task.id} non è da verificare`, effects: [] };
   task.status = "done";
-  task.approved = { by, at: new Date().toISOString() };
+  task.approved = { by, at: new Date().toISOString(), ...(Number.isInteger(defects) && defects >= 0 ? { defects } : {}), ...(note ? { note: String(note).slice(0, 500) } : {}) };
   log(task, `confermato da ${by}`);
   record(task, { type: "approved", by, text: `Confermato da ${by}.` });
   return { ok: true, effects: [{ type: "notify", event: "task_done", step: "merge" }] };

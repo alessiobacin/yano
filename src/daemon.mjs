@@ -3044,10 +3044,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       return { name, app: candidate };
     },
     // L'utente conferma: il task si chiude come prima della v29 (worktree rimosso, branch conservato).
-    async ok({ taskId, by = env.owner() } = {}) {
+    async ok({ taskId, by = env.owner(), defects, note } = {}) {
       const task = need(taskId);
       if (task.status !== "review_pending") throw new Error(`il task ${taskId} non è da verificare (stato: ${task.status})`);
-      const r = engine.okReview(task, { by });
+      const r = engine.okReview(task, { by, defects, note });
       if (!r.ok) throw new Error(r.error);
       await run(task, r.effects);
       return { ...engine.summarize(task), approved: task.approved };
