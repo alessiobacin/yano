@@ -389,6 +389,7 @@ export default async function (pi: ExtensionAPI) {
     tool("yano_health", "Controlla davvero tutti i servizi: herdr, mqtt, llmproxy, modello, MCP, CLI, skill", Type.Object({}), () => call({ op: "health" }));
     tool("yano_status", "Stato di tutti i task, o dettaglio di uno", Type.Object({ taskId: Type.Optional(Type.String()) }), (p) => call({ op: "status", ...p, ...(me === "orchestrator" && !p.taskId ? { compact: true } : {}) }));
     tool("yano_queue", "La coda dei task: cosa è in corso, cosa aspetta e perché (list). `add` quando l'utente chiede di metterlo in coda o quando c'è già un task in corso sullo stesso progetto. `start` e `remove` solo su richiesta esplicita dell'utente, mai di tua iniziativa", Type.Object({ action: Type.String({ description: "list | add | start | remove" }), id: Type.Optional(Type.String({ description: "id della voce (q3): obbligatorio per start e remove" })), project: Type.Optional(Type.String({ description: "add: percorso assoluto del progetto" })), title: Type.Optional(Type.String({ description: "add: titolo breve" })), description: Type.Optional(Type.String({ description: "add: il brief completo concordato" })), team: Type.Optional(Type.String({ description: "add: team scelto" })), playbook: Type.Optional(Type.String({ description: "add: playbook del team, se ne ha più di uno" })), development: Type.Optional(Type.String({ description: "add: corsia: veloce | medio | approfondito (vedi il prompt: la scegli tu in base a dimensione e rischio)" })), after: Type.Optional(Type.Array(Type.String({ description: "add: id di voci da attendere" }))), needsUser: Type.Optional(Type.Boolean({ description: "add: la voce non parte finché l'utente non la rilascia" })), parallel: Type.Optional(Type.Boolean({ description: "add: solo se l'utente chiede due task sullo stesso progetto" })) }), (p) => call({ op: "queue", ...p }));
+    tool("yano_queue_add", "Mette in coda un task (usalo invece di yano_queue add): progetto, titolo, brief completo e team sono obbligatori", Type.Object({ project: Type.String({ description: "percorso assoluto del progetto" }), title: Type.String({ description: "titolo breve" }), description: Type.String({ description: "il brief completo concordato" }), team: Type.String({ description: "team scelto" }), development: Type.String({ description: "corsia: veloce | medio | approfondito" }), playbook: Type.Optional(Type.String({ description: "playbook del team, se ne ha più di uno" })), after: Type.Optional(Type.Array(Type.String({ description: "id di voci da attendere" }))), needsUser: Type.Optional(Type.Boolean()), parallel: Type.Optional(Type.Boolean()) }), (p) => call({ op: "queue", action: "add", ...p }));
     tool("yano_retry", "Riprende un task bloccato, passando un'indicazione o la decisione dell'utente", Type.Object({ taskId: Type.String(), note: Type.String() }), (p) => call({ op: "retry", ...p }));
     tool("yano_app_environments", "Configura gli ambienti obbligatori di un'app (sviluppo, staging, production): chiede prima dove girano staging e production", Type.Object({ name: Type.String({ description: "nome dell'app" }), config: Type.Object({}, { description: "la configurazione degli ambienti (vedi docs/api-contract.md §A). Il target di production e production.live sono obbligatori: nessun default" }) }), (p) => call({ op: "appEnvironments", ...p }));
     tool("yano_approve", "Registra la risposta di chi ha chiesto il lavoro su un comando rischioso o sulle eccezioni alla scansione (mai di tua iniziativa)", Type.Object({ taskId: Type.String(), ok: Type.Boolean(), by: Type.String({ description: "chi ha deciso e da dove, es. nome via chat o Telegram" }) }), (p) => call({ op: "approve", ...p }));
@@ -737,6 +738,28 @@ export default async function (pi: ExtensionAPI) {
       // Passo consegnato: i processi lasciati aperti si chiudono qui.
       reapNow(`fine incarico ${p.assignmentId}`);
       return text("Consegna accettata. Fermati: il prossimo incarico arriverà da solo.");
+    },
+  });
+
+  // Consegna del piano con i campi obbligatori nello schema: con molti strumenti e contesto lungo i modelli
+  // saltano i campi facoltativi (t95: 31 consegne senza tests). Stessa operazione di yano_submit.
+  pi.registerTool({
+    name: "yano_submit_plan",
+    label: "yano submit plan",
+    description: "Consegna il PIANO (solo nel passo di piano): riepilogo, file previsti e una prova per ogni passo di lavoro",
+    parameters: Type.Object({
+      assignmentId: Type.String(),
+      summary: Type.String({ description: "il piano completo" }),
+      paths: Type.Array(Type.String(), { description: "file che il lavoro toccherà" }),
+      tests: Type.Array(Type.Object({ step: Type.String({ description: "id del passo di lavoro" }), command: Type.String({ description: "un solo comando: node, npm o curl" }), expected: Type.String({ description: "esito atteso, almeno 8 caratteri" }) }), { description: "una prova per ogni passo di lavoro non saltato" }),
+      frontend: Type.String({ description: "tipo del lavoro frontend: app | vetrina | rifacimento | nessuna" }),
+      skip: Type.Optional(Type.Array(Type.String(), { description: "passi da saltare, con il motivo nel summary" })),
+    }),
+    async execute(_id, p) {
+      await call({ op: "submit", taskId, role, result: { ...p, verdict: "done", models: [...served], usage, tools: used.tools, actions: used.actions, errors: used.errors } });
+      if (current?.id === p.assignmentId) current = null;
+      reapNow(`fine incarico ${p.assignmentId}`);
+      return text("Piano consegnato. Fermati: il prossimo incarico arriverà da solo.");
     },
   });
 

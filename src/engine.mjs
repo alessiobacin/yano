@@ -1127,7 +1127,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     if (missing) {
       const ids = working.map((x) => x.id);
       const example = JSON.stringify(ids.map((id) => ({ step: id, command: "node --test test/<file>.test.mjs", expected: "tutti i test passano, nessun fallimento" })));
-      return { ok: false, error: `manca la prova per il passo ${missing.id} del piano. Rimanda la consegna done con lo stesso summary e paths e aggiungi il campo tests (array di oggetti, uno per passo di lavoro: ${ids.join(", ")}), per esempio tests: ${example}. Un solo comando (node, npm o curl), expected di almeno 8 caratteri.`, effects: [] };
+      return { ok: false, error: `manca la prova per il passo ${missing.id} del piano. Rimanda la consegna con yano_submit_plan, stesso summary e paths, e il campo tests (array di oggetti, uno per passo di lavoro: ${ids.join(", ")}), per esempio tests: ${example}. Un solo comando (node, npm o curl), expected di almeno 8 caratteri.`, effects: [] };
     }
   }
   if (normalized.tests) entry.tests = normalized.tests;
@@ -2140,7 +2140,7 @@ function designLines(task, a) {
     const library = choice.library ? `libreria ${choice.library}` : "nessuna libreria imposta";
     return [
       `Scelta del design (brief): ${library}; ${(STYLE_TEXT[choice.style] ?? STYLE_TEXT.yano)(choice)}.`,
-      `Nel piano dichiara il tipo del lavoro frontend in yano_submit (frontend): app, vetrina, rifacimento o nessuna (progetto con altra libreria o non React).`,
+      `Consegna il piano con yano_submit_plan (summary, paths, tests e frontend sono obbligatori). Nel campo frontend dichiara il tipo del lavoro: app, vetrina, rifacimento o nessuna (progetto con altra libreria o non React).`,
     ];
   }
   if (a.step !== "frontend") return [];

@@ -18,11 +18,11 @@ const daemon = await import("../src/daemon.mjs");
 const EXPECTED = [
   "yano_teams", "yano_status", "yano_queue", "yano_health", "yano_create_task", "yano_choice", "yano_retry", "yano_extend",
   "yano_approve", "yano_close", "yano_recurring", "yano_projects", "yano_git", "yano_service", "yano_logs",
-  "yano_design", "yano_team_import", "yano_app", "yano_app_environments",
+  "yano_design", "yano_team_import", "yano_app", "yano_app_environments", "yano_queue_add",
 ];
 const BASE = ["read", "bash", "edit", "write", "grep", "find", "ls", "codemode", "tool_search"];
 
-test("elenco unico: i 19 strumenti ammessi, nessun base, nessun doppione", () => {
+test("elenco unico: i 20 strumenti ammessi, nessun base, nessun doppione", () => {
   assert.deepEqual([...herdr.ORCHESTRATOR_TOOLS].sort(), [...EXPECTED].sort());
   assert.equal(new Set(herdr.ORCHESTRATOR_TOOLS).size, herdr.ORCHESTRATOR_TOOLS.length);
   for (const b of BASE) assert.ok(!herdr.ORCHESTRATOR_TOOLS.includes(b), `${b} non è ammesso`);
@@ -96,7 +96,7 @@ const SSE = (text) => [
 
 const ANSWER = "RISPOSTA-DEL-MODELLO-FINTO";
 
-test("pty vero: parte, resta vivo, risponde, e il modello vede solo i 19 strumenti", { timeout: 90_000 }, async () => {
+test("pty vero: parte, resta vivo, risponde, e il modello vede solo i 20 strumenti", { timeout: 90_000 }, async () => {
   const tools = [];
   const server = http.createServer((req, res) => {
     let body = "";
