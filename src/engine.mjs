@@ -128,6 +128,13 @@ function schedule(task) {
       effects.push({ type: "notify", event: "approval", step: d.id });
       continue;
     }
+    // Senza interfaccia il QA è un doppione del reviewer e delle prove eseguite dal motore: si unisce alla revisione.
+    if (d.kind === "gate" && d.id === "qa" && d.role === "qa" && process.env.YANO_QA_NO_GUI !== "keep" && !visualApplicable(task)) {
+      Object.assign(step, { status: "done", skipped: true, summary: "QA unito alla revisione: task senza interfaccia, i criteri li provano le prove del piano e il reviewer." });
+      record(task, { type: "deliver", step: d.id, kind: "gate", verdict: "skipped", summary: step.summary });
+      log(task, `QA saltato su ${d.id}: task senza interfaccia, unito alla revisione`);
+      return [...effects, ...schedule(task)];
+    }
     if (d.type === "merge") {
       step.status = "merging";
       effects.push({ type: "merge", step: d.id });
@@ -2265,6 +2272,7 @@ export function brief(task, a, pkg, mems = []) {
   if (proof && a.step !== planStep(task)) lines.push(`Prova dichiarata nel piano per questo passo: ${proof.command} — esito atteso: ${proof.expected}.`);
   if (a.kind === "review" && d.allowSkip) lines.push(`Ogni passo di lavoro non saltato deve avere una prova in tests: command (node, npm o curl, senza concatenazioni) e expected. Senza prove il piano non si chiude.`);
   if (a.kind === "review" && d.allowSkip && task.steps[planStep(task)]?.tests?.length) lines.push(`Prove dichiarate dal piano: ${task.steps[planStep(task)].tests.map((t) => `${t.step}: ${t.command} → ${t.expected}`).join("; ")}.`);
+  if (a.kind === "review" && !d.allowSkip && def(task, "qa")?.role === "qa" && !visualApplicable(task)) lines.push(`Questo task non ha interfaccia e non ha un QA separato: oltre al codice verifica tu ogni criterio di accettazione del piano (esegui la prova dichiarata o un comando equivalente) e boccia se uno non è soddisfatto.`);
   if (a.kind === "work") lines.push(`Esegui solo i test dei file che tocchi: la suite intera la esegue il motore.`);
   // Un task senza interfaccia non si prova col browser: la QA usa script, comandi o API.
   if (a.kind === "gate" && !visualApplicable(task)) lines.push(`Questo task non ha interfaccia: prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.`);

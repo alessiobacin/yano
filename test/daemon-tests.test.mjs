@@ -1,3 +1,4 @@
+process.env.YANO_QA_NO_GUI = "keep"; // qui il QA serve come aggancio per provare il riuso del rapporto
 // Motore vero + MQTT vero + suite vera (progetto finto con un contatore):
 // la suite parte una volta per commit, prima dei controlli, e il revisore riceve il pacchetto.
 // Il broker finto ascolta su una porta effimera scelta dal sistema.

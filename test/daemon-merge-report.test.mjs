@@ -1,3 +1,4 @@
+process.env.YANO_QA_NO_GUI = "keep"; // qui il QA serve come aggancio per provare il riuso del rapporto
 // Merge: un rapporto rosso vecchio non può fermare il commit corrente senza rieseguire la suite.
 // Motore e MQTT veri, progetti git finti, agenti finti, nessun worktree di task reali.
 import test, { after } from "node:test";
