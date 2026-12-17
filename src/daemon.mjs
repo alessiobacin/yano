@@ -39,6 +39,7 @@ import { ensureReport, cachedReport, firstFailure, reportPath, readReport, write
 import { preflight } from "./preflight.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as codeMapApi from "./codemap.mjs";
+import { reindexCode } from "./omcode.mjs";
 import { run as childRun } from "./child.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
@@ -861,8 +862,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   async function run(task, effects) {
     for (const e of effects) {
       if (e.type === "commit") {
-        try { commitFiles(task.worktree, e.files, `yano(${e.step}): ${task.title}`, wtGit(task)); }
+        let committed = false;
+        try { commitFiles(task.worktree, e.files, `yano(${e.step}): ${task.title}`, wtGit(task)); committed = true; }
         catch (err) { await notify(task, { event: "commit_failed", step: e.step, reason: err.message }); }
+        if (committed) await reindexCode(task.worktree ?? task.root, { log }).catch((err) => log(`[code-index] ${err.message}`));
       } else if (e.type === "dispatch") {
         log(`[${task.id}] ${e.role} <- ${e.assignment.step}`);
         // Nei team numerosi un agente parte solo quando gli tocca.
@@ -1393,6 +1396,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     catch (err) { result = { ok: false, kind: "user", detail: err.message }; }
     // Prima di dichiarare il merge: la coda si ferma subito e un'attesa del test non è ambigua.
     if (result.ok) await markUpdate(task, from);
+    if (result.ok) await reindexCode(task.root, { log }).catch((err) => log(`[code-index] ${err.message}`));
     await run(task, engine.merged(task, step, result).effects);
   }
 
