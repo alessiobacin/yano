@@ -887,7 +887,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (gating) return;
     gating = true;
     try {
-      const live = [...tasks.values()].filter(engine.occupying);
+      const live = [...tasks.values()].filter((t) => engine.occupying(t) || (t.status === "running" && t.paused));
       for (const task of live) refreshTouched(task);
       const verdicts = engine.conflicts(live);
       for (const task of live) {

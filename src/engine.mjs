@@ -2031,7 +2031,8 @@ export function contextOf(task, a) {
 // Conta solo il primo precedente che ferma: la decisione è riproducibile.
 export function conflicts(list) {
   const groups = new Map();
-  for (const t of list.filter(occupying)) groups.set(t.root, [...(groups.get(t.root) ?? []), t]);
+  // Un task fermo per sovrapposizione resta in lista anche se nel frattempo un suo passo si è bloccato: senza, il fermo restava per sempre (t92) e nessun sblocco lo vedeva.
+  for (const t of list.filter((x) => occupying(x) || (x.status === "running" && x.paused))) groups.set(t.root, [...(groups.get(t.root) ?? []), t]);
   const num = (id) => Number(String(id).replace(/^t/, "")) || 0;
   const setOf = (t) => [...new Set([...(t.paths ?? []), ...(t.touched ?? [])])];
   const out = {};
