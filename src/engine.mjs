@@ -1117,7 +1117,11 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   if (a.kind === "work" && d.allowSkip) {
     const working = proofSteps(task, skip);
     const missing = working.find((s) => !normalized.tests?.some((t) => t.step === s.id));
-    if (missing) return { ok: false, error: `manca la prova per il passo ${missing.id} del piano`, effects: [] };
+    if (missing) {
+      const ids = working.map((x) => x.id);
+      const example = JSON.stringify(ids.map((id) => ({ step: id, command: "node --test test/<file>.test.mjs", expected: "tutti i test passano, nessun fallimento" })));
+      return { ok: false, error: `manca la prova per il passo ${missing.id} del piano. Rimanda la consegna done con lo stesso summary e paths e aggiungi il campo tests (array di oggetti, uno per passo di lavoro: ${ids.join(", ")}), per esempio tests: ${example}. Un solo comando (node, npm o curl), expected di almeno 8 caratteri.`, effects: [] };
+    }
   }
   if (normalized.tests) entry.tests = normalized.tests;
   // La QA visuale non supera se stessa: chi giudica deve dare un verdetto motivato per ogni rilievo.
