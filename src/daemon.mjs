@@ -23,6 +23,7 @@ import * as memory from "./memory.mjs";
 import { startOmShim, omConfig, yanoScope } from "./omshim.mjs";
 import { PORT as GATEWAY_PORT } from "./gateway.mjs";
 import { startMcp } from "./mcp.mjs";
+import { createHeavyGate } from "./heavy.mjs";
 import { startPage } from "./statuspage.mjs";
 import { scan, writeScan } from "./scan.mjs";
 import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
@@ -37,6 +38,8 @@ import * as developmentApi from "./development.mjs";
 import { ensureReport, cachedReport, firstFailure, reportPath, readReport, writeReport, labelTriage, suiteBlocking, runChecks, targetedTests, runTargeted, timeoutMs, redact, suiteEnv, runDeclared } from "./tests.mjs";
 import { preflight } from "./preflight.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
+import * as codeMapApi from "./codemap.mjs";
+import { run as childRun } from "./child.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
 import * as analystApi from "./analyst.mjs";
@@ -147,6 +150,22 @@ export function prepareOrchestrator({ runtime, promptSource, owner = "", model, 
   return { script, promptFile, agentDir, env: envMap };
 }
 
+/**
+ * Il token del broker non passa mai da argv: dentro un container `launchScript` lo serializza in `-e`
+ * e chiunque legge /proc. Lo si sposta nel file 0600 dei segreti, che è già il canale riservato.
+ * `YANO_MCP` porta il bearer del broker negli header, quindi stesso trattamento.
+ */
+export function splitBrokerEnv(env, vaultInfo, secrets = {}) {
+  const clean = { ...env };
+  const hidden = { ...secrets };
+  if (vaultInfo?.token) {
+    hidden.YANO_VAULT_URL = vaultInfo.url;
+    hidden.YANO_VAULT_TOKEN = vaultInfo.token;
+    if (clean.YANO_MCP) { hidden.YANO_MCP = clean.YANO_MCP; delete clean.YANO_MCP; }
+  }
+  return { env: clean, secrets: hidden };
+}
+
 export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {}, capAdvisor = askAdvisor } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
@@ -178,6 +197,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     try { diary.write(t); } catch (err) { log(`[${t.id}] diario non scritto: ${err.message}`); }
   };
   for (const task of tasks.values()) if (engine.migrateStartCommand(task)) save(task);
+  // Prove pesanti una alla volta (t91): un solo semaforo per suite, stability, parity e QA visuale.
+  // Il resto del lavoro dei task resta parallelo. Lock su file: vale anche fra vecchio e nuovo motore.
+  const heavy = createHeavyGate({ file: path.join(HOME, "run", "heavy.lock") });
+  const heavyWait = (task, step, label) => () => {
+    const text = `in attesa del turno: ${label}`;
+    log(`[${task.id}] ${text}`);
+    engine.record(task, { type: "heavy_wait", step: step ?? null, text });
+    save(task);
+  };
   // Pausa = cronometro azzerato (v35, A): il tempo fermo non entra mai nel conteggio del passo.
   const pauseStretch = (task, role) => {
     const a = task?.assignments?.[role];
@@ -314,7 +342,30 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
     const list = Array.isArray(mems) ? mems : [];
     task.steps[a.step].memory = { used: list.length, chars: list.reduce((n, m) => n + m.text.length, 0) };
-    return engine.brief(task, a, pkg, mems);
+    const text = engine.brief(task, a, pkg, mems);
+    const map = await mapFor(task, a);
+    return map.length ? `${text}\n\n${map.join("\n")}` : text;
+  };
+  // Mappa del codice (src/codemap.mjs): nei passi di lavoro i file del piano, nei controlli quelli toccati.
+  // Il piano non la riceve: non sa ancora quali file. YANO_CODEMAP=off la spegne.
+  const mapFor = async (task, a) => {
+    if (process.env.YANO_CODEMAP === "off" || !task.worktree || a.step === task.playbook?.steps?.[0]?.id) return [];
+    try {
+      const files = a.kind === "work" ? task.paths ?? [] : [...new Set([...(task.touched ?? []), ...(task.paths ?? [])])];
+      if (!files.length) return [];
+      // Letture asincrone e in parallelo: git sincrono qui fermava il motore per tutta la costruzione del brief.
+      const show = (f) => (task.box
+        ? childRun("docker", ["exec", boxes.boxName(task.team), "git", "-C", task.worktree, "show", `HEAD:${f}`], { timeout: 10_000 })
+        : childRun("git", ["-C", task.worktree, "show", `HEAD:${f}`], { timeout: 10_000 })).then((r) => (r.status === 0 ? String(r.stdout) : null));
+      const list = [...new Set(files)].slice(0, 12);
+      const texts = new Map(await Promise.all(list.map(async (f) => [f, await show(f).catch(() => null)])));
+      const out = codeMapApi.codeMap(list, (f) => texts.get(f) ?? null, { budgetTokens: a.kind === "work" ? 1500 : 1000, query: `${task.title} ${task.description ?? ""}`.slice(0, 2000) });
+      task.steps[a.step].codemap = { files: files.length, tokens: Math.ceil(out.join("\n").length / 4) };
+      return out;
+    } catch (err) {
+      log(`[${task.id}] mappa del codice non costruita: ${err.message}`);
+      return [];
+    }
   };
 
   async function selectReviewModel(task, role) {
@@ -347,6 +398,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     log(`[${task.id}] review ${a.id}: ${selected.model} (${selected.family}), ${selected.reason}`);
   }
 
+  // Un team è occupato solo se un altro suo task ha un incarico aperto o un passo in corso: le tab ferme non contano.
+  const BUSY_STEP = /^(working|reviewing|escalating|judging|scanning|testing)/;
+  const teamBusy = (team, exceptId) => [...tasks.values()].some((t) => t.team === team && t.id !== exceptId && t.status === "running" && !t.paused &&
+    (Object.keys(t.assignments ?? {}).length > 0 || Object.values(t.steps ?? {}).some((st) => BUSY_STEP.test(String(st?.status ?? "")))));
   const dispatch = async (task, role) => {
     const a = task.assignments[role];
     if (!a) return;
@@ -455,6 +510,19 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     waitMs: update.waitMs ?? selfUpdateApi.healthWaitMs(),
     notify: notifyUpdate,
     log,
+  };
+
+  // La suite dell'aggiornamento passa dallo stesso turno delle prove dei task (t91),
+  // ma la suite di default resta quella di selfupdate: il retry non riusa il rosso in cache.
+  const rawUpdateSuite = updateDeps.suite;
+  const gatedUpdateDeps = {
+    ...updateDeps,
+    suite: (dir) => {
+      const state = updateState();
+      const task = state.taskId ? tasks.get(state.taskId) : undefined;
+      const onWait = task ? heavyWait(task, null, "suite") : () => log("aggiornamento in attesa del turno: suite");
+      return heavy.run({ taskId: state.taskId ?? "self-update", step: null, kind: "suite", onWait }, () => rawUpdateSuite(dir));
+    },
   };
 
   // Sblocco automatico (src/unfreeze.mjs): il codice a mano e l'aggiornamento fermo non aspettano una persona.
@@ -611,8 +679,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
-  const applyUpdate = () => { postponedIds.clear(); return selfUpdateApi.execute(selfUpdateApi.load(), updateDeps); };
-  const settleUpdate = () => selfUpdateApi.settle(selfUpdateApi.load(), updateDeps);
+  const applyUpdate = () => { postponedIds.clear(); return selfUpdateApi.execute(selfUpdateApi.load(), gatedUpdateDeps); };
+  const settleUpdate = () => selfUpdateApi.settle(selfUpdateApi.load(), gatedUpdateDeps);
 
   // Dopo un merge riuscito sul repository del motore: la coda si ferma finché non gira il codice nuovo.
   async function markUpdate(task, from) {
@@ -722,8 +790,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (check.errors.length) return blockStep(task, stepId, check.errors[0], "stability");
     const port = (task.port ?? 3100) + 20;
     const opts = { config, appRoot: wt, suiteDir: snap, port, databaseUrl: `yano_${task.id}_old`, timeoutMs: 120000 };
-    const a = await parityApi.runSide({ side: "old", ...opts });
-    const b = await parityApi.runSide({ side: "old", ...opts });
+    // Le due runSide sono un solo turno del semaforo (t91); l'attesa è fuori da tempi e timeout.
+    task.engineBusy = true;
+    let a;
+    let b;
+    try {
+      ({ a, b } = await heavy.run({ taskId: task.id, step: stepId, kind: "stability", onWait: heavyWait(task, stepId, "stability") }, async () => ({ a: await parityApi.runSide({ side: "old", ...opts }), b: await parityApi.runSide({ side: "old", ...opts }) })));
+    } finally {
+      delete task.engineBusy;
+    }
     let r;
     if (!a.ok || !b.ok) r = engine.stabilityResult(task, stepId, { ok: false, reason: a.error ?? b.error ?? "suite non eseguita" });
     else if (JSON.stringify(a.results) !== JSON.stringify(b.results)) {
@@ -756,8 +831,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
     }
     const base = task.port ?? 3100;
-    const a = await parityApi.runSide({ side: "old", config, appRoot: roots.old, suiteDir: snap, port: base + 20, databaseUrl: `yano_${task.id}_old`, timeoutMs: 120000 });
-    const b = await parityApi.runSide({ side: "new", config, appRoot: roots.new, suiteDir: snap, port: base + 21, databaseUrl: `yano_${task.id}`, timeoutMs: 120000 });
+    // Vecchia e nuova app sono un solo turno del semaforo (t91); l'attesa è fuori da tempi e timeout.
+    task.engineBusy = true;
+    let a;
+    let b;
+    try {
+      ({ a, b } = await heavy.run({ taskId: task.id, step: stepId, kind: "parity", onWait: heavyWait(task, stepId, "parità") }, async () => ({
+        a: await parityApi.runSide({ side: "old", config, appRoot: roots.old, suiteDir: snap, port: base + 20, databaseUrl: `yano_${task.id}_old`, timeoutMs: 120000 }),
+        b: await parityApi.runSide({ side: "new", config, appRoot: roots.new, suiteDir: snap, port: base + 21, databaseUrl: `yano_${task.id}`, timeoutMs: 120000 }),
+      })));
+    } finally {
+      delete task.engineBusy;
+    }
     if (!a.ok || !b.ok) return blockStep(task, stepId, a.error ?? b.error ?? "suite non eseguita", "parity");
     const probes = (config.probes ?? []).filter((p) => p.kind === "http").map((p) => ({ id: p.id, old: a.values[p.id] ?? null, new: b.values[p.id] ?? null }));
     // Effetti sul DB: hash del dump per lato e, per ogni probe db, il valore osservato (G3, K12).
@@ -807,7 +892,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } else if (e.type === "prove") {
         save(task);
         try {
-          const r = task.box ? await suiteLock(() => declaredInBox(task, e.tests)) : await runDeclared(task.worktree, e.tests, { env: task.tmp ? { TMPDIR: task.tmp } : {}, sandbox: tests.sandbox });
+          // Task in container: la prova gira nel container del team, nel worktree del task (sul Mac quel percorso non esiste).
+          const boxRun = task.box ? { run: (o) => boxes.execStatus(task.team, o.command, { cwd: o.cwd, env: task.tmp ? { TMPDIR: task.tmp } : {}, timeoutMs: o.timeoutMs }), reportDir: (fs.mkdirSync(path.join(task.root, ".yano", "proofs", task.id), { recursive: true }), path.join(task.root, ".yano", "proofs", task.id)) } : {};
+          const r = await runDeclared(task.worktree, e.tests, { env: task.tmp ? { TMPDIR: task.tmp } : {}, sandbox: tests.sandbox, ...boxRun });
           const result = engine.proofResult(task, e.step, { report: r.reports.find((x) => x.step === e.step) });
           const requeued = !result.ok && result.error === "prova non conforme";
           await run(task, result.effects);
@@ -875,7 +962,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (gating) return;
     gating = true;
     try {
-      const live = [...tasks.values()].filter(engine.occupying);
+      const live = [...tasks.values()].filter((t) => engine.occupying(t) || (t.status === "running" && t.paused));
       for (const task of live) refreshTouched(task);
       const verdicts = engine.conflicts(live);
       for (const task of live) {
@@ -939,8 +1026,6 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
-  let suiteChain = Promise.resolve();
-  const suiteLock = (fn) => { const p = suiteChain.then(fn, fn); suiteChain = p.catch(() => {}); return p; };
   async function testsStep(task, a, { startedAt = 0, reuseFailed = true } = {}) {
     const dir = task.worktree ?? task.root;
     const previousCommit = task.tests?.commit ?? null;
@@ -948,8 +1033,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     task.engineBusy = true;
     try {
       // Un solo await: `r` è il risultato (rapporto, file, cache), non la promessa.
-      // Una suite alla volta: due suite nello stesso container si pestano (porte e file fissi) e danno rosso finto.
-      const r = await suiteLock(() => task.box ? testsInBox(task, { startedAt, reuseFailed }) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, reuseFailed, startedAt }));
+      // Una prova pesante alla volta in tutto il daemon (t91); il resto del lavoro resta parallelo.
+      // L'attesa è fuori da tempi e timeout: durationMs parte dentro la prova, dopo l'acquisizione.
+      const r = await heavy.run({ taskId: task.id, step: a?.step ?? null, kind: "suite", onWait: heavyWait(task, a?.step ?? null, "suite") }, () => task.box ? testsInBox(task, { startedAt, reuseFailed }) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, reuseFailed, startedAt }));
       const { report } = r;
       const invalidated = r.invalidated ?? (startedAt && previousCommit && previousCommit !== report.commit ? { reason: "commit vecchio", sha: previousCommit } : null);
       if (invalidated) {
@@ -974,8 +1060,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       task.tests = { commit: null, status: "not_run", file: null, durationMs: 0, command: null, counts: null, isolation: null };
       log(`[${task.id}] test non eseguiti: ${err.message}`);
       engine.record(task, { type: "tests", status: "not_run", text: `suite non eseguita: ${err.message}` });
+    } finally {
+      delete task.engineBusy;
     }
-    delete task.engineBusy;
     save(task);
   }
 
@@ -993,16 +1080,6 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // rapporto deve dire che era isolata.
     const report = { ...out, isolation: { mode: "container", image: null, network: null, warning: null } };
     return { report, file: writeReport(task.root, report), cached: false, ...(cached.invalidated ? { invalidated: cached.invalidated } : {}) };
-  }
-
-  // Il worktree di un task nel box non esiste sul Mac: anche le prove del piano girano nel container.
-  async function declaredInBox(task, proofs) {
-    const dir = task.worktree ?? task.root;
-    await boxes.exec(task.team, ["mkdir", "-p", path.join(dir, ".yano", "tests")]);
-    const env = task.tmp === boxes.tmpDir(task.id) ? ["env", `TMPDIR=${task.tmp}`] : [];
-    const module = JSON.stringify(pathToFileURL(path.join(boxes.APP, "src", "tests.mjs")).href);
-    const script = `import { runDeclared } from ${module}; const out = await runDeclared(process.argv[1], JSON.parse(process.argv[2]), { sandbox: false }); process.stdout.write(JSON.stringify(out));`;
-    return JSON.parse(await boxes.exec(task.team, [...env, "node", "--input-type=module", "--eval", script, dir, JSON.stringify(proofs)]));
   }
 
   // Piramide dei controlli: dal più economico al più caro, si ferma al primo rosso. L'ultima tappa
@@ -1117,7 +1194,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       log(`[${task.id}] diff non leggibile per l'escalation: ${err.message}`);
       return false;
     }
-    const esc = developmentApi.escalate(task, { paths, diff });
+    // Le eccezioni si leggono dalla copia principale del progetto, mai dal worktree del task.
+    let ignore = [];
+    try { ignore = developmentApi.ignoreListOf(fs.readFileSync(path.join(task.root, developmentApi.IGNORE_FILE), "utf8")); } catch { /* nessun file: nessuna eccezione */ }
+    const esc = developmentApi.escalate(task, { paths, diff, ignore });
     if (!esc.added.length && !esc.reset) return false;
     if (esc.added.length) engine.record(task, { type: "escalation", text: `diff sensibile: aggiunti ${esc.added.join(", ")} (${esc.locations.map((l) => l.file).join(", ")})` });
     save(task);
@@ -1243,12 +1323,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // La QA visuale la esegue il motore: nel frattempo nessun agente lavora per questo task.
     task.engineBusy = true;
     try {
-      report = engine.visualApplicable(task) ? await (visual ?? runVisualTask)(task, step) : { status: "skipped" };
+      // Solo la QA vera prende il turno (t91): lo skip non passa mai dal semaforo.
+      report = engine.visualApplicable(task)
+        ? await heavy.run({ taskId: task.id, step, kind: "visual", onWait: heavyWait(task, step, "QA visuale") }, () => (visual ?? runVisualTask)(task, step))
+        : { status: "skipped" };
       if (report.status !== "skipped") writeVisual(task.root, report, step);
     } catch (err) {
       report = { status: "failed", findings: [], probes: [], models: [], calls: 0, errors: [`QA visuale non eseguita: ${err.message}`] };
+    } finally {
+      delete task.engineBusy;
     }
-    delete task.engineBusy;
     await run(task, engine.visualResult(task, step, visualResultOf(report)).effects);
   }
 
@@ -1456,7 +1540,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const prompt = `${owned(fs.readFileSync(path.join(teamDir(task.team), "prompts", spec.prompt), "utf8"))}\n## CLI assegnate al tuo ruolo\n${clis}\n\n## Regole\nLavori solo sugli incarichi che arrivano da yano. Ogni incarico si chiude con yano_submit.\n`;
     let where = { cwd: task.worktree, promptFile };
     if (task.box) {
-      await boxes.ensureBox(task.team, { log, build: false });
+      await boxes.ensureBox(task.team, { log, build: false, busy: () => teamBusy(task.team) });
       where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: boxes.AGENT_DIR } };
       await boxes.writeFile(task.team, where.promptFile, prompt);
     } else fs.writeFileSync(promptFile, prompt);
@@ -1467,7 +1551,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const assignment = task.assignments?.[role];
     const step = assignment?.step;
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
-    const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url());
+    const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url(), role);
     const command = herdr.agentCommand({ id, role, step, session: assignment?.kind === "review" ? assignment.id : undefined, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
     // L'agente non vede la HOME del motore: la chiave di supermemory (`~/.supermemory/...`) non è
     // raggiungibile per costruzione, non per una blacklist di comandi. Il container ha già la sua.
@@ -1482,8 +1566,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Nel container l'indirizzo e il token li mette box.mjs; sul Mac questo helper.
       ...(task.box || task.memory?.enabled !== true ? {} : memoryAgentEnv(task.team)),
     });
-    if (!task.box && vaultInfo) Object.assign(command.env, { YANO_VAULT_URL: vaultInfo.url, YANO_VAULT_TOKEN: vaultInfo.token });
-    const script = herdr.launchScript({ ...command, secrets });
+    // Stesso token del ruolo sul Mac e dentro il docker exec; argv resta pulito (vedi splitBrokerEnv).
+    const launched = splitBrokerEnv(command.env, vaultInfo, secrets);
+    const script = herdr.launchScript({ ...command, env: launched.env, secrets: launched.secrets });
     task.tabs ??= {};
     // La tab di Herdr sta sul Mac: per un task nel container parte dal progetto.
     // step dice con quale sessione è stata aperta: se cambia, va riaperta (vedi dispatch).
@@ -2348,6 +2433,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         outcomes.push({ id: job.id, status: "started", taskId: job.taskId });
       } catch (err) {
         if (err?.env) { envFailed = true; outcomes.push({ id: job.id, status: "env", message: String(err.message) }); }
+        // Lancio rimandato (motore da aggiornare): il task esiste già e ripartirà da solo, la voce non si perde.
+        else if (err?.postponed && tasks.has(job.taskId)) outcomes.push({ id: job.id, status: "started", taskId: job.taskId });
         else outcomes.push({ id: job.id, status: "stopped", reason: String(err.message).split("\n")[0] });
       }
     }
@@ -2650,7 +2737,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       for (const s of playbook.steps) for (const r of [s.role, s.review].filter(Boolean)) if (!team.agents[r]) throw envError(new Error(`il team ${teamName} non ha il ruolo ${r}`));
       // «Solo backend» lo decide il motore sui file del progetto, mai il piano (contratto v37, B).
-      const shape = developmentApi.backendOnlyOf(projectFiles(project), readPackage(project));
+      const shape = developmentApi.backendOnlyOf(projectFiles(project), readPackage(project), { brief: `${title ?? ""}\n${description ?? ""}` });
       const active = developmentApi.recipe(playbook, { type: devType, backendOnly: shape.backendOnly });
       for (const s of active.steps) for (const r of [s.role, s.review].filter(Boolean)) if (!team.agents[r]) throw envError(new Error(`il team ${teamName} non ha il ruolo ${r}`));
       const potential = developmentApi.potential(playbook, { type: devType, backendOnly: shape.backendOnly });
@@ -2660,7 +2747,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         try {
           // Un team appena importato deve avere il suo accesso al broker.
           await health.startBroker?.();
-          await boxes.ensureBox(teamName, { log });
+          await boxes.ensureBox(teamName, { log, busy: () => teamBusy(teamName) });
         } catch (err) {
           // Broker o container non pronti: l'ambiente non è pronto, non la voce.
           throw envError(err);
@@ -2715,7 +2802,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         // I modelli si congelano qui: un cambio di livello vale per i task nuovi, non per questo (v32, B-bis).
         models: snapshotModels(team, potential, levels), manager: { role: active.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...(target ? { app: target.name, project } : {}), ...(appConfigured ? { enforceApp: true } : {}), ...wt });
       // Preflight deterministico, prima di qualunque agente: sonde a costo zero e baseline della suite.
-      task.preflight = await preflight({ root: task.root, worktree: task.worktree ?? project, task, scripts: readPackage(project)?.scripts ?? {} });
+      task.preflight = await preflight({ root: task.root, worktree: task.worktree ?? project, task, scripts: readPackage(project)?.scripts ?? {}, heavy: (info, fn) => heavy.run({ ...info, kind: "suite", onWait: heavyWait(task, "baseline", "baseline") }, fn) });
       for (const c of task.preflight.checks) {
         engine.record(task, { type: "preflight", id: c.id, ok: c.ok, text: `preflight ${c.id}: ${c.ok ? "ok" : "attenzione"} — ${c.detail}` });
         task.log.push({ at: task.preflight.at, text: `preflight ${c.id}: ${c.ok ? "ok" : "attenzione"} — ${c.detail}` });
@@ -3002,10 +3089,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       return { name, app: candidate };
     },
     // L'utente conferma: il task si chiude come prima della v29 (worktree rimosso, branch conservato).
-    async ok({ taskId, by = env.owner() } = {}) {
+    async ok({ taskId, by = env.owner(), defects, note } = {}) {
       const task = need(taskId);
       if (task.status !== "review_pending") throw new Error(`il task ${taskId} non è da verificare (stato: ${task.status})`);
-      const r = engine.okReview(task, { by });
+      const r = engine.okReview(task, { by, defects, note });
       if (!r.ok) throw new Error(r.error);
       await run(task, r.effects);
       return { ...engine.summarize(task), approved: task.approved };

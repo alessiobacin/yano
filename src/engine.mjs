@@ -129,6 +129,13 @@ function schedule(task) {
       effects.push({ type: "notify", event: "approval", step: d.id });
       continue;
     }
+    // Senza interfaccia il QA è un doppione del reviewer e delle prove eseguite dal motore: si unisce alla revisione.
+    if (d.kind === "gate" && d.id === "qa" && d.role === "qa" && process.env.YANO_QA_NO_GUI !== "keep" && !visualApplicable(task)) {
+      Object.assign(step, { status: "done", skipped: true, summary: "QA unito alla revisione: task senza interfaccia, i criteri li provano le prove del piano e il reviewer." });
+      record(task, { type: "deliver", step: d.id, kind: "gate", verdict: "skipped", summary: step.summary });
+      log(task, `QA saltato su ${d.id}: task senza interfaccia, unito alla revisione`);
+      return [...effects, ...schedule(task)];
+    }
     if (d.type === "merge") {
       step.status = "merging";
       effects.push({ type: "merge", step: d.id });
@@ -606,6 +613,8 @@ export function advisorEligible(task, a) {
 // Contratto v38: un modello della storia degli autori non può controllare. Si ricalcola dalla
 // storia, mai da un campo dichiarato (confine di sicurezza, §I).
 const INDEPENDENCE = "controllo non indipendente";
+// QA di un task senza interfaccia: niente browser, viewport o screenshot. Solo i criteri di accettazione, da riga di comando.
+const NO_GUI_QA_GOAL = "Questo task non ha interfaccia grafica. Verifica ogni criterio di accettazione del piano con un solo script o pochi comandi (node, npm, curl), partendo dalla prova dichiarata nel piano. Non avviare browser, non fare screenshot, non rieseguire la suite intera (la esegue il motore). Riporta solo i criteri non soddisfatti, con comando ed esito.";
 
 // I ruoli di controllo del playbook, uno per ruolo: i `checks` di un gate sono i `fixes` non saltati.
 export function controlRoles(task) {
@@ -1118,7 +1127,11 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   if (a.kind === "work" && d.allowSkip) {
     const working = proofSteps(task, skip);
     const missing = working.find((s) => !normalized.tests?.some((t) => t.step === s.id));
-    if (missing) return { ok: false, error: `manca la prova per il passo ${missing.id} del piano`, effects: [] };
+    if (missing) {
+      const ids = working.map((x) => x.id);
+      const example = JSON.stringify(ids.map((id) => ({ step: id, command: "node --test test/<file>.test.mjs", expected: "tutti i test passano, nessun fallimento" })));
+      return { ok: false, error: `manca la prova per il passo ${missing.id} del piano. Rimanda la consegna con yano_submit_plan, stesso summary e paths, e il campo tests (array di oggetti, uno per passo di lavoro: ${ids.join(", ")}), per esempio tests: ${example}. Un solo comando (node, npm o curl), expected di almeno 8 caratteri.`, effects: [] };
+    }
   }
   if (normalized.tests) entry.tests = normalized.tests;
   // La QA visuale non supera se stessa: chi giudica deve dare un verdetto motivato per ogni rilievo.
@@ -1793,12 +1806,12 @@ export function promoteDone(task, { commit, digest = null, backup = null } = {})
 }
 
 /** L'utente conferma: da qui il task è chiuso, come prima della v29. */
-export function okReview(task, { by = "utente" } = {}) {
+export function okReview(task, { by = "utente", defects, note } = {}) {
   // In modalità rilascio la verifica è il rilascio: non si chiude dal terminale.
   if (task.app) return { ok: false, error: `il task ${task.id} si verifica in staging: usa yano release approve|reject`, effects: [] };
   if (task.status !== "review_pending") return { ok: false, error: `il task ${task.id} non è da verificare`, effects: [] };
   task.status = "done";
-  task.approved = { by, at: new Date().toISOString() };
+  task.approved = { by, at: new Date().toISOString(), ...(Number.isInteger(defects) && defects >= 0 ? { defects } : {}), ...(note ? { note: String(note).slice(0, 500) } : {}) };
   log(task, `confermato da ${by}`);
   record(task, { type: "approved", by, text: `Confermato da ${by}.` });
   return { ok: true, effects: [{ type: "notify", event: "task_done", step: "merge" }] };
@@ -2024,14 +2037,15 @@ export function contextOf(task, a) {
   const step = task.steps[a.step];
   return a.kind === "review"
     ? { title: task.title, step: a.step, round: step.round, kind: a.kind, findings: (step.reviewFindings ?? []).slice(-10) }
-    : { title: task.title, step: a.step, round: step.round, kind: a.kind, goal: d.goal, feedback: step.feedback.slice(-3), delivered: step.files.slice(-20) };
+    : { title: task.title, step: a.step, round: step.round, kind: a.kind, goal: a.kind === "gate" && d.id === "qa" && !visualApplicable(task) ? NO_GUI_QA_GOAL : d.goal, feedback: step.feedback.slice(-3), delivered: step.files.slice(-20) };
 }
 
 // Il gate dei percorsi (v17, C): funzione pura, nessun I/O. Per ogni task vivo il fermo o null.
 // Conta solo il primo precedente che ferma: la decisione è riproducibile.
 export function conflicts(list) {
   const groups = new Map();
-  for (const t of list.filter(occupying)) groups.set(t.root, [...(groups.get(t.root) ?? []), t]);
+  // Un task fermo per sovrapposizione resta in lista anche se nel frattempo un suo passo si è bloccato: senza, il fermo restava per sempre (t92) e nessun sblocco lo vedeva.
+  for (const t of list.filter((x) => occupying(x) || (x.status === "running" && x.paused))) groups.set(t.root, [...(groups.get(t.root) ?? []), t]);
   const num = (id) => Number(String(id).replace(/^t/, "")) || 0;
   const setOf = (t) => [...new Set([...(t.paths ?? []), ...(t.touched ?? [])])];
   const out = {};
@@ -2132,7 +2146,7 @@ function designLines(task, a) {
     const library = choice.library ? `libreria ${choice.library}` : "nessuna libreria imposta";
     return [
       `Scelta del design (brief): ${library}; ${(STYLE_TEXT[choice.style] ?? STYLE_TEXT.yano)(choice)}.`,
-      `Nel piano dichiara il tipo del lavoro frontend in yano_submit (frontend): app, vetrina, rifacimento o nessuna (progetto con altra libreria o non React).`,
+      `Consegna il piano con yano_submit_plan (summary, paths, tests e frontend sono obbligatori). Nel campo frontend dichiara il tipo del lavoro: app, vetrina, rifacimento o nessuna (progetto con altra libreria o non React).`,
     ];
   }
   if (a.step !== "frontend") return [];
@@ -2265,6 +2279,7 @@ export function brief(task, a, pkg, mems = []) {
   if (proof && a.step !== planStep(task)) lines.push(`Prova dichiarata nel piano per questo passo: ${proof.command} — esito atteso: ${proof.expected}.`);
   if (a.kind === "review" && d.allowSkip) lines.push(`Ogni passo di lavoro non saltato deve avere una prova in tests: command (node, npm o curl, senza concatenazioni) e expected. Senza prove il piano non si chiude.`);
   if (a.kind === "review" && d.allowSkip && task.steps[planStep(task)]?.tests?.length) lines.push(`Prove dichiarate dal piano: ${task.steps[planStep(task)].tests.map((t) => `${t.step}: ${t.command} → ${t.expected}`).join("; ")}.`);
+  if (a.kind === "review" && !d.allowSkip && def(task, "qa")?.role === "qa" && !visualApplicable(task)) lines.push(`Questo task non ha interfaccia e non ha un QA separato: oltre al codice verifica tu ogni criterio di accettazione del piano (esegui la prova dichiarata o un comando equivalente) e boccia se uno non è soddisfatto.`);
   if (a.kind === "work") lines.push(`Esegui solo i test dei file che tocchi: la suite intera la esegue il motore.`);
   // Un task senza interfaccia non si prova col browser: la QA usa script, comandi o API.
   if (a.kind === "gate" && !visualApplicable(task)) lines.push(`Questo task non ha interfaccia: prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.`);

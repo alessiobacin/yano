@@ -66,13 +66,14 @@ test("visualApplicable: senza lavoro frontend non si applica, con un file di int
   assert.equal(engine.visualApplicable(toVisual()), true);
 });
 
-test("skipped: passo saltato, QA parte, nessun incarico", () => {
+test("skipped: passo saltato; senza interfaccia anche il QA si salta, nessun incarico", () => {
   const t = toVisual(["frontend"]);
   const r = engine.visualResult(t, "visual", { status: "skipped" });
   assert.ok(r.ok, r.error);
   assert.deepEqual([t.steps.visual.status, t.steps.visual.skipped], ["done", true]);
   assert.match(t.steps.visual.summary, /non applicabile/);
-  assert.equal(t.assignments.qa.step, "qa");
+  assert.deepEqual([t.steps.qa.status, t.steps.qa.skipped], ["done", true]);
+  assert.equal(t.assignments.qa, undefined);
   assert.equal((t.history ?? []).find((h) => h.kind === "visual")?.verdict, "skipped");
 });
 

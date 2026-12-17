@@ -43,12 +43,12 @@ const boxes = {
   worktreeGit: () => (...args) => (calls.push(args), ""),
   exec: (_team, args) => {
     calls.push(args);
-    if (args.includes("--eval")) {
-      const tests = JSON.parse(args.at(-1));
-      return JSON.stringify({ ok: true, reports: tests.map((t) => ({ ...t, status: "passed", exitCode: 0, durationMs: 1, output: "ok 1\n" })), file: "/work/task/.yano/tests/declared.json" });
-    }
     if (!args.includes("--json")) return "";
     return JSON.stringify({ commit: "a".repeat(40), status: "passed", command: "npm test", durationMs: 1, counts: { pass: 1, fail: 0 }, errors: "" });
+  },
+  execStatus: (_team, command, opts) => {
+    calls.push([...command, JSON.stringify(opts)]);
+    return { status: 0, stdout: "ok 1\n", stderr: "" };
   },
 };
 
@@ -144,10 +144,10 @@ test("le prove dichiarate girano nel container e chiudono l'attesa", async () =>
   await call({ op: "submit", taskId: task.id, role: "backend", result: { assignmentId: task.assignments.backend.id, verdict: "done", summary: "lavoro", files: ["src/a.mjs"] } });
   assert.ok(["review_queued", "reviewing"].includes(task.steps.backend.status), "la prova non torna all'autore per un percorso inesistente sul Mac");
   assert.equal(task.steps.backend.proof.exitCode, 0);
-  const declaredCalls = calls.slice(before);
-  assert.deepEqual(declaredCalls.find((a) => a[0] === "mkdir" && a[1] === "-p"), ["mkdir", "-p", path.join(task.worktree, ".yano", "tests")], "crea tutta la gerarchia anche senza .yano");
-  const proof = declaredCalls.find((a) => a.includes("--eval"));
-  assert.ok(proof, "runDeclared viene invocato dentro il container");
-  assert.deepEqual(proof.slice(0, 2), ["env", `TMPDIR=${task.tmp}`]);
-  assert.equal(proof.at(-2), task.worktree);
+  const proof = calls.slice(before).find((a) => a[0] === "node" && a[1] === "--version");
+  assert.ok(proof, "la prova dichiarata gira nel container");
+  const opts = JSON.parse(proof.at(-1));
+  assert.equal(opts.cwd, task.worktree, "nel worktree del task dentro il container");
+  assert.deepEqual(opts.env, { TMPDIR: task.tmp }, "TMPDIR del task, non quella del Mac");
+  assert.ok(fs.existsSync(path.join(task.root, ".yano", "proofs", task.id, ".yano", "tests", "declared.json")), "il rapporto resta sul Mac")
 });

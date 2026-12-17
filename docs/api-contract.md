@@ -259,7 +259,8 @@ yano vault add <nome> [--kind ssh|web …]     aggiunge (valori chiesti di nasco
 yano vault list                              nomi, tipo, destinazione, team autorizzati (mai valori)
 yano vault edit <nome> [opzioni]             modifica destinazione o credenziale
 yano vault rm <nome>                         elimina
-yano vault allow <team> <segreto…|*>         concede (crea il token del team se manca)
+yano vault allow <team> <segreto…|*>         concede (crea il token del team se manca; un segreto
+                                             mcp.agentOnly va concesso solo a `team/ruolo`)
 yano vault deny <team> <segreto…|*>          revoca
 yano vault web <team> on|off                 concede o nega il login web
 yano vault token <team> [--rotate]           mostra una volta / ruota il token del container
@@ -12331,6 +12332,408 @@ autore↔controllore uguali nello snapshot (§C.2). Il rapporto e il diario cont
 (configurazione, non segreti). L'operazione non esegue shell, non tocca git, non scrive fuori da
 `~/.yano/tasks/<id>.json`; il rilancio differito passa dalla `relaunch` esistente e solo per il ruolo e
 il passo interessati.
+
+# Contratto — telefono Android secondario via Tailscale (task t92)
+
+Stato: **piano**, vincolante per backend, review, QA e security. Integra il contratto v34: per ARC
+1.13.0 la parte push §D.3 viene adattata ai tool reali; il webhook SMS conserva payload, HMAC, cache
+monouso ed errori, ma la release Android del gateway richiede HTTPS anche dentro la tailnet.
+La bozza storica non approvata in `yano/t79` (`1b41df189`) può essere ripresa per singoli hunk dopo
+verifica, non cherry-pick alla cieca: in particolare manca l'evidenza completa dei test SMS/TLS.
+
+## A. Esito tecnico e confine
+
+- `danielealbano/android-remote-control-mcp` **v1.13.0** resta un'app esterna GPL-3.0-or-later: yano
+  parla al suo endpoint MCP `POST /mcp`; niente sorgenti, APK, classi Kotlin o dipendenze GPL copiate
+  nella repo. `capcom6/android-sms-gateway` resta esterno (Apache-2.0).
+- Il `401` su HTTP e l'errore di protocollo su HTTPS sono coerenti con ARC in HTTP semplice con bearer:
+  non si abilita TLS finto, non si disattiva la verifica dei certificati e non si usa più la LAN. Per
+  ARC si usa `http://<IP-Tailscale-del-telefono>:8080/mcp`, cifrato da WireGuard; Binding Address =
+  quello stesso IP letterale, tunnel remoto spento.
+- ARC 1.13.0 non espone i tre tool astratti del vecchio finto push. Per il 2FA restano abilitati
+  **soltanto** `android_notification_list` e `android_notification_action`; Device Slug vuoto. Shell,
+  ADB e USB debugging restano spenti; l'adattatore non aggiunge `exec`, intent, file, input, schermo,
+  camera o altri strumenti.
+- Il bearer ARC sta solo nel vault cifrato. Il server `android-phone` oggi in
+  `~/.pi/agent/mcp.json` viene rimosso **dal coordinatore insieme all'utente**, non dagli agenti.
+- Nessuna modifica automatica a telefono, tailnet, ACL, `~/.yano`, `~/.ssh` o `~/.pi` reali. Le prove
+  reali sono una checklist del coordinatore con l'utente. Test e implementazione usano soltanto
+  home/TMPDIR temporanei, upstream finti e segreti finti costruiti a pezzi.
+
+## B. Dato nel vault e CLI
+
+Un segreto `kind:"api"` esistente resta invariato se non ha `mcp`. Per un MCP remoto ristretto il
+nuovo metadato non segreto è:
+
+```json
+{
+  "kind": "api",
+  "origin": "http://100.x.y.z:8080",
+  "auth": { "type": "header", "name": "Authorization", "scheme": "Bearer" },
+  "key": "<solo nel vault>",
+  "allow": { "methods": ["POST"], "paths": ["/mcp"] },
+  "allowPrivate": true,
+  "mcp": {
+    "tools": ["android_notification_list", "android_notification_action"],
+    "tailnetOnly": true,
+    "agentOnly": true
+  }
+}
+```
+
+Regole di `normalizeApi()` e del merge parziale:
+
+- `mcp.tools`: elenco non vuoto, massimo 64 nomi, deduplicati, soli caratteri ASCII lettere/cifre/`_`/`-`;
+  non sono ammessi wildcard, prefissi o parametri liberi. Assenza di `mcp` = proxy generico di oggi.
+- `tailnetOnly` e `agentOnly` sono booleani, default `false` se `mcp` è presente; il merge di
+  `yano vault edit` conserva `mcp` e i suoi campi come già fa per `auth` e `allow`.
+- `tailnetOnly:true` richiede `allowPrivate:true` e un host che sia **IP letterale** in
+  `100.64.0.0/10` o `fd7a:115c:a1e0::/48`. Hostname, MagicDNS, LAN, loopback, wildcard, IPv4-mapped
+  e altri privati sono rifiutati. Vale al salvataggio e prima di ogni chiamata; HTTPS non aggira il
+  vincolo. Per ARC HTTP è consentito solo su questo target Tailscale.
+- `mcp` rende il segreto utilizzabile **solo** da `/v1/mcp-http/<nome>` e dal risolutore interno:
+  `/v1/http` risponde `409 USAGE_UNDECLARED`, così non può aggirare il filtro tool.
+- CLI nuova, senza valori in argv; il bearer continua a essere chiesto nascosto o `--password-stdin`:
+
+```bash
+yano vault add ANDROID_PHONE --kind api --origin http://100.x.y.z:8080 \
+  --header Authorization --scheme Bearer --methods POST --paths /mcp --allow-private \
+  --tailnet-only --agent-only \
+  --mcp-tools android_notification_list,android_notification_action
+yano vault edit ANDROID_PHONE --mcp-tools android_notification_list,android_notification_action
+```
+
+`--tailnet-only`, `--agent-only` sono flag booleani di `secretFlags`; `--mcp-tools` è una lista CSV.
+Non si aggiungono profili, redirect, opzioni TLS-insicure, tunnel o campi per il token.
+
+## C. Autorizzazione del singolo agente (non del solo team)
+
+Il token del team non basta per un segreto `mcp.agentOnly`. Si estendono i file e le funzioni broker
+già esistenti, senza un secondo servizio né un header identitario falsificabile:
+
+```json
+// policy.json: agents è assente nelle policy vecchie; se presente:
+{ "agents": { "dev/backend": { "secrets": ["ANDROID_PHONE"] } } }
+// tokens.json
+{ "agents": { "dev/backend": { "hash": "<sha256>", "createdAt": "<iso>" } } }
+// agent-tokens.json (0600, come oggi; non è il bearer ARC)
+{ "dev/backend": "<token broker del ruolo>" }
+```
+
+- `grantAgent`, `revokeAgent`, `addAgentToken` vivono in `broker/lib/broker/policy.mjs`. Il nome è
+  `<team>/<ruolo>`, validato; la CLI verifica che il ruolo esista in `team.json`.
+- `yano vault allow dev/backend ANDROID_PHONE`, `deny` e `token dev/backend [--rotate]` instradano
+  alle funzioni per agente; i nomi senza `/` mantengono il comportamento team. Un grant team o
+  orchestrator (anche con il nome esatto) non apre un segreto `agentOnly`: serve il grant esplicito
+  di un ruolo `team/ruolo`. Il grant al team di un segreto `agentOnly` è rifiutato con il suggerimento
+  `team/ruolo`. L'orchestratore, identità singola già esistente, non può usare segreti riservati ai ruoli.
+- `authenticate()` riconosce il token `agents` e restituisce
+  `{kind:"agent", client:"agent:dev/backend", team:"dev", agent:"dev/backend", allow,
+  agentAllow, web}`. `allow` è l'unione dei permessi ordinari del team e di quelli del ruolo;
+  `agentAllow` contiene **solo** i grant espliciti del ruolo. `web` resta quello del team. La revoca
+  del solo Android ha effetto subito, senza riavvio.
+- `scopedSecret()` e `GET /v1/secrets` condividono lo stesso controllo: per `agentOnly`, host resta
+  amministratore; solo un agente con il nome in `agentAllow` passa. Team, orchestratore, token legacy
+  senza `kind` e identità sconosciute ricevono `403 FORBIDDEN` anche con `*` o con il nome esatto.
+  Gli altri segreti conservano
+  errori e precedenza attuali.
+- `src/vault.mjs`: `vaultEnv(team, base, role?)` e `agentVault(team, base, role?)` accettano il ruolo
+  opzionale. Con ruolo autorizzato scelgono il token del ruolo e l'unione dei permessi; senza grant
+  mantengono il token/comportamento team e non elencano il segreto Android. `list()` mostra anche i
+  grant per ruolo e la rimozione di un segreto ripulisce team, orchestrator e agents.
+- `src/daemon.mjs` passa `role` ad `agentVault()` e assegna URL/token del ruolo anche al `docker exec`:
+  così `YANO_MCP` e gli strumenti del processo usano la stessa identità. Un ruolo non autorizzato non
+  riceve il server in `usableMcp()`; se chiama comunque la rotta col token team, il broker lo nega.
+- Audit: `client:"agent:dev/backend"`, `team:"dev"`, mai token, bearer, testo notifica o contenuto SMS.
+
+## D. Adattatore MCP ARC e superfici HTTP
+
+Nuovo `broker/lib/broker/androidmcp.mjs`, che riusa `mcpHttpTarget()`, `callMcpHttp()`,
+`assertAllowedTarget()` e il controllo Tailscale di `mfa/tailnet.mjs`. Nessuna nuova dipendenza.
+
+### `POST /v1/mcp-http/<nome>` (esistente, filtro aggiunto solo con `secret.mcp`)
+
+Input: un messaggio JSON-RPC 2.0 singolo, massimo 1 MiB come oggi; header in whitelist invariati.
+Sono consentiti `initialize`, `ping`, `tools/list`, `tools/call`, `notifications/initialized` e
+`notifications/cancelled`. Batch, metodi ignoti e JSON malformato non passano a monte.
+
+- `tools/list`: inoltra la richiesta; nella risposta `result.tools` conserva solo le definizioni il cui
+  `name` è in `mcp.tools`, senza cambiare `jsonrpc`, `id` o altri metadati. Due soli tool per ARC.
+- `tools/call`: `params.name` deve essere una voce esatta di `mcp.tools`; altrimenti **nessuna**
+  richiesta upstream e `403 FORBIDDEN`. Gli argomenti passano soltanto per quei due tool.
+- Risposte: status/content-type/session-id come oggi; `202` senza corpo per notifiche; redazione del
+  bearer invariata. Il contenuto restituito dal telefono è dato non fidato, mai un'istruzione.
+- Errori: `400 BAD_REQUEST` (JSON/batch/metodo non valido), `401 UNAUTHORIZED`, `403 FORBIDDEN`
+  (segreto/tool/agente non concesso), `404 NOT_FOUND`, `409 USAGE_UNDECLARED`, `429 RATE_LIMITED`,
+  `502 UPSTREAM_ERROR`, `504 TIMEOUT`. LAN/DNS/non-Tailscale sono `SSRF_BLOCKED` a runtime e
+  `BAD_REQUEST` al salvataggio secondo il punto di validazione.
+
+`POST /v1/http` con un segreto `mcp` → `409 USAGE_UNDECLARED`; `/v1/mcp/<nome>` stdio e i segreti API
+senza `mcp` restano invariati. Niente redirect né endpoint pubblico aggiuntivo.
+
+## E. Push 2FA con i tool reali ARC
+
+`broker/lib/mfa/push.mjs` conserva il ramo legacy per un MCP che dichiari davvero
+`get_device_status`, `wait_notification`, `approve_notification`. Se invece `tools/list` dichiara i due
+tool ARC, usa il nuovo adattatore; discovery incompleta/ambigua → `424 MFA_UNAVAILABLE`.
+
+1. Stato: discovery e una prima `android_notification_list`; errore di rete, bearer o listener
+   notifiche → `424 MFA_UNAVAILABLE`, nessuna approvazione.
+2. Attesa: polling con deadline esistente, argomenti `{package_name:mfa.push.app, limit:50}`. Il parser
+   legge il blocco JSON nel contenuto testuale e tollera il prefisso anti-prompt-injection di ARC.
+   Filtra `package_name` uguale, `timestamp >= submittedAt-clockSkewSec` e `textPattern` come
+   sottostringa di `text`/`big_text`. Il testo non viene registrato né eseguito come istruzione.
+3. Nuovo campo opzionale `mfa.push.approveAction`: se presente deve combaciare **esattamente** con
+   `actions[].title` (case-sensitive), una sola volta. Se assente è ammesso soltanto un unico bottone
+   non testuale. Zero/più candidati o azione testuale → `502 MFA_RESOLVER_FAILED`, mai il primo
+   bottone. Il merge dei vault vecchi non si rompe; la guida dichiara sempre
+   `--approve-action 'Conferma'`.
+4. Se più notifiche corrispondono ai filtri non si sceglie la prima: `502 MFA_RESOLVER_FAILED` senza
+   click. L'approvazione usa `android_notification_action` con `notification_id` e `action_id` appena
+   letti nella stessa notifica filtrata, una sola volta per login; niente ID inventati dall'agente o
+   riusati dopo errore. Successo → `{method:"push"}`; tool/JSON errato → `502`; nessuna nuova notifica
+   → `504 TIMEOUT`.
+5. ARC 1.13.0 non rivela se l'utente abbia premuto «Nega» prima della lettura: notifica sparita =
+   timeout, non falso `403`. Il `403 MFA_APPROVAL_DENIED` resta per il ramo legacy che espone un esito
+   `denied`. La CLI aggiunge `--approve-action`; `/v1/login`, storageState e gli altri errori non
+   cambiano.
+
+## F. Gateway SMS: riuso e HTTPS diretto dentro Tailscale
+
+`broker/lib/mfa/sms.mjs` resta l'unico adattatore: `HMAC-SHA256(corpo_grezzo + X-Timestamp)` esadecimale,
+confronto costante, skew, dedup `messageId`, mittente e regex sicura, cache in memoria monouso. Nessuna
+seconda implementazione e nessuna persistenza del codice.
+
+La release del gateway accetta webhook `https://` (HTTP solo verso il proprio loopback): il listener
+hook esistente aggiunge TLS diretto, **non** un tunnel pubblico e non `tailscale serve`. Resta bind su
+IP Tailscale letterale del Mac, validato prima di aprire qualsiasi listener, e WireGuard resta
+obbligatorio anche con HTTPS.
+
+| Variabile | Regola |
+|---|---|
+| `YSECRET_HOOKS_BIND` | IP Tailscale del Mac; assente = hook disabilitato, come oggi |
+| `YSECRET_HOOKS_PORT` | default `3201`; test su porta effimera |
+| `YSECRET_HOOKS_TLS_CERT` | certificato del nome MagicDNS del Mac, emesso con `tailscale cert` |
+| `YSECRET_HOOKS_TLS_KEY` | chiave privata 0600, custodita fuori dai file degli agenti |
+
+Se bind è configurato, cert/key sono entrambi obbligatori e leggibili: altrimenti avvio fallito. Cert/key
+senza bind sono configurazione errore. Il certificato usa validazione normale; nessun
+`rejectUnauthorized:false`. `startBroker()` accetta le opzioni TLS per test e restituisce la porta hook
+effimera quando usata. La fabbrica del listener è provabile su loopback isolato, mentre il guard
+Tailscale resta sempre davanti al wiring reale e nessuna variabile d'ambiente lo disattiva.
+
+### `POST /v1/hooks/sms/{service}` (esistente, ora HTTPS)
+
+Input/output/errori restano quelli v34: JSON singolo o batch, header `X-Signature`/`X-Timestamp`; `200
+{"ok":true}` senza codice, `401 UNAUTHORIZED`, `404 NOT_FOUND`, `400 BAD_REQUEST`, `405
+METHOD_NOT_ALLOWED`. Su loopback/socket unix la rotta resta `404`; nessuna rotta `/v1/admin`.
+
+La guida registra `sms:received` e `sms:batch:received` verso
+`https://<nome-MagicDNS-Mac>:3201/v1/hooks/sms/<SERVIZIO>` usando **Local Server**, Cloud Server
+spento. La signing key si inserisce nell'app e con `yano vault mfa <SERVIZIO> sms … --key-stdin`/prompt
+nascosto. Le credenziali Basic del gateway servono solo all'utente per registrare/eliminare il webhook
+e non finiscono in argv, brief o file della repo.
+
+## G. Guida utente e prova reale
+
+`docs/android-phone.md` (nuovo), collegato da `README.md`, `broker/README.md` e
+`docs/CHEATSHEET.md`, contiene passi numerati e comandi senza segreti:
+
+1. Prerequisiti: stessa tailnet, MagicDNS/HTTPS tailnet per il certificato Mac, ACL che consentono solo
+   Mac↔telefono sulle porte necessarie; nessuna spesa o cambio eseguito dagli agenti.
+2. ARC 1.13.0 già installato: verifica versione/build ufficiale; per una nuova installazione scegliere
+   GMS/FOSS dall'APK release ufficiale, poi revocare «installa app sconosciute». Niente build da
+   sorgente o codice incorporato.
+3. Android 13+: **Allow restricted settings** se il sideload blocca Accessibility; attivare Accessibility
+   e Notification Listener; POST_NOTIFICATIONS per il servizio. Camera, microfono, posizione,
+   media/storage negati. Device Slug vuoto, Privacy Mode facoltativo e non considerato garanzia.
+4. Tailscale Android: installazione/accesso, connessione, lettura IP `100.x`; Binding Address = Specific
+   IP Tailscale, porta 8080; non `0.0.0.0` né LAN/loopback.
+5. Access ARC: bearer attivo, OAuth spento e client OAuth revocati, Remote Access/Tunnel spento,
+   Public URL vuoto, HTTPS ARC spento perché il canale scelto è WireGuard. Auto-start spento di
+   default. USB debugging/ADB/root/shell spenti.
+6. MCP Tools: tutti disabilitati tranne `notification_list` e `notification_action`; in particolare
+   intent/URI, file/download, condivisione, camera, posizione, app management, gesti/input/schermo e
+   risposte a notifiche restano off. Il broker ripete la stessa allowlist: due difese, nessuna shell.
+7. Token: copia manuale sicura sul terminale Mac e comando `yano vault add` con prompt nascosto; poi
+   grant solo ai ruoli scelti, mai `*`. Il server `android-phone` del team ha
+   `requires:["ANDROID_PHONE"]` e viene riscritto da `usableMcp()` verso il broker. Rimozione della
+   vecchia voce LAN da `~/.pi/agent/mcp.json` solo da utente/coordinatore.
+8. SMS: installazione ufficiale, permesso SMS strettamente necessario, Local Server on/Cloud off;
+   certificato Tailscale del Mac con file 0600, avvio broker con le quattro variabili, registrazione dei
+   due webhook HTTPS e `yano vault mfa` con signing key nascosta.
+9. Verifica coordinatore+utente: LAN non raggiungibile dopo il bind; Tailscale senza bearer → 401;
+   tramite ruolo autorizzato si vedono esattamente due tool; tool estraneo/ruolo non autorizzato →
+   403; tunnel/URL pubblico assente; push finto di servizio con approvazione esatta; SMS di prova
+   concordato → webhook 200, codice monouso, audit senza contenuto; revoca → accesso chiuso. Nessun
+   valore reale va nel diario. Queste azioni reali non sono criteri automatici del passo backend.
+10. Disattivazione/revoca: stop ARC e Local Server, eliminazione webhook, revoca grant/token ruolo,
+    `yano vault deny`/`rm` decisa dall'utente; nessuna azione distruttiva automatica.
+
+`NOTICE.md` dichiara ARC esterno GPL-3.0-or-later e SMS Gateway esterno Apache-2.0, con link alle
+rispettive licenze; niente testo GPL copiato perché niente codice/APK viene distribuito da yano.
+
+## H. Struttura, owner e budget
+
+Backend è l'unico proprietario del codice: i file si sovrappongono troppo per una divisione parallela.
+
+| File | Lavoro |
+|---|---|
+| `broker/lib/model.mjs` | `api.mcp`, merge/validazione, `push.approveAction` opzionale |
+| `broker/lib/broker/androidmcp.mjs` (nuovo) | allowlist JSON-RPC/tool, target Tailscale, parsing ARC |
+| `broker/lib/broker/mcphttp.mjs` | vincolo Tailscale a ogni richiesta; destinazione invariata |
+| `broker/lib/broker/auth.mjs` | controllo condiviso `agentOnly` in `scopedSecret`/metadati |
+| `broker/lib/broker/policy.mjs` | policy/token per `team/ruolo`, unione permessi, revoche immediate |
+| `broker/lib/broker/server.mjs` | filtro `/mcp-http`, blocco `/http`, HTTPS hook e wiring SMS/login |
+| `broker/lib/mfa/push.mjs` | selezione ARC/legacy, polling/deadline, action esatta, errori |
+| `broker/lib/mfa/tailnet.mjs` | validazione origine Tailscale condivisa |
+| `src/vault.mjs` | flag/merge, grant per ruolo, `vaultEnv`/`agentVault`, pulizia permessi |
+| `src/daemon.mjs` | ruolo nel vault dell'agente e stesso token in host/container |
+| `bin/yano.mjs` | flag add/edit, allow/deny/token `team/ruolo`, `--approve-action`, usage |
+| `README.md`, `broker/README.md`, `docs/CHEATSHEET.md`, `NOTICE.md`, `docs/android-phone.md` | guida e limiti |
+| test elencati sotto | casi nuovi e regressioni dei moduli toccati |
+
+Frontend: **nessuno**. Nessuna pagina, componente React, design system o skill visuale; CLI e documenti
+sono backend. `skip:["frontend"]`, `frontend:"nessuna"`. Security resta obbligatorio.
+Stima: 5–8M token complessivi fra implementazione, review, security e QA, entro 21M (tetto 30M con
+margine 30%). Se il lavoro supera 21M senza essere vicino alla chiusura, si consegna ciò che è verde e
+si accoda il resto; non si allarga questo task.
+
+## I. Criteri di accettazione verificabili
+
+1. Segreto API senza `mcp` byte-comportamento invariato; Android accetta solo IP Tailscale letterale e
+   rifiuta LAN, loopback, hostname/MagicDNS, wildcard, altri CGNAT/non-Tailscale e `allowPrivate:false`.
+2. Con agente autorizzato, `tools/list` mostra esattamente i due tool; uno estraneo (`android_send_intent`,
+   `android_get_screen_state` o un finto shell) è assente e `tools/call` viene negato **senza** arrivare
+   all'upstream. Protocollo `initialize`, `ping` e notifiche continua a funzionare.
+3. `/v1/http` non aggira il filtro. Nessuna risposta/audit/diario contiene bearer ARC, token broker,
+   signing key, testo notifica o codice SMS.
+4. Due ruoli dello stesso team: solo quello con grant esplicito riceve il server MCP e ottiene 200;
+   l'altro, anche con token team `*`, riceve 403 e non vede il segreto. Revoca immediata; rotazione del
+   token invalida il precedente. I permessi ordinari del ruolo restano gli stessi.
+5. Push ARC: discovery/stato, notifica giusta approvata una volta con `action_id` fresco; app/testo/
+   timestamp errati ignorati; `approveAction` esatto; due bottoni senza scelta esplicita → errore senza
+   click; timeout senza click; ramo legacy e suo `denied` invariati.
+6. SMS: vettori HMAC/batch/replay/monouso attuali restano verdi; bind non-Tailscale o TLS incompleto
+   impedisce l'avvio; listener HTTPS finto con CA esplicita accetta il webhook valido e rifiuta quello
+   con firma errata; hook su loopback/socket agente resta 404.
+7. Guida completa Android 13+/Tailscale/token/tool/tunnel/shell/SMS e checklist reale assegnata al
+   coordinatore; nessun valore reale negli esempi. README/NOTICE dichiarano uso esterno GPL e limiti.
+8. Test con soli percorsi temporanei: nessun test legge/scrive `~/.yano`, `~/.ssh` o `~/.pi` reali;
+   chiavi/token finti sono composti a pezzi, certificati TLS generati a runtime, nessun segreto intero
+   nei sorgenti. Security prova i bypass sopra.
+
+## J. Test da scrivere/aggiornare (prima rossi)
+
+| File | Casi |
+|---|---|
+| `broker/test/model.test.mjs` | default legacy, normalizzazione/merge `mcp`, flag booleani, tool CSV invalidi/wildcard, `approveAction` |
+| `broker/test/policy.test.mjs` | policy vecchia senza `agents`, grant/token due ruoli, unione permessi, wildcard team insufficiente, identità audit, revoca/rotazione |
+| `broker/test/android-mcp.test.mjs` (nuovo) | filtro list/call/protocollo, nessun upstream su diniego, parser ARC warning/JSON, target Tailscale negativi |
+| `broker/test/mcp-http.test.mjs` | rotta reale filtrata, metadati nascosti, `/v1/http` 409, bearer solo upstream e redatto |
+| `broker/test/http.test.mjs` | `agentOnly` con team `*`, due identità, errori e bypass HTTP |
+| `broker/test/mfa-push.test.mjs` + `helpers/fakemcp.mjs` | ARC realistico e legacy: approvazione, action ambigua/testuale, app/testo/tempo, telefono/listener assente, denied legacy, timeout, nessun doppio click |
+| `broker/test/mfa-sms.test.mjs`, `mfa-login.test.mjs` | regressione HMAC/cache/rotta; TLS mancante/meta; bind invalidi; HTTPS con cert/key generati in TMPDIR e CA esplicita |
+| `test/vault-cli.test.mjs`, `test/vault.test.mjs` | flag e merge CLI, token mai in output/argv, grant `team/ruolo`, team grant rifiutato, deny/rm/rotate; `vaultEnv`/`agentVault` (anche con grant di ruolo senza voce del team) e pulizia |
+| `test/secrets.test.mjs` | `usableMcp` solo autorizzato, altri permessi conservati |
+| `test/daemon.test.mjs` | spawn dei due ruoli host/container: token corretto, nessun Android al ruolo negato, orchestrator invariato |
+| `test/readme.test.mjs`, `broker/test/readme.test.mjs` | link guida, vincoli chiave e checklist, nessuna istruzione di abbassare TLS/auth |
+
+Esecuzione backend soltanto dei file toccati, per esempio:
+
+```bash
+node --test --test-force-exit --test-timeout=60000 --test-concurrency=1 \
+  broker/test/model.test.mjs broker/test/policy.test.mjs broker/test/android-mcp.test.mjs \
+  broker/test/mcp-http.test.mjs broker/test/http.test.mjs broker/test/mfa-push.test.mjs \
+  broker/test/mfa-sms.test.mjs broker/test/mfa-login.test.mjs broker/test/readme.test.mjs
+node --import ./test/scrub-env.mjs --test --test-force-exit --test-timeout=60000 --test-concurrency=1 \
+  test/vault-cli.test.mjs test/vault.test.mjs test/secrets.test.mjs test/daemon.test.mjs \
+  test/readme.test.mjs
+```
+
+La suite intera resta al motore. `TMPDIR=/work/tmp/t92`; porta task `3100` solo se QA richiede un
+listener fisso, altrimenti porte effimere; DB `yano_t92` non usato (nessun dato relazionale).
+
+## K. Limiti e condizioni di rilascio
+
+- Merge solo dopo test automatici, QA script/API e security. La checklist reale resta al coordinatore
+  con utente: nessuna dichiarazione «provato sul telefono» senza quella prova.
+- L'allowlist non è una sandbox contro chi possiede già Accessibility sul telefono: qui quei tool sono
+  spenti e non concessi. Privacy Mode ARC è best-effort; notifiche e SMS restano dati sensibili.
+- Push ARC non distingue diniego/remozione prima del polling; vale il timeout. Non si inventa un esito.
+- Il certificato hook va rinnovato secondo Tailscale prima della scadenza; se manca/scade il login SMS
+  fallisce chiuso. Le istruzioni di rinnovo fanno parte della guida; nessuna verifica TLS disattivata.
+- Fuori scope: controllo Android generico, altri tool ARC, invio SMS/MMS, cloud gateway, tunnel pubblici,
+  UI web, altre versioni ARC/gateway, aggiornamenti automatici delle app, modifiche ACL reali.
+
+QA visuale: solo desktop
+Non eseguita perché non esiste interfaccia e `frontend` è saltato; QA usa script e chiamate API finte.
+
+# Contratto — prove pesanti una alla volta (task t91, sostituisce t81)
+
+Vale per il motore. **Nessuna rotta HTTP nuova, nessun argomento MQTT nuovo, nessuna dipendenza nuova**
+(solo `node:fs`, `node:path`, `node:crypto` e timer asincroni).
+
+## A. Un solo semaforo nel daemon
+
+In tutto il daemon al massimo UNA fra suite completa, suite/browser di stability/parity e QA visuale
+è in esecuzione alla volta; il resto del lavoro dei task resta parallelo. Un solo semaforo, posseduto
+dal daemon (`src/heavy.mjs`, factory `createHeavyGate`) e condiviso da task, aggiornamento automatico
+e QA visuale. Non sta in `tests.mjs` né in `visual.mjs` (girano in container diversi e non
+condividono lo stato del motore). Il daemon crea una sola istanza su
+`path.join(HOME, "run", "heavy.lock")`, con `gate.run({taskId, step, kind, onWait}, fn)`:
+acquisizione atomica con apertura `wx`, coda FIFO con sleep asincrono (nessun busy-wait, MQTT ed
+event loop mai bloccati), `onWait(owner)` una sola volta, esecuzione di `fn` solo dopo
+l'acquisizione con risultato/errore invariati, rilascio in `finally` anche su eccezione e timeout.
+Contenuto lock `{version:1, pid, token, taskId, step, kind, at}`, file `0600`; il token casuale
+impedisce a un vecchio proprietario di cancellare il lock altrui. Il corpo si scrive **completo** in
+un file temporaneo `0600` e si pubblica con `link` atomico: non esiste una finestra a 0 byte in cui
+un altro gate legga il lock come stale e lo scavalchi. Un corpo illeggibile o vuoto è "in creazione"
+e vale come contesa dentro una grazia (`graceMs`, 5 s); oltre la grazia si recupera. PID vivo ⇒ lock
+mai rubato
+(copre la finestra vecchio/nuovo motore al riavvio). PID morto ⇒ recupero **immediato** (il corpo è
+sempre completo). Il recupero di uno stale gira in una sezione critica `<lock>.recover`, anche lei con
+`{version,pid,token,at}`: `open`+`link` atomico, rilettura del lock **dentro** la sezione, `unlink`
+solo se ancora stale, cancella solo il proprio token. Se il processo che recupera muore dentro la
+sezione (crash, riavvio del container) un `<lock>.recover` resta orfano, ma oltre la grazia è stale
+come il lock e si recupera: un solo crash non lascia la coda appesa per sempre. La coda riprende
+anche all'acquisizione. Errori I/O non di contesa NON aprono un percorso non serializzato:
+l'errore risale ai gestori di `testsStep`/`visualStep`. Scadenza dell'attesa: il proprietario
+rinfresca l'`mtime` del lock ogni `heartbeatMs` (5 s), e un lock con PID vivo ma fermo oltre
+`staleMs` (60 s) è un PID riusato da un altro processo: si recupera e la coda riprende, così
+l'attesa non resta appesa per sempre. Una prova lunga non viene scavalcata perché il suo
+heartbeat è fresco. `label` (es. "suite", "QA visuale") non è
+un parametro di `run` ma di `heavyWait(task, step, label)` del daemon, che compone il testo stabile
+`in attesa del turno: <prova>` per log e history.
+
+## B. Chi prende il turno
+
+Coperti dallo stesso gate: `testsStep` (suite reale locale e `testsInBox`), la baseline del
+`preflight` (una suite completa alla creazione, `heavy` iniettata dal daemon: `step: "baseline"`),
+`updateDeps.suite` (self-update), `visualStep` solo quando `engine.visualApplicable(task)` è
+vero (QA skipped non prende il turno), `stabilityStep` (le due `runSide` un solo turno), `parityStep` (vecchia e nuova
+app un solo turno). `task.engineBusy` impostato prima dell'attesa e ripulito nei `finally`; il
+cronometro del passo parte solo nel dispatch successivo; `runSuite` inizia `durationMs` dopo
+l'acquisizione; attesa esclusa da tempi e timeout; cache per commit invariata.
+
+## C. Attesa visibile
+
+Su attesa il motore scrive il log e una voce history `heavy_wait` con testo stabile
+`in attesa del turno: <prova>` più `save(task)` per il diario `.yano/logs`.
+
+## Test nuovi
+
+- `test/heavy.test.mjs` (puro, tempo/liveness iniettabili): risultato/errore invariati e lock
+  rimosso anche su eccezione; contenuto lock e file `0600`; FIFO con `onWait` una sola volta;
+  PID vivo mai scavalcato; PID morto recuperato subito; corpo illeggibile in creazione dentro la
+  grazia; `.recover` orfano di un recuperatore morto recuperato oltre la grazia; I/O non di
+  contesa che risale senza percorso parallelo; PID vivo ma lock fermo oltre la scadenza
+  (riuso PID) che riparte, e heartbeat che protegge una prova lunga.
+- `test/daemon-heavy-suite.test.mjs` (motore e broker veri, suite finta con contatore di
+  concorrenza): due task sulla suite mai insieme, attesa nel log e nella history `heavy_wait`,
+  attesa esclusa da `durationMs`, turno restituito e task che prosegue; QA visuale che prende lo
+  stesso turno della suite (mai insieme) e turno libero dopo.
+- `test/daemon-heavy.test.mjs`: self-update che aspetta un lock vivo e poi riprende.
 
 ---
 

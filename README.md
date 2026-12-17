@@ -297,6 +297,31 @@ Se il metodo non è dichiarato o non riesce il login **si ferma** (`422 MFA_REQU
 MFA_UNAVAILABLE`, `403 MFA_APPROVAL_DENIED`, `504 TIMEOUT`). Nessuna funzione crea account o aggira
 CAPTCHA/anti-bot. Il registro del broker annota il metodo (`mfa: "sms"`) e l'esito, mai un valore.
 
+### Telefono Android: come si collega
+
+La guida passo passo è [`docs/android-phone.md`](docs/android-phone.md): installazione dell'app,
+restrizioni di Android 13+, Tailscale, token in cassaforte, webhook SMS, prova e revoca. In breve — e
+questi sono vincoli, non consigli:
+
+- **solo tailnet**: ARC si raggiunge su `http://<IP-Tailscale>:8080/mcp`, con *Binding Address* uguale
+a quell'IP letterale; niente tunnel pubblici, niente LAN, niente HTTP in chiaro fuori da WireGuard.
+- **solo due tool**: `android_notification_list` e `android_notification_action`. Shell, ADB, root,
+USB debugging, intent, file, camera, posizione e gesti restano spenti, e il broker rifiuta qualunque
+altro nome **prima** di arrivare al telefono.
+- **solo i ruoli autorizzati**: il segreto è `--agent-only`, quindi `yano vault allow dev/backend …`;
+un grant al team o un `*` non lo aprono, e `/v1/http` risponde `409` per non aggirare il filtro.
+- **token solo in cassaforte**: prompt nascosto o `--password-stdin`, mai in argv, brief, diario o
+`team.json`; la vecchia voce LAN in `~/.pi/agent/mcp.json` la togli tu con chi coordina.
+- **gateway SMS**: Local Server acceso, Cloud spento, webhook solo HTTPS (`tailscale cert`); col bind
+attivo il broker **non parte** se certificato o chiave mancano.
+- **la prova sul telefono la fai tu** con chi coordina (§9 della guida). La suite automatica usa solo
+upstream finti su `127.0.0.1`: nessun test dichiara «provato sul telefono».
+
+Limiti: l'allowlist non è una sandbox contro chi ha già Accessibilità sul telefono; notifiche e SMS
+restano dati sensibili; senza un esito di diniego da ARC 1.13.0 una notifica sparita vale come timeout
+(`504`); il certificato del webhook va rinnovato. ARC e gateway SMS sono **programmi esterni**
+(GPL-3.0-or-later e Apache-2.0): yano li usa via rete, non ne incorpora codice.
+
 ## Cosa può fare l'orchestratore
 
 L'orchestratore resta sul tuo Mac ma **non ha una shell**: parte con `pi-bolt` senza gli strumenti base
@@ -391,6 +416,12 @@ normale, non un ripiego.
    senza modificare i file. Se uno boccia, il merge non parte e i difetti di tutti e due tornano allo
    sviluppatore in un solo giro; dopo la correzione i controlli si rifanno con le regole di sempre.
    Security resta saltabile dal piano come prima.
+
+   Le prove pesanti girano **una alla volta** in tutto il motore: suite completa (compresa la baseline
+   del preflight), suite/browser di stability/parity e QA visuale condividono un solo turno, il resto
+   del lavoro dei task resta parallelo. Chi aspetta il turno lo vede nel diario come
+   `in attesa del turno: <prova>`, e quel tempo non entra nella durata del passo né nei timeout. Un
+   lock lasciato da un motore morto si recupera da solo; nessun test viene saltato per la contesa.
 
    La review classifica ogni rilievo in `yano_submit` (`findings: [{text, blocking}]`): **bloccante** solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato; il resto è un **ritocco** che non rimanda indietro il passo e l'autore applica al primo giro successivo. Il motore lo rende coercibile: un bloccante non si approva, soli ritocchi non si bocciano. QA, gate, scansioni e revisione di sicurezza non cambiano.
 

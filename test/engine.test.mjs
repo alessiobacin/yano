@@ -309,7 +309,8 @@ test("un passo saltato non sblocca il merge: il caso t17", () => {
   send(t, "reviewer", "approved");
   assert.equal(t.steps.merge.status, "pending");
   visualDone(t);
-  send(t, "qa", "passed");
+  // Senza frontend il QA è unito alla revisione: si salta da solo.
+  assert.deepEqual([t.steps.qa.status, t.steps.qa.skipped], ["done", true]);
   // Il merge aspetta anche la scansione, che è a monte di security.
   assert.equal(t.steps.merge.status, "pending");
   scanned(t);

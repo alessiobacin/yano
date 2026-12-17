@@ -120,3 +120,11 @@ test("followups solo nei controlli, e finiscono nel lavoro successivo senza bocc
   assert.equal(t.followups.length, 1);
   assert.equal(t.steps.backend.status, "done");
 });
+
+test("un task fermo per sovrapposizione con un passo bloccato si libera quando l'altro finisce", () => {
+  const mk = (id, status, extra = {}) => ({ id, root: "/p", status, createdAt: id, paths: ["a.mjs"], steps: { s: { status } }, ...extra });
+  const first = mk("t1", "review_pending");
+  const second = mk("t2", "running", { steps: { s: { status: "blocked" } }, paused: { by: "t1", paths: ["a.mjs"], reason: "sovrapposizione" } });
+  const out = engine.conflicts([first, second]);
+  assert.equal(out.t2, null);
+});

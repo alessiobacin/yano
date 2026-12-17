@@ -178,3 +178,92 @@ test.after(async () => {
   await vault.stop();
   await sshd.close();
 });
+
+// --- t79: telefono Android riservato ai singoli ruoli (segreto `mcp.agentOnly`) ---
+
+const ARC_TOOLS = ['android_notification_list', 'android_notification_action'];
+
+test('vault: segreto MCP ristretto, merge dei flag, grant del ruolo e pulizia', async () => {
+  vault.addSecret('ANDROID_PHONE', {
+    kind: 'api', origin: 'http://100.64.0.7:8080',
+    auth: { type: 'header', name: 'Authorization', scheme: 'Bearer' },
+    key: ['chiave','arc','vault','0001'].join('-'),
+    allow: { methods: ['POST'], paths: ['/mcp'] },
+    allowPrivate: true,
+    mcp: { tools: ARC_TOOLS, tailnetOnly: true, agentOnly: true },
+  });
+  // un patch parziale non perde i flag già dichiarati
+  vault.editSecret('ANDROID_PHONE', { mcp: { tools: [ARC_TOOLS[0]] } });
+  assert.deepEqual(vault.secret('ANDROID_PHONE').mcp, { tools: [ARC_TOOLS[0]], tailnetOnly: true, agentOnly: true });
+  assert.equal(vault.list().find((s) => s.name === 'ANDROID_PHONE').agentOnly, true);
+
+  vault.grantAgent(vault.dir, 'ops/backend', ['ANDROID_PHONE']);
+  const roleToken = vault.addAgentToken(vault.dir, 'ops/backend').token;
+  // il valore del token del ruolo non sta nel file che legge il broker
+  assert.ok(!fs.readFileSync(path.join(vault.dir, 'tokens.json'), 'utf8').includes(roleToken));
+  assert.deepEqual(vault.list().find((s) => s.name === 'ANDROID_PHONE').roles, ['ops/backend']);
+
+  // il processo del ruolo autorizzato riceve il token del ruolo e il segreto
+  const asRole = vault.agentVault('ops', 'http://broker', 'backend');
+  assert.equal(asRole.token, roleToken);
+  assert.ok(asRole.secrets.some((s) => s.name === 'ANDROID_PHONE'));
+  // il team, e un ruolo senza grant, no: gli altri permessi restano gli stessi
+  for (const scope of [vault.agentVault('ops', 'http://broker'), vault.agentVault('ops', 'http://broker', 'frontend')]) {
+    assert.equal(scope.token, tokenA);
+    assert.ok(scope.secrets.some((s) => s.name === 'a-server'), 'i permessi ordinari del team restano');
+    assert.ok(!scope.secrets.some((s) => s.name === 'ANDROID_PHONE'), 'il segreto riservato non si vede');
+  }
+
+  // solo il ruolo autorizzato ottiene l'MCP; agli altri il server non arriva proprio
+  const herdr = await import('../src/herdr.mjs');
+  const spec = { android: { url: 'http://telefono/mcp', requires: ['ANDROID_PHONE'] } };
+  assert.deepEqual(herdr.usableMcp(spec, {}, { vault: vault.agentVault('ops', 'http://broker', 'frontend') }), {});
+  assert.deepEqual(herdr.usableMcp(spec, {}, { vault: asRole }), {
+    android: { url: 'http://broker/v1/mcp-http/ANDROID_PHONE', headers: { authorization: `Bearer ${roleToken}` }, exposure: 'deferred' },
+  });
+
+  // eliminare il segreto toglie anche i grant dei ruoli
+  vault.removeSecret('ANDROID_PHONE');
+  assert.deepEqual(vault.loadPolicy(vault.dir).agents?.['ops/backend']?.secrets ?? [], []);
+});
+
+test('agentOnly: nessuna scorciatoia — orchestratore con "*", ruoli senza grant e team senza policy', () => {
+  vault.addSecret('ANDROID_PHONE', {
+    kind: 'api', origin: 'http://100.64.0.7:8080',
+    auth: { type: 'header', name: 'Authorization', scheme: 'Bearer' },
+    key: ['chiave', 'arc', 'scorciatoia'].join('-'),
+    allow: { methods: ['POST'], paths: ['/mcp'] },
+    allowPrivate: true,
+    mcp: { tools: ARC_TOOLS, tailnetOnly: true, agentOnly: true },
+  });
+  const hidden = (scope) => scope.secrets.some((s) => s.name === 'ANDROID_PHONE');
+
+  // un grant team scritto a mano (o importato) non tracaccia il nome riservato nella policy
+  vault.grant(vault.dir, 'ops', ['ANDROID_PHONE']);
+  assert.ok(!vault.loadPolicy(vault.dir).teams.ops.secrets.includes('ANDROID_PHONE'));
+
+  // orchestratore con "*": il segreto riservato non entra nel suo elenco MCP (gli altri restano)
+  vault.addOrchestratorToken(vault.dir);
+  vault.grantOrchestrator(vault.dir, ['*']);
+  const orchStar = vault.agentVault('orchestrator', 'http://broker');
+  assert.ok(!hidden(orchStar), 'il "*" dell orchestratore non deve mostrare il segreto riservato');
+  assert.ok(orchStar.secrets.some((s) => s.name === 'a-server'), 'gli altri segreti restano');
+  // nemmeno col nome esatto: l'orchestratore non ha un grant di ruolo
+  vault.revokeOrchestrator(vault.dir, ['*']);
+  vault.grantOrchestrator(vault.dir, ['ANDROID_PHONE']);
+  assert.ok(!hidden(vault.agentVault('orchestrator', 'http://broker')), 'il nome esatto non apre');
+  vault.revokeOrchestrator(vault.dir, ['ANDROID_PHONE']);
+
+  // un ruolo senza voce di team e senza grant non riceve nemmeno il collegamento al broker
+  const roleToken = vault.addAgentToken(vault.dir, 'senzapolicy/backend').token;
+  assert.deepEqual(vault.vaultEnv('senzapolicy', 'http://broker', 'backend'), {});
+  assert.equal(vault.agentVault('senzapolicy', 'http://broker', 'backend'), null);
+
+  // B2: `yano vault allow senzapolicy/backend a-server` scrive policy.agents, non policy.teams:
+  // il grant del ruolo deve bastare da solo, altrimenti la CLI stampa un token che non apre niente.
+  vault.grantAgent(vault.dir, 'senzapolicy/backend', ['a-server']);
+  assert.equal(vault.vaultEnv('senzapolicy', 'http://broker', 'backend').YANO_VAULT_TOKEN, roleToken);
+  assert.deepEqual(vault.agentVault('senzapolicy', 'http://broker', 'backend').secrets.map((s) => s.name), ['a-server']);
+
+  vault.removeSecret('ANDROID_PHONE');
+});

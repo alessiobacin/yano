@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
+import https from 'node:https';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -152,4 +155,70 @@ test('dispatch totp: tolleranza ±1 passo per orologi sfasati', async () => {
   assert.equal(out.code, gen(0));
   assert.deepEqual(out.alternates, [gen(-1), gen(1)], 'i vicini servono se il codice corrente viene rifiutato');
   assert.ok(!out.alternates.includes(out.code), 'i vicini sono passi diversi');
+});
+
+// --- t79: il gateway SMS pretende HTTPS anche dentro la tailnet (nessun tunnel pubblico) ---
+
+const SIGNING_KEY = ['k', 'firma', 'tls', '0001'].join('-');
+
+function selfSigned(dir, cn) {
+  const key = join(dir, 'hook-key.pem');
+  const cert = join(dir, 'hook-cert.pem');
+  // certificato vero, generato a runtime: nessuna verifica TLS disattivata nei test
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-keyout', key, '-out', cert,
+    '-subj', `/CN=${cn}`, '-addext', `subjectAltName=IP:${cn}`], { stdio: 'ignore' });
+  return { key, cert, certPem: readFileSync(cert) };
+}
+
+function hookRequest({ port, ca, raw, signature, timestamp, path = '/v1/hooks/sms/BANCA' }) {
+  const url = `https://127.0.0.1:${port}${path}`;
+  return new Promise((resolve, reject) => {
+    const req = https.request(url, { method: 'POST', ca: [ca], headers: { 'content-type': 'application/json', 'x-signature': signature, 'x-timestamp': String(timestamp) } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    req.end(raw);
+  });
+}
+
+test('webhook SMS: HTTPS con certificato e CA esplicita; firma errata rifiutata, TLS mai disattivato', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ysecret-tls-'));
+  const tls = selfSigned(dir, '127.0.0.1');
+  const home = mkdtempSync(join(tmpdir(), 'ysecret-tls-home-'));
+  const data = emptyVault();
+  data.secrets.BANCA = web({ method: 'sms', sms: { signingKey: SIGNING_KEY, sender: '+390000000000', codePattern: '\\d{6}' } });
+  writeVault(home, PASS, data);
+  // il guard Tailscale resta davanti al wiring vero: qui si prova la fabbrica su loopback
+  const broker = await startBroker({ home, passphrase: PASS, port: 0, socketPath: null, hooksBind: '127.0.0.1', hooksPort: 0, hooksTlsCert: tls.cert, hooksTlsKey: tls.key, allowLoopbackHooks: true });
+  try {
+    assert.ok(broker.hooksPort > 0, 'la porta effimera del listener va restituita');
+    const now = Math.floor(Date.now() / 1000);
+    const raw = JSON.stringify({ deviceId: 'finto', event: 'sms:received', payload: { messageId: 'tls-1', message: 'Codice 445566 per accedere', sender: '+390000000000' } });
+    const good = createHmac('sha256', SIGNING_KEY).update(raw + now).digest('hex');
+    const ok = await hookRequest({ port: broker.hooksPort, ca: tls.certPem, raw, signature: good, timestamp: now });
+    assert.equal(ok.status, 200, ok.body);
+    assert.deepEqual(JSON.parse(ok.body), { ok: true });
+    // firma sbagliata: 401, nessun codice
+    const bad = await hookRequest({ port: broker.hooksPort, ca: tls.certPem, raw, signature: '00ff00ff', timestamp: now });
+    assert.equal(bad.status, 401);
+    // TLS non disattivabile: senza la CA il client non si fida del certificato
+    await assert.rejects(hookRequest({ port: broker.hooksPort, ca: undefined, raw, signature: good, timestamp: now }));
+  } finally {
+    await broker.close();
+  }
+});
+
+test('webhook SMS: TLS obbligatorio col bind, rifiutato senza; nessun avvio in chiaro', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ysecret-tls-'));
+  const tls = selfSigned(dir, '127.0.0.1');
+  const home = mkdtempSync(join(tmpdir(), 'ysecret-tls-home-'));
+  writeVault(home, PASS, emptyVault());
+  // bind senza certificato o senza chiave: l'avvio fallisce (fail-closed)
+  for (const extra of [{ hooksTlsCert: tls.cert }, { hooksTlsKey: tls.key }, {}]) {
+    await assert.rejects(startBroker({ home, passphrase: PASS, port: 0, socketPath: null, hooksBind: '127.0.0.1', hooksPort: 0, allowLoopbackHooks: true, ...extra }), (e) => e.code === 'BAD_REQUEST');
+  }
+  // certificato senza bind: configurazione sbagliata, non si avvia
+  await assert.rejects(startBroker({ home, passphrase: PASS, port: 0, socketPath: null, hooksTlsCert: tls.cert, hooksTlsKey: tls.key }), (e) => e.code === 'BAD_REQUEST');
 });

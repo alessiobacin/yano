@@ -212,3 +212,13 @@ test("Celeris: la chiave sta nel catalogo come segreto e non arriva a nessun age
     env.remove("CELERIS_API_KEY");
   }
 });
+
+test("telefono Android: il server MCP c'è solo per il ruolo che ha il grant", () => {
+  const spec = { 'android-phone': { url: 'http://100.64.0.7:8080/mcp', requires: ['ANDROID_PHONE'] } };
+  // ruolo senza grant: il segreto non è nel suo perimetro, quindi nessun server
+  assert.deepEqual(herdr.usableMcp(spec, {}, { vault: { url: 'http://broker', token: 'tok-finto', secrets: [] } }), {});
+  // ruolo autorizzato: il server passa dal broker, senza indirizzo né token diretti
+  assert.deepEqual(herdr.usableMcp(spec, {}, { vault: { url: 'http://broker', token: 'tok-finto', secrets: [{ name: 'ANDROID_PHONE', kind: 'api' }] } }), {
+    'android-phone': { url: 'http://broker/v1/mcp-http/ANDROID_PHONE', headers: { authorization: 'Bearer tok-finto' }, exposure: 'deferred' },
+  });
+});

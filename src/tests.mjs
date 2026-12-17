@@ -92,7 +92,7 @@ export function validProof(e) {
   return !proofIssue(e);
 }
 
-export async function runDeclared(dir, tests, { env, run, isolated, sandbox, lookup = dns.promises.lookup, timeoutMs: limit = timeoutMs() } = {}) {
+export async function runDeclared(dir, tests, { env, run, isolated, sandbox, lookup = dns.promises.lookup, timeoutMs: limit = timeoutMs(), reportDir = dir } = {}) {
   if (!Array.isArray(tests) || !tests.length || tests.length > 20 || tests.some((t) => !validProof(t))) return { ok: false, error: "prova non valida" };
   const runEnv = suiteEnv(env);
   const reports = [];
@@ -126,12 +126,13 @@ export async function runDeclared(dir, tests, { env, run, isolated, sandbox, loo
     const status = r.error?.code === "ENOENT" || r.error?.code === "ENOTSUP" ? "not_run" : r.error?.code === "ETIMEDOUT" ? "timeout" : r.status === 0 ? "passed" : "failed";
     reports.push({ step: t.step, command: t.command.trim(), expected: t.expected.trim(), status, exitCode: status === "passed" ? 0 : r.status ?? null, durationMs: Date.now() - started, output: redact(`${r.stdout ?? ""}${r.stderr ?? ""}`, secretValues(env)).slice(0, 64 * 1024) });
   }
-  const file = declaredReportPath(dir);
+  // Nei task in container il worktree non è sul Mac: il rapporto va in una cartella del Mac (reportDir).
+  const file = declaredReportPath(reportDir);
   const folder = path.dirname(file);
   const stat = (p) => { try { return fs.lstatSync(p); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
   if (stat(folder)?.isSymbolicLink() || stat(file)?.isSymbolicLink() || (stat(file)?.nlink ?? 0) > 1) return { ok: false, error: "rapporto non scrivibile: link fuori dal progetto", reports };
   fs.mkdirSync(folder, { recursive: true });
-  if (!fs.realpathSync(folder).startsWith(fs.realpathSync(dir) + path.sep)) return { ok: false, error: "rapporto non scrivibile: fuori dal progetto", reports };
+  if (!fs.realpathSync(folder).startsWith(fs.realpathSync(reportDir) + path.sep)) return { ok: false, error: "rapporto non scrivibile: fuori dal progetto", reports };
   const tmp = path.join(folder, `.declared-${process.pid}-${Date.now()}`);
   fs.writeFileSync(tmp, JSON.stringify({ version: 1, reports }, null, 2) + "\n", { flag: "wx" });
   fs.renameSync(tmp, file);
@@ -235,11 +236,20 @@ export async function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, 
 // comando è una lista di argomenti. Un controllo rosso rende rossa la suite, con un nome riconoscibile.
 export const CHECKS_FILE = "yano-checks.json";
 export const STAGES = ["static", "unit", "suite"];
+// Senza yano-checks.json: gli script typecheck e lint del package.json, se ci sono, sono controlli statici
+// del motore (deterministici e gratis): un errore di tipo torna allo sviluppatore senza passare da un reviewer.
+export function scriptChecks(dir, stage) {
+  if (stage !== undefined && stage !== "suite" && stage !== "static") return [];
+  let scripts;
+  try { scripts = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).scripts ?? {}; } catch { return []; }
+  return ["typecheck", "lint"].filter((n) => typeof scripts[n] === "string" && scripts[n].trim())
+    .map((n) => ({ id: n, command: ["npm", "run", "--silent", n], reason: `script ${n} del progetto`, stage: "suite" }));
+}
 export function readChecks(dir, { stage } = {}) {
   if (stage !== undefined && !STAGES.includes(stage)) return { checks: [], error: `stage non valido: ${stage} (${STAGES.join("|")})` };
   let raw;
   try { raw = JSON.parse(fs.readFileSync(path.join(dir, CHECKS_FILE), "utf8")); } catch (err) {
-    if (err.code === "ENOENT") return { checks: [], error: null };
+    if (err.code === "ENOENT") return { checks: scriptChecks(dir, stage), error: null };
     return { checks: [], error: `${CHECKS_FILE} non leggibile: ${err.message}` };
   }
   const list = Array.isArray(raw) ? raw : raw?.checks;

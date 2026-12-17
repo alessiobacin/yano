@@ -1,3 +1,4 @@
+process.env.YANO_QA_NO_GUI = "keep"; // qui il QA serve come aggancio per provare il riuso del rapporto
 // Merge: un rapporto rosso vecchio non può fermare il commit corrente senza rieseguire la suite.
 // Motore e MQTT veri, progetti git finti, agenti finti, nessun worktree di task reali.
 import test, { after } from "node:test";
@@ -128,7 +129,7 @@ console.log("# pass 1\\n# fail 0");
       const match = /passo "(\w+)" \((\w+)\)/.exec(m.text);
       if (!match) return;
       const [, step, type] = match;
-      if (step === "security") injectOld();
+      if (step === "qa") injectOld();
       const result = { assignmentId: m.assignmentId, verdict: verdict[type], summary: `ok ${step}`, models: [type === "review" || type === "gate" ? "b" : "a"] };
       if (step === "plan" && type === "work") Object.assign(result, { ...(t.steps.frontend ? { skip: ["frontend"] } : {}), paths: ["src/"], tests: playbookProofs(t.playbook, result.skip) });
       if (type === "work" && step !== "plan") {
@@ -147,7 +148,8 @@ console.log("# pass 1\\n# fail 0");
 };
 
 test("merge: rapporto vecchio + suite verde su HEAD → merge e invalidazione nel diario", { timeout: 90_000 }, async () => {
-  const { t, counter } = await scenario("merge-green", false);
+  const { t, counter, injected } = await scenario("merge-green", false);
+  await waitFor(() => injected());
   await waitFor(() => t.status === "review_pending");
   await waitFor(() => t.history.some((h) => /rapporto invalido/.test(h.text ?? "")));
   const text = fs.readFileSync(diary.fileFor(t), "utf8");

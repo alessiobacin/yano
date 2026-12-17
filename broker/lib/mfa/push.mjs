@@ -3,9 +3,11 @@
 // che il servizio ha già inviato, con l'id opaco che restituisce il tool.
 import { YError } from '../errors.mjs';
 import { callMcpHttp, mcpHttpTarget } from '../broker/mcphttp.mjs';
+import { ARC_ACTION, ARC_LIST, actionFor, jsonBlock, matchesNotification, notificationsOf } from '../broker/androidmcp.mjs';
 
 const REQUIRED_TOOLS = ['get_device_status', 'wait_notification', 'approve_notification'];
 const WAIT_SLICE_SEC = 20; // una chiamata breve alla volta: il broker controlla anche la pagina
+const ARC_SLICE_MS = 1000; // ARC 1.13.0 elenca, non attende: si interroga a passi brevi
 
 function unavailable(message) {
   return new YError('MFA_UNAVAILABLE', message);
@@ -37,8 +39,9 @@ async function rpc({ secret, method, params, timeoutMs = 30000, redact = (s) => 
   }
   if (reply.error) throw new YError('MFA_RESOLVER_FAILED', `server Android MCP: ${reply.error.message ?? 'errore'}`);
   // tools/list restituisce il valore direttamente, tools/call dentro un blocco di contenuto
-  if (reply.result?.tools) return { isError: false, value: reply.result };
+  if (reply.result?.tools) return { isError: false, value: reply.result, text: null };
   const content = reply.result?.content?.find((c) => c.type === 'text');
+  const text = content?.text;
   let value = {};
   if (content) {
     try {
@@ -47,8 +50,52 @@ async function rpc({ secret, method, params, timeoutMs = 30000, redact = (s) => 
       value = {};
     }
   }
-  if (reply.result?.isError) return { isError: true, value };
-  return { isError: false, value };
+  if (reply.result?.isError) return { isError: true, value, text };
+  return { isError: false, value, text };
+}
+
+/**
+ * ARC 1.13.0: solo due tool sulle notifiche. Il primo elenco fa da stato — se il telefono o il
+ * listener non rispondono ci si ferma —, poi si interroga a passi brevi fino alla scadenza.
+ */
+async function arcApprove({ cfg, secret, submittedAt, now, timeoutMs, redact, lookup }) {
+  const notBeforeMs = submittedAt - cfg.clockSkewSec * 1000;
+  const deadline = now + timeoutMs;
+  const list = async () => {
+    const call = await rpc({
+      secret,
+      method: 'tools/call',
+      params: { name: ARC_LIST, arguments: { package_name: cfg.app, limit: 50 } },
+      timeoutMs: 15000,
+      redact,
+      lookup,
+    });
+    // un errore del telefono o del listener non è «nessuna notifica»: ci si ferma
+    if (call.isError) throw unavailable('il telefono non ha restituito le notifiche: controlla il collegamento e il listener');
+    return notificationsOf(jsonBlock(call.text));
+  };
+  let found = [];
+  for (;;) {
+    const leftMs = deadline - Date.now();
+    if (leftMs <= 0) throw new YError('TIMEOUT', 'nessuna approvazione entro il tempo previsto');
+    found = (await list()).filter((n) => matchesNotification(n, cfg, notBeforeMs));
+    if (found.length) break;
+    await new Promise((r) => setTimeout(r, Math.min(ARC_SLICE_MS, leftMs)));
+  }
+  // più notifiche del servizio: non si sceglie la prima, si dice che è ambiguo
+  if (found.length > 1) throw new YError('MFA_RESOLVER_FAILED', 'più notifiche del servizio: non si sceglie la prima');
+  const pick = actionFor(found[0], cfg.approveAction);
+  const verdict = await rpc({
+    secret,
+    method: 'tools/call',
+    params: { name: ARC_ACTION, arguments: { notification_id: pick.notificationId, action_id: pick.actionId } },
+    timeoutMs: 15000,
+    redact,
+    lookup,
+  });
+  // una sola volta per login: nessun secondo tentativo con lo stesso id
+  if (verdict.isError) throw new YError('MFA_RESOLVER_FAILED', 'approvazione della notifica non riuscita');
+  return { method: 'push' };
 }
 
 /**
@@ -59,6 +106,8 @@ export async function awaitPushApproval({ cfg, secret, submittedAt, now = Date.n
   target(secret);
   const list = await rpc({ secret, method: 'tools/list', timeoutMs: 10000, redact, lookup });
   const names = new Set((list.value.tools ?? []).map((t) => t?.name));
+  // ARC 1.13.0: i due tool reali delle notifiche, non quelli astratti del ramo legacy
+  if (names.has(ARC_LIST) && names.has(ARC_ACTION)) return await arcApprove({ cfg, secret, submittedAt, now, timeoutMs, redact, lookup });
   const missing = REQUIRED_TOOLS.filter((n) => !names.has(n));
   if (missing.length) throw unavailable(`server Android MCP senza i tool richiesti: ${missing.join(', ')}`);
 

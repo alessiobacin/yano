@@ -39,6 +39,15 @@ function callsIn(src, name) {
 const files = fs.readdirSync(testDir).filter((f) => f.endsWith(".mjs"));
 const sources = new Map(files.map((f) => [f, fs.readFileSync(path.join(testDir, f), "utf8")]));
 
+// t91: il gate dell'aggiornamento non può sostituire `updateDeps.suite` con se stesso
+// (`() => updateDeps.suite(dir)`): la guardia rilegge la proprietà e trova la closure heavy.
+// La suite grezza va catturata prima in una costante separata.
+test("il gate della suite di self-update non sovrascrive la suite iniettata", () => {
+  const src = fs.readFileSync(path.join(repo, "src", "daemon.mjs"), "utf8");
+  assert.doesNotMatch(src, /\(\) => updateDeps\.suite\(dir\)/);
+  assert.match(src, /rawUpdateSuite\(dir\)/);
+});
+
 test("ogni startDaemon( dei test dichiara tests: { sandbox: false }", () => {
   const missing = [];
   let found = 0;

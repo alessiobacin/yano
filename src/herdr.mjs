@@ -26,7 +26,7 @@ export const ORCHESTRATOR = { workspace: "yano", extensions: ["caveman"] };
 // Gli strumenti dell'orchestratore: elenco chiuso, senza strumenti base di pi. `--tools` sostituisce
 // l'intera selezione, quindi qui c'è tutto ciò che gli è concesso (contratto v30, §A2).
 export const ORCHESTRATOR_TOOLS = [
-  "yano_teams", "yano_status", "yano_queue", "yano_health", "yano_create_task", "yano_choice", "yano_retry", "yano_extend",
+  "yano_teams", "yano_status", "yano_queue", "yano_queue_add", "yano_health", "yano_create_task", "yano_choice", "yano_retry", "yano_extend",
   "yano_approve", "yano_close", "yano_recurring", "yano_projects", "yano_git", "yano_service", "yano_logs",
   "yano_design", "yano_team_import", "yano_app", "yano_app_environments",
 ];
@@ -128,19 +128,29 @@ export function agentCommand({ id, role, cwd, team, spec, promptFile, step, sess
   return { id, env, cwd, args, container: box?.name };
 }
 
+// Chiavi che non devono mai comparire in argv (`-e` o `export`): qualunque chiamante le passi in `env`,
+// finiscono nel file 0600 dei segreti, che è il canale riservato. Un valore banale (vuoto, o la mappa
+// MCP vuota '{}') non è un segreto: resta in `env`, altrimenti si genererebbe un --env-file anche
+// senza nulla da nascondere, col percorso del Mac dentro il docker exec (t92 B1/daemon-box).
+const SECRET_ENV = new Set(['YANO_VAULT_TOKEN', 'YANO_MQTT_PASSWORD', 'YANO_MCP']);
+const trivial = (k, v) => v === '' || v == null || (k === 'YANO_MCP' && v === '{}');
+
 // Scrive uno script di lancio: evita limiti di lunghezza del terminale.
 export function launchScript({ id, env, cwd, args, container, secrets = {}, runDir = path.join(HOME, "run") }) {
   const file = path.join(runDir, `${id}.sh`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const exports = Object.entries(env).map(([k, v]) => `export ${k}=${q(v)}`);
+  const safe = { ...env };
+  const hidden = { ...secrets };
+  for (const k of Object.keys(safe)) if (SECRET_ENV.has(k) && !trivial(k, safe[k])) { if (!(k in hidden)) hidden[k] = safe[k]; delete safe[k]; }
+  const exports = Object.entries(safe).map(([k, v]) => `export ${k}=${q(v)}`);
   // I segreti stanno in un file a parte (solo tuo): non compaiono nei comandi né nell'elenco dei processi.
   const secretFile = path.join(path.dirname(file), `${id}.secrets`);
   fs.rmSync(secretFile, { force: true });
-  const entries = Object.entries(secrets);
+  const entries = Object.entries(hidden);
   if (entries.length) fs.writeFileSync(secretFile, entries.map(([k, v]) => (container ? `${k}=${v}` : `export ${k}=${q(v)}`)).join("\n") + "\n", { mode: 0o600 });
   const fromFile = entries.length ? (container ? `--env-file ${q(secretFile)} ` : "") : "";
   const lines = container
-    ? [`exec docker exec -it ${fromFile}${Object.entries({ TERM: "xterm-256color", COLORTERM: "truecolor", ...env }).map(([k, v]) => `-e ${q(`${k}=${v}`)}`).join(" ")} -w ${q(cwd)} ${q(container)} pi-bolt ${args.map(q).join(" ")}`]
+    ? [`exec docker exec -it ${fromFile}${Object.entries({ TERM: "xterm-256color", COLORTERM: "truecolor", ...safe }).map(([k, v]) => `-e ${q(`${k}=${v}`)}`).join(" ")} -w ${q(cwd)} ${q(container)} pi-bolt ${args.map(q).join(" ")}`]
     : ["unset NODE_ENV", ...(entries.length ? [`. ${q(secretFile)}`] : []), ...exports, `cd ${q(cwd)} || exit 1`, `exec pi-bolt ${args.map(q).join(" ")}`];
   fs.writeFileSync(file, ["#!/bin/bash", ...lines].join("\n") + "\n", { mode: 0o700 });
   return file;

@@ -31,6 +31,9 @@ const tryDocker = (args) => run("docker", args, { encoding: "utf8", maxBuffer: M
 // Comando dentro il container di un team.
 export const exec = async (team, args, { cwd, input } = {}) =>
   docker(["exec", ...(input === undefined ? [] : ["-i"]), ...(cwd ? ["-w", cwd] : []), boxName(team), ...args], input === undefined ? {} : { input });
+// Comando dentro il container con esito (mai un'eccezione): le prove dichiarate dei task in container.
+export const execStatus = (team, command, { cwd, env = {}, timeoutMs } = {}) =>
+  run("docker", ["exec", ...(cwd ? ["-w", cwd] : []), ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), boxName(team), ...command], { encoding: "utf8", maxBuffer: MAX, ...(timeoutMs ? { timeout: timeoutMs } : {}) });
 export const writeFile = (team, file, content) => exec(team, ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", file], { input: content });
 
 // L'immagine cambia solo se cambia ciò che ci finisce dentro. Per un team fuori dalla repo i suoi file
@@ -135,7 +138,7 @@ async function configure(team, secrets) {
 }
 
 // Container acceso e aggiornato. Se ci sono agenti al lavoro l'aggiornamento aspetta.
-export async function ensureBox(team, { log = console.log, build = true } = {}) {
+export async function ensureBox(team, { log = console.log, build = true, busy } = {}) {
   const secrets = ensureSecrets(boxTeams().concat(team));
   if (build) await buildImage(team, { log });
   const tag = imageTag(team);
@@ -143,7 +146,11 @@ export async function ensureBox(team, { log = console.log, build = true } = {}) 
   const container = loadTeam(team).container ?? {};
   const config = createHash("sha256").update(JSON.stringify([tag, env, container])).digest("hex").slice(0, 12);
   let now = await state(team);
-  if (now && now.config !== config && !(now.running && (await hasAgents(team)))) {
+  // "Occupato" lo dice il motore (incarichi aperti), se c'è: i processi degli agenti fermi restano vivi per giorni
+  // e da soli tenevano il container sull'immagine vecchia (estensione e strumenti non aggiornati).
+  const inUse = async () => (busy ? !!(await busy()) : await hasAgents(team));
+  if (now && now.config !== config && !(now.running && (await inUse()))) {
+    log(`container ${boxName(team)}: immagine o configurazione cambiata, lo ricreo`);
     await docker(["rm", "-f", boxName(team)]);
     now = null;
   }

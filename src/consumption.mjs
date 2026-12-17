@@ -29,6 +29,10 @@ export function limits(threshold = compactTokens()) {
     taskTokens: envNum("YANO_LIMIT_TASK_TOKENS", 30_000_000),
     // Un passo che ricompatta più spesso di così gira a vuoto: il riassunto non basta a ripartire.
     stepCompactions: envNum("YANO_LIMIT_STEP_COMPACTIONS", 8),
+    // Tetto duro: oltre queste compattazioni (più una per ogni milione di proroga) il passo si ferma e decide il capo.
+    hardCompactions: envNum("YANO_HARD_COMPACTIONS", 3),
+    // Il piano è un passo di sola lettura e decisione: oltre questo numero di inferenze gira a vuoto.
+    planInferences: envNum("YANO_LIMIT_PLAN_INFERENCES", 80),
   };
 }
 
@@ -105,6 +109,8 @@ export function hardStops(beats, tasks, lim = limits()) {
     // Ricerca e progettazione leggono molto prima di scrivere: tetto per passo doppio (il tetto del task resta lo stesso).
     const stepCap = lim.stepTokens * mult * (/^(researcher|architect|designer)$/.test(role) ? 2 : 1);
     if (now > stepCap) why = `${k(now)} token in un passo (tetto ${k(stepCap)})`;
+    else if (task.assignments[role].step === "plan" && (u.inferences ?? 0) > lim.planInferences * mult + 40 * Math.floor(Math.max(0, Number(task.extraTokens) || 0) / 1_000_000)) why = `${u.inferences} inferenze nel piano (tetto ${Math.round(lim.planInferences * mult)}, +40 per milione di proroga): un piano non deve girare a vuoto`;
+    else if ((u.compactions ?? 0) > lim.hardCompactions + Math.floor(Math.max(0, Number(task.extraTokens) || 0) / 1_000_000)) why = `${u.compactions} compattazioni in un passo (tetto ${lim.hardCompactions}): il riassunto non basta a ripartire, si divide il lavoro`;
     else if ((u.inferences ?? 0) > lim.stepInferences * mult) why = `${u.inferences} inferenze in un passo (tetto ${Math.round(lim.stepInferences * mult)})`;
     else {
       let sum = now;
