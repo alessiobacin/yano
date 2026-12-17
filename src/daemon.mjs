@@ -2553,7 +2553,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         // I modelli si congelano qui: un cambio di livello vale per i task nuovi, non per questo (v32, B-bis).
         models: snapshotModels(team, potential, levels), manager: { role: active.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...(target ? { app: target.name, project } : {}), ...(appConfigured ? { enforceApp: true } : {}), ...wt });
       // Preflight deterministico, prima di qualunque agente: sonde a costo zero e baseline della suite.
-      task.preflight = await preflight({ root: task.root, worktree: task.worktree ?? project, task, scripts: readPackage(project)?.scripts ?? {} });
+      task.preflight = await preflight({ root: task.root, worktree: task.worktree ?? project, task, scripts: readPackage(project)?.scripts ?? {}, heavy: (info, fn) => heavy.run({ ...info, kind: "suite", onWait: heavyWait(task, "baseline", "baseline") }, fn) });
       for (const c of task.preflight.checks) {
         engine.record(task, { type: "preflight", id: c.id, ok: c.ok, text: `preflight ${c.id}: ${c.ok ? "ok" : "attenzione"} — ${c.detail}` });
         task.log.push({ at: task.preflight.at, text: `preflight ${c.id}: ${c.ok ? "ok" : "attenzione"} — ${c.detail}` });

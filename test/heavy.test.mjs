@@ -14,7 +14,9 @@ const sleeps = () => {
   return { calls, sleep: (ms) => { calls.push(ms); return new Promise((r) => setImmediate(r)); } };
 };
 const tick = () => new Promise((r) => setImmediate(r));
-const noSleepGate = (file, extra = {}) => createHeavyGate({ file, pollMs: 1, sleep: tick, ...extra });
+// Nei test il clock di liveness è compresso: grazia nulla (recupero subito) e scadenza lunga,
+// così i casi "proprietario vivo" non vengono scambiati per un PID riusato durante il test.
+const noSleepGate = (file, extra = {}) => createHeavyGate({ file, pollMs: 1, sleep: tick, graceMs: 0, staleMs: 10_000, ...extra });
 
 test("due callback concorrenti: attive non supera 1 e la coda resta FIFO", async () => {
   const file = tmpFile();
@@ -166,6 +168,45 @@ test("token vecchio non cancella il lock del nuovo proprietario", async () => {
   assert.equal(ran, true);
 });
 
+test("PID morto: recupero subito, senza attendere la grazia", async () => {
+  const file = tmpFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // pid 999999999 non esiste: il corpo è completo, quindi è stale da subito.
+  fs.writeFileSync(file, JSON.stringify({ version: 1, pid: 999999999, token: "morto", taskId: "v" }) + "\n", { mode: 0o600 });
+  const gate = noSleepGate(file, { graceMs: 5_000 });
+  const t0 = Date.now();
+  assert.equal(await gate.run({ taskId: "t" }, async () => "ok"), "ok");
+  assert.ok(Date.now() - t0 < 1_000, "recupero immediato, la coda non resta appesa");
+});
+
+// Il file di sezione critica del recupero non ha proprietario vivo (il recuperatore è morto dentro):
+// senza una scadenza su di lui un solo crash nel recupero lascerebbe la coda appesa per sempre.
+test(".recover orfano di un recuperatore morto: oltre la grazia la coda riprende", async () => {
+  for (const old of [true, false]) {
+    const file = tmpFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ version: 1, pid: 999999999, token: "morto", taskId: "v" }) + "\n", { mode: 0o600 });
+    fs.writeFileSync(`${file}.recover`, "", { mode: 0o600 });
+    const t = old ? new Date(Date.now() - 3_600_000) : new Date();
+    fs.utimesSync(`${file}.recover`, t, t);
+    const gate = noSleepGate(file, { graceMs: 50 });
+    if (old) {
+      assert.equal(await gate.run({ taskId: "t" }, async () => "ok"), "ok", "orfano vecchio: si recupera");
+      assert.equal(fs.existsSync(file), false);
+      assert.equal(fs.existsSync(`${file}.recover`), false, "sezione critica pulita");
+    } else {
+      // Appena creato: è di un recuperatore vivo al lavoro, non si tocca.
+      let ran = false;
+      const p = gate.run({ taskId: "t" }, async () => { ran = true; });
+      for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
+      assert.equal(ran, false, "sezione critica fresca: si aspetta il recuperatore");
+      fs.unlinkSync(`${file}.recover`);
+      await p;
+      assert.equal(ran, true);
+    }
+  }
+});
+
 test("processo figlio reale: vivo blocca, ucciso diventa stale recuperabile", async () => {
   const file = tmpFile();
   const gate = noSleepGate(file);
@@ -182,4 +223,88 @@ test("processo figlio reale: vivo blocca, ucciso diventa stale recuperabile", as
   assert.equal(await pending, undefined);
   assert.equal(ran, true, "dopo la morte del processo la coda riprende");
   assert.equal(fs.existsSync(file), false);
+});
+
+test("lock a 0 byte (creazione in corso) non viene rubato dentro la grazia", async () => {
+  const file = tmpFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const fd = fs.openSync(file, "wx", 0o600); // come un altro motore fra creazione e scrittura
+  const gate = noSleepGate(file, { graceMs: 40 });
+  let entered = false;
+  const pending = gate.run({ taskId: "b" }, async () => { entered = true; });
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(entered, false, "dentro la grazia il lock vuoto è di chi lo sta creando");
+  fs.writeSync(fd, '{"version":1,"pid":' + process.pid + ',"token":"a","taskId":"a"}\n');
+  fs.closeSync(fd);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(entered, false, "il corpo è del proprietario vivo: si aspetta");
+  fs.unlinkSync(file);
+  await pending;
+  assert.equal(entered, true);
+});
+
+test("PID vivo ma lock fermo oltre la scadenza: PID riusato, la coda riprende", async () => {
+  const file = tmpFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // pid 1: esiste sempre e non è il nostro motore: il caso del PID riusato dopo un riavvio.
+  const dead = { version: 1, pid: 1, token: "vecchio-motore", taskId: "vecchio", at: "x" };
+  fs.writeFileSync(file, JSON.stringify(dead) + "\n", { mode: 0o600 });
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(file, old, old);
+  let entered = false;
+  await noSleepGate(file, { staleMs: 20 }).run({ taskId: "t" }, async () => { entered = true; });
+  assert.equal(entered, true, "niente coda appesa per sempre");
+  assert.equal(fs.existsSync(file), false);
+});
+
+test("heartbeat: una prova lunga non viene scavalcata, a fine prova il turno passa", async () => {
+  const file = tmpFile();
+  const gate = noSleepGate(file, { staleMs: 40, heartbeatMs: 5 });
+  let entered = 0;
+  const order = [];
+  const p1 = gate.run({ taskId: "a" }, async () => {
+    entered++;
+    order.push("a-in");
+    await new Promise((r) => setTimeout(r, 120)); // tre volte la scadenza
+    order.push("a-out");
+  });
+  while (!order.length) await new Promise((r) => setImmediate(r));
+  const p2 = gate.run({ taskId: "b" }, async () => { entered++; order.push("b"); });
+  await new Promise((r) => setTimeout(r, 90));
+  assert.deepEqual(order, ["a-in"], "il proprietario rinfresca il lock: nessuno scavalca");
+  await Promise.all([p1, p2]);
+  assert.deepEqual(order, ["a-in", "a-out", "b"]);
+  assert.equal(entered, 2);
+});
+
+// Contesa vera fra processi: nessuna iniezione, liveness reale. Ogni worker che entra scrive un
+// marker con flag "wx" (fallisce se esiste già) e lo tiene per un attimo: due che ci riescono
+// insieme significano due prove pesanti in parallelo. Riproduce la finestra del lock letto a metà.
+test("contesa fra processi reali: mai due dentro insieme, lock letto durante l'acquisizione", { timeout: 120_000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "heavy-mp-"));
+  const file = path.join(dir, "heavy.lock");
+  const marker = path.join(dir, "dentro");
+  const worker = path.join(dir, "worker.mjs");
+  fs.writeFileSync(worker, `
+import fs from "node:fs";
+import { createHeavyGate } from ${JSON.stringify(new URL("../src/heavy.mjs", import.meta.url).href)};
+const [file, marker, id] = process.argv.slice(2);
+const gate = createHeavyGate({ file, pollMs: 5 });
+let clash = 0;
+try {
+  await gate.run({ taskId: id, kind: "suite" }, async () => {
+    try { fs.writeFileSync(marker, id, { flag: "wx" }); } catch { clash = 1; }
+    await new Promise((r) => setTimeout(r, 40));
+    try { fs.unlinkSync(marker); } catch {}
+  });
+} catch (e) { console.error("ERRORE", e?.code ?? e); process.exit(2); }
+process.exit(clash);
+`);
+  const kids = Array.from({ length: 6 }, (_, i) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [worker, file, marker, `w${i}`], { stdio: ["ignore", "ignore", "inherit"] });
+    child.on("exit", (code) => resolve(code));
+  }));
+  const codes = await Promise.all(kids);
+  assert.deepEqual(codes, [0, 0, 0, 0, 0, 0], `nessuna sovrapposizione fra processi (exit ${codes.join(",")})`);
+  assert.equal(fs.existsSync(file), false, "lock rilasciato da tutti");
 });

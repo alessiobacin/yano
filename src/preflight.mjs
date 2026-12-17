@@ -33,7 +33,7 @@ const baseCommit = (worktree, base) => {
  * Quattro sonde a costo zero e la baseline della suite sul commit di partenza.
  * `ensure`/`probePort` sono iniettabili per i test del motore; in produzione sono i veri.
  */
-export async function preflight({ root, worktree = root, task = {}, scripts = {}, base, env = process.env, ensure = ensureReport, probePort = portBusy, now = () => new Date().toISOString() } = {}) {
+export async function preflight({ root, worktree = root, task = {}, scripts = {}, base, env = process.env, ensure = ensureReport, probePort = portBusy, heavy = null, now = () => new Date().toISOString() } = {}) {
   const at = now();
   const checks = [];
   const add = (id, ok, detail) => checks.push({ id, ok, detail: redact(String(detail)) });
@@ -61,7 +61,10 @@ export async function preflight({ root, worktree = root, task = {}, scripts = {}
   let baseline = null;
   const sha = base ?? baseCommit(worktree, task.base);
   try {
-    const r = sha ? await ensure({ projectRoot: root, suiteDir: worktree, env: tmp ? { TMPDIR: tmp } : undefined }) : null;
+    // La baseline è una suite completa: passa dal semaforo delle prove pesanti (t91), come le
+    // suite dei task. Senza `heavy` (test e chiamate isolate) esegue come prima.
+    const run = () => ensure({ projectRoot: root, suiteDir: worktree, env: tmp ? { TMPDIR: tmp } : undefined });
+    const r = sha ? await (heavy ? heavy({ taskId: task.id ?? null, step: "baseline" }, run) : run()) : null;
     baseline = r ? { commit: r.report.commit, status: r.report.status, file: r.file, cached: !!r.cached } : null;
     add("baseline", !!r && r.report.status !== "not_run" && r.report.status !== "timeout",
       baseline ? `baseline ${baseline.status} sul commit ${String(baseline.commit).slice(0, 7)}${baseline.cached ? " (rapporto riusato)" : ""}` : "baseline non disponibile");
