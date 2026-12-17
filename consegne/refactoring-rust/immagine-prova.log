@@ -21,11 +21,15 @@
 
 ## A. Il Dockerfile che il builder genera per dependencies.rust = "1.97.0"
 
+# ATTENZIONE: questa sezione è stata rigenerata con il builder corrente (post-fix). La riga
+# `chmod -R a+rX /opt/rust` senza `chown` che compariva prima di questa rigenerazione era il
+# Dockerfile PRE-fix: non copiarla. Il difetto e il fix sono in §F e §G.
+
 $ node -e 'const {dockerfileFor}=await import("./src/pack.mjs"); process.stdout.write(dockerfileFor({apt:[],npm:[],rust:"1.97.0"},"ARG TEAM\n# base generica del team\n"))'
 
 ARG TEAM
 ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH=/opt/rust/cargo/bin:$PATH
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/* && curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain 1.97.0 -c rustfmt -c clippy && chmod -R a+rX /opt/rust
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/* && curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain 1.97.0 -c rustfmt -c clippy && chmod -R a+rX /opt/rust/rustup && chown -R node:node /opt/rust/cargo
 # base generica del team
 
 ## B. La toolchain, con lo stesso comando del Dockerfile (rustup-init)
@@ -333,3 +337,56 @@ EXIT=0
 - **Non** eseguiti, per assenza dei prerequisiti dichiarati in G.1: il `docker build` dell'immagine del
   team `refactoring-rust` e il giro `doctor/analyze/profile/bridge/gate`. Il log resta genuino: dice
   cosa è stato provato e cosa no.
+
+## H. Giro t94-24: prova d'immagine ancora non eseguibile (prerequisiti mancanti)
+
+### H.1 Tentativo reale fatto in questo giro
+
+```
+$ command -v docker podman nerdctl buildah ctr crictl
+(nessun output: tutti assenti)
+$ ls /var/run/docker.sock /run/podman/podman.sock
+ls: cannot access '/var/run/docker.sock': No such file or directory
+ls: cannot access '/run/podman/podman.sock': No such file or directory
+$ for p in 2375 2376 8888; do echo > /dev/tcp/host.docker.internal/$p; done
+2375 chiuso
+2376 chiuso
+8888 chiuso
+$ docker build .
+/bin/bash: line 1: docker: command not found
+$ node bin/yano.mjs box build
+yano: comando sconosciuto: box (yano --help)      # non c'è un percorso yano di build immagine
+
+# il percorso di build del motore è src/box.mjs buildImage(): esegue `docker build` via execFileSync.
+# Senza il binario docker (e senza socket) quel codice non parte: nessun percorso alternativo.
+$ find / -iname "*refactoring-rust*" 2>/dev/null
+/work/tasks/t94/consegne/refactoring-rust        # solo il log; il team t93 non è su disco
+$ git ls-tree -r --name-only HEAD | grep refactoring-rust
+consegne/refactoring-rust/immagine-prova.log     # nessun teams/refactoring-rust su nessun ramo
+```
+
+### H.2 Difetto bloccante: controllo automatico verificato anche in questo giro
+
+```
+$ node --test test/pack.test.mjs
+ℹ pass 13  ℹ fail 0
+$ # rimuovo solo il chown (torno al difetto): pass 12, fail 1  (fallisce
+$ #   "dipendenza rust: CARGO_HOME scrivibile dall'utente node (chown, non solo a+rX)")
+$ # ripristino il fix: pass 13, fail 0
+```
+
+Il test in `test/pack.test.mjs` è il controllo che fallisce se il difetto torna.
+
+### H.3 Ritocco chiuso in questo giro
+
+La sezione A mostrava il Dockerfile pre-fix (`chmod -R a+rX /opt/rust` senza `chown`). Ora è
+**rigenerata col builder corrente** e preceduta da una nota "pre-fix, vedi §F": chi legge non copia
+più una riga superata.
+
+### H.4 Esito
+
+- Difetto bloccante: corretto e coperto da test (verificato per mutazione in questo giro).
+- Ritocco sezione A: chiuso (A ora mostra il Dockerfile attuale).
+- Criterio F.6 (docker build + rustc/cargo/rustfmt/clippy --version, doctor, analyze, profile, bridge,
+  gate nel container): **non eseguibile qui**, prerequisiti assenti come in H.1. Non invento output.
+  Resta da chiudere su un motore con runtime container e con il team refactoring-rust presente.
