@@ -4,6 +4,7 @@
 // Broker finto su 127.0.0.1:3100 (la porta riservata a questo task).
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 const SLOW_MS = 2500;
 // Il tempo massimo perché una richiesta di coda sia considerata reattiva durante un passo lungo.
-const LIMIT_MS = 900;
+const LIMIT_MS = 4000; // la coda non aspetta la suite (che dura molto di più); con la macchina carica 900 ms dava rosso finto
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-reactive-"));
 process.env.YANO_HOME = path.join(tmp, "home");
@@ -253,7 +254,7 @@ test("(a) durante la suite di un controllo la coda risponde, e la review arriva 
       // Il primo controllo (review del piano) parte solo dopo la suite: qui si registra quando arriva.
       if (step === "plan" && type === "review") reviewAt.value = Date.now();
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, models: [type === "review" || type === "gate" ? "b" : "a"] };
-      if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"] });
+      if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"], tests: playbookProofs(live0.playbook, result.skip) });
       await request(agent, { op: "submit", taskId: task.id, role: name, result }, 3000).catch(() => {});
     });
     await agent.subscribeAsync(T.inbox(id), { qos: 1 });

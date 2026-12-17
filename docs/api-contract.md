@@ -8956,6 +8956,214 @@ file toccati (solo `await`), `docs/api-contract.md`, `README.md`.
 - La coda ha una corsia propria: è un cambio rispetto alla catena unica della v12. Non apre nuove
   rotte HTTP, nuovi messaggi MQTT o nuovi comandi `yano`.
 
+# Contratto — `yano pending` e pagina di stato in sola lettura (task t66)
+
+Versione: **del t66**. Le v1–v33 restano **vincolanti e invariate** dove non toccate qui. Nessuna
+implementazione in questo passo (fase piano): qui stanno struttura, dati, contratto HTTP e criteri
+verificabili.
+
+Due consegne, una sola fonte di verità:
+
+1. `yano pending` — tutto ciò che aspetta l'utente, con il comando da lanciare; lo stesso elenco su
+   Telegram.
+2. Pagina locale di stato (sola lettura, solo Tailscale, con chiave) — task, passi, coda, attese,
+   durata e consumo.
+
+Nessuna coda, nessun database, nessun file di stato nuovo per l'elenco: si leggono `~/.yano/tasks/*.json`
+e `~/.yano/queue.json`, che per contratto sono già la verità. Il progetto di prova `yano_t66` non
+serve: yano non ha database.
+
+## A. Struttura: chi fa cosa
+
+| File | Ruolo |
+|---|---|
+| `src/pending.mjs` (nuovo) | funzioni **pure**: `waitingOf(task)`, `waitingOfQueue(item)`, `lastStepEntry(task, id)`, `collect({ home, redact })`, `lines(waiting)`, `json(waiting)`, `telegramText(waiting)` |
+| `src/notify.mjs` | `splitText(text, max = 4000)`: impacchetta righe intere entro `max`; una **riga più lunga di `max`** viene spezzata duramente in segmenti ≤ `max`. Nessun tetto complessivo. `send` la usa e perde il tetto di 16 000 caratteri che oggi tronca (`src/notify.mjs:60`) |
+| `src/statuspage.mjs` (nuovo) | server HTTP: `collect` → HTML (template su file, escaping a valle della redazione) e `/api/status`; `bindHost()` (solo Tailscale o loopback); chiavi in `~/.yano/page.json`; `startPage()` come `startMcp()` |
+| `src/statuspage/page.html`, `src/statuspage/page.css` (nuovi) | presentazione: nessun `<script>`, CSS in file separato |
+| `src/daemon.mjs` | `startPage()` accanto a `startMcp()` e `page.stop()` in `shutdown()` (`src/daemon.mjs:2174-2181`) |
+| `src/telegram.mjs` | comando `/pending`: risposta con lo stesso elenco, senza passare dall'orchestratore |
+| `bin/yano.mjs` | comandi `pending` e `page` + righe di aiuto |
+| `test/pending.test.mjs`, `test/statuspage.test.mjs` (nuovi), `test/telegram.test.mjs` (+ casi su `splitText` e `/pending`) | prove |
+| `README.md`, `docs/CHEATSHEET.md` | documentazione utente |
+
+**Backend**: raccolta dati dai file, elenco, testo per CLI e Telegram, server HTTP, autenticazione,
+intestazioni, avvio/arresto col motore.
+**Frontend**: due file statici (HTML con `<meta name="viewport">`, CSS con due breakpoint) serviti dal
+backend. Il tipo dichiarato in `yano_submit` è **`nessuna`**: niente React, niente build, nessuna
+libreria nuova — il progetto yano non ha interfaccia e questo è l'equivalente senza dipendenze
+pesanti. QA visuale: **completo** (desktop e mobile), perché la pagina è responsive; il passo
+`visual` si applica perché `src/statuspage/page.html` e `page.css` rientrano in `UI_FILE`
+(`src/**.html`, `*.css`).
+
+## B. Dati e forma dell'elenco (comune a CLI, Telegram, pagina)
+
+Un elemento d'attesa:
+
+```json
+{
+  "kind": "approval | credentials | scan | question | blocked | review | queue",
+  "task": "t12",           // null per le voci di coda senza task
+  "queue": "q3",           // solo kind "queue"
+  "title": "le note non si salvano",
+  "project": "app",        // basename del progetto, null se sconosciuto: mai il percorso intero
+  "since": "2025-12-01T10:00:00.000Z",
+  "why": "una riga: perché aspetta (label, motivo del blocco, scadenza)",
+  "commands": ["yano approve t12", "yano approve t12 --no"]
+}
+```
+
+Regole deterministiche, una riga per fonte:
+
+| Fonte | kind | condizione | `commands` |
+|---|---|---|---|
+| `task.pending.kind === "command"` | `approval` | comando da autorizzare | `yano approve <t>`, `yano approve <t> --no` |
+| `task.pending.kind === "scan"` | `scan` | eccezioni alla scansione | `yano approve <t>`, `yano approve <t> --no` |
+| `task.pending.kind === "credentials"` | `credentials` | credenziali mancanti | `task.pending.commands` così com'è (es. `yano env set API_KEY`, `yano server check web`) |
+| passo `blocked` di un task `running` la cui **ultima voce** di `history` per quel passo è `type: "question"` | `question` | domanda ancora aperta dell'agente (`needs_user`) | `yano retry <t> "<risposta>"` |
+| ogni altro passo `blocked` di un task `running` | `blocked` | serve una tua indicazione: agente in stallo, merge rimandato, eccezioni alla scansione negate | `yano retry <t> "<indicazione>"` |
+| `task.status === "review_pending"` | `review` | attesa del tuo ok, con la scadenza `review.dueAt` | `yano ok <t>`, `yano no <t> "<cosa cambiare>"` |
+| voce di coda `status === "waiting_user"` (o `needsUser`) | `queue` | voce trattenuta per te | `yano queue start <q>` |
+
+**Regola dei passi bloccati: ogni passo `blocked` di un task `running` è un'attesa**, senza liste
+bianche di eventi. Non esistono i campi `verdict`/`needs_user` nella history: `src/engine.mjs:266-272`
+registra `{role, step, kind, since, models, usage, tools, actions, errors, type: "question", text}` e
+mette il passo a `blocked`. Quindi:
+
+- `lastStepEntry(task, id)` = l'ultima voce di `task.history` con `h.step === id`, **qualunque tipo**
+  (`assign`, `deliver`, `question`, `blocked`, `retry`, `touchup`, `merge_problem`, `judgment`, …).
+  Nessuna whitelist: un tipo nuovo non fa sparire un'attesa.
+- `kind`: `question` se `lastStepEntry(...)?.type === "question"` — cioè la domanda è l'ultima cosa
+  successa, quindi è ancora aperta; `blocked` in ogni altro caso. Dopo `yano retry` l'ultima voce
+  diventa `retry`/`assign`: la vecchia domanda non riappare.
+- `why`: `step.blockReason` se c'è, altrimenti il `text` dell'ultima voce, altrimenti `null` (una riga
+  comunque, nessuna frase inventata).
+- **Casi reali coperti** (riprodotti con le API del motore, fixture nel test):
+  `engine.merged(task, step, {ok:false, kind:"user"})` → passo `blocked` + `merge_problem`, riparte
+  con `yano retry`; `engine.decisionScan(task, {ok:false})` → passo `blocked`, `blockReason =
+  "eccezioni alla scansione negate da …"` + `judgment`; `engine.submit(..., "needs_user")` →
+  `question`; `engine.submit(..., "stalled")` → `blocked`.
+- L'unica eccezione è la precedenza già data a `task.pending`: **il passo indicato da
+  `task.pending.step`** non produce un elemento (approvazione, scansione o credenziali sono già
+  elencate una volta, con comandi propri); gli altri passi `blocked` dello stesso task restano.
+- Un passo `blocked` senza motivo né voce di history: elemento `blocked` con `why: null`. **Non**
+  finisce in `totals.skipped`: `yano retry <t>` è comunque il comando giusto, e saltarlo sarebbe il
+  difetto. `totals.skipped` conta solo i file di task illeggibili.
+- Task `cancelled`/`done`/`review_pending`: nessun elemento dai passi (per `review_pending` c'è
+  `review`). Task `paused`: i suoi passi `blocked` restano, perché `yano retry` è ciò che li riprende.
+
+Ordine: `review`, `approval`, `scan`, `credentials`, `question`, `blocked`, `queue`; dentro lo stesso
+tipo dal `since` più vecchio.
+
+`why` è testo già esistente (`label`, `blockReason`, `text` della voce, `reviewDueAt`): nessuna frase
+nuova inventata dal codice.
+
+**Redazione, un punto solo.** `collect()` passa **ogni** campo testuale emesso (`title`, `why`,
+`reason`, `blocked.reason`, e i `commands`) per `diary.redact` (`src/diary.mjs`) **prima** di
+costruire l'elemento: CLI, JSON, Telegram e pagina ricevono già testo redatto, e nessun altro punto
+redige. `redact` toglie i valori noti (variabili di `~/.yano/.env` con nome che contiene
+`KEY|TOKEN|SECRET|PASS|PWD|CREDENTIAL|URI|DSN`, host e chiavi di `secrets.json`) e i segreti
+riconoscibili dalla forma (`sk-…`, `yano_…`, `ghp_…`, `xox…-`, `AKIA…`, chiavi private,
+`Authorization:`/`password=`/`sshpass -p`). L'opzione `redact` di `collect` è iniettabile nei test.
+Un segreto **non riconoscibile** (testo libero senza forma nota e non presente in `.env`/cassaforte)
+resta: è il limite di `diary.redact`, scritto in I. L'escaping HTML è un passo **separato**, a valle,
+in `statuspage.mjs`.
+
+## C. `yano pending` — CLI e Telegram
+
+```
+yano pending [--json] [--telegram]
+```
+
+- Umano, una riga per elemento, con il comando allineato in fondo:
+
+  ```
+  t12  autorizzazione  le note non si salvano · app · serve autorizzare `rm -rf build`  → yano approve t12
+  t13  credenziali     export csv · app · servono credenziali: API_KEY             → yano env set API_KEY
+  q3   coda            restyling · sito · aspetta te                                → yano queue start q3
+  ```
+- Nessun elemento: una riga sola, `niente in attesa: tutto va avanti da solo` (nessuna lista vuota).
+- `--json`: `{"version":1,"generatedAt":"…","waiting":[…],"count":2}`, stessa forma della sezione B.
+- `--telegram`: manda lo **stesso testo** dell'output umano con `notify.send`, che ora spezza con
+  `notify.splitText(text, 4000)`: **uno o più** messaggi, ognuno ≤ 4000 caratteri (Telegram taglia a
+  4096), senza tetto complessivo e senza troncare. Regola di `splitText`, unica per tutti i canali:
+  le righe intere si impacchettano entro `max`; **solo una riga più lunga di `max` viene spezzata
+  duramente** in segmenti ≤ `max` (un titolo di 4500 caratteri esiste già: `queue.add` non limita la
+  lunghezza). Invariante: la concatenazione dei blocchi, **senza separatori aggiunti**, è esattamente
+  il testo in ingresso — tutti i caratteri e tutte le newline. Se manca la configurazione:
+  `Telegram non configurato (yano telegram setup)`, exit code 1. Senza `--telegram` non tocca la rete.
+- Legge i file, non parla col motore: funziona anche a motore fermo (proprietà voluta, testata).
+- Exit code 0 anche con elenco vuoto; 1 solo per errori veri (file illeggibili non sono errori: si
+  saltano e si scrive una riga `N file non leggibili, saltati` su stderr).
+
+Telegram, messaggio in chat: `/pending` → la stessa risposta, spezzata con lo **stesso**
+`notify.splitText` e inviata con una `sendMessage` per blocco (la `reply` che `handleUpdate` riceve
+già): con un elenco lungo arrivano N messaggi, il testo intero, nessun troncamento e nessuna
+riprova a vuoto; **non** viene inoltrato all'orchestratore. Un push periodico non si aggiunge: gli
+avvisi per evento (`question`, `blocked`, `credentials`) esistono già.
+
+## D. Pagina di stato — `yano page` e rotte HTTP
+
+### Chiavi (file `~/.yano/page.json`, `0600`)
+
+`{"version":1,"keys":[{"name":"telefono","hash":"<sha256 hex>","createdAt":"…"}]}` — solo impronte,
+come `mcp.json`. La chiave si vede una volta sola:
+
+```
+yano page                        # spenta/attiva, indirizzo, chiavi (nome, data)
+yano page key add <nome>         # stampa la chiave una volta + indirizzo
+yano page key rm <nome>
+yano page serve [--port N] [--host 127.0.0.1]   # primo piano, per QA e prove (il motore la avvia da sé)
+```
+
+Nome chiave: `^[a-z0-9-]{1,40}$`. Chiave: `yano_page_` + 32 byte base64url. Massimo 20 chiavi.
+`yano page key add` senza Tailscale attivo stampa `<ip-tailscale>` come fa `yano mcp`.
+
+**Modalità demo (solo per QA e prove).** `yano page serve --host 127.0.0.1 --port N` **con zero
+chiavi** serve dati finti in sola lettura (`demoData()`, stesso server e stesse rotte: `open: true`
+nel `listenPage`). È l'unico caso senza autenticazione, e solo su loopback esplicito; è il comando
+dichiarato alla QA visuale in `appCommand`, perché in un container non ci sono né Tailscale né chiavi.
+Con almeno una chiave, o su un host Tailscale, nulla cambia: senza chiavi la pagina Tailscale resta
+chiusa come prima. La demo non legge né scrive file: `YANO_HOME` non viene toccato.
+
+### Indirizzo e porta
+
+Porta `YANO_PAGE_PORT`, default **3100**. Host: l'IPv4 Tailscale (100.64.0.0/10) letto dalle
+interfacce, come `mcp.tailscaleAddress()`; se non c'è, la pagina sta **chiusa** (una riga nel log,
+nessun bind). L'unica eccezione, solo esplicita: `--host 127.0.0.1` (o `::1`). Mai `0.0.0.0`, mai un
+indirizzo di LAN: un host diverso è un errore della CLI. Con zero chiavi la pagina sta chiusa.
+
+### Autenticazione (input)
+
+Tre modi, tutti in sola lettura:
+
+| Ingresso | Comportamento |
+|---|---|
+| `GET /?k=<chiave>` | valida → `303` verso `/` con `Set-Cookie: yano_page=<sessione>; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200` (la chiave esce dalla barra degli indirizzi e dalla storia) |
+| `Cookie: yano_page=<sessione>` | sessione in memoria (12 h, si azzera al riavvio) → `200`. **Ogni sessione è legata all'impronta della chiave che l'ha emessa e si rivalida a ogni richiesta**: se quella chiave viene revocata (`yano page key rm`), il cookie smette subito di valere (`401`), anche con altre chiavi ancora attive. Un cookie scaduto viene potato dalla mappa. |
+| `Authorization: Bearer <chiave>` | per `curl` e i test → `200` |
+
+Confronto a tempo costante sull'impronta (`timingSafeEqual`), mai la chiave in chiaro sul disco, mai
+`?k=` nei log (la riga di log scrive il percorso senza query).
+
+### Rotte
+
+| Metodo | Percorso | Input | Output | Errori |
+|---|---|---|---|---|
+| GET | `/` | autorizzazione (sopra) | `200 text/html; charset=utf-8`, pagina con `<meta name="viewport" content="width=device-width, initial-scale=1">`, `<meta http-equiv="refresh" content="30">`, nessun `<script>` | `401` senza chiave valida, `303` se arriva `?k=`, `405` altri metodi |
+| GET | `/api/status` | autorizzazione | `200 application/json` con la forma della sezione E | `401`, `405`, `404` |
+| GET | `/page.css` | autorizzazione | `200 text/css` | `401`, `404` |
+| * | altro | — | — | `404 {"error":"non trovato"}` |
+
+`401 {"error":"chiave mancante o non valida"}`, `405 {"error":"solo GET"}`. La pagina non ha nessuna
+rotta di scrittura: nessun `POST`/`PUT`/`DELETE`, nessuna approvazione, nessuna modifica di file
+(il test confronta `~/.yano` prima e dopo: identico). Nessun header CORS, `Cache-Control: no-store`,
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Content-Security-Policy: default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'`.
+Ogni dato variabile nell'HTML è **escapato** (`&`, `<`, `>`, `"`, `'`): i titoli arrivano dai prompt.
+
+## E. `GET /api/status` — forma
+
 # Contratto — invio WhatsApp con coda e limiti (task t71)
 
 Ambito: yano invia messaggi WhatsApp **per conto di un progetto registrato** (`~/.yano/projects.json`),
@@ -10022,6 +10230,126 @@ accettano percorsi alternativi.
 ```json
 {
   "version": 1,
+  "generatedAt": "2025-12-01T10:00:00.000Z",
+  "tasks": [
+    {
+      "id": "t12", "title": "le note non si salvano", "team": "dev", "project": "app",
+      "status": "running", "since": "2025-12-01T09:00:00.000Z", "durationMs": 3600000,
+      "steps": [{ "id": "plan", "status": "done", "round": 0 }],
+      "usage": { "inferences": 2, "input": 1200, "output": 300, "cacheRead": 0, "cacheWrite": 0, "maxContext": 40000, "compactions": 0 },
+      "manager": { "role": "cto", "calls": 2 },
+      "waiting": [ /* elementi della sezione B di questo task */ ]
+    }
+  ],
+  "queue": { "max": 2, "blocked": null, "items": [{ "id": "q3", "title": "restyling", "status": "waiting_user", "reason": "aspetta te: yano queue start q3", "project": "sito" }] },
+  "waiting": [ /* tutti gli elementi della sezione B */ ],
+  "totals": { "tasks": 3, "running": 1, "waiting": 2, "usage": { "inferences": 4, "input": 5000, "output": 900, "cacheRead": 0, "cacheWrite": 0, "maxContext": 40000, "compactions": 0 } }
+}
+```
+
+- `durationMs`: da `createdAt` all'ultima voce di `history` per gli stati chiusi (`review_pending`,
+  `done`, `cancelled`), a `generatedAt` se il task è in corso. Niente timer nuovo: solo istanti già
+  scritti sul file.
+- `usage`: somma per passo con `usage.addUsage` (massimo per `maxContext`), più `totals.usage` fra i
+  task. `formatTokens` resta della CLI, il JSON ha i numeri veri.
+- **Mai**: valori della cassaforte, token, chiavi, variabili d'ambiente, contenuto dei file, prompt,
+  argomenti delle tool call, percorsi assoluti (solo `path.basename`).
+- `queue.blocked`: `null` oppure `{ "at": "ISO", "reason": "<redatto>" }` — la coppia esatta che
+  scrive `queue.block()` in `src/queue.mjs` (`state.blocked = { at: new Date(now).toISOString(),
+  reason: String(reason) }`). Niente `since`, niente `retryAt`: `retryAt` vive solo nella memoria del
+  daemon e non è leggibile a motore fermo, quindi non entra nel contratto e non si aggiunge stato.
+  Fixture del test costruita con `queue.block(state, "…")`.
+- Task il cui JSON è corrotto o illeggibile: saltato, e `totals.skipped` conta quanti (numero, non
+  percorso). È l'unico uso di `totals.skipped`: un passo `blocked` non ci finisce mai (sezione B).
+
+## F. Criteri di accettazione verificabili
+
+1. `yano pending` elenca i tipi della sezione B, ognuno con un comando eseguibile; elenco vuoto →
+   una riga sola; exit 0. La fixture dei tipi `question` e `blocked` si produce con
+   `engine.submit(..., verdict: "needs_user" | "stalled")`, non scritta a mano.
+2. Funziona a motore spento (i test non avviano MQTT) e non scrive nulla in `~/.yano`.
+3. **Redazione.** Con un segreto finto in `~/.yano/.env` (`FAKE_API_KEY=…`) e lo stesso valore
+   ripetuto dentro `task.title`, `task.pending.label`/`raw` e `queue.items[].reason`, il valore non
+   compare mai — output umano, `--json`, testo Telegram, HTML, `/api/status` — e al suo posto si
+   legge `***`. Un segreto riconoscibile dalla forma (`sk-…` finto, costruito a pezzi) è redatto
+   anche senza essere in `.env`.
+4. **Telegram.** `/pending` risponde con le stesse righe della CLI spezzate da `notify.splitText`:
+   con un elenco lungo (60 voci, oltre 8000 caratteri) e con un **unico elemento da 4500 caratteri**
+   (titolo reale: `queue.add` non lo limita) arriva il testo **completo** in più messaggi, ognuno
+   ≤ 4000, senza duplicazioni, e nulla viene inoltrato all'orchestratore (`api.telegram` mai
+   chiamata). `yano pending --telegram` fa lo stesso via `notify.send`, senza troncamenti.
+5. `GET /` senza chiave → `401` e zero dati; con `?k=` → `303` + `Set-Cookie` `HttpOnly`/
+   `SameSite=Strict`; poi `GET /` col cookie → `200` HTML con viewport e senza `<script>`.
+6. `GET /api/status` rispetta la forma E (task, passi, coda, attese, `durationMs`, `usage`,
+   `totals`) e porta le intestazioni di sicurezza elencate in D.
+7. `POST /` → `405`, percorso ignoto → `404`; `~/.yano` identico prima e dopo una raffica di
+   richieste.
+8. Bind: `bindHost()` restituisce solo IPv4 Tailscale o loopback esplicito; con Tailscale assente e
+   senza `--host`, la pagina resta chiusa e la CLI dice perché.
+9. Un titolo `<script>alert(1)</script>` arriva escapato (`&lt;script&gt;`) e non come tag.
+10. Responsive: a 360×740 e a 1440×900 si legge senza scorrimento orizzontale e senza testi troncati
+    (QA visuale, desktop e mobile).
+11. `README.md` (tabella comandi + sezione) e `docs/CHEATSHEET.md` documentano `yano pending` e
+    `yano page`; la chiave nei test si costruisce a pezzi (`["yano","page",tag].join("_")`).
+
+## G. Test che verranno scritti
+
+- `test/pending.test.mjs`: le regole una per una (fixture di task e coda in `YANO_HOME` temporaneo);
+  fixture **prodotte dalle API reali**, non scritte a mano: `question` da
+  `engine.submit(..., "needs_user")`, `blocked` da `"stalled"`, merge rimandato da
+  `engine.merged(..., {ok:false, kind:"user"})`, eccezioni negate da `engine.decisionScan(...,
+  {ok:false})`; ognuno presente con `why` e comando `yano retry`, e **nessuno** in
+  `totals.skipped`; dopo `engine.retry` la domanda **non riappare**; precedenza `pending` sul proprio
+  passo e non sugli altri; passo `blocked` senza voce → elemento con `why: null`; ordine; elenco
+  vuoto; `--json` con `count`; motore/MQTT mai contattato; nessun file scritto; redazione (env +
+  forma) su CLI, JSON e Telegram; testo CLI = testo Telegram; `queue.blocked` da `queue.block`.
+- `test/statuspage.test.mjs`: porta 3100 su `127.0.0.1` con `YANO_HOME` temporaneo; `401` senza
+  chiave / con chiave sbagliata; `?k=` → `303` + cookie; cookie → `200`; `Bearer` → `200`;
+  `/api/status` con forma, durata e consumi attesi; `queue.blocked` nella forma `{at, reason}`;
+  `405`, `404`; intestazioni di sicurezza; HTML senza `<script>` e con il titolo escapato
+  (`&lt;script&gt;`); redazione del segreto finto in HTML e JSON; `~/.yano` invariato; `bindHost()` con
+  interfacce finte (Tailscale, LAN, nessuna).
+- `test/telegram.test.mjs`: `notify.splitText` (testo ricomposto **identico** senza separatori,
+  blocchi ≤ 4000, righe intere, singola riga da 4500 spezzata duramente, nessun tetto a 16 000);
+  `/pending` con elenco lungo e con l'elemento da 4500 caratteri → N messaggi con il testo intero e
+  nessuna chiamata ad `api.telegram`; `send` un blocco in più del vecchio tetto senza troncare
+  (chiavi finte a pezzi).
+
+## H. Comandi nuovi, riepilogo
+
+```
+yano pending [--json] [--telegram]     cosa aspetta te, con il comando da lanciare
+yano page                              pagina di stato: accesa/spenta, indirizzo, chiavi
+yano page key add <nome> | key rm <nome>
+yano page serve [--port N] [--host 127.0.0.1]   primo piano (QA e prove)
+```
+
+## I. Limiti dichiarati
+
+- L'elenco legge `queue.json` **così com'è**: gli stati che il motore ricalcola con `refresh`
+  (`waiting_after`) possono essere vecchi di un giro. Le voci che aspettano l'utente
+  (`waiting_user`) le scrive già `queue add`/`refresh`, quindi restano giuste.
+- La pagina non si aggiorna da sola via JS (nessun `<script>`): ricarica ogni 30 s con `<meta refresh>`.
+- Le sessioni stanno in memoria: un riavvio del motore fa reinserire la chiave una volta.
+- Nessun limite di frequenza e nessun blocco dopo troppi tentativi: c'è una sola persona, su Tailscale,
+  con una chiave da 256 bit. Si aggiunge se un giorno la pagina esce dalla tailnet.
+- `yano health` non controlla la pagina: non è un servizio indispensabile al lavoro dei team.
+- La porta 3100 è anche quella del broker finto di `test/queue-list.test.mjs`; la suite gira con
+  `--test-concurrency=1`, quindi non si sovrappongono. Se un giorno girassero in parallelo, il test
+  della pagina deve usare `YANO_PAGE_PORT` diversa.
+- Il consumo è quello che gli agenti dichiarano (`usage` nei submit): se un modello non lo riporta,
+  il numero è più basso del vero, e non c'è modo di ricostruirlo dai file.
+- La redazione è quella di `diary.redact`: copre i segreti noti (`.env` con nome che sa di chiave,
+  `secrets.json`) e le forme riconoscibili. Un segreto in chiaro senza forma nota e fuori da `.env`
+  non viene riconosciuto. Non si aggiungono euristiche: un falso positivo su un titolo vero è
+  peggio di un `***` mancante, e il testo che finisce qui è quello che l'agente ha già scritto nel
+  diario, dove vale la stessa regola.
+- `notify.splitText` non ha tetto: un elenco enorme diventa decine di messaggi e Telegram può
+  rispondere `429` con `retry_after`. `send` lo rispetta, la chat si allunga ma non si perde niente.
+  Un tetto arbitrario tornerebbe a troncare, che è il difetto che questo contratto toglie.
+- Una riga più lunga di `max` viene spezzata a metà parola: è il fallback dichiarato, e vale solo per
+  quel caso (titoli enormi, non per le righe normali). Non si tronca mai.
+
   "apps": {
     "sito": {
       "project": "/Users/alessio/code/sito",
@@ -12340,3 +12668,294 @@ listener fisso, altrimenti porte effimere; DB `yano_t92` non usato (nessun dato 
 
 QA visuale: solo desktop
 Non eseguita perché non esiste interfaccia e `frontend` è saltato; QA usa script e chiamate API finte.
+
+# Contratto — prove pesanti una alla volta (task t91, sostituisce t81)
+
+Vale per il motore. **Nessuna rotta HTTP nuova, nessun argomento MQTT nuovo, nessuna dipendenza nuova**
+(solo `node:fs`, `node:path`, `node:crypto` e timer asincroni).
+
+## A. Un solo semaforo nel daemon
+
+In tutto il daemon al massimo UNA fra suite completa, suite/browser di stability/parity e QA visuale
+è in esecuzione alla volta; il resto del lavoro dei task resta parallelo. Un solo semaforo, posseduto
+dal daemon (`src/heavy.mjs`, factory `createHeavyGate`) e condiviso da task, aggiornamento automatico
+e QA visuale. Non sta in `tests.mjs` né in `visual.mjs` (girano in container diversi e non
+condividono lo stato del motore). Il daemon crea una sola istanza su
+`path.join(HOME, "run", "heavy.lock")`, con `gate.run({taskId, step, kind, onWait}, fn)`:
+acquisizione atomica con apertura `wx`, coda FIFO con sleep asincrono (nessun busy-wait, MQTT ed
+event loop mai bloccati), `onWait(owner)` una sola volta, esecuzione di `fn` solo dopo
+l'acquisizione con risultato/errore invariati, rilascio in `finally` anche su eccezione e timeout.
+Contenuto lock `{version:1, pid, token, taskId, step, kind, at}`, file `0600`; il token casuale
+impedisce a un vecchio proprietario di cancellare il lock altrui. Il corpo si scrive **completo** in
+un file temporaneo `0600` e si pubblica con `link` atomico: non esiste una finestra a 0 byte in cui
+un altro gate legga il lock come stale e lo scavalchi. Un corpo illeggibile o vuoto è "in creazione"
+e vale come contesa dentro una grazia (`graceMs`, 5 s); oltre la grazia si recupera. PID vivo ⇒ lock
+mai rubato
+(copre la finestra vecchio/nuovo motore al riavvio). PID morto ⇒ recupero **immediato** (il corpo è
+sempre completo). Il recupero di uno stale gira in una sezione critica `<lock>.recover`, anche lei con
+`{version,pid,token,at}`: `open`+`link` atomico, rilettura del lock **dentro** la sezione, `unlink`
+solo se ancora stale, cancella solo il proprio token. Se il processo che recupera muore dentro la
+sezione (crash, riavvio del container) un `<lock>.recover` resta orfano, ma oltre la grazia è stale
+come il lock e si recupera: un solo crash non lascia la coda appesa per sempre. La coda riprende
+anche all'acquisizione. Errori I/O non di contesa NON aprono un percorso non serializzato:
+l'errore risale ai gestori di `testsStep`/`visualStep`. Scadenza dell'attesa: il proprietario
+rinfresca l'`mtime` del lock ogni `heartbeatMs` (5 s), e un lock con PID vivo ma fermo oltre
+`staleMs` (60 s) è un PID riusato da un altro processo: si recupera e la coda riprende, così
+l'attesa non resta appesa per sempre. Una prova lunga non viene scavalcata perché il suo
+heartbeat è fresco. `label` (es. "suite", "QA visuale") non è
+un parametro di `run` ma di `heavyWait(task, step, label)` del daemon, che compone il testo stabile
+`in attesa del turno: <prova>` per log e history.
+
+## B. Chi prende il turno
+
+Coperti dallo stesso gate: `testsStep` (suite reale locale e `testsInBox`), la baseline del
+`preflight` (una suite completa alla creazione, `heavy` iniettata dal daemon: `step: "baseline"`),
+`updateDeps.suite` (self-update), `visualStep` solo quando `engine.visualApplicable(task)` è
+vero (QA skipped non prende il turno), `stabilityStep` (le due `runSide` un solo turno), `parityStep` (vecchia e nuova
+app un solo turno). `task.engineBusy` impostato prima dell'attesa e ripulito nei `finally`; il
+cronometro del passo parte solo nel dispatch successivo; `runSuite` inizia `durationMs` dopo
+l'acquisizione; attesa esclusa da tempi e timeout; cache per commit invariata.
+
+## C. Attesa visibile
+
+Su attesa il motore scrive il log e una voce history `heavy_wait` con testo stabile
+`in attesa del turno: <prova>` più `save(task)` per il diario `.yano/logs`.
+
+## Test nuovi
+
+- `test/heavy.test.mjs` (puro, tempo/liveness iniettabili): risultato/errore invariati e lock
+  rimosso anche su eccezione; contenuto lock e file `0600`; FIFO con `onWait` una sola volta;
+  PID vivo mai scavalcato; PID morto recuperato subito; corpo illeggibile in creazione dentro la
+  grazia; `.recover` orfano di un recuperatore morto recuperato oltre la grazia; I/O non di
+  contesa che risale senza percorso parallelo; PID vivo ma lock fermo oltre la scadenza
+  (riuso PID) che riparte, e heartbeat che protegge una prova lunga.
+- `test/daemon-heavy-suite.test.mjs` (motore e broker veri, suite finta con contatore di
+  concorrenza): due task sulla suite mai insieme, attesa nel log e nella history `heavy_wait`,
+  attesa esclusa da `durationMs`, turno restituito e task che prosegue; QA visuale che prende lo
+  stesso turno della suite (mai insieme) e turno libero dopo.
+- `test/daemon-heavy.test.mjs`: self-update che aspetta un lock vivo e poi riprende.
+
+---
+
+# Contratto v39 — prova dichiarata nel piano (task t90)
+
+Versione: **39** (task t90, fase piano). Le v1–v38 restano **vincolanti e invariate** dove non
+toccate qui. Implementata: `src/tests.mjs` esegue le prove, `src/engine.mjs` vincola la chiusura al rapporto del motore.
+
+## A. Scelta (proposta 1, adottata)
+
+Ogni passo di lavoro dichiara la prova nel piano: `command` (un solo comando) ed `expected`
+(esito atteso). `yano_submit` consegna il lavoro, ma il passo resta **in attesa della prova**:
+si chiude solo quando il motore ha eseguito il comando dichiarato e prodotto un rapporto valido
+con esito conforme (almeno `exitCode: 0`). Il file è prodotto dal motore, non scritto
+ dall'agente: la fiducia di `yano_submit` resta intatta come firma della consegna, non come
+chiave di chiusura. Nessun comando arbitrario del piano: primo token e caratteri vietati sono
+limitati in §B (confine v33 E8).
+
+## B. Piano: campo `tests` (solo passo `plan`)
+
+Il piano consegna in `yano_submit`, oltre a `paths`, `skip`, `frontend`:
+
+```
+tests: [
+  { step: "backend", command: "node --test test/engine-plan-tests.test.mjs test/tests-declared.test.mjs", expected: "exit 0: i test dei due file nuovi passano" }
+]
+```
+
+- Una voce per passo di lavoro non saltato che produce codice (`backend`, `frontend`…); non per gate (`qa`, `security`) né passi automatici: `step`
+  = id del passo, `command` = comando di prova, `expected` = esito atteso (testo).
+  Massimo 20 voci, un solo `step` ciascuno.
+- `command`: non vuoto, primo token tra `node`, `npm`, `curl`; vietati `;`, `&&`, `||`, `|`,
+  backtick, `$()`, newline. Nessun redirect. Eseguito con `suiteEnv()` (`src/tests.mjs`),
+  `cwd` = radice del progetto.
+- `expected`: non vuoto, almeno 8 caratteri, una riga.
+- `skip` non può contenere uno `step` dichiarato in `tests`.
+
+Validazione deterministica in `src/engine.mjs` (il piano non si chiude se fallisce):
+
+| caso | errore |
+|---|---|
+| `tests` fuori dal piano | `tests vale solo quando consegni il piano` |
+| piano senza una voce | `manca la prova per il passo <step> del piano` |
+| prova per un gate o un passo automatico | `prova non valida per <step>: passo sconosciuto` |
+| voce incompleta | `prova non valida per <step>: servono step, command e expected` |
+| `step` sconosciuto/senza ruolo | `prova non valida per <step>: passo sconosciuto` |
+| `step` duplicato | `prova non valida per <step>: duplicato` |
+| comando non valido | `prova non valida per <step>: comando non valido` |
+| `expected` corto | `prova non valida per <step>: expected non valido` |
+| `step` saltato | `prova non valida per <step>: passo saltato` |
+| oltre 20 voci | `prova non valida: massimo 20 voci` |
+
+A consegna accettata: `task.steps.plan.tests` (ordinato per `step`), `deliver.tests`, prove nel
+brief dei passi successivi e della review del piano. La prova che passa non committa: yano committa
+all'approvazione della review.
+
+## C. Superfici (metodo, percorso, input, output, errori)
+
+| Dove | Metodo/percorso | Input | Output | Errori |
+|---|---|---|---|---|
+| MCP `yano_submit` | tool, incarico `plan` | `tests: [{step, command, expected}]` | consegna accettata; passo `waiting_proof` finché il rapporto non è valido | tabella §B |
+| `src/engine.mjs` | `submit(task, role, …)` | come sopra | `steps.plan.tests`, `deliver.tests` | come sopra |
+| `src/pack.mjs` | pacchetto incarico `plan` | come sopra | prove nel brief | piano senza prove → rifiuto |
+| `extension/yano.ts` | parametro `tests` di `yano_submit` | array di oggetti | inoltrato a `engine.submit` | schema `Type.Object` |
+| `docs/api-contract.md` | questa sezione v39 | — | — | — |
+
+Nessuna rotta HTTP nuova: broker invariato. `tests` non è campo utente (non si accetta dal
+coordinatore per forzare un passo).
+
+## D. Motore: esecuzione e file di prova
+
+`src/tests.mjs` acquista `runDeclared(dir, tests, { env, run, isolated, sandbox, timeoutMs })`: esegue i comandi dichiarati con lo
+stesso ambiente senza segreti della suite, registra `{step, command, expected, status, exitCode,
+durationMs, output}` redatto, scrive `<project>/.yano/tests/declared.json` (fuori da git, come il
+resto del rapporto). Il file è la prova prodotta dal motore, non scritta dall'agente. I comandi
+vanno in isolamento come la suite (container con rete chiusa, HOME e TMPDIR temporanee, solo
+`/work` montato): non sono codice fidato, quindi non possono leggere o scrivere fuori dal progetto.
+I controlli di §B valgono anche qui (difesa in profondità).
+
+**Chiusura**: `yano_submit` mette il passo in `waiting_proof`; il motore esegue il comando e
+valida il rapporto. Report valido = `step`, `command` ed `expected` identici al piano, `exitCode: 0`
+e output redatto. Solo allora il passo diventa `done`. Con `exitCode != 0`, comando mancante,
+segreto nell'output o rapporto incompleto il passo resta fermo e torna all'agente con il
+fallimento della prova: nessuna chiusura senza prova conforme.
+
+## E. Criteri di accettazione verificabili
+
+1. Piano con `tests` per ogni passo di lavoro → accettato, ordinato, presente in `deliver`.
+2. Piano senza `tests` o `tests` fuori dal piano → rifiutato con i messaggi di §B.
+3. `step` sconosciuto/duplicato/saltato, comando concatenato, `expected` corto → rifiutato.
+4. `runDeclared` con `run` finto → `declared.json` con stato per passo, output redatto, comandi
+   identici ai dichiarati, nessun segreto.
+5. `yano_submit` da solo lascia il passo in `waiting_proof`: si chiude solo con rapporto valido
+   prodotto dal motore (`exitCode: 0`, campi identici al piano); un rapporto scritto dall'agente
+   non conta.
+6. Prova fallita o rapporto non valido → passo non chiuso, nessuna scrittura di `status: done`: il motore registra il fallimento con `proofResult` e rimette il passo all agente; il `queued` viene subito riassegnato (`working`), ma il passo non diventa `blocked` né `done`, anche quando il comando esce non-zero.
+
+## F. Test che il backend scriverà nel passo `backend`
+
+- `test/engine-plan-tests.test.mjs` (nuovo, puro): validazione §B, ordinamento, persistenza,
+  rifiuto fuori piano, coerenza con `skip`, `deliver`.
+- `test/tests-declared.test.mjs` (nuovo): `runDeclared` con `run` finto, redazione, forma del
+  `declared.json`, comandi validi/invalidi, nessuna esecuzione reale.
+- Esecuzione: `node --test` dei soli due file; la suite intera la esegue il motore.
+
+## G. File da toccare in implementazione (non ora)
+
+`src/engine.mjs`, `src/tests.mjs`, `src/daemon.mjs`, `extension/yano.ts`, `src/pack.mjs`, i due test nuovi,
+`docs/api-contract.md`. Nessun frontend, nessuna API HTTP, nessuna migrazione, dipendenze nuove:
+nessuna. Porta 3100, DB `yano_t90`, `YANO_TASK_TMP=/work/tmp/t90`. Chiavi finte nei test a pezzi
+(`["sk","finta",tag].join("-")`).
+
+## H. Piano di lavoro in parallelo
+
+- Backend: validazione e persistenza di `tests`, `runDeclared`, test puri con `run` finto, TDD.
+- Frontend: **nessuno** (`frontend: "nessuna"`): solo motore e test, nessuna interfaccia.
+- QA visuale: **solo desktop** (nessuna pagina: criteri provati con `node --test`, senza browser).
+- Scan/security: invariati, sul commit del backend.
+
+## I. Limiti dichiarati
+
+- `expected` non è interpretato letteralmente: il motore verifica `exitCode: 0` e registra
+  l'output; la corrispondenza del testo atteso resta verificata dalla review.
+- Nessun comando shell, variabile o redirect: il piano non può leggere segreti né uscire dalla
+  cartella di prova del motore.
+- `declared.json` è un rapporto in `.yano/`, non un artefatto da consegnare.
+
+# Contratto v40 — dipendenze Rust nel builder dei team (task t94)
+
+Il builder sapeva dichiarare solo `apt` e `npm`; un team che compila Rust (il team statico
+`refactoring-rust`, t93) non poteva avere la toolchain nell'immagine. Questa versione aggiunge **un
+campo**, `dependencies.rust`, e non cambia niente per chi non lo usa.
+
+## A. Schema
+
+`dependencies` in `team.json` e in `agent.json` accetta un campo in più, opzionale:
+
+```json
+{ "apt": ["jq"], "npm": [], "rust": "1.97.0" }
+```
+
+| Campo | Tipo | Valori ammessi | Default |
+|---|---|---|---|
+| `dependencies.rust` | stringa | versione **esatta** `x.y.z` (`^\d+\.\d+\.\d+$`) | assente = nessun Rust |
+
+I componenti **non si dichiarano**: `rustfmt`/`clippy` non sono campi, perché la toolchain serve
+sempre completa (formattazione e lint fanno parte del lavoro di un team Rust). Il campo si omette; un
+valore `null` o vuoto è `versione rust non valida`, non un modo per dire "niente Rust".
+
+## B. Errore (prima di scrivere qualsiasi cosa)
+
+`versione rust non valida: <valore> (serve x.y.z)` — per canali (`stable`, `nightly`), versioni
+approssimative (`1.97`), suffissi (`1.97.0-beta`), numeri o stringhe con spazi e metacaratteri.
+Lo emettono `validateTeam` (come errore di elenco), `validateAgent`, `dockerfileFor` (che lancia) e
+quindi `pack`, `unpack`, `importTeam`, `importAgent`, `yano team pack|import`, `yano agent pack`.
+
+## C. Dockerfile generato (`dockerfileFor`)
+
+Per `dependencies.rust = "1.97.0"` la parte aggiunta al `Dockerfile` del team è:
+
+```
+ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH=/opt/rust/cargo/bin:$PATH
+RUN apt-get update && apt-get install -y --no-install-recommends <apt dichiarati> curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/* \
+ && curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain 1.97.0 -c rustfmt -c clippy \
+ && chmod -R a+rX /opt/rust/rustup && chown -R node:node /opt/rust/cargo
+```
+
+1. Toolchain **fissata** (`--default-toolchain 1.97.0`, mai `stable`), profilo `minimal`, componenti
+   `rustfmt` e `clippy`; `--no-modify-path` perché il `PATH` lo mette l'`ENV` (l'utente del container
+   non è quello che installa).
+2. `apt` in **un solo** `apt-get update` insieme a `curl`, `ca-certificates` e `build-essential`
+   (il linker serve a `cargo build`): niente doppio `apt-get update` quando il team ha anche pacchetti
+   suoi, e nessun pacchetto duplicato.
+3. **Permessi separati per i due alberi**: `/opt/rust/rustup` è solo leggibile (`chmod -R a+rX`),
+   `/opt/rust/cargo` passa a `node` (`chown -R node:node`). Non basta `a+rX` su tutto `/opt/rust`:
+   l'agente gira come `USER node` e cargo **scrive** in `CARGO_HOME` (`registry/index`, `registry/cache`),
+   quindi un `cargo build|test` su un progetto con almeno una dipendenza moriva con
+   `failed to create directory '/opt/rust/cargo/registry/cache/...' Permission denied (os error 13)`,
+   EXIT 101. Con `chown` il cargo dir è scrivibile e la build passa (EXIT 0).
+4. Senza `dependencies.rust` il Dockerfile resta **identico** a prima (test di regressione in
+   `test/pack.test.mjs`): nessun `ENV`, nessun `rustup`, stesso `apt` di prima.
+5. I componenti. `rustfmt` e `clippy` finiscono nel `PATH` come `cargo fmt`/`rustfmt` e
+   `cargo clippy`/`cargo-clippy`; non serve dichiararli in `dependencies.apt`/`npm` né in `cli`.
+
+## D. Anteprima e import
+
+- `describe`/`describeAgent` mostrano il Rust che arriva: `…, rust 1.97.0 (rustfmt, clippy), …`
+  dentro `pacchetti nel container`.
+- `importAgent` somma le dipendenze come già faceva per `apt`/`npm`: se l'agente chiede un `rust` che
+  il team non ha, lo aggiunge; una versione **diversa** da quella del team la sostituisce (un solo
+  Rust per immagine). Se l'agente non lo chiede, il `rust` del team resta com'è.
+- `importTeam`/`pack`/`unpack` non cambiano: il campo viaggia dentro `team.json`.
+
+## E. File toccati
+
+`src/pack.mjs` (`RUST`, `dockerfileFor` con un solo `apt-get`, `describeDeps`), `src/teams.mjs`
+(`describe`, `describeAgent`, `importAgent` con `rust`),
+`teams/team-and-agent-builder/skills/yano-team-format/SKILL.md`, `README.md`, questo contratto,
+`test/pack.test.mjs`.
+
+## F. Criteri di accettazione (verificabili)
+
+1. `dockerfileFor({ rust: "1.97.0" })` contiene `--default-toolchain 1.97.0 -c rustfmt -c clippy`,
+   `PATH=/opt/rust/cargo/bin` e nessun `--default-toolchain stable|beta|nightly`.
+2. `dockerfileFor({ apt: ["jq"], rust: "1.97.0" })` ha **un** `apt-get update` e installa `jq`,
+   `curl`, `ca-certificates`, `build-essential`; e il `cargo` dir è di `node` (`chown -R node:node`),
+   non solo leggibile: senza, `cargo build` con una dipendenza fallisce per `Permission denied`.
+3. `dockerfileFor({})` e `dockerfileFor({ apt: [...] })` restituiscono il Dockerfile di prima,
+   invariato.
+4. `validateTeam`/`validateAgent` rifiutano `1.97`, `1.97.0.1`, `1.97.0-beta`, `123` e
+   `latest; rm -rf /` con `versione rust non valida`.
+5. `describe` mostra `rust 1.97.0 (rustfmt, clippy)` solo quando il campo c'è; `importAgent` porta il
+   `rust` dell'agente nel `team.json` di destinazione senza perdere `apt`/`npm`.
+6. **Prova d'immagine**: costruita l'immagine del team `refactoring-rust`, dentro il container
+   `rustc --version`, `cargo --version`, `rustfmt --version` e `cargo-clippy --version` rispondono
+   `1.97.0`/`1.9.0-stable`/`0.1.97` e `cargo build`/`cargo test` su un progetto Cargo minimo
+   funzionano. L'esito va in `consegne/refactoring-rust/immagine-prova.log`, output reale.
+
+## G. Limiti dichiarati
+
+- Una sola versione di Rust per team (non c'è `rustup toolchain link` né più canali).
+- Target: quello della base (`aarch64-unknown-linux-gnu` o `x86_64-unknown-linux-gnu` secondo
+  l'immagine); nessun cross-compile dichiarabile.
+- La build dell'immagine richiede rete (rustup) al momento della build: resta un passo di build, non
+  di esecuzione.

@@ -1,6 +1,7 @@
 // Gateway: l'unica porta dei container verso llmProxy e memoria. Codice deterministico, nessun LLM.
 // Il team si presenta con la sua password; le chiavi vere restano sul Mac.
 import fs from "node:fs";
+import { createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -51,10 +52,14 @@ function recordFailure(file, model, status, team, log) {
   } catch (err) { log(`gateway: registro guasti: ${err.message}`); }
 }
 
+// Confronto a tempo costante (digest di pari lunghezza): niente indizi sul token dalla durata della risposta.
+const sameToken = (a, b) => typeof a === "string" && typeof b === "string" &&
+  timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
+
 export function startGateway({ port = PORT, failures = availabilityFile(), llm = llmUpstream, memory = memoryUpstream, tokens = () => readSecrets()?.gateway ?? {}, log = () => {} } = {}) {
   const teamOf = (req) => {
     const token = req.headers["x-api-key"] || String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
-    return token ? Object.entries(tokens()).find(([, t]) => t === token)?.[0] : undefined;
+    return token ? Object.entries(tokens()).find(([, t]) => sameToken(t, token))?.[0] : undefined;
   };
   const reply = (res, status, message) => {
     res.writeHead(status, { "content-type": "application/json" });

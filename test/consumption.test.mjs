@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+process.env.YANO_CACHE_WEIGHT = "1"; // le regole di questo file contano ogni token letto allo stesso modo
 const c = await import("../src/consumption.mjs");
 
 const lim = { ...c.limits(80000) };
@@ -122,4 +123,13 @@ test("i limiti si cambiano da variabili d'ambiente, valori senza senso tornano a
   } finally {
     if (old === undefined) delete process.env.YANO_LIMIT_STEP_INFERENCES; else process.env.YANO_LIMIT_STEP_INFERENCES = old;
   }
+});
+
+test("tetti: i token riletti dalla cache pesano un decimo", () => {
+  process.env.YANO_CACHE_WEIGHT = "0.1";
+  try {
+    const u = { input: 100_000, output: 50_000, cacheRead: 30_000_000, cacheWrite: 0 };
+    assert.equal(c.weightedTokens(u), 100_000 + 50_000 + 3_000_000);
+    assert.equal(c.totalTokens(u), 30_150_000);
+  } finally { process.env.YANO_CACHE_WEIGHT = "1"; }
 });

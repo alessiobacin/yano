@@ -417,6 +417,12 @@ normale, non un ripiego.
    sviluppatore in un solo giro; dopo la correzione i controlli si rifanno con le regole di sempre.
    Security resta saltabile dal piano come prima.
 
+   Le prove pesanti girano **una alla volta** in tutto il motore: suite completa (compresa la baseline
+   del preflight), suite/browser di stability/parity e QA visuale condividono un solo turno, il resto
+   del lavoro dei task resta parallelo. Chi aspetta il turno lo vede nel diario come
+   `in attesa del turno: <prova>`, e quel tempo non entra nella durata del passo né nei timeout. Un
+   lock lasciato da un motore morto si recupera da solo; nessun test viene saltato per la contesa.
+
    La review classifica ogni rilievo in `yano_submit` (`findings: [{text, blocking}]`): **bloccante** solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato; il resto è un **ritocco** che non rimanda indietro il passo e l'autore applica al primo giro successivo. Il motore lo rende coercibile: un bloccante non si approva, soli ritocchi non si bocciano. QA, gate, scansioni e revisione di sicurezza non cambiano.
 
 4. **Merge automatico** nel branch del progetto. I commit che scrive yano (passi e merge) sono firmati con l'identità git **della repo del progetto**: `user.name`/`user.email` come li risolve git, con la config locale che vince sulla globale. Se nel progetto non c'è nessuna identità yano firma `yano <yano@localhost>` invece di fermarsi. La cartella dei documenti che crea lui resta `yano`. File non committati, conflitti o progetto andato avanti vengono gestiti e ricontrollati. Yano non fa push né deploy se non sono nel brief.
@@ -1027,7 +1033,21 @@ yano team rm <team>
 
 I pacchetti Paperclip vengono convertiti (flussi → playbook, procedure → skill); i passi restano nell'ordine originale, con parallelismo solo dove il flusso lo prevedeva. I team importati non entrano nel git di Yano.
 
-In `team.json`, per ruolo: `level` (`manager` o `worker`), `prompt`, `skills`, `cli`, `mcp` (formato mcpServers di pi; `requires: ["NOME"]` spegne il server se la variabile manca), `excludeTools`. `model` resta ammesso come eccezione dichiarata per un ruolo. Per il team: `playbooks`, `workspace: "documents"`, `onDemand`, `container`, `variables`, `dependencies: {apt, npm}`.
+In `team.json`, per ruolo: `level` (`manager` o `worker`), `prompt`, `skills`, `cli`, `mcp` (formato mcpServers di pi; `requires: ["NOME"]` spegne il server se la variabile manca), `excludeTools`. `model` resta ammesso come eccezione dichiarata per un ruolo. Per il team: `playbooks`, `workspace: "documents"`, `onDemand`, `container`, `variables`, `dependencies: {apt, npm, rust}`.
+
+Un team che compila Rust dichiara la versione esatta, mai un canale:
+
+```json
+"dependencies": { "apt": [], "npm": [], "rust": "1.97.0" }
+```
+
+L'immagine porta `rustc`/`cargo` a quella versione più `rustfmt` e `clippy` in `/opt/rust` (sul `PATH`),
+con `build-essential` per il linker: `cargo build`, `cargo test`, `cargo fmt` e `cargo clippy`
+funzionano senza altri pacchetti. Il cargo dir è intestato all'utente `node` che esegue l'agente: cargo ci scrive
+registry e cache, quindi senza (`chown`) ogni build con una dipendenza fallirebbe per `Permission denied`.
+Una versione approssimativa (`1.97`) o un canale (`stable`) fermano il
+controllo con `versione rust non valida`. I componenti non si dichiarano: ci sono sempre. Senza `rust`
+il Dockerfile resta quello di prima (contratto v40 in `docs/api-contract.md`).
 
 Per dare una CLI in più a un agente: `yano cli add dev backend supabase "gestire il database"`.
 
@@ -1140,6 +1160,27 @@ yano mcp key rm telefono
 ```
 
 `/mcp`: `send_request`, `read_replies`, `status`, `cancel`. `/mcp/team/<nome>`: `create_task`, `status`, `cancel`, `approve` (solo per i propri task; progetti solo sotto `~/Development`). Una chiave orchestratore equivale a far lavorare Yano sul tuo Mac: trattala come una password.
+
+**Cosa aspetta te** (funziona anche a motore fermo)
+
+```bash
+yano pending                    # approvazioni, credenziali, domande, blocchi, verifiche, coda
+yano pending --json             # la stessa lista in JSON
+yano pending --telegram         # la manda su Telegram, spezzata a 4000 caratteri
+```
+
+Ogni riga finisce con il comando da lanciare; elenco vuoto: `niente in attesa: tutto va avanti da solo`. Legge `~/.yano/tasks/*.json` e `~/.yano/queue.json`, non parla col motore. In chat: `/pending` risponde con lo stesso elenco, senza passare dall'orchestratore. I testi passano da `diary.redact`: i segreti noti e quelli riconoscibili diventano `***`.
+
+**Pagina di stato** (sola lettura, solo Tailscale, con chiave, porta 3100)
+
+```bash
+yano page key add telefono      # stampa la chiave una volta sola e l'indirizzo
+yano page                       # accesa/spenta, indirizzo, chiavi
+yano page key rm telefono
+yano page serve --host 127.0.0.1 --port 3100   # prova locale, primo piano; senza chiavi serve dati finti
+```
+
+Si apre solo sull'indirizzo IPv4 Tailscale e solo con almeno una chiave: senza Tailscale resta chiusa (l'unica eccezione è `--host 127.0.0.1`, mai `0.0.0.0` né la LAN). `?k=<chiave>` fa un `303` e diventa un cookie di sessione di 12 h, `HttpOnly` e `SameSite=Strict`; `Authorization: Bearer <chiave>` vale per `curl`. Mostra task, passi, coda, attese, durata e consumo. Solo `GET`: nessuna approvazione e nessuna modifica dalla pagina, `Cache-Control: no-store`, `nosniff`, `X-Frame-Options: DENY`, CSP senza script. La chiave sta in `~/.yano/page.json` come impronta sha256 (`0600`), si vede una volta sola. Per guardare la pagina senza chiave, senza Tailscale e senza toccare `~/.yano`: `yano page serve --host 127.0.0.1 --port 3100` con l'elenco delle chiavi vuoto — su loopback esplicito serve dati finti, in sola lettura (è la modalità che usa la QA visuale). Su un host Tailscale senza chiavi la pagina resta chiusa.
 
 **Richieste ricorrenti**
 
@@ -1334,6 +1375,9 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano ok`, `yano no`, `yano resume` | verifica di un task unito: conferma e chiude, rifiuta con nota, riesuma un agente o il team |
 | `yano team …`, `model …`, `cli …`, `build` | team e modelli |
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |
+| `yano pending [--json\|--telegram]` | tutto ciò che aspetta te (approvazioni, credenziali, domande, blocchi, verifiche, coda) con il comando da lanciare; funziona a motore fermo |
+| `yano page`, `yano page key add\|rm <nome>`, `yano page serve` | pagina di stato in sola lettura, solo Tailscale e con chiave |
+
 | `yano whatsapp setup\|status\|consent\|optout\|send\|approve\|list\|cancel\|off` | invio WhatsApp per progetto: canale, coda, intervallo e tetto, consenso e opt-out, approvazione dal terminale |
 | `yano memory [status\|list\|search\|retry\|rm\|stats\|start]` | memoria degli agenti: salvati/in attesa/falliti, cosa ha scritto yano, ricerca, recupero e riscrittura, cancellazione a monte, misura, avvio |
 | `yano shots <url>`, `yano demo <cartella>` | screenshot e app di prova |

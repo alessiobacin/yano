@@ -23,16 +23,19 @@ import * as memory from "./memory.mjs";
 import { startOmShim, omConfig, yanoScope } from "./omshim.mjs";
 import { PORT as GATEWAY_PORT } from "./gateway.mjs";
 import { startMcp } from "./mcp.mjs";
+import { createHeavyGate } from "./heavy.mjs";
+import { startPage } from "./statuspage.mjs";
 import { scan, writeScan } from "./scan.mjs";
 import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
 import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
 import { formatTokens } from "./usage.mjs";
 import * as oversight from "./oversight.mjs";
+import { askAdvisor } from "./advisor.mjs";
 import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
-import { ensureReport, cachedReport, firstFailure, reportPath, readReport, writeReport, labelTriage, suiteBlocking, runChecks, targetedTests, runTargeted, timeoutMs, redact, suiteEnv } from "./tests.mjs";
+import { ensureReport, cachedReport, firstFailure, reportPath, readReport, writeReport, labelTriage, suiteBlocking, runChecks, targetedTests, runTargeted, timeoutMs, redact, suiteEnv, runDeclared } from "./tests.mjs";
 import { preflight } from "./preflight.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as herdrApi from "./herdr.mjs";
@@ -54,6 +57,7 @@ import * as whatsappApi from "./whatsapp.mjs";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { REV, shortRev, sameRev } from "./rev.mjs";
+import * as unfreezeApi from "./unfreeze.mjs";
 
 const ORCH = "orchestrator";
 const RELAUNCH_WINDOW = 10 * 60_000;
@@ -159,7 +163,7 @@ export function splitBrokerEnv(env, vaultInfo, secrets = {}) {
   return { env: clean, secrets: hidden };
 }
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {} } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {}, capAdvisor = askAdvisor } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -190,6 +194,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     try { diary.write(t); } catch (err) { log(`[${t.id}] diario non scritto: ${err.message}`); }
   };
   for (const task of tasks.values()) if (engine.migrateStartCommand(task)) save(task);
+  // Prove pesanti una alla volta (t91): un solo semaforo per suite, stability, parity e QA visuale.
+  // Il resto del lavoro dei task resta parallelo. Lock su file: vale anche fra vecchio e nuovo motore.
+  const heavy = createHeavyGate({ file: path.join(HOME, "run", "heavy.lock") });
+  const heavyWait = (task, step, label) => () => {
+    const text = `in attesa del turno: ${label}`;
+    log(`[${task.id}] ${text}`);
+    engine.record(task, { type: "heavy_wait", step: step ?? null, text });
+    save(task);
+  };
   // Pausa = cronometro azzerato (v35, A): il tempo fermo non entra mai nel conteggio del passo.
   const pauseStretch = (task, role) => {
     const a = task?.assignments?.[role];
@@ -329,6 +342,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return engine.brief(task, a, pkg, mems);
   };
 
+  // Un team è occupato solo se un altro suo task ha un incarico aperto o un passo in corso: le tab ferme non contano.
+  const BUSY_STEP = /^(working|reviewing|escalating|judging|scanning|testing)/;
+  const teamBusy = (team, exceptId) => [...tasks.values()].some((t) => t.team === team && t.id !== exceptId && t.status === "running" && !t.paused &&
+    (Object.keys(t.assignments ?? {}).length > 0 || Object.values(t.steps ?? {}).some((st) => BUSY_STEP.test(String(st?.status ?? "")))));
   const dispatch = async (task, role) => {
     const a = task.assignments[role];
     if (!a) return;
@@ -345,6 +362,23 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         log(`[${task.id}] ${role} non riavviato col modello nuovo: ${err.message}`);
         return;
       }
+    }
+    // Task già oltre il tetto: non si lancia nessun agente (partirebbe, rileggerebbe il contesto e verrebbe fermato). Decide il capo.
+    if (a.kind !== "escalation") {
+      const over = consumption.taskCapReason(task);
+      if (over && !capGrant(task, a.id, over)) {
+        log(`[${task.id}] ${role} non lanciato: ${over}`);
+        await block(task, role, a, `tetto di consumo raggiunto: ${over}. Agente non lanciato.`, undefined, undefined, "cap");
+        return;
+      }
+    }
+    // Controllo di seguito: l'ultimo commit esaminato diventa il punto di partenza del prossimo controllo.
+    if (a.kind === "review" || a.kind === "gate") {
+      try {
+        const st = task.steps?.[a.step];
+        const head = wtGit(task)("rev-parse", "HEAD");
+        if (st && head && st.reviewedHead !== head) { if (st.reviewedHead) st.prevHead = st.reviewedHead; st.reviewedHead = head; }
+      } catch {}
     }
     const ref = task.tabs?.[role];
     // Passo diverso, tab aperta senza incarico, o nessuna tab (dopo `ok` o una sospensione): la tab si
@@ -421,8 +455,175 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     log,
   };
 
-  const applyUpdate = () => { postponedIds.clear(); return selfUpdateApi.execute(selfUpdateApi.load(), updateDeps); };
-  const settleUpdate = () => selfUpdateApi.settle(selfUpdateApi.load(), updateDeps);
+  // La suite dell'aggiornamento passa dallo stesso turno delle prove dei task (t91),
+  // ma la suite di default resta quella di selfupdate: il retry non riusa il rosso in cache.
+  const rawUpdateSuite = updateDeps.suite;
+  const gatedUpdateDeps = {
+    ...updateDeps,
+    suite: (dir) => {
+      const state = updateState();
+      const task = state.taskId ? tasks.get(state.taskId) : undefined;
+      const onWait = task ? heavyWait(task, null, "suite") : () => log("aggiornamento in attesa del turno: suite");
+      return heavy.run({ taskId: state.taskId ?? "self-update", step: null, kind: "suite", onWait }, () => rawUpdateSuite(dir));
+    },
+  };
+
+  // Sblocco automatico (src/unfreeze.mjs): il codice a mano e l'aggiornamento fermo non aspettano una persona.
+  const unfreezeState = { driftAt: null, retries: 0, key: null };
+  async function unfreezeTick(now = Date.now()) {
+    if (!selfUpdateApi.enabled()) return;
+    const up = selfUpdateApi.load();
+    let headNow = null;
+    try { headNow = head(ROOT); } catch { /* niente git: niente da fare */ }
+    const drift = !!headNow && !sameRev(headNow, REV);
+    unfreezeState.driftAt = up.phase === "idle" && drift ? (unfreezeState.driftAt ?? now) : null;
+    const key = `${up.phase}:${up.commit ?? ""}`;
+    if (unfreezeState.key !== key) { unfreezeState.key = key; if (up.phase === "idle") unfreezeState.retries = 0; }
+    const [act] = unfreezeApi.decide({ phase: up.phase, phaseAtMs: Date.parse(up.at) || now, retries: unfreezeState.retries, driftMs: unfreezeState.driftAt ? now - unfreezeState.driftAt : 0, now });
+    if (!act) return;
+    log(`sblocco: ${act.type} — ${act.why}`);
+    try {
+      if (act.type === "mark") {
+        const files = changedBetween(ROOT, REV, headNow);
+        selfUpdateApi.save({ ...selfUpdateApi.idle(), phase: "pending", taskId: null, from: REV, commit: headNow, files, images: boxes.boxTeams().length > 0, at: new Date().toISOString() });
+        unfreezeState.driftAt = null;
+      } else if (act.type === "apply") {
+        await applyUpdate();
+      } else if (act.type === "retry") {
+        unfreezeState.retries += 1;
+        selfUpdateApi.save(selfUpdateApi.retry(up));
+      } else if (act.type === "force") {
+        unfreezeState.retries = 0;
+        selfUpdateApi.save(selfUpdateApi.retry(up));
+        await notifier.raise("unfreeze:force", `yano: aggiornamento fermo da troppo (${up.reason ?? "suite rossa"}): riavvio sul codice nuovo, la verifica di salute fa il rollback se è rotto.`).catch(() => {});
+        await selfUpdateApi.execute(selfUpdateApi.load(), { ...updateDeps, suite: async () => ({ status: "passed", forced: true }) });
+      }
+    } catch (err) { log(`sblocco: ${err.message}`); }
+  }
+
+  // Passi bloccati: ripresa automatica, poi orchestratore, poi tu (src/unfreeze.mjs, decideStuck).
+  // Dopo un riavvio del motore un passo eseguito dal motore (scansione, QA visuale) può restare "in corso" per sempre:
+  // la sua esecuzione è morta col processo e `engineBusy` si è salvato a true. Una volta, al primo giro, si ripulisce
+  // e si rilancia il passo.
+  let enginePassesRecovered = false;
+  async function recoverEnginePasses() {
+    for (const task of tasks.values()) {
+      if (task.status !== "running") continue;
+      const wasBusy = !!task.engineBusy;
+      delete task.engineBusy;
+      for (const [id, st] of Object.entries(task.steps ?? {})) {
+        try {
+          if (st?.status === "scanning") { log(`[${task.id}] ripresa dopo riavvio: scansione ${id}`); save(task); await scanStep(task, id); }
+          else if (st?.status === "visual_qa") { log(`[${task.id}] ripresa dopo riavvio: QA visuale ${id}`); save(task); await visualStep(task, id); }
+        } catch (err) { log(`[${task.id}] ripresa ${id}: ${err.message}`); }
+      }
+      if (wasBusy) save(task);
+    }
+  }
+  // Un blocco da decidere: prima il capo (con il parere dell'advisor sul tetto), poi l'orchestratore, il proprietario solo in fondo.
+  async function decideHeld(task, id, now) {
+    const step = task.steps[id];
+    const st = (task.stuck ??= { since: {}, retries: 0 });
+    const kind = step.blockedBy?.kind;
+    if (kind === "split") return; // la divisione l'ha già decisa il capo: l'orchestratore l'ha ricevuta
+    const lead = task.playbook?.escalateTo;
+    const canEscalate = !!lead && task.playbook.steps.find((x) => x.id === id)?.role !== lead;
+    if (kind === "cap" && canEscalate && (task.capEscalations ?? 0) < 2) {
+      const key = `cap${task.capEscalations ?? 0}`;
+      if (task.models?.advisor && task.capAdvice?.key !== key) { void capAdvise(task, key, step.blockReason ?? "tetto di consumo raggiunto").catch((err) => log(`parere sul tetto: ${err.message}`)); return; }
+      if (task.capAdvice?.key === key && task.capAdvice.verdict === "pending") return;
+      task.capEscalations = (task.capEscalations ?? 0) + 1;
+      save(task);
+      await apply(task, engine.escalateBlocked(task, id, `tetto di consumo raggiunto: ${step.blockReason ?? ""}`));
+      return;
+    }
+    if (!st.orch) {
+      st.orch = now;
+      save(task);
+      const why = step.blockReason ?? kind;
+      if (client.connected) await notifyOrch(task, { step: id, event: "task_stuck", reason: `passo ${id} fermo (${kind}): ${String(why).slice(0, 300)}. Il capo ha già deciso o non c'è. Decidi tu ora.` });
+    }
+    const base = consumption.limits().taskTokens;
+    if (st.orch && !st.owner && (now - st.orch > 120 * 60_000 || (task.extraTokens ?? 0) >= base)) {
+      st.owner = now;
+      save(task);
+      await notifier.raise(`stuck:${task.id}`, `yano: ${task.id} (${task.title}) è fermo sul passo ${id} (${kind}) e l'orchestratore non l'ha sbloccato: serve una tua decisione.`);
+    }
+  }
+  async function autoFixIndependence(task, id, now) {
+    const st = (task.stuck ??= { since: {}, retries: 0 });
+    if ((st.indep ?? 0) >= 2) return; // dopo due tentativi decide l'orchestratore, come per ogni altro blocco
+    const role = task.steps[id].blockedBy?.role;
+    if (!role) return;
+    const team = loadTeam(task.team);
+    const managers = [...new Set([task.playbook.escalateTo, ...Object.entries(team.agents ?? {}).filter(([, a]) => a.level === "manager").map(([r]) => r)])];
+    const served = await listServed();
+    modelsOf(task);
+    const report = engine.modelTaskReport(task, { managers, served });
+    const options = report.candidates.filter((c) => c.per.includes(role)).map((c) => c.model);
+    st.indep = (st.indep ?? 0) + 1;
+    for (const model of options) {
+      const check = engine.modelTaskCheck(task, { role, model, managers });
+      if (!check.ok) continue;
+      const probe = await health.probeModel(model);
+      if (!probe?.ok) continue;
+      engine.applyModelTask(task, { roles: check.roles, model, by: "motore" });
+      save(task);
+      log(`[${task.id}] controllo non indipendente: ${role} passa a ${model}`);
+      await apply(task, engine.retry(task, `controllore cambiato in ${model} per l'indipendenza`, { auto: true }));
+      return;
+    }
+    log(`[${task.id}] nessun controllore alternativo per ${role} fra i modelli serviti`);
+    save(task);
+  }
+  async function stuckTick(now = Date.now()) {
+    if (!enginePassesRecovered) { enginePassesRecovered = true; await recoverEnginePasses(); }
+    for (const task of tasks.values()) {
+      if (task.status !== "running" || task.paused) continue;
+      const blocked = Object.entries(task.steps ?? {}).filter(([, st]) => st?.status === "blocked").map(([id]) => id);
+      const st = (task.stuck ??= { since: {}, retries: 0 });
+      // Blocchi per tetto nati prima del tipo esplicito: si riconoscono dal motivo e seguono la scala di decisione.
+      for (const id of blocked) {
+        const sp = task.steps[id];
+        if (!sp.blockedBy?.kind && /tetto di consumo/.test(String(sp.blockReason ?? ""))) { sp.blockedBy = { kind: "cap" }; save(task); }
+      }
+      for (const id of Object.keys(st.since)) if (!blocked.includes(id)) delete st.since[id];
+      if (!blocked.length) { if (st.retries || st.orch || st.owner) { task.stuck = { since: {}, retries: 0 }; save(task); } continue; }
+      for (const id of blocked) st.since[id] ??= now;
+      // Tetto, giri esauriti, troppe consegne, divisione: non si riprova a tempo, si decide (capo, poi orchestratore).
+      for (const id of blocked.filter((i) => engine.HOLD_KINDS.has(task.steps[i].blockedBy?.kind))) {
+        try { await decideHeld(task, id, now); } catch (err) { log(`[${task.id}] decisione su ${id}: ${err.message}`); }
+      }
+      // Controllo non indipendente: il motore sceglie da solo un controllore servito che non ha lavorato né consigliato (niente attese a vuoto).
+      for (const id of blocked.filter((i) => task.steps[i].blockedBy?.kind === "independence")) {
+        try { await autoFixIndependence(task, id, now); } catch (err) { log(`[${task.id}] controllore alternativo per ${id}: ${err.message}`); }
+      }
+      const waiting = blocked.filter((i) => !engine.HOLD_KINDS.has(task.steps[i].blockedBy?.kind));
+      if (!waiting.length) continue;
+      const oldest = Math.min(...waiting.map((id) => st.since[id]));
+      const act = unfreezeApi.decideStuck({ blockedMs: now - oldest, retries: st.retries, orchestratorNotified: !!st.orch, ownerNotified: !!st.owner });
+      if (!act) continue;
+      log(`[${task.id}] sblocco passo ${waiting.join(", ")}: ${act.type} — ${act.why}`);
+      try {
+        if (act.type === "retry") {
+          st.retries += 1;
+          save(task);
+          await apply(task, engine.retry(task, `ripresa automatica (${act.why})`, { auto: true }));
+        } else if (act.type === "orchestrator") {
+          st.orch = now;
+          save(task);
+          if (client.connected) await notifyOrch(task, { event: "task_stuck", reason: `${act.why}; riprese automatiche fatte: ${st.retries}. Sbloccalo tu ora: yano_status per capire, yano_retry con indicazioni precise, un altro modello o dividere in task più piccoli con yano_create_task. Al proprietario solo se per sbloccarlo servono azioni distruttive su database o dati.` });
+        } else if (act.type === "owner") {
+          st.owner = now;
+          save(task);
+          await notifier.raise(`stuck:${task.id}`, `yano: ${task.id} (${task.title}) è fermo da ${act.why.replace("passo bloccato da ", "")} sul passo ${waiting.join(", ")}: serve una tua decisione.`);
+        }
+      } catch (err) { log(`[${task.id}] sblocco: ${err.message}`); }
+    }
+  }
+
+  const applyUpdate = () => { postponedIds.clear(); return selfUpdateApi.execute(selfUpdateApi.load(), gatedUpdateDeps); };
+  const settleUpdate = () => selfUpdateApi.settle(selfUpdateApi.load(), gatedUpdateDeps);
 
   // Dopo un merge riuscito sul repository del motore: la coda si ferma finché non gira il codice nuovo.
   async function markUpdate(task, from) {
@@ -532,8 +733,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (check.errors.length) return blockStep(task, stepId, check.errors[0], "stability");
     const port = (task.port ?? 3100) + 20;
     const opts = { config, appRoot: wt, suiteDir: snap, port, databaseUrl: `yano_${task.id}_old`, timeoutMs: 120000 };
-    const a = await parityApi.runSide({ side: "old", ...opts });
-    const b = await parityApi.runSide({ side: "old", ...opts });
+    // Le due runSide sono un solo turno del semaforo (t91); l'attesa è fuori da tempi e timeout.
+    task.engineBusy = true;
+    let a;
+    let b;
+    try {
+      ({ a, b } = await heavy.run({ taskId: task.id, step: stepId, kind: "stability", onWait: heavyWait(task, stepId, "stability") }, async () => ({ a: await parityApi.runSide({ side: "old", ...opts }), b: await parityApi.runSide({ side: "old", ...opts }) })));
+    } finally {
+      delete task.engineBusy;
+    }
     let r;
     if (!a.ok || !b.ok) r = engine.stabilityResult(task, stepId, { ok: false, reason: a.error ?? b.error ?? "suite non eseguita" });
     else if (JSON.stringify(a.results) !== JSON.stringify(b.results)) {
@@ -566,8 +774,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
     }
     const base = task.port ?? 3100;
-    const a = await parityApi.runSide({ side: "old", config, appRoot: roots.old, suiteDir: snap, port: base + 20, databaseUrl: `yano_${task.id}_old`, timeoutMs: 120000 });
-    const b = await parityApi.runSide({ side: "new", config, appRoot: roots.new, suiteDir: snap, port: base + 21, databaseUrl: `yano_${task.id}`, timeoutMs: 120000 });
+    // Vecchia e nuova app sono un solo turno del semaforo (t91); l'attesa è fuori da tempi e timeout.
+    task.engineBusy = true;
+    let a;
+    let b;
+    try {
+      ({ a, b } = await heavy.run({ taskId: task.id, step: stepId, kind: "parity", onWait: heavyWait(task, stepId, "parità") }, async () => ({
+        a: await parityApi.runSide({ side: "old", config, appRoot: roots.old, suiteDir: snap, port: base + 20, databaseUrl: `yano_${task.id}_old`, timeoutMs: 120000 }),
+        b: await parityApi.runSide({ side: "new", config, appRoot: roots.new, suiteDir: snap, port: base + 21, databaseUrl: `yano_${task.id}`, timeoutMs: 120000 }),
+      })));
+    } finally {
+      delete task.engineBusy;
+    }
     if (!a.ok || !b.ok) return blockStep(task, stepId, a.error ?? b.error ?? "suite non eseguita", "parity");
     const probes = (config.probes ?? []).filter((p) => p.kind === "http").map((p) => ({ id: p.id, old: a.values[p.id] ?? null, new: b.values[p.id] ?? null }));
     // Effetti sul DB: hash del dump per lato e, per ogni probe db, il valore osservato (G3, K12).
@@ -593,6 +811,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         // Nei team numerosi un agente parte solo quando gli tocca.
         if (task.onDemand && !task.tabs?.[e.role]) await spawnAgent(task, e.role);
         await dispatch(task, e.role);
+      } else if (e.type === "extend") {
+        const g = grantExtension(task, e.tokens, `decisione di ${e.by}: ${e.reason}`);
+        if (!g.ok) log(`[${task.id}] proroga non concessa: ${g.error}`);
       } else if (e.type === "cancel") {
         const id = agentId(task, e.role);
         await client.send(inbox(id), { type: "cancel", assignmentId: e.assignmentId });
@@ -611,6 +832,20 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } else if (e.type === "inventory") {
         save(task);
         try { await inventoryStep(task, e.step); } catch (err) { await blockStep(task, e.step, `inventario non eseguito: ${err.message}`, "inventory"); }
+      } else if (e.type === "prove") {
+        save(task);
+        try {
+          const r = await runDeclared(task.worktree, e.tests, { env: task.tmp ? { TMPDIR: task.tmp } : {}, sandbox: tests.sandbox });
+          const result = engine.proofResult(task, e.step, { report: r.reports.find((x) => x.step === e.step) });
+          const requeued = !result.ok && result.error === "prova non conforme";
+          await run(task, result.effects);
+          if (!result.ok && !requeued) await blockStep(task, e.step, `prova non riuscita: ${result.error}`, "proof");
+          else if (!result.ok) log(`[${task.id}] prova fallita su ${e.step}, torna all'agente: ${result.error}`);
+          else if (!r.ok) log(`[${task.id}] prova fallita su ${e.step}, torna all'agente: ${r.error ?? ""}`);
+        } catch (err) {
+          log(`[${task.id}] prova non riuscita su ${e.step}: ${err.message}`);
+          await blockStep(task, e.step, `prova non riuscita: ${err.message}`, "proof");
+        }
       } else if (e.type === "stability") {
         save(task);
         try { await stabilityStep(task, e.step); } catch (err) { await blockStep(task, e.step, `stabilità non eseguita: ${err.message}`, "stability"); }
@@ -668,7 +903,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (gating) return;
     gating = true;
     try {
-      const live = [...tasks.values()].filter(engine.occupying);
+      const live = [...tasks.values()].filter((t) => engine.occupying(t) || (t.status === "running" && t.paused));
       for (const task of live) refreshTouched(task);
       const verdicts = engine.conflicts(live);
       for (const task of live) {
@@ -732,8 +967,6 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
-  let suiteChain = Promise.resolve();
-  const suiteLock = (fn) => { const p = suiteChain.then(fn, fn); suiteChain = p.catch(() => {}); return p; };
   async function testsStep(task, a, { startedAt = 0, reuseFailed = true } = {}) {
     const dir = task.worktree ?? task.root;
     const previousCommit = task.tests?.commit ?? null;
@@ -741,8 +974,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     task.engineBusy = true;
     try {
       // Un solo await: `r` è il risultato (rapporto, file, cache), non la promessa.
-      // Una suite alla volta: due suite nello stesso container si pestano (porte e file fissi) e danno rosso finto.
-      const r = await suiteLock(() => task.box ? testsInBox(task, { startedAt }) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, reuseFailed, startedAt }));
+      // Una prova pesante alla volta in tutto il daemon (t91); il resto del lavoro resta parallelo.
+      // L'attesa è fuori da tempi e timeout: durationMs parte dentro la prova, dopo l'acquisizione.
+      const r = await heavy.run({ taskId: task.id, step: a?.step ?? null, kind: "suite", onWait: heavyWait(task, a?.step ?? null, "suite") }, () => task.box ? testsInBox(task, { startedAt, reuseFailed }) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, reuseFailed, startedAt }));
       const { report } = r;
       const invalidated = r.invalidated ?? (startedAt && previousCommit && previousCommit !== report.commit ? { reason: "commit vecchio", sha: previousCommit } : null);
       if (invalidated) {
@@ -760,23 +994,25 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (report.status === "failed") remember(task, memory.entries.testsFailed(task, { step, role, command: report.command, errors: String(report.errors ?? "").slice(0, 240) }));
         else if (report.status === "passed" && before === "failed") remember(task, memory.entries.testsPassed(task, { step, pass: report.counts?.pass ?? 0, fail: report.counts?.fail ?? 0 }));
       }
-      log(`[${task.id}] test ${report.status} ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}`);
+      if (!r.cached) log(`[${task.id}] test ${report.status} ${String(report.commit).slice(0, 7)}`);
       engine.record(task, { type: "tests", commit: report.commit, status: report.status, cached: r.cached, text: `Test: ${report.status} sul commit ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}` });
     } catch (err) {
       // Un test non eseguito non è mai superato.
       task.tests = { commit: null, status: "not_run", file: null, durationMs: 0, command: null, counts: null, isolation: null };
       log(`[${task.id}] test non eseguiti: ${err.message}`);
       engine.record(task, { type: "tests", status: "not_run", text: `suite non eseguita: ${err.message}` });
+    } finally {
+      delete task.engineBusy;
     }
-    delete task.engineBusy;
     save(task);
   }
 
   // Nel container la suite gira dentro l'immagine; il rapporto lo scrive il Mac, fuori da git.
-  async function testsInBox(task, { startedAt = 0 } = {}) {
+  async function testsInBox(task, { startedAt = 0, reuseFailed = true } = {}) {
     const dir = task.worktree ?? task.root;
     const sha = wtGit(task)("rev-parse", "HEAD");
-    const cached = cachedReport(task.root, sha, { startedAt });
+    // Un rosso in cache sullo stesso commit non si riusa quando il gate chiede una prova nuova (reuseFailed: false).
+    const cached = cachedReport(task.root, sha, { startedAt, reuseFailed });
     if (cached.cached) return cached;
     // Il TMPDIR del task vale là dove gira la suite: dentro il container è il suo /work/tmp/<id>.
     const env = task.tmp === boxes.tmpDir(task.id) ? ["env", `TMPDIR=${task.tmp}`] : [];
@@ -811,6 +1047,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           })();
         } else if (stage === "unit") {
           check = deps.unitCheck ? await deps.unitCheck() : await (async () => {
+            // Nel container il worktree non esiste sul Mac: git darebbe ENOENT e ogni consegna sarebbe respinta. La suite intera gira lì.
+            if (task.box) return { ok: true, detail: "unit: nel container li esegue la suite del passo seguente" };
             const files = targetedTests(changedFiles(dir, task.base ?? "HEAD"), path.join(dir, "test"));
             const r = await runTargeted(dir, files, { env: childEnv, sandbox: local });
             return { ok: r.status === "passed", detail: `${files.length} test mirati: ${r.status}${r.status === "passed" ? "" : ` — ${String(r.errors).slice(0, 160)}`}` };
@@ -886,8 +1124,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     let paths = [];
     let diff = "";
     try {
-      paths = changedPaths(dir, task.base ?? "HEAD");
-      diff = diffRange(dir, task.base ?? "HEAD");
+      if (task.box) {
+        paths = changedPaths(dir, task.base ?? "HEAD", wtGit(task));
+        diff = (await packOf(task)).diff ?? "";
+      } else {
+        paths = changedPaths(dir, task.base ?? "HEAD");
+        diff = diffRange(dir, task.base ?? "HEAD");
+      }
     } catch (err) {
       log(`[${task.id}] diff non leggibile per l'escalation: ${err.message}`);
       return false;
@@ -1018,12 +1261,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // La QA visuale la esegue il motore: nel frattempo nessun agente lavora per questo task.
     task.engineBusy = true;
     try {
-      report = engine.visualApplicable(task) ? await (visual ?? runVisualTask)(task, step) : { status: "skipped" };
+      // Solo la QA vera prende il turno (t91): lo skip non passa mai dal semaforo.
+      report = engine.visualApplicable(task)
+        ? await heavy.run({ taskId: task.id, step, kind: "visual", onWait: heavyWait(task, step, "QA visuale") }, () => (visual ?? runVisualTask)(task, step))
+        : { status: "skipped" };
       if (report.status !== "skipped") writeVisual(task.root, report, step);
     } catch (err) {
       report = { status: "failed", findings: [], probes: [], models: [], calls: 0, errors: [`QA visuale non eseguita: ${err.message}`] };
+    } finally {
+      delete task.engineBusy;
     }
-    delete task.engineBusy;
     await run(task, engine.visualResult(task, step, visualResultOf(report)).effects);
   }
 
@@ -1205,7 +1452,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
 
-  async function spawnAgent(task, role) {
+  // Un solo avvio alla volta per agente: due lanci in parallelo (supervisione, incarico, ripresa) lasciavano due copie
+  // che si rubano il collegamento MQTT a ciclo continuo e rilanciano la suite a ogni giro.
+  const inFlight = new Map();
+  const once = (id, fn) => {
+    if (inFlight.has(id)) return inFlight.get(id);
+    const p = Promise.resolve().then(fn).finally(() => inFlight.delete(id));
+    inFlight.set(id, p);
+    return p;
+  };
+  const spawnAgent = (task, role) => once(agentId(task, role), () => spawnAgentInner(task, role));
+  async function spawnAgentInner(task, role) {
     const id = agentId(task, role);
     refuseStale(id);
     // Un ruolo senza modello esplicito non parte: né col routing automatico né senza `--model`.
@@ -1219,7 +1476,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const prompt = `${owned(fs.readFileSync(path.join(teamDir(task.team), "prompts", spec.prompt), "utf8"))}\n## CLI assegnate al tuo ruolo\n${clis}\n\n## Regole\nLavori solo sugli incarichi che arrivano da yano. Ogni incarico si chiude con yano_submit.\n`;
     let where = { cwd: task.worktree, promptFile };
     if (task.box) {
-      await boxes.ensureBox(task.team, { log, build: false });
+      await boxes.ensureBox(task.team, { log, build: false, busy: () => teamBusy(task.team) });
       where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: boxes.AGENT_DIR } };
       await boxes.writeFile(task.team, where.promptFile, prompt);
     } else fs.writeFileSync(promptFile, prompt);
@@ -1280,7 +1537,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const offlineSince = new Map();
   const relaunches = new Map();
   let orchestratorStarted = false;
-  async function relaunch(id) {
+  const relaunch = (id) => once(id, () => relaunchInner(id));
+  async function relaunchInner(id) {
     if (id === ORCH) {
       if (fs.existsSync(orchFile)) herdr.closeTab(readJson(orchFile));
       return spawnOrchestrator();
@@ -1296,7 +1554,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // La pulizia viene prima della nuova tab: i processi del passo precedente non devono restare.
     await reapAgent(id);
     shown.delete(id);
-    await spawnAgent(task, role);
+    await spawnAgentInner(task, role);
     save(task);
   }
   async function supervise() {
@@ -1353,13 +1611,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   // Watchdog: agenti collegati ma fermi con un incarico aperto, e passi bloccati che nessuno riprende.
   const paneOf = (list, ref) => list.find((p) => p.tab_id === ref?.tab);
-  async function block(task, role, a, why, ref, beat) {
+  async function block(task, role, a, why, ref, beat, kind) {
     if (!a) return;
     const pane = ref && herdr.panes ? paneOf(herdr.panes(), ref) : null;
     const screen = pane ? herdr.paneTail(pane.pane_id).split("\n").filter((l) => /[a-zA-Z]/.test(l)).slice(-5).join(" | ").slice(0, 600) : "";
     const diagnosis = [why, beat?.tool && `ultimo strumento: ${beat.tool}`, beat?.error && `ultimo errore: ${beat.error}`, screen && `schermo: ${screen}`].filter(Boolean).join(". ");
     herdr.alert(`yano: ${agentId(task, role)} bloccato`, why);
-    const r = engine.submit(task, role, { assignmentId: a.id, verdict: "stalled", summary: diagnosis });
+    // I token spesi dall'agente fermato contano sul passo: senza, i totali sono sottostimati.
+    const r = engine.submit(task, role, { assignmentId: a.id, verdict: "stalled", summary: diagnosis, usage: beat?.usage, ...(kind === "cap" ? { blockedKind: "cap" } : {}) });
     if (r.ok) await run(task, r.effects);
   }
   const note = (task, text) => {
@@ -1392,7 +1651,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
 
   // Tempo del passo: il cronometro corre solo nel lavoro vero dell'agente (v35, A).
-  const workable = (task, status) => task.status === "running" && status === "working" && !task.engineBusy && !task.pending;
+  // Un task fermo per sovrapposizione (task.paused) aspetta un altro: il suo tempo non corre.
+  const workable = (task, status) => task.status === "running" && !task.paused && status === "working" && !task.engineBusy && !task.pending;
 
   // Tempo scaduto sul passo: una consulenza sola, oltre 2× il limite. Il tempo totale del task non
   // consulta più (v35: `taskLimitMin` resta un campo dei playbook, inerte).
@@ -1843,25 +2103,79 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const task = tasks.get(s.taskId);
       const a = task?.assignments?.[s.role];
       if (!a || capped.has(a.id)) continue;
-      // Tetto del task: una sola proroga automatica (+30%), con l'obbligo di chiudere o dividere il lavoro rimasto.
-      if (s.kind === "task" && !task.autoExtended) {
-        const extra = Math.round(consumption.limits().taskTokens * 0.3);
-        task.extraTokens = (task.extraTokens ?? 0) + extra;
-        task.autoExtended = Date.now();
-        save(task);
-        log(`[${task.id}] tetto del task: proroga automatica di ${formatTokens(extra)} (una sola); ${s.why}`);
-        notifier?.raise(`cap:${a.id}`, `yano: ${task.id} prorogato di ${formatTokens(extra)} — ${s.why}. Il CTO deve chiudere o dividere il resto.`);
-        try { remember(task, memory.entries.decision(task, { what: "proroga", text: `proroga automatica ${formatTokens(extra)}: ${s.why}` })); } catch { /* idem */ }
-        continue;
-      }
+      // Il capo lavora anche a tetto raggiunto: la sua decisione è l'uscita, non lo si ferma.
+      if (s.kind === "task" && a.kind === "escalation") continue;
+      if (s.kind === "task" && capGrant(task, a.id, s.why)) continue;
       capped.add(a.id);
       const text = `tetto di consumo raggiunto: ${s.why}. Agente fermato per non spendere altri token.`;
       log(`[${task.id}] ${s.role}: ${text}`);
       notifier?.raise(`cap:${a.id}`, `yano: ${s.id} fermato — ${s.why}`);
-      void block(task, s.role, a, text, task.tabs?.[s.role], beats.get(s.id)).catch((err) => log(`tetto di consumo: ${err.message}`));
+      void block(task, s.role, a, text, task.tabs?.[s.role], beats.get(s.id), "cap").catch((err) => log(`tetto di consumo: ${err.message}`));
     }
     return r;
   };
+
+  // Proroga motivata chiesta dal capo o dall'orchestratore: al massimo 10M alla volta e mai oltre il doppio del tetto.
+  function grantExtension(task, tokens, reason) {
+    const base = consumption.limits().taskTokens;
+    const n = Math.round(Number(tokens));
+    if (!Number.isFinite(n) || n <= 0) return { ok: false, error: "tokens non valido" };
+    if (!String(reason ?? "").trim()) return { ok: false, error: "serve il motivo" };
+    const give = Math.min(n, 10_000_000);
+    if ((task.extraTokens ?? 0) + give > base) return { ok: false, error: `oltre il doppio del tetto (${formatTokens(base * 2)}): decide il proprietario` };
+    task.extraTokens = (task.extraTokens ?? 0) + give;
+    save(task);
+    log(`[${task.id}] proroga motivata ${formatTokens(give)}: ${reason}`);
+    try { remember(task, memory.entries.decision(task, { what: "proroga motivata", text: `${formatTokens(give)}: ${reason}` })); } catch { /* idem */ }
+    return { ok: true, tokens: give };
+  }
+
+  // Proroghe automatiche del tetto del task, ciascuna una sola volta: +30% e, quando restano solo controlli e merge, +15%.
+  // Oltre, non si prolunga da soli: decide il capo (CTO) e, dopo di lui, l'orchestratore.
+  function capGrant(task, id, why) {
+    const base = consumption.limits().taskTokens;
+    let extra = 0;
+    let label = "";
+    if (!task.autoExtended) { extra = Math.round(base * 0.3); task.autoExtended = Date.now(); label = "proroga automatica (una sola)"; }
+    else if (!task.finishGrace && closingOnly(task)) { extra = Math.round(base * 0.15); task.finishGrace = Date.now(); label = "proroga di chiusura (restano solo controlli e merge, una sola)"; }
+    else return false;
+    task.extraTokens = (task.extraTokens ?? 0) + extra;
+    save(task);
+    log(`[${task.id}] tetto del task: ${label} ${formatTokens(extra)}; ${why}`);
+    notifier?.raise(`cap:${id}`, `yano: ${task.id} prorogato di ${formatTokens(extra)} — ${why}.`);
+    try { remember(task, memory.entries.decision(task, { what: "proroga", text: `${label} ${formatTokens(extra)}: ${why}` })); } catch { /* idem */ }
+    return true;
+  }
+  // Sono rimasti solo controlli (revisione, QA, sicurezza) e merge: il lavoro di scrittura è finito.
+  function closingOnly(task) {
+    return Object.entries(task.steps ?? {}).every(([sid, st]) => {
+      if (st?.status === "done" || st?.skipped) return true;
+      const d = task.playbook?.steps?.find((x) => x.id === sid);
+      return d?.kind === "gate" || sid === "reviewer" || ["scan", "visual", "merge", "parity", "stability"].includes(d?.type ?? sid);
+    });
+  }
+
+  // Parere dell'advisor sul tetto del task, in ombra: arriva al capo nell'incarico di decisione. Asincrono: il lavoro non si ferma.
+  // Senza advisor, o se non risponde, la proroga procede. Se consiglia di dividere, il passo resta bloccato.
+  async function capAdvise(task, key, why) {
+    const model = task.models?.advisor;
+    if (!model || task.capAdvice?.key === key) return;
+    task.capAdvice = { key, verdict: "pending", at: new Date().toISOString() };
+    save(task);
+    let verdict = "proroga";
+    let text = "advisor non disponibile: proroga senza parere";
+    try {
+      const done = Object.entries(task.steps ?? {}).map(([id, st]) => `${id}:${st?.status}`).join(" ");
+      const r = await capAdvisor({ model, agentDir: path.join(orchestratorRuntime(), "agent"), timeoutMs: 180_000, attempts: 1, text: `# Il task ${task.id} ha raggiunto il tetto di consumo\n${task.title}\n\nMotivo: ${why}\nProroghe già concesse: ${formatTokens(task.extraTokens ?? 0)}\nPassi: ${done}\n\nDomanda: conviene prorogare il tetto o il lavoro va diviso/chiuso? Comincia la risposta con una sola parola: PROROGA oppure DIVIDI, poi spiega in poche righe.` });
+      text = String(r.advice ?? "").slice(0, 600);
+      verdict = /^\W*DIVIDI/i.test(text) ? "dividi" : "proroga";
+    } catch (err) { text = `advisor non ha risposto (${String(err.message).slice(0, 120)}): proroga senza parere`; }
+    task.capAdvice = { key, verdict, text, at: new Date().toISOString() };
+    task.log.push({ at: task.capAdvice.at, text: `parere dell'advisor sul tetto (${verdict}): ${text.slice(0, 300)}` });
+    save(task);
+    log(`[${task.id}] parere dell'advisor sul tetto: ${verdict}`);
+    try { remember(task, memory.entries.decision(task, { what: "parere advisor sul tetto", text: `${verdict}: ${text.slice(0, 300)}` })); } catch { /* idem */ }
+  }
 
   async function modelFallback() {
     if (!probe) return null;
@@ -2366,7 +2680,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         try {
           // Un team appena importato deve avere il suo accesso al broker.
           await health.startBroker?.();
-          await boxes.ensureBox(teamName, { log });
+          await boxes.ensureBox(teamName, { log, busy: () => teamBusy(teamName) });
         } catch (err) {
           // Broker o container non pronti: l'ambiente non è pronto, non la voce.
           throw envError(err);
@@ -2421,7 +2735,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         // I modelli si congelano qui: un cambio di livello vale per i task nuovi, non per questo (v32, B-bis).
         models: snapshotModels(team, potential, levels), manager: { role: active.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...(target ? { app: target.name, project } : {}), ...(appConfigured ? { enforceApp: true } : {}), ...wt });
       // Preflight deterministico, prima di qualunque agente: sonde a costo zero e baseline della suite.
-      task.preflight = await preflight({ root: task.root, worktree: task.worktree ?? project, task, scripts: readPackage(project)?.scripts ?? {} });
+      task.preflight = await preflight({ root: task.root, worktree: task.worktree ?? project, task, scripts: readPackage(project)?.scripts ?? {}, heavy: (info, fn) => heavy.run({ ...info, kind: "suite", onWait: heavyWait(task, "baseline", "baseline") }, fn) });
       for (const c of task.preflight.checks) {
         engine.record(task, { type: "preflight", id: c.id, ok: c.ok, text: `preflight ${c.id}: ${c.ok ? "ok" : "attenzione"} — ${c.detail}` });
         task.log.push({ at: task.preflight.at, text: `preflight ${c.id}: ${c.ok ? "ok" : "attenzione"} — ${c.detail}` });
@@ -2744,6 +3058,27 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       log(`[${task.id}] proroga di ${formatTokens(n)}: ${reason}`);
       try { remember(task, memory.entries.decision(task, { what: "proroga", text: `${formatTokens(n)}: ${reason}` })); } catch { /* idem */ }
       return apply(task, engine.retry(task, `proroga ${formatTokens(n)}: ${reason}`));
+    },
+    // Proroga dell'orchestratore: motivata, fino a 10M alla volta e al massimo il doppio del tetto; poi riprende i passi bloccati.
+    async orchExtend({ taskId, tokens, reason }) {
+      const task = need(taskId);
+      const g = grantExtension(task, tokens, `orchestratore: ${reason}`);
+      if (!g.ok) throw new Error(g.error);
+      return apply(task, engine.retry(task, `proroga ${formatTokens(g.tokens)}: ${reason}`));
+    },
+    // Rinuncia alla QA visuale bloccata (decisione del proprietario, registrata).
+    async skipVisual({ taskId, reason, by }) {
+      const task = need(taskId);
+      try { remember(task, memory.entries.decision(task, { what: "rinuncia QA visuale", text: String(reason ?? "") })); } catch { /* idem */ }
+      return apply(task, engine.waiveVisual(task, { by, reason }));
+    },
+    // Modalità solo decisa dal proprietario: il controllo di indipendenza non blocca; poi riprende i passi bloccati.
+    async solo({ taskId, reason, by }) {
+      const task = need(taskId);
+      const r = engine.enterSolo(task, { by, reason });
+      if (!r.ok) throw new Error(r.error);
+      save(task);
+      return apply(task, engine.retry(task, `modalità solo: ${reason}`));
     },
     async retry({ taskId, note }) {
       const task = need(taskId);
@@ -3229,6 +3564,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     for (const task of tasks.values()) {
       if (task.status !== "running") continue;
       for (const [id, step] of Object.entries(task.steps)) if (step.status === "merging") await merge(task, id);
+      await run(task, engine.recoverProofWaits(task));
     }
   }).catch((err) => log(`errore: ${err.stack}`));
   client.on("close", () => online.clear());
@@ -3251,7 +3587,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(() => unfreezeTick()).then(() => stuckTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
   return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, failoverTasks, consumptionTick, analystTick, whatsappTick, pyramid, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
@@ -3290,11 +3626,13 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   if (omShim) log("memoria: omni-memory (rotte locali su 127.0.0.1:6767)");
   const daemon = startDaemon({ log });
   const mcp = startMcp(daemon.external, { log });
+  const page = startPage({ log });
   const chat = startTelegram(daemon.external, { log });
   const shutdown = () => {
     stopping = true;
     gateway?.kill();
     mcp.stop();
+    page.stop();
     chat.stop();
   };
   // Riavvio dell'aggiornamento: motore nuovo staccato, stesso log di `yano up`; il vecchio esce con 0.

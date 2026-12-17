@@ -1,6 +1,6 @@
 {
   "name": "yano",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "type": "module",
   "description": "Team di agenti pi-bolt che collaborano via MQTT in Herdr, guidati da un playbook deterministico.",

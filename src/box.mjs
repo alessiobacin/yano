@@ -135,7 +135,7 @@ async function configure(team, secrets) {
 }
 
 // Container acceso e aggiornato. Se ci sono agenti al lavoro l'aggiornamento aspetta.
-export async function ensureBox(team, { log = console.log, build = true } = {}) {
+export async function ensureBox(team, { log = console.log, build = true, busy } = {}) {
   const secrets = ensureSecrets(boxTeams().concat(team));
   if (build) await buildImage(team, { log });
   const tag = imageTag(team);
@@ -143,7 +143,11 @@ export async function ensureBox(team, { log = console.log, build = true } = {}) 
   const container = loadTeam(team).container ?? {};
   const config = createHash("sha256").update(JSON.stringify([tag, env, container])).digest("hex").slice(0, 12);
   let now = await state(team);
-  if (now && now.config !== config && !(now.running && (await hasAgents(team)))) {
+  // "Occupato" lo dice il motore (incarichi aperti), se c'è: i processi degli agenti fermi restano vivi per giorni
+  // e da soli tenevano il container sull'immagine vecchia (estensione e strumenti non aggiornati).
+  const inUse = async () => (busy ? !!(await busy()) : await hasAgents(team));
+  if (now && now.config !== config && !(now.running && (await inUse()))) {
+    log(`container ${boxName(team)}: immagine o configurazione cambiata, lo ricreo`);
     await docker(["rm", "-f", boxName(team)]);
     now = null;
   }

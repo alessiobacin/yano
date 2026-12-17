@@ -128,6 +128,15 @@ const hashOf = (s) => createHash("sha1").update(s).digest("hex").slice(0, 16);
 export const hashKey = (e) => hashOf([e.ns, e.kind, e.text, e.step ?? ""].join("|"));
 
 const timeout = (ms) => AbortSignal.timeout(ms);
+
+// Interruttore (O7): dopo BREAKER_FAILS errori di rete di fila il servizio si considera fermo per BREAKER_MS.
+// Le scritture restano in coda (si ritentano) e le letture rispondono subito vuote, senza attendere ogni volta il timeout.
+export const BREAKER_FAILS = 3;
+export const BREAKER_MS = 10 * 60_000;
+const breaker = { fails: 0, until: 0 };
+const breakerOn = () => process.env.YANO_MEMORY_BREAKER !== "off";
+export const breakerState = () => ({ ...breaker, open: Date.now() < breaker.until });
+export const breakerReset = () => { breaker.fails = 0; breaker.until = 0; };
 async function http(method, url, body, timeoutMs = 3000) {
   // In container vale il token del team (gateway); il motore e la CLI, sul Mac, usano la chiave.
   // Un agente al lavoro (YANO_AGENT + YANO_TASK_ID) non usa mai la master key: senza token lo dice,
@@ -138,6 +147,8 @@ async function http(method, url, body, timeoutMs = 3000) {
     return { ok: false, status: 0, data: {}, error: "manca il token del team per la memoria" };
   }
   const key = team || apiKey();
+  const probe = /\/health$|\/profile$/.test(url);
+  if (!probe && breakerOn() && Date.now() < breaker.until) return { ok: false, status: 0, data: {}, error: "rete: servizio fermo (interruttore aperto)" };
   try {
     const res = await fetch(url, {
       method,
@@ -145,11 +156,13 @@ async function http(method, url, body, timeoutMs = 3000) {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: timeout(timeoutMs),
     });
+    breaker.fails = 0; breaker.until = 0;
     const raw = await res.text();
     let data = {};
     try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
     return { ok: res.ok, status: res.status, data, error: res.ok ? undefined : `HTTP ${res.status}` };
   } catch (err) {
+    if (++breaker.fails >= BREAKER_FAILS && breakerOn()) breaker.until = Date.now() + BREAKER_MS;
     return { ok: false, status: 0, data: {}, error: `rete: ${/ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|EAI_AGAIN/.exec(String(err?.cause?.code ?? err?.cause?.message ?? err?.message ?? ""))?.[0] ?? "errore di rete"}` };
   }
 }

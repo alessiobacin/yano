@@ -1,6 +1,7 @@
 // Team in un file solo: controlli, importazione, Dockerfile generato da yano.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { planProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,6 +34,7 @@ test("pacchetto: errori chiari per ciò che non va", () => {
   bad({ ...team, agents: { ...team.agents, critico: { ...team.agents.critico, model: "m/uno" } } }, playbook, /stesso modello/);
   bad({ ...team, dependencies: { apt: ["jq; echo x"] } }, playbook, /apt non valido/);
   bad({ ...team, dependencies: { npm: ["https://evil/x.tgz"] } }, playbook, /npm non valido/);
+  bad({ ...team, dependencies: { rust: "1.97" } }, playbook, /versione rust non valida/);
   bad({ ...team, variables: [{ name: "A_KEY", value: "segreto" }] }, playbook, /non vanno valori/);
   bad({ ...team, variables: [{ name: "LLMPROXY_API_KEY" }] }, playbook, /riservata/);
   bad({ ...team, agents: { ...team.agents, autore: { ...team.agents.autore, mcp: { x: { command: "npx", env: { X_TOKEN: "abc123" } } } } } }, playbook, /richiamare una variabile/);
@@ -155,4 +157,50 @@ test("agente: il livello basta, il modello è un'eccezione, senza né l'uno né 
 
 test("dipendenze: nulla da installare, Dockerfile invariato", () => {
   assert.equal(dockerfileFor({}, "ARG TEAM\nX"), "ARG TEAM\nX");
+});
+
+test("dipendenza rust: toolchain fissata con rustfmt e clippy; versione non valida rifiutata", () => {
+  const out = dockerfileFor({ rust: "1.97.0" }, "ARG TEAM\nX");
+  assert.match(out, /--default-toolchain 1\.97\.0 -c rustfmt -c clippy/);
+  assert.match(out, /PATH=\/opt\/rust\/cargo\/bin/);
+  // La toolchain è quella fissata, non un canale che si muove da solo.
+  assert.doesNotMatch(out, /--default-toolchain (stable|beta|nightly)/);
+  assert.throws(() => dockerfileFor({ rust: "latest; rm -rf /" }, "ARG TEAM\nX"), /versione rust non valida/);
+  // Versione approssimativa: rustup non installerebbe quella esatta.
+  for (const v of ["1.97", "1.97.0.1", "1.97.0-beta"]) assert.throws(() => dockerfileFor({ rust: v }, "ARG TEAM\nX"), /versione rust non valida/, v);
+  // Rust portato da un pacchetto non compatibile non si installa da solo.
+  assert.throws(() => dockerfileFor({ rust: 123 }, "ARG TEAM\nX"), /versione rust non valida/);
+});
+
+test("dipendenza rust: un solo apt-get update, anche insieme ai pacchetti apt", () => {
+  const out = dockerfileFor({ apt: ["jq"], rust: "1.97.0" }, "ARG TEAM\nX");
+  assert.equal(out.match(/apt-get update/g).length, 1);
+  assert.match(out, /install -y --no-install-recommends jq curl ca-certificates build-essential/);
+  assert.match(out, /--default-toolchain 1\.97\.0 -c rustfmt -c clippy/);
+});
+
+// L'agente gira come USER node e cargo deve poter scrivere registry e cache in CARGO_HOME.
+test("dipendenza rust: CARGO_HOME scrivibile dall'utente node (chown, non solo a+rX)", () => {
+  const out = dockerfileFor({ rust: "1.97.0" }, "ARG TEAM\nX");
+  assert.match(out, /chown -R node:node \/opt\/rust/);
+  assert.doesNotMatch(out, /^chmod -R a\+rX \/opt\/rust$/m);
+});
+
+test("dipendenza rust: describe e import di un agente non la perdono", () => {
+  // Chi installa deve vedere il Rust che arriva, e un agente che lo chiede lo porta nel team.
+  const withRust = { ...team, dependencies: { apt: ["jq"], npm: [], rust: "1.97.0" } };
+  put(withRust);
+  assert.match(teams.describe({ kind: "yano-file", name: "nuovo", dir: source }), /rust 1\.97\.0 \(rustfmt, clippy\)/);
+  put();
+  assert.doesNotMatch(teams.describe({ kind: "yano-file", name: "nuovo", dir: source }), /rust/);
+
+  const root = path.join(tmp, "yano-rust");
+  const into = path.join(root, "teams", "demo");
+  const demo = { name: "demo", description: "demo", playbook: "p", agents: { autore: { level: "worker", prompt: "autore.md" }, critico: { level: "manager", prompt: "critico.md" } }, dependencies: { apt: [] } };
+  write(path.join(into, "team.json"), demo);
+  write(path.join(into, "playbooks", "p.json"), playbook);
+  for (const f of ["prompts/autore.md", "prompts/critico.md"]) write(path.join(into, f), "testo");
+  const agent = { format: AGENT_FORMAT, role: "rustaceo", agent: { level: "worker", prompt: "r.md" }, dependencies: { rust: "1.97.0" }, files: { "prompts/r.md": "testo" } };
+  teams.importAgent(agent, { into: "demo", root });
+  assert.deepEqual(readJson(path.join(into, "team.json")).dependencies, { apt: [], npm: [], rust: "1.97.0" });
 });

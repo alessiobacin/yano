@@ -14,6 +14,8 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const ALLOWED = /^(team\.json|README\.md|(prompts|skills|playbooks)\/[\w.-]+(\/[\w.-]+)*)$/;
 const AGENT_ALLOWED = /^(README\.md|(prompts|skills)\/[\w.-]+(\/[\w.-]+)*)$/;
 const APT = /^[a-z0-9][a-z0-9.+-]{1,80}$/;
+// Versione esatta di Rust (es. 1.97.0): rustup la installa con rustfmt e clippy.
+const RUST = /^\d+\.\d+\.\d+$/;
 const NPM = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(@[\w.^~-]+)?$/;
 const safePath = (f) => ALLOWED.test(f) && !f.split("/").includes("..");
 const safeAgentPath = (f) => AGENT_ALLOWED.test(f) && !f.split("/").includes("..");
@@ -68,11 +70,19 @@ function reachesMerge(playbook, team) {
     // Consegne valide: il piano allowSkip esige paths e, se c'è design, il tipo frontend.
     if (a.kind === "work" && d.allowSkip) {
       args.paths = ["src/"];
+      const plan = playbook.steps.find((s) => s.allowSkip)?.id;
+      args.tests = (playbook.steps ?? []).filter((s) => !s.type && s.kind !== "gate" && !s.allowSkip && s.id !== plan).map((s) => ({ step: s.id, command: "node --test test/a.test.mjs", expected: "exit 0: i test passano" }));
       if (task.design?.types) args.frontend = "nessuna";
     }
     // I file finti di migration: servono all'ok di produzione (I2).
     if (d.id === "migration") args.files = ["consegne/refactoring/migrazione.md", "consegne/refactoring/rollback.md"];
-    if (!engine.submit(task, role, args).ok) return false;
+    const sent = engine.submit(task, role, args);
+    if (!sent.ok) return false;
+    for (const e of sent.effects.filter((x) => x.type === "prove")) {
+      const t = e.tests[0];
+      const report = { step: e.step, command: t.command, expected: t.expected, status: "passed", exitCode: 0, durationMs: 1, output: "ok" };
+      if (!engine.proofResult(task, e.step, { report }).ok) return false;
+    }
   }
   return task.status === "done" || task.status === "review_pending";
 }
@@ -147,6 +157,7 @@ export function validateTeam(dir) {
   for (const e of team.extensions ?? []) if (!EXTENSIONS[e]) fail(`estensione sconosciuta: ${e} (${Object.keys(EXTENSIONS).join(", ")})`);
   for (const p of team.dependencies?.apt ?? []) if (!APT.test(p)) fail(`pacchetto apt non valido: ${p}`);
   for (const p of team.dependencies?.npm ?? []) if (!NPM.test(p)) fail(`pacchetto npm non valido: ${p}`);
+  if (team.dependencies?.rust !== undefined && !RUST.test(String(team.dependencies.rust))) fail(`versione rust non valida: ${team.dependencies.rust} (serve x.y.z)`);
   for (const v of team.variables ?? []) {
     try {
       checkName(v.name);
@@ -274,6 +285,7 @@ export function validateAgent(pkg) {
   for (const e of pkg?.extensions ?? []) if (!EXTENSIONS[e]) fail(`estensione sconosciuta: ${e} (${Object.keys(EXTENSIONS).join(", ")})`);
   for (const p of pkg?.dependencies?.apt ?? []) if (!APT.test(p)) fail(`pacchetto apt non valido: ${p}`);
   for (const p of pkg?.dependencies?.npm ?? []) if (!NPM.test(p)) fail(`pacchetto npm non valido: ${p}`);
+  if (pkg?.dependencies?.rust !== undefined && !RUST.test(String(pkg.dependencies.rust))) fail(`versione rust non valida: ${pkg.dependencies.rust} (serve x.y.z)`);
   return errors;
 }
 
@@ -305,11 +317,19 @@ export function unpack(file, dir) {
 
 // Il Dockerfile lo scrive yano, dalle sole dipendenze dichiarate.
 export function dockerfileFor(dependencies = {}, template = fs.readFileSync(path.join(ROOT, "teams", "base.Dockerfile"), "utf8")) {
-  const { apt = [], npm = [] } = dependencies;
+  const { apt = [], npm = [], rust } = dependencies;
+  if (rust !== undefined && !RUST.test(String(rust))) throw new Error(`versione rust non valida: ${rust}`);
   for (const p of apt) if (!APT.test(p)) throw new Error(`pacchetto apt non valido: ${p}`);
   for (const p of npm) if (!NPM.test(p)) throw new Error(`pacchetto npm non valido: ${p}`);
   let run = "";
-  if (apt.length) run += `RUN apt-get update && apt-get install -y --no-install-recommends ${apt.join(" ")} && rm -rf /var/lib/apt/lists/*\n`;
+  if (rust) {
+    // La toolchain sta in /opt/rust: rustup la legge, il cargo dir lo scrive l'utente node.
+    // cargo scrive registry e cache in CARGO_HOME, quindi non basta renderlo leggibile (a+rX).
+    // apt in un solo passaggio: build-essential serve al linker, curl a rustup.
+    const packages = [...new Set([...apt, "curl", "ca-certificates", "build-essential"])];
+    run += `ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH=/opt/rust/cargo/bin:$PATH\n`;
+    run += `RUN apt-get update && apt-get install -y --no-install-recommends ${packages.join(" ")} && rm -rf /var/lib/apt/lists/* && curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain ${rust} -c rustfmt -c clippy && chmod -R a+rX /opt/rust/rustup && chown -R node:node /opt/rust/cargo\n`;
+  } else if (apt.length) run += `RUN apt-get update && apt-get install -y --no-install-recommends ${apt.join(" ")} && rm -rf /var/lib/apt/lists/*\n`;
   if (npm.length) run += `RUN npm install -g ${npm.join(" ")} && npm cache clean --force\n`;
   return run ? template.replace("ARG TEAM\n", () => `ARG TEAM\n${run}`) : template;
 }

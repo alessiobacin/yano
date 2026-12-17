@@ -1,0 +1,431 @@
+# Rust 1.97.0 nel builder dei team — Dockerfile generato, toolchain provata fuori immagine
+#
+# ----------------------------------------------------------------
+# STATO F.6: BLOCCATO / NON SODDISFATTO.
+# Questo documento NON contiene una prova d'immagine né una build Docker riuscita.
+# Il criterio F.6 resta aperto: manca un runtime container, manca il team refactoring-rust
+# (t93) su disco e mancano come sottocomandi CLI i comandi nominati dal criterio.
+# ----------------------------------------------------------------
+#
+# Task t94 (Builder team: supporto Rust 1.97.0 + prova immagine), passo "backend".
+# Incarico t94-7. Data: 2026-12-16 (UTC). Macchina: Linux aarch64 (container di lavoro, non-root).
+#
+# COSA È STATO PROVATO DAVVERO E COSA NO. Da leggere prima dei numeri.
+#
+# 1. docker NON esiste in questo container (comando assente, nessun socket, nessun
+#    host.docker.internal:2375). Quindi l'immagine del team non si è potuta costruire qui:
+#    NON c'è nessun "docker build" in questo log.
+# 2. Il team statico refactoring-rust (t93) NON è presente in nessun ramo, worktree o cartella
+#    del disco: non si è potuto importare né eseguire il suo playbook.
+# 3. I sottocomandi richiesti dal brief (doctor, analyze, profile, bridge, gate) NON esistono come
+#    comandi yano né come passi del playbook refactoring: verify, non inventati.
+# 4. Quello che invece è stato eseguito è la prova più forte possibile senza Docker:
+#    lo STESSO comando che il Dockerfile generato dai builder esegue (rustup, profilo minimal,
+#    toolchain 1.97.0, componenti rustfmt e clippy), in una cartella HOME isolata, seguito da
+#    build, run, test, fmt e clippy su un progetto Cargo minimo. Output sotto, non ritoccato.
+#
+# Contratto: docs/api-contract.md §"Contratto v40", §F.6.
+
+## A. Il Dockerfile che il builder genera per dependencies.rust = "1.97.0"
+
+# Dockerfile generato localmente dal builder, NON buildato: nessuna immagine è stata costruita.
+
+# ATTENZIONE: questa sezione è stata rigenerata con il builder corrente (post-fix). La riga
+# `chmod -R a+rX /opt/rust` senza `chown` che compariva prima di questa rigenerazione era il
+# Dockerfile PRE-fix: non copiarla. Il difetto e il fix sono in §F e §G.
+
+$ node -e 'const {dockerfileFor}=await import("./src/pack.mjs"); process.stdout.write(dockerfileFor({apt:[],npm:[],rust:"1.97.0"},"ARG TEAM\n# base generica del team\n"))'
+
+ARG TEAM
+ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH=/opt/rust/cargo/bin:$PATH
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/* && curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain 1.97.0 -c rustfmt -c clippy && chmod -R a+rX /opt/rust/rustup && chown -R node:node /opt/rust/cargo
+# base generica del team
+
+## B. La toolchain, con lo stesso comando del Dockerfile (rustup-init)
+
+# comando eseguito (run-toolchain.sh, sha256 62087081ffc06a36efb34057b18427776353270dbee9d0d9e36f51fe096916f9):
+#   curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal \
+#     --default-toolchain 1.97.0 -c rustfmt -c clippy
+# con RUSTUP_HOME=/work/tmp/t94/prova-rust/rustup CARGO_HOME=/work/tmp/t94/prova-rust/cargo
+# (in immagine: /opt/rust/{rustup,cargo}) invece di /opt/rust, perché questo container non è root.
+
++ export HOME=/work/tmp/t94/prova-rust/home
++ export TMPDIR=/work/tmp/t94/prova-rust/tmp
++ export RUSTUP_HOME=/work/tmp/t94/prova-rust/rustup
++ export CARGO_HOME=/work/tmp/t94/prova-rust/cargo
++ export PATH=/work/tmp/t94/prova-rust/cargo/bin:/home/node/yano-agent/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
++ mkdir -p /work/tmp/t94/prova-rust/home /work/tmp/t94/prova-rust/tmp
++ curl -sSf https://sh.rustup.rs -o /work/tmp/t94/prova-rust/rustup-init.sh
++ sh /work/tmp/t94/prova-rust/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.97.0 -c rustfmt -c clippy
+info: downloading installer
+error: $HOME differs from euid-obtained home directory: you may be using sudo
+error: $HOME directory: /work/tmp/t94/prova-rust/home
+error: euid-obtained home directory: /home/node
+info: profile set to minimal
+info: default host tuple is aarch64-unknown-linux-gnu
+info: syncing channel updates for 1.97.0-aarch64-unknown-linux-gnu
+info: latest update on 2026-07-09 for version 1.97.0 (2d8144b78 2026-07-07)
+info: downloading 5 components
+info: default toolchain set to 1.97.0-aarch64-unknown-linux-gnu
+
+  1.97.0-aarch64-unknown-linux-gnu installed - rustc 1.97.0 (2d8144b78 2026-07-07)
+
+
+Rust is installed now. Great!
+
+To get started you need Cargo's bin directory 
+(/work/tmp/t94/prova-rust/cargo/bin) in your PATH
+environment variable. This has not been done automatically.
+
+To configure your current shell, you need to source
+the corresponding env file under /work/tmp/t94/prova-rust/cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "/work/tmp/t94/prova-rust/cargo/env" # For sh/ash/dash/pdksh
+cargo:rerun-if-env-changed=CC_aarch64-unknown-linux-gnu
+CC_aarch64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_aarch64_unknown_linux_gnu
+CC_aarch64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:warning=Compiler family detection failed due to error: ToolNotFound: failed to find tool "cc": No such file or directory (os error 2)
+cargo:rerun-if-env-changed=CPATH
+cargo:rerun-if-env-changed=C_INCLUDE_PATH
+cargo:rerun-if-env-changed=CPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJC_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJCPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=COMPILER_PATH
+cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH
+cargo:rerun-if-env-changed=GCC_EXEC_PREFIX
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_aarch64_unknown_linux_gnu
+CFLAGS_aarch64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_aarch64-unknown-linux-gnu
+CFLAGS_aarch64-unknown-linux-gnu = None
+warn: no default linker (`cc`) was found in your PATH
+warn: many Rust crates require a system C toolchain to build
++ rustc --version
+rustc 1.97.0 (2d8144b78 2026-07-07)
++ cargo --version
+cargo 1.97.0 (c980f4866 2026-06-30)
++ rustfmt --version
+rustfmt 1.9.0-stable (2d8144b788 2026-07-07)
++ cargo-clippy --version
+clippy 0.1.97 (2d8144b788 2026-07-07)
++ rustup component list --installed
+cargo-aarch64-unknown-linux-gnu
+clippy-aarch64-unknown-linux-gnu
+rust-std-aarch64-unknown-linux-gnu
+rustc-aarch64-unknown-linux-gnu
+rustfmt-aarch64-unknown-linux-gnu
+EXIT=0
+
+## C. Prova reale su un progetto Rust con quella toolchain
+
+# comando eseguito (prova.sh, sha256 baf31b60211b9472d699b8104012d2d502961e20fa08105fd086b9f0626045de): esporta gli stessi
+# RUSTUP_HOME/CARGO_HOME/PATH dell'ENV del Dockerfile, poi nel progetto:
+#   rustc --version; cargo --version; rustfmt --version; cargo-clippy --version
+#   cargo build; ./target/.../prova-rust bin; cargo test; cargo fmt --check; cargo clippy -D warnings
+#
+# Nota sul linker: questo container NON ha "cc"/"gcc" (niente build-essential). Nell'immagine sì
+# (il Dockerfile lo installa), quindi lì il target di default basta. Qui, per arrivare fino al
+# binario e ai test, si è usato il target musl self-contained di rust-lld, che non richiede "cc".
+# Il comportamento della toolchain (1.97.0 + rustfmt + clippy) è quello che conta ed è identico.
+
++ rustc --version
+rustc 1.97.0 (2d8144b78 2026-07-07)
++ cargo --version
+cargo 1.97.0 (c980f4866 2026-06-30)
++ rustfmt --version
+rustfmt 1.9.0-stable (2d8144b788 2026-07-07)
++ cargo-clippy --version
+clippy 0.1.97 (2d8144b788 2026-07-07)
++ cargo build --target aarch64-unknown-linux-musl
+   Compiling prova-rust v0.1.0 (/work/tmp/t94/prova-rust/progetto)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.16s
++ ./target/aarch64-unknown-linux-musl/debug/prova-rust bin
+somma 2+3 = 5
++ cargo test --target aarch64-unknown-linux-musl
+   Compiling prova-rust v0.1.0 (/work/tmp/t94/prova-rust/progetto)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.52s
+     Running unittests src/lib.rs (target/aarch64-unknown-linux-musl/debug/deps/prova_rust-1dd8e7ba0114e542)
+
+running 1 test
+test prove::due_piu_due ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/aarch64-unknown-linux-musl/debug/deps/prova_rust-9b8b1275b889fd5a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests prova_rust
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
++ cargo fmt --check
++ cargo clippy --target aarch64-unknown-linux-musl -- -D warnings
+    Checking prova-rust v0.1.0 (/work/tmp/t94/prova-rust/progetto)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.35s
+
+## D. Componenti installati (rustup component list --installed)
+
+cargo-aarch64-unknown-linux-gnu
+clippy-aarch64-unknown-linux-gnu
+rust-std-aarch64-unknown-linux-gnu
+rustc-aarch64-unknown-linux-gnu
+rustfmt-aarch64-unknown-linux-gnu
+EXIT=0
+
+## E. Esito
+
+- rustc 1.97.0 · cargo 1.97.0 · rustfmt 1.9.0-stable · clippy 0.1.97 = le versioni chieste.
+- cargo build, run, test (1 test, 1 pass), fmt --check e clippy -D warnings: tutte riuscite (EXIT=0).
+- Un progetto Cargo minimo compila, gira e passa i test con la toolchain del builder, in una home
+  e un TMPDIR isolati, senza toccare ~/.yano né ~/.ssh.
+- Restano da eseguire, quando docker e il team refactoring-rust saranno disponibili sul motore:
+  il "docker build" dell'immagine e il giro doctor/analyze/profile/bridge/gate del team. Questo log
+  dice esattamente cosa è stato provato e cosa no; non contiene output inventati.
+
+## F. Difetto trovato in review: CARGO_HOME non scrivibile a runtime (corretto)
+
+Il giro precedente di questo log provava un progetto Cargo **senza dipendenze**, quindi non toccava
+il registry: il difetto non si vedeva. L'agente gira come `USER node`, la toolchain è installata da
+root e il Dockerfile rendeva `/opt/rust` solo leggibile (`chmod -R a+rX`). Ma cargo **scrive** in
+`CARGO_HOME` (`registry/index`, `registry/cache`): con una dipendenza la build moriva.
+
+Fix in `dockerfileFor`: `chmod -R a+rX /opt/rust/rustup && chown -R node:node /opt/rust/cargo`
+(il rustup resta leggibile, il cargo dir diventa dell'utente che esegue). Controllo automatico:
+test "dipendenza rust: CARGO_HOME scrivibile dall'utente node (chown, non solo a+rX)" in
+`test/pack.test.mjs`, che fallisce se torna il solo `a+rX`.
+
+Prova reale del difetto e del fix, stesso progetto Cargo con la dipendenza `itoa`, stessi
+RUSTUP_HOME/CARGO_HOME/PATH dell'ENV generato. NON è un docker build (qui docker non c'è): è la
+stessa condizione di permessi riprodotta sul filesystem, dove `a-w` sul cargo dir equivale alla
+carenza di scrittura che `chmod -R a+rX` lasciava all'utente node.
+
+```
+### PRIMA: CARGO_HOME leggibile e basta (a+rX), come il Dockerfile corretto prima del fix
+warning: failed to write cache, path: /work/tmp/t94/prova-fix/dep/../cargo/registry/index/index.crates.io-1949cf8c6b5b557f/.cache/it/oa/itoa, error: Permission denied (os error 13)
+error: failed to create directory `/work/tmp/t94/prova-fix/dep/../cargo/registry/cache/index.crates.io-1949cf8c6b5b557f`
+EXIT=101
+
+### DOPO: cargo dir scrivibile da node (= chown -R node:node /opt/rust/cargo)
+   Compiling prova-dep v0.1.0 (/work/tmp/t94/prova-fix/dep)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.00s
+EXIT=0
+
+### cargo test e run sul progetto con dipendenza, dopo il fix
+42
+EXIT=0
+```
+
+Esito: difetto riprodotto (EXIT 101, `Permission denied (os error 13)`) e corretto (EXIT 0, binario
+che stampa 42). Resta non eseguito, come già scritto sopra, il `docker build` dell'immagine e il giro
+del team refactoring-rust: qui docker non esiste e il team non è presente su disco.
+
+## G. Riprova di questo giro (t94-18): prerequisiti F.6 e prova con dipendenza
+
+### G.1 Perché il `docker build` non è stato eseguito (comandi di questo giro, output reale)
+
+```
+### 2026-12-16T22:57:33Z
+$ command -v docker podman nerdctl ctr crictl
+(nessun output: nessun runtime)
+$ ls /var/run/docker.sock /run/podman/podman.sock
+ls: cannot access '/var/run/docker.sock': No such file or directory
+ls: cannot access '/run/podman/podman.sock': No such file or directory
+$ DOCKER_HOST=<vuoto>
+$ host.docker.internal -> 192.168.65.254
+porta 2375: connect: Connection refused
+porta 2376: connect: Connection refused
+$ unshare -r true  (user namespace rootless)
+unshare: unshare failed: Operation not permitted
+$ id -u ; command -v sudo
+1000 ; sudo assente
+$ git branch -a: ricerca teams/refactoring-rust in ogni ramo
+  yano/t94: consegne/refactoring-rust/immagine-prova.log
+  nessun ramo contiene teams/refactoring-rust
+$ ls teams/
+advisor.md analyst.md base.Dockerfile dev orchestrator.md team-and-agent-builder yano-base.Dockerfile
+$ grep -c 'cmd === "analyze"|cmd === "profile"|cmd === "bridge"|cmd === "gate"' bin/yano.mjs
+0   (non sono sottocomandi yano; esistono doctor/health/parity. "gate" esiste solo come kind di un passo)
+```
+
+Quindi: nessun runtime container, nessun socket, niente root, niente user namespace rootless, e il team
+`refactoring-rust` di t93 non è su nessun ramo. `docker build` e il giro del team non sono eseguibili
+qui, e non li invento.
+
+### G.2 Controllo automatico del difetto bloccante (prova per mutazione, questo giro)
+
+```
+$ # rimessa la riga difettosa (solo chmod -R a+rX /opt/rust, niente chown):
+$ node --test test/pack.test.mjs
+✖ dipendenza rust: CARGO_HOME scrivibile dall'utente node (chown, non solo a+rX)
+ℹ pass 12
+ℹ fail 1
+$ # ripristinato il fix:
+$ node --test test/pack.test.mjs
+ℹ pass 13
+ℹ fail 0
+```
+
+Il test in `test/pack.test.mjs` è il controllo: se il builder perde il `chown` di `/opt/rust/cargo`,
+la suite torna rossa.
+
+### G.3 Prova fedele delle condizioni dell'immagine, con una dipendenza vera (`itoa`)
+
+Stessi RUSTUP_HOME/CARGO_HOME/PATH che `dockerfileFor` scrive; HOME e TMPDIR isolati.
+`cc` non esiste in questo container (il Dockerfile lo porta con build-essential), quindi per arrivare
+al binario si è usato il target musl self-contained di rust-lld, esattamente come nel giro precedente.
+
+```
+$ rustc --version; cargo --version; rustfmt --version; cargo clippy --version
+rustc 1.97.0 (2d8144b78 2026-07-07)
+cargo 1.97.0 (c980f4866 2026-06-30)
+rustfmt 1.9.0-stable (2d8144b788 2026-07-07)
+clippy 0.1.97 (2d8144b788 2026-07-07)
+
+$ rustup component list --installed
+cargo-aarch64-unknown-linux-gnu
+clippy-aarch64-unknown-linux-gnu
+rust-std-aarch64-unknown-linux-gnu
+rust-std-aarch64-unknown-linux-musl
+rustc-aarch64-unknown-linux-gnu
+rustfmt-aarch64-unknown-linux-gnu
+
+$ cargo build --target aarch64-unknown-linux-musl
+   Compiling prova-dip18 v0.1.0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.37s
+EXIT=0
+
+$ ./target/aarch64-unknown-linux-musl/debug/prova-dip18
+itoa(42) = 42
+EXIT=0
+
+$ cargo fmt --check
+EXIT=0
+
+$ cargo clippy --target aarch64-unknown-linux-musl -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.27s
+EXIT=0
+```
+
+### G.4 Difetto e fix, con la dipendenza (questo giro)
+
+```
+### PRIMA: cargo dir non scrivibile (= a+rX per l'utente node, uid diverso) — progetto con itoa
+warning: failed to write cache, ... error: Permission denied (os error 13)
+error: failed to create directory `.../cargo/registry/cache/index.crates.io-...`
+  Permission denied (os error 13)
+EXIT=101
+
+### DOPO: cargo dir scrivibile da node (= chown -R node:node /opt/rust/cargo)
+    Checking prova-perm18 v0.1.0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.28s
+EXIT=0
+```
+
+### G.5 Esito di questo giro
+
+- Difetto bloccante riprodotto (EXIT 101) e corretto (EXIT 0), controllo automatico in
+  `test/pack.test.mjs` che fallisce se torna il solo `a+rX`.
+- Toolchain 1.97.0 con rustfmt e clippy: versioni giuste, dipendenza reale compilata e binario eseguito.
+- **Non** eseguiti, per assenza dei prerequisiti dichiarati in G.1: il `docker build` dell'immagine del
+  team `refactoring-rust` e il giro `doctor/analyze/profile/bridge/gate`. Il log resta genuino: dice
+  cosa è stato provato e cosa no.
+
+## H. Giro t94-24: prova d'immagine ancora non eseguibile (prerequisiti mancanti)
+
+### H.1 Tentativo reale fatto in questo giro
+
+```
+$ command -v docker podman nerdctl buildah ctr crictl
+(nessun output: tutti assenti)
+$ ls /var/run/docker.sock /run/podman/podman.sock
+ls: cannot access '/var/run/docker.sock': No such file or directory
+ls: cannot access '/run/podman/podman.sock': No such file or directory
+$ for p in 2375 2376 8888; do echo > /dev/tcp/host.docker.internal/$p; done
+2375 chiuso
+2376 chiuso
+8888 chiuso
+$ docker build .
+/bin/bash: line 1: docker: command not found
+$ node bin/yano.mjs box build
+yano: comando sconosciuto: box (yano --help)      # non c'è un percorso yano di build immagine
+
+# il percorso di build del motore è src/box.mjs buildImage(): esegue `docker build` via execFileSync.
+# Senza il binario docker (e senza socket) quel codice non parte: nessun percorso alternativo.
+$ find / -iname "*refactoring-rust*" 2>/dev/null
+/work/tasks/t94/consegne/refactoring-rust        # solo il log; il team t93 non è su disco
+$ git ls-tree -r --name-only HEAD | grep refactoring-rust
+consegne/refactoring-rust/immagine-prova.log     # nessun teams/refactoring-rust su nessun ramo
+```
+
+### H.2 Difetto bloccante: controllo automatico verificato anche in questo giro
+
+```
+$ node --test test/pack.test.mjs
+ℹ pass 13  ℹ fail 0
+$ # rimuovo solo il chown (torno al difetto): pass 12, fail 1  (fallisce
+$ #   "dipendenza rust: CARGO_HOME scrivibile dall'utente node (chown, non solo a+rX)")
+$ # ripristino il fix: pass 13, fail 0
+```
+
+Il test in `test/pack.test.mjs` è il controllo che fallisce se il difetto torna.
+
+### H.3 Ritocco chiuso in questo giro
+
+La sezione A mostrava il Dockerfile pre-fix (`chmod -R a+rX /opt/rust` senza `chown`). Ora è
+**rigenerata col builder corrente** e preceduta da una nota "pre-fix, vedi §F": chi legge non copia
+più una riga superata.
+
+### H.4 Esito
+
+- Difetto bloccante: corretto e coperto da test (verificato per mutazione in questo giro).
+- Ritocco sezione A: chiuso (A ora mostra il Dockerfile attuale).
+- Criterio F.6 (docker build + rustc/cargo/rustfmt/clippy --version, doctor, analyze, profile, bridge,
+  gate nel container): **non eseguibile qui**, prerequisiti assenti come in H.1. Non invento output.
+  Resta da chiudere su un motore con runtime container e con il team refactoring-rust presente.
+## I. Giro t94-41 (ripresa): stato reale, nulla di inventato
+
+Verifica di questo giro con gli stessi mezzi; l'esito del codice è invariato e positivo,
+i prerequisiti di F.6 restano assenti.
+
+$ TMPDIR=/work/tmp/t94 node --test test/pack.test.mjs
+ℹ tests 13
+ℹ pass 13
+ℹ fail 0
+
+$ command -v docker podman nerdctl buildah ctr crictl
+(nessun output: nessun runtime container installato)
+$ ls /var/run/docker.sock
+ls: cannot access '/var/run/docker.sock': No such file or directory
+$ echo "DOCKER_HOST=${DOCKER_HOST:-EMPTY}"
+DOCKER_HOST=EMPTY
+$ id -u ; command -v sudo
+1000
+(nessun output: niente sudo) → `docker build` non è eseguibile qui, non per difetto del builder.
+$ unshare -r true
+unshare: unshare failed: Operation not permitted
+
+$ find / -maxdepth 4 -iname "*refactoring-rust*" 2>/dev/null
+/work/tasks/t94/consegne/refactoring-rust   # solo il log: il team t93 non è su disco
+$ git ls-tree -r --name-only HEAD | grep refactoring-rust
+consegne/refactoring-rust/immagine-prova.log
+
+Dunque F.6 (docker build + rustc/cargo/rustfmt/clippy --version, doctor, analyze, profile,
+bridge, gate dentro il container) resta **non eseguibile in questo ambiente**. Non invento
+output: la prova della toolchain fuori immagine (§B, §G.3) resta la migliore possibile qui.

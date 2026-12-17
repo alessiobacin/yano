@@ -1,7 +1,9 @@
 // Memoria degli agenti a motore vero (contratto v19): bocciature, consulenze, suite, servizio fermo.
 // Motore + MQTT veri, agenti e supermemory finti. Il broker ascolta su una porta effimera scelta dal sistema.
+process.env.YANO_MEMORY_BREAKER = "off";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -179,7 +181,7 @@ const attach = async (task) => {
       const [, step, type] = /passo "(\w+)" \((\w+)\)/.exec(m.text) ?? [];
       if (!step) return;
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, models: [type === "review" || type === "gate" || type === "judgment" ? "controllore" : "autore"] };
-      if (step === "plan" && type === "work") Object.assign(result, { ...(liveTask.steps.frontend ? { skip: ["frontend"] } : {}), paths: ["src/"], frontend: "nessuna" });
+      if (step === "plan" && type === "work") Object.assign(result, { ...(liveTask.steps.frontend ? { skip: ["frontend"] } : {}), paths: ["src/"], frontend: "nessuna", tests: playbookProofs(liveTask.playbook, result.skip) });
       if (name === "reviewer" && step === "backend" && type === "review" && !briefs.some((b) => b.role === "reviewer" && /changes_requested-marker/.test(b.text))) {
         // La prima review boccia: è il tentativo fallito che deve restare in memoria.
         Object.assign(result, { verdict: "changes_requested", summary: "changes_requested-marker: manca il caso limite" });

@@ -43,7 +43,8 @@ test("ambiente minimo: il browser della QA resta chromium bundled, non chrome", 
   const out = execFileSync(process.execPath, ["--import", PRELOAD, "--input-type=module", "-e", "console.log(JSON.stringify({ mcp: process.env.PLAYWRIGHT_MCP_BROWSER ?? null, browsers: process.env.PLAYWRIGHT_BROWSERS_PATH ?? null }))"], { encoding: "utf8", env });
   const got = JSON.parse(out);
   assert.equal(got.mcp, "chromium", `ambiente minimo senza browser: ${JSON.stringify(got)}`);
-  assert.ok(got.browsers, `ambiente minimo senza bundle: ${JSON.stringify(got)}`);
+  // Il bundle si punta solo dove esiste (nell'immagine base dell'aggiornamento non c'è: lì il test non ha niente da dire).
+  if (fs.existsSync("/opt/ms-playwright")) assert.ok(got.browsers, `ambiente minimo senza bundle: ${JSON.stringify(got)}`);
 });
 
 test("ogni file di test ha HOME e cartelle proprie, sotto il TMPDIR della suite, mai quelle vere", () => {
