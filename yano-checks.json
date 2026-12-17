@@ -1,6 +1,129 @@
 {
   "checks": [
     {
+      "id": "git-senza-path",
+      "command": [
+        "node",
+        "--test",
+        "test/git-bin.test.mjs"
+      ],
+      "reason": "unit non eseguito con spawnSync git ENOENT quando PATH non contiene git: il motore risolve git all'avvio e i controlli girano anche in ambienti ripuliti"
+    },
+    {
+      "id": "prova-fallita-ritorna-agente",
+      "command": [
+        "env",
+        "-u",
+        "YANO_AGENT",
+        "-u",
+        "YANO_TOPICS",
+        "-u",
+        "YANO_TEAM_TOKEN",
+        "-u",
+        "YANO_MQTT_USER",
+        "-u",
+        "YANO_MQTT_PASSWORD",
+        "-u",
+        "YANO_BROKER",
+        "node",
+        "--test",
+        "--test-force-exit",
+        "test/daemon-parallel.test.mjs"
+      ],
+      "reason": "D1: la prova dichiarata fallita deve rimandare il passo all'agente, non lasciarlo in waiting_proof"
+    },
+    {
+      "id": "refactoring-playbook-validate",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/refactor-playbook.test.mjs"
+      ],
+      "reason": "reachesMerge deve usare il passo allowSkip e simulare proofResult, altrimenti il playbook refactoring è rifiutato"
+    },
+    {
+      "id": "prove-solo-passi-di-lavoro",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/engine-plan-tests.test.mjs"
+      ],
+      "reason": "gate come qa non devono richiedere prove e proofResult non può committare prima dell'approvazione"
+    },
+    {
+      "id": "commit-all-approvazione",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/daemon-tests.test.mjs"
+      ],
+      "reason": "la prova che passa non può cambiare commit: la suite del revisore deve riusare il rapporto"
+    },
+    {
+      "id": "prove-come-contratto",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/engine-plan-tests.test.mjs",
+        "test/refactor-playbook.test.mjs",
+        "test/pack.test.mjs"
+      ],
+      "reason": "riconosce il passo piano da allowSkip, non richiede prove ai gate, non commetta alla prova e simula proofResult in reachesMerge"
+    },
+    {
+      "id": "prova-contratto-regressione-t90-16",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/engine-plan-tests.test.mjs",
+        "test/refactor-playbook.test.mjs",
+        "test/daemon-parallel.test.mjs",
+        "test/daemon-tests.test.mjs"
+      ],
+      "reason": "regressione t90-16: il piano riconosce il passo allowSkip, esclude gate e automatici dalle prove, non committa al passaggio della prova e non notifica blocked quando il passo torna in coda"
+    },
+    {
+      "id": "git-senza-path-regressione-t90-18",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/git-bin.test.mjs"
+      ],
+      "reason": "Controllo unit rosso t90-18 (spawnSync git ENOENT): test/git-bin.test.mjs deve passare con PATH ripulito, con GIT risolto all'avvio in src/git.mjs"
+    },
+    {
+      "id": "prove-piano-isolate-e-requeue-t90-28",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/tests-declared.test.mjs",
+        "test/daemon-parallel.test.mjs",
+        "test/engine-plan-tests.test.mjs"
+      ],
+      "reason": "t90-128: pin DNS aggregato in un solo --resolve per URL dual-stack, IPv6 tra parentesi"
+    },
+    {
       "id": "unit-launcher-git-path",
       "stage": "unit",
       "command": ["node", "test/helpers/engine-git-path-check.mjs"],

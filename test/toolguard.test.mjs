@@ -236,3 +236,11 @@ test("timer vero: il limite scatta e chiude, senza aspettare minuti", { timeout:
   await new Promise((r) => setTimeout(r, 300));
   assert.deepEqual(quiet, [], "finito prima del limite: niente da chiudere");
 });
+
+import { wasteReason } from "../src/toolguard.mjs";
+test("find sul disco intero si rifiuta, quello nel progetto no", () => {
+  assert.ok(wasteReason("find / -name x"));
+  assert.ok(wasteReason("cd a && find ~ -type f"));
+  assert.equal(wasteReason("find . -name x"), null);
+  assert.equal(wasteReason("find src -name '*.mjs'"), null);
+});

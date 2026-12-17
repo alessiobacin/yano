@@ -26,7 +26,7 @@ export const ORCHESTRATOR = { workspace: "yano", extensions: ["caveman"] };
 // Gli strumenti dell'orchestratore: elenco chiuso, senza strumenti base di pi. `--tools` sostituisce
 // l'intera selezione, quindi qui c'è tutto ciò che gli è concesso (contratto v30, §A2).
 export const ORCHESTRATOR_TOOLS = [
-  "yano_teams", "yano_status", "yano_queue", "yano_health", "yano_create_task", "yano_choice", "yano_retry",
+  "yano_teams", "yano_status", "yano_queue", "yano_health", "yano_create_task", "yano_choice", "yano_retry", "yano_extend",
   "yano_approve", "yano_close", "yano_recurring", "yano_projects", "yano_git", "yano_service", "yano_logs",
   "yano_design", "yano_team_import", "yano_app", "yano_app_environments",
 ];

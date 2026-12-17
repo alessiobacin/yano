@@ -24,7 +24,7 @@
 #    toolchain 1.97.0, componenti rustfmt e clippy), in una cartella HOME isolata, seguito da
 #    build, run, test, fmt e clippy su un progetto Cargo minimo. Output sotto, non ritoccato.
 #
-# Contratto: docs/api-contract.md §"Contratto v39", §F.6.
+# Contratto: docs/api-contract.md §"Contratto v40", §F.6.
 
 ## A. Il Dockerfile che il builder genera per dependencies.rust = "1.97.0"
 

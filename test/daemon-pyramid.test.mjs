@@ -1,5 +1,6 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -169,7 +170,7 @@ test("la consegna del piano non avvia la piramide", { timeout: 30_000 }, async (
   const created = await daemon.external.create({ project: dir, title: "solo piano", team: "dev", development: "approfondito" });
   const task = daemon.tasks.get(created.id);
   const [role] = Object.entries(task.assignments).find(([, a]) => a.step === "plan");
-  const answer = await busRequest(bus, { op: "submit", taskId: created.id, role, result: { assignmentId: task.assignments[role].id, verdict: "done", summary: "ok plan", files: ["src/plan.txt"], frontend: "app", paths: ["src/"] } }, 5000);
+  const answer = await busRequest(bus, { op: "submit", taskId: created.id, role, result: { assignmentId: task.assignments[role].id, verdict: "done", summary: "ok plan", files: ["src/plan.txt"], frontend: "app", paths: ["src/"], tests: playbookProofs(daemon.tasks.get(created.id).playbook) } }, 5000);
   assert.equal(answer.ok, true, JSON.stringify(answer));
   assert.equal(task.pyramid, undefined);
   assert.notEqual(task.steps.plan.needsCheck, true);

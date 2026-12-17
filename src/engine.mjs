@@ -8,6 +8,7 @@ import { normalizeMany, overlap } from "./paths.mjs";
 import { entries as memoryEntries, section as memorySection } from "./memory.mjs";
 import { fileFor as diaryFile } from "./diary.mjs";
 import * as celeris from "./celeris.mjs";
+import { proofIssue, validProof } from "./tests.mjs";
 // Motore del playbook: funzioni pure, nessun LLM e nessun I/O.
 // Ogni operazione muta il task e restituisce gli effetti da eseguire.
 // Stati di un passo: pending, queued, working, review_queued, reviewing,
@@ -15,7 +16,7 @@ import * as celeris from "./celeris.mjs";
 // approval, gate_failed, done, blocked.
 // Nessuna conferma a metà strada: l'accordo con l'utente avviene prima di creare il task.
 
-const BUSY = new Set(["working", "reviewing", "escalating", "fixing", "judging"]);
+const BUSY = new Set(["working", "reviewing", "escalating", "fixing", "judging", "waiting_proof"]);
 
 // Un task della coda occupa un posto se sta girando e non è fermo in attesa di qualcuno:
 // bloccato o con una domanda aperta lascia partire le altre voci (contratto v12, C4).
@@ -45,6 +46,18 @@ export function createTask(playbook, meta) {
 
 const def = (task, id) => task.playbook.steps.find((s) => s.id === id);
 const maxRounds = (task) => task.playbook.maxRounds ?? 3;
+// Consegne di lavoro totali di un passo (mai azzerate): oltre, niente altri giri senza una decisione del capo.
+export const MAX_DELIVERIES = 6;
+export const GATE_INFERENCES = 40;
+// Decisione del capo (CTO) a giri esauriti o a tetto raggiunto: CHIUDI, DIVIDI o PROSEGUI (+ "PROROGA +NM").
+export function parseDecision(text) {
+  const m = /^\W*(CHIUDI|DIVIDI|PROSEGUI)\b/i.exec(String(text ?? ""));
+  return m ? m[1].toLowerCase() : "prosegui";
+}
+export function extensionOf(text) {
+  const m = /PROROGA\s*\+?\s*(\d+(?:[.,]\d+)?)\s*M\b/i.exec(String(text ?? ""));
+  return m ? Math.round(Number(m[1].replace(",", ".")) * 1_000_000) : 0;
+}
 const gatesOf = (task) => task.playbook.steps.filter((d) => d.kind === "gate");
 // Ogni gate ha la sua porta: i gate del playbook sono indici del task (i task occupano slot da 10).
 export const portFor = (task, id) => {
@@ -57,6 +70,8 @@ const satisfied = (task, id) =>
 const log = (task, text) => task.log.push({ at: new Date().toISOString(), text });
 const FRONTEND_KINDS = ["app", "vetrina", "rifacimento", "nessuna"];
 const planStep = (task) => task.playbook.steps.find((s) => s.allowSkip)?.id;
+// Prove valgono solo per i passi di lavoro che producono codice: non gate, non automatici.
+const proofSteps = (task, skip = []) => task.playbook.steps.filter((s) => !s.type && s.kind !== "gate" && !s.allowSkip && s.id !== planStep(task) && !skip.includes(s.id));
 // Finché il gate non ha confrontato i percorsi, solo il piano lavora (contratto v17, B).
 const held = (task, id) => id !== planStep(task) && (!!task.paused || (Array.isArray(task.paths) && task.admitted !== true));
 export const frontendKindOf = (task) => (planStep(task) ? task.steps[planStep(task)].frontendKind ?? null : null);
@@ -87,6 +102,7 @@ function roleFor(task, id) {
   if (step.status === "judgment_queued" || step.status === "judging") return judgmentRole(task, id);
   if (step.status.startsWith("escalat") || step.status.startsWith("fix")) return task.playbook.escalateTo;
   if (step.status === "review_queued" || step.status === "reviewing") return def(task, id).review;
+  if (step.status === "waiting_proof") return null;
   return def(task, id).role;
 }
 
@@ -231,7 +247,8 @@ export function sendBack(task, id, feedback) {
   step.skipped = false;
   step.round += 1;
   step.feedback.push(feedback);
-  if (step.round <= maxRounds(task)) {
+  const tooMany = (step.deliveries ?? 0) >= MAX_DELIVERIES;
+  if (step.round <= maxRounds(task) && !tooMany) {
     // Seconda bocciatura: prima di riprovare si consulta l'advisor.
     if (task.advisor && step.round >= 2) {
       step.advise = `bocciato ${step.round} volte: ${feedback}`;
@@ -240,13 +257,16 @@ export function sendBack(task, id, feedback) {
     step.status = "queued";
     return [];
   }
-  if (!task.advisor && step.escalations === 0 && task.playbook.escalateTo && def(task, id).role !== task.playbook.escalateTo) {
+  // A giri esauriti decide sempre il capo (anche con l'advisor attivo): chiude, divide o prosegue.
+  if (step.escalations === 0 && task.playbook.escalateTo && def(task, id).role !== task.playbook.escalateTo) {
     step.status = "escalate_queued";
-    shadow(task, step, "route", `Passo "${id}": giri di correzione esauriti, feedback: ${feedback}`);
+    step.escalateWhy = tooMany ? `${step.deliveries} consegne di lavoro su questo passo` : "giri di correzione esauriti";
+    shadow(task, step, "route", `Passo "${id}": ${step.escalateWhy}, feedback: ${feedback}`);
     return [];
   }
   step.status = "blocked";
-  return [{ type: "notify", event: "blocked", step: id, reason: `giri di correzione esauriti: ${feedback}` }];
+  step.blockedBy = { kind: tooMany ? "deliveries" : "rounds", at: new Date().toISOString() };
+  return [{ type: "notify", event: "blocked", step: id, reason: `${tooMany ? "troppe consegne di lavoro" : "giri di correzione esauriti"}: ${feedback}` }];
 }
 
 const sha256 = (text) => crypto.createHash("sha256").update(text).digest("hex");
@@ -539,9 +559,14 @@ export function gateRelease(task) {
     const step = task.steps[g.id];
     const defects = step.defects ?? [];
     memo.push(...memoryEntries.defects(task, defects.map((x) => ({ ...x, role: def(task, x.step)?.role }))));
-    for (const x of defects) byStep.set(x.step, [...(byStep.get(x.step) ?? []), `${g.title ?? g.id.toUpperCase()}: ${x.text}`]);
+    // Un passo già chiuso dal capo non torna indietro: i difetti nuovi diventano lavoro successivo.
+    const live = defects.filter((x) => !task.steps[x.step]?.closedByCto);
+    for (const x of defects.filter((y) => task.steps[y.step]?.closedByCto)) (task.followups ??= []).push({ step: x.step, by: g.id, text: x.text.slice(0, 600), at: new Date().toISOString() });
+    for (const x of live) byStep.set(x.step, [...(byStep.get(x.step) ?? []), `${g.title ?? g.id.toUpperCase()}: ${x.text}`]);
+    // Memoria dei difetti già segnalati: il giro dopo il controllo verifica quelli, non rilegge tutto.
+    step.pastDefects = [...(step.pastDefects ?? []), ...defects.map((x) => x.text.slice(0, 300))].slice(-10);
     step.defects = [];
-    step.status = "pending";
+    step.status = live.length || !defects.length ? "pending" : "done";
   }
   const effects = resetDownstream(task, [...byStep.keys()]);
   // Un solo sendBack per passo da correggere, con il testo di ogni controllo.
@@ -555,8 +580,11 @@ export function gateRelease(task) {
 
 // Chi controlla deve essere un altro modello: si confrontano quelli che hanno risposto davvero.
 function independent(task, ids, checker, { lead = false } = {}) {
-  if (task.models?.mode === "solo") return ids.every((id) => task.steps[id].authorModels?.length && checker.length);
-  return ids.every((id) => {
+  // In solo non si confrontano i modelli: basta che qualcuno controlli (anche se di chi ha lavorato non c'è traccia).
+  if (task.models?.mode === "solo") return checker.length > 0;
+  // Un passo senza autori (merge, piano chiuso dal capo, passi saltati) non ha chi confrontare: non rende impossibile il controllo degli altri.
+  const withAuthors = ids.filter((id) => task.steps[id].authorModels?.length);
+  return withAuthors.length > 0 && withAuthors.every((id) => {
     const { authorModels, advisorModels = [] } = task.steps[id];
     // Chi controlla non deve essere nemmeno l'advisor: approverebbe un'idea sua. Fa eccezione il capo
     // del team (escalateTo), che per scelta può usare lo stesso modello dell'advisor; l'autore mai.
@@ -678,7 +706,8 @@ export function modelTaskCheck(task, { role, model, managers = [] } = {}) {
   if (task.status !== "running") return { ok: false, error: `il task ${task.id} non è in corso (stato: ${task.status})` };
   const controls = controlRoles(task);
   const lead = task.playbook.escalateTo;
-  const inConflict = controls.filter((c) => checkerHits(task, c.checks, "authorModels", c.role).length);
+  // Un controllore in conflitto con gli autori O con l'advisor del passo (stessa regola di `independent()`): prima il secondo caso non si poteva correggere.
+  const inConflict = controls.filter((c) => checkerHits(task, c.checks, "authorModels", c.role).length || (c.role !== lead && checkerHits(task, c.checks, "advisorModels", c.role).length));
   let roles;
   if (role) {
     if (!controls.some((c) => c.role === role)) return { ok: false, error: `ruolo non di controllo: ${role} (controllori: ${controls.map((c) => c.role).join(", ")})` };
@@ -734,6 +763,20 @@ export function applyModelTask(task, { roles, model, by = "coordinatore" }) {
     restart.push({ role, step });
   }
   return { changed: roles, restart };
+}
+
+/**
+ * Ingresso esplicito nella modalità "solo" (decisione del proprietario, registrata): il controllo di indipendenza
+ * non blocca più il task. Quando tornano modelli indipendenti `leaveSolo` rimette le regole.
+ */
+export function enterSolo(task, { by = "proprietario", reason = "" } = {}) {
+  if (task.status !== "running") return { ok: false, error: "il task non è in corso", effects: [] };
+  if (!String(reason).trim()) return { ok: false, error: "serve il motivo", effects: [] };
+  if (task.models?.mode === "solo") return { ok: false, error: "il task è già in modalità solo", effects: [] };
+  task.models = { ...(task.models ?? {}), mode: "solo" };
+  record(task, { type: "models", text: `modalità solo richiesta da ${by}: ${reason}` });
+  log(task, `modalità solo (${by}): ${reason}`);
+  return { ok: true, effects: [] };
 }
 
 /**
@@ -890,7 +933,57 @@ export function visualApplicable(task) {
   return files.some((f) => UI_FILE.some((re) => re.test(f)));
 }
 
-export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], frontend, paths, visual = [], suppressions, findings: notes, usage, tools, actions, errors, oldBugs, suite, differences, unfreeze }) {
+const proofError = (t, e) => {
+  if (!e || typeof e !== "object" || Array.isArray(e) || !e.step || !e.command || !e.expected) return `prova non valida per ${e?.step ?? "?"}: servono step, command e expected`;
+  const s = String(e.step);
+  const d = def(t, s);
+  if (!proofSteps(t).some((p) => p.id === s) || !t.steps[s]) return `prova non valida per ${s}: passo sconosciuto`;
+  if (!validProof(e)) return `prova non valida per ${s}: ${proofIssue(e) === "expected" ? "expected" : "comando"} non valido`;
+  return null;
+};
+
+export function normalizeProofs(task, tests, skip) {
+  if (!Array.isArray(tests)) return { error: null, tests: undefined };
+  if (tests.length > 20) return { error: "prova non valida: massimo 20 voci" };
+  const seen = new Set();
+  for (const e of tests) {
+    const err = proofError(task, e);
+    if (err) return { error: err };
+    if (seen.has(e.step)) return { error: `prova non valida per ${e.step}: duplicato` };
+    seen.add(e.step);
+    if ((skip ?? []).includes(e.step)) return { error: `prova non valida per ${e.step}: passo saltato` };
+  }
+  return { error: null, tests: [...tests].sort((a, b) => String(a.step).localeCompare(String(b.step))).map((e) => ({ step: e.step, command: e.command.trim(), expected: e.expected.trim() })) };
+}
+
+// Il rapporto lo produce il motore: l'agente non può chiudere il passo scrivendolo.
+export function proofResult(task, id, { report, by } = {}) {
+  const step = task.steps[id];
+  const entry = planStep(task) ? task.steps[planStep(task)].tests?.find((t) => t.step === id) : null;
+  if (!step || step.status !== "waiting_proof" || !entry || by) return { ok: false, error: "prova non in attesa", effects: [] };
+  if (!report || typeof report !== "object" || Array.isArray(report) || report.step !== entry.step || report.command !== entry.command || report.expected !== entry.expected || report.exitCode !== 0 || typeof report.output !== "string") {
+    record(task, { type: "proof", step: id, verdict: "failed", summary: "prova non conforme" });
+    const effects = sendBack(task, id, "Prova non conforme: il rapporto del motore non corrisponde a quanto dichiarato nel piano o non è riuscito.");
+    log(task, `${id}: prova non conforme, torna all'agente`);
+    return { ok: false, error: "prova non conforme", effects: [...effects, ...schedule(task)] };
+  }
+  const d = def(task, id);
+  const effects = [];
+  if (d.review) step.status = "review_queued";
+  else if (d.perBlock) {
+    effects.push({ type: "commit", step: id, files: step.files });
+    advanceBlock(task, id);
+  } else {
+    step.status = "done";
+    effects.push({ type: "commit", step: id, files: step.files });
+  }
+  step.proof = { at: new Date().toISOString(), command: report.command, exitCode: 0, output: String(report.output).slice(0, 4000) };
+  log(task, `${id}: prova conforme (${entry.command})`);
+  record(task, { type: "proof", step: id, verdict: "passed", summary: entry.command });
+  return { ok: true, effects: [...effects, ...schedule(task)] };
+}
+
+export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], frontend, paths, tests, visual = [], suppressions, findings: notes, followups, blockedKind, usage, tools, actions, errors, oldBugs, suite, differences, unfreeze }) {
   const a = task.assignments[role];
   if (task.status !== "running" || !a || a.id !== assignmentId) return { ok: false, error: "incarico non attivo", effects: [] };
   const id = a.step;
@@ -924,6 +1017,8 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     record(task, { ...entry, type: "blocked", text: summary });
     delete task.assignments[role];
     step.status = "blocked";
+    step.blockedPhase = a.kind;
+    if (blockedKind) step.blockedBy = { kind: blockedKind, at: new Date().toISOString() };
     log(task, `${role} bloccato su ${id}: ${summary}`);
     return { ok: true, effects: [{ type: "notify", event: "blocked", step: id, reason: summary }, ...schedule(task)] };
   }
@@ -932,6 +1027,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     count();
     delete task.assignments[role];
     step.status = "blocked";
+    step.blockedPhase = a.kind;
     record(task, { ...entry, type: "question", text: summary });
     log(task, `${role} chiede una decisione su ${id}: ${summary}`);
     return { ok: true, effects: [{ type: "notify", event: "question", step: id, reason: summary }, ...schedule(task)] };
@@ -972,6 +1068,10 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     texts = blocking.map((f) => String(f.text).trim());
     touchups = notes.filter((f) => !f.blocking).map((f) => String(f.text).trim());
   }
+  if (followups !== undefined) {
+    if (a.kind !== "review" && a.kind !== "gate") return { ok: false, error: "followups vale solo nei controlli (review e gate)", effects: [] };
+    if (!Array.isArray(followups) || followups.some((x) => !String(x ?? "").trim())) return { ok: false, error: "followups: elenco di testi non vuoti", effects: [] };
+  }
   if (verdict === "changes_requested" && !notes?.length && !summary.trim()) return { ok: false, error: "elenca i difetti in summary", effects: [] };
   if (verdict === "failed") {
     const bad = defects.filter((x) => !d.fixes?.includes(x.step));
@@ -1009,6 +1109,15 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   }
   const frontendKind = needsFrontend && (frontend !== undefined || skip.includes("frontend")) ? (skip.includes("frontend") ? "nessuna" : frontend) : undefined;
   if (frontendKind) entry.frontend = frontendKind;
+  if (tests !== undefined && a.kind !== "work") return { ok: false, error: "tests vale solo quando consegni il piano", effects: [] };
+  const normalized = tests !== undefined ? normalizeProofs(task, tests, skip) : { error: null };
+  if (normalized.error) return { ok: false, error: normalized.error, effects: [] };
+  if (a.kind === "work" && d.allowSkip) {
+    const working = proofSteps(task, skip);
+    const missing = working.find((s) => !normalized.tests?.some((t) => t.step === s.id));
+    if (missing) return { ok: false, error: `manca la prova per il passo ${missing.id} del piano`, effects: [] };
+  }
+  if (normalized.tests) entry.tests = normalized.tests;
   // La QA visuale non supera se stessa: chi giudica deve dare un verdetto motivato per ogni rilievo.
   const findings = a.kind === "gate" ? (d.needs ?? []).flatMap((n) => (def(task, n)?.type === "visual" ? task.steps[n].findings ?? [] : [])) : [];
   const verdicts = visual.filter((v) => v && typeof v.id === "string");
@@ -1051,6 +1160,9 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   // Il consumo si somma sul passo: somma dei giri, contesto massimo, compattazioni comprese.
   count();
   record(task, { ...entry, type: "deliver", verdict, summary, files, defects });
+  // Rilievi nuovi su codice che il task non ha toccato: non bocciano, diventano lavoro successivo.
+  for (const text of followups ?? []) (task.followups ??= []).push({ step: id, by: role, text: String(text).trim().slice(0, 600), at: new Date().toISOString() });
+  if (a.kind === "work" && verdict === "done") step.deliveries = (step.deliveries ?? 0) + 1;
   // I verdetti della QA visuale restano nel diario, uno per rilievo.
   for (const v of verdicts) {
     if (findings.length) record(task, { type: "visual", role, step: id, text: `Rilievo ${v.id}: ${v.verdict === "true" ? "vero" : "falso"} — ${v.reason}` });
@@ -1066,6 +1178,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
 
   if (a.kind === "work") {
     if (d.allowSkip) step.skip = skip;
+    if (normalized.tests) step.tests = normalized.tests;
     if (declared) step.paths = declared;
     if (frontendKind) step.frontendKind = frontendKind;
     step.summary = summary;
@@ -1078,7 +1191,11 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
       record(task, { type: "bug", step: id, role, text: bugs.map((b) => b.id).join(", ") });
       effects.push({ type: "notify", event: "bugs", step: id });
     }
-    if (d.perBlock) {
+    const needsProof = !!task.steps[planStep(task)]?.tests?.some((t) => t.step === id);
+    if (needsProof) {
+      step.status = "waiting_proof";
+      effects.push({ type: "prove", step: id, tests: task.steps[planStep(task)].tests.filter((t) => t.step === id) });
+    } else if (d.perBlock) {
       if (d.review) step.status = "review_queued";
       else {
         effects.push({ type: "commit", step: id, files: step.files });
@@ -1139,6 +1256,10 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
           task.admitted = false;
           log(task, `percorsi dichiarati: ${step.paths.length} (${step.paths.slice(0, 5).join(", ")}${step.paths.length > 5 ? ", …" : ""})`);
         }
+        if (step.tests?.length) {
+          task.deliver = { ...(task.deliver ?? {}), tests: step.tests };
+          log(task, `prove dichiarate: ${step.tests.length}`);
+        }
         // Il salto vale solo dopo che il revisore del piano lo ha approvato.
         for (const s of step.skip ?? []) {
           Object.assign(task.steps[s], { status: "done", skipped: true, summary: `Passo saltato: non serve per questo task (vedi il piano).` });
@@ -1191,10 +1312,30 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
       effects.push({ type: "notify", event: "approval", step: id, reason: "eccezioni alla scansione da approvare" });
     }
   } else {
+    // Decisione del capo: chiude (i difetti residui diventano lavoro successivo), divide, o prosegue (con proroga motivata).
+    const decision = parseDecision(summary);
     step.escalations += 1;
     step.round = 0;
     step.feedback.push(`Indicazioni ${role}: ${summary}`);
-    step.status = "queued";
+    record(task, { type: "decision", role, step: id, text: `${decision}: ${summary.slice(0, 300)}` });
+    delete step.escalateWhy;
+    if (decision === "chiudi") {
+      step.closedByCto = true;
+      (task.followups ??= []).push({ step: id, by: role, text: `chiuso dal capo con difetti residui: ${summary.slice(0, 500)}`, at: new Date().toISOString() });
+      step.status = "done";
+      effects.push({ type: "commit", step: id, files: step.files });
+      effects.push({ type: "notify", event: "followups", step: id, reason: summary.slice(0, 400) });
+    } else if (decision === "dividi") {
+      step.status = "blocked";
+      step.blockedBy = { kind: "split", at: new Date().toISOString() };
+      effects.push({ type: "notify", event: "split", step: id, reason: summary.slice(0, 600) });
+    } else {
+      const phase = step.resumePhase;
+      delete step.resumePhase;
+      step.status = phase === "review" ? "review_queued" : "queued";
+      const grant = extensionOf(summary);
+      if (grant) effects.push({ type: "extend", tokens: grant, step: id, by: role, reason: summary.slice(0, 300) });
+    }
   }
   // Una consulenza che ha sbloccato il passo è la lezione che serve la prossima volta.
   if (a.kind === "work" && verdict === "done" && step.advisorModels?.length) {
@@ -1740,8 +1881,27 @@ export function parseReviewAnswer(text) {
 
 // Riprende i passi bloccati; note porta la decisione o l'indicazione a chi lavora.
 // Un passo fermato dal controllo non indipendente riparte dal controllo, non dal lavoro (v38, §D).
-export function retry(task, note) {
-  const blocked = Object.entries(task.steps).filter(([, s]) => s.status === "blocked");
+// Blocchi che aspettano una decisione, non il tempo: la ripresa automatica non li tocca.
+export const HOLD_KINDS = new Set(["cap", "split", "rounds", "deliveries"]);
+
+// Un passo bloccato passa al capo: decide se chiudere, dividere o proseguire (con proroga motivata).
+export function escalateBlocked(task, id, why) {
+  const step = task.steps[id];
+  const lead = task.playbook.escalateTo;
+  if (!step || step.status !== "blocked") return { ok: false, error: "il passo non è bloccato", effects: [] };
+  if (!lead || def(task, id).role === lead) return { ok: false, error: "nessun capo a cui passare la decisione", effects: [] };
+  step.resumePhase = step.blockedPhase;
+  step.status = "escalate_queued";
+  step.escalateWhy = String(why ?? "").slice(0, 300);
+  delete step.blockedBy;
+  delete step.blockedPhase;
+  record(task, { type: "escalation", step: id, text: step.escalateWhy });
+  log(task, `${id}: decisione al capo — ${step.escalateWhy}`);
+  return { ok: true, effects: schedule(task) };
+}
+
+export function retry(task, note, { auto = false } = {}) {
+  const blocked = Object.entries(task.steps).filter(([, s]) => s.status === "blocked" && !(auto && HOLD_KINDS.has(s.blockedBy?.kind)));
   if (!blocked.length) return { ok: false, error: "nessun passo bloccato", effects: [] };
   // O tutti o niente: un conflitto ancora aperto non tocca nemmeno gli altri passi bloccati.
   for (const [id] of blocked) {
@@ -1756,8 +1916,15 @@ export function retry(task, note) {
   for (const [id, s] of blocked) {
     const d = def(task, id);
     const b = independenceBlock(task, id);
-    const status = b ? (b.control === "gate" ? "pending" : "review_queued") : d.type === "merge" || ENGINE_TYPES.has(d.type) ? "pending" : "queued";
-    Object.assign(s, { status, round: 0, escalations: 0 });
+    // Il passo riprende dalla fase in cui si era fermato: una review fermata non rimanda il lavoro all'autore.
+    const phase = s.blockedPhase;
+    const resumed = phase === "review" ? "review_queued" : phase === "escalation" ? "escalate_queued" : phase === "judgment" ? "judgment_queued" : "queued";
+    const status = b ? (b.control === "gate" ? "pending" : "review_queued") : d.type === "merge" || ENGINE_TYPES.has(d.type) ? "pending" : resumed;
+    // I giri si azzerano solo per una decisione di chi comanda; una ripresa automatica non regala altri giri.
+    if (auto) s.status = status;
+    else Object.assign(s, { status, round: 0, escalations: 0 });
+    delete s.blockedPhase;
+    if (s.blockedBy && s.blockedBy.kind !== "independence") delete s.blockedBy;
     if (b) {
       delete s.blockedBy;
       delete s.blockReason;
@@ -1901,12 +2068,20 @@ export { managerUse, managerLine } from "./usage.mjs";
 // La ricetta è cambiata (escalation): il daemon riprende la schedulazione da qui.
 export const reschedule = (task) => schedule(task);
 
+// Un riavvio fra consegna e prova non lasci il passo fermo in waiting_proof: torna all'agente.
+export const recoverProofWaits = (task) => {
+  const effects = [];
+  for (const step of Object.values(task.steps ?? {})) if (step.status === "waiting_proof") step.status = "queued";
+  return [...effects, ...schedule(task)];
+};
+
 export function summarize(task) {
   return {
     id: task.id,
     title: task.title,
     team: task.team,
     status: task.status,
+    ...((task.followups ?? []).length ? { followups: task.followups.slice(-20) } : {}),
     ...(task.development ? { development: task.development } : {}),
     worktree: task.worktree,
     ...(task.box ? { container: `yano-${task.team}`, project: task.root } : {}),
@@ -2024,7 +2199,12 @@ export function brief(task, a, pkg, mems = []) {
     a.kind === "cleanup" ? `Prima del merge nel worktree ci sono file non committati:\n${step.fix.detail}\nOccupatene tu: i file che servono al progetto elencali in files (li committa yano); gli altri cancellali oppure aggiungili a .gitignore (ed elenca .gitignore in files). Ciò che sta in consegne/ sono risultati del task: non si cancella mai, anche se si può rigenerare.`
     : a.kind === "conflict" ? `Il merge di ${task.base} nel branch del task va in conflitto:\n${step.fix.detail}\nNel worktree esegui "git merge ${task.base}", risolvi i conflitti, verifica e chiudi il merge con git commit (solo in questo caso il commit lo fai tu).`
     : a.kind === "review" ? [`Controlla il lavoro del passo "${a.step}", fatto da un altro agente. Non modificare nulla.`, d.reviewGoal ?? "", `Classifica ogni rilievo in findings di yano_submit: [{text, blocking}]. blocking true (bloccante) solo per un difetto riprodotto, una falla di sicurezza, una perdita di dati o un criterio di accettazione mancato, e allora il verdetto è changes_requested. Ogni altro rilievo è blocking false (ritocco): resta nel diario e non rimanda indietro il passo (si applica al giro successivo, se c'è), e con soli ritocchi il verdetto è approved.`, step.skip?.length ? `Chi ha pianificato propone di saltare: ${step.skip.join(", ")}. Boccia se uno di questi passi serve davvero.` : "", step.files.length ? `File consegnati: ${step.files.join(", ")}` : d.type === "merge" ? "Guarda l'ultimo intervento con git log -p -3 e git status. Il merge nel branch del progetto lo esegue yano dopo la tua approvazione: che non sia ancora avvenuto è normale." : "", `Consegna (dichiarazione dell'autore, non è una prova: verificala sul diff e sui test): ${step.summary}`].filter(Boolean).join("\n") : d.goal,
-    a.kind === "escalation" ? `Il passo non passa la review. Scrivi indicazioni precise per chi lo realizza.` : "",
+    a.kind === "escalation" ? [`Il passo non si chiude (${step.escalateWhy ?? "giri di correzione esauriti"}). Sei il capo: decidi, non rifare il lavoro. Apri summary con UNA di queste parole:`,
+      `CHIUDI — il lavoro è abbastanza buono: i difetti residui diventano lavoro successivo (elencali, ognuno con file e riga).`,
+      `DIVIDI — il compito è troppo grande o gira in cerchio: scrivi i task più piccoli da creare (titolo e brief di ciascuno) e cosa tenere di questo.`,
+      `PROSEGUI — manca poco e il lavoro è chiaro: indicazioni precise per un ultimo giro e, se serve, "PROROGA +NM" (N milioni di token, al massimo 10, motivata).`,
+      task.capAdvice?.text ? `Parere dell'advisor (${task.capAdvice.verdict}): ${task.capAdvice.text}` : "",
+      (task.followups ?? []).length ? `Lavoro successivo già accumulato: ${task.followups.length} voci.` : ""].filter(Boolean).join("\n") : "",
   ];
   if (task.credentials?.length) lines.push(`Credenziali richieste e verificate: ${task.credentials.join(", ")}.`);
   if (task.pending?.kind === "credentials") {
@@ -2073,9 +2253,21 @@ export function brief(task, a, pkg, mems = []) {
   }
   // In sviluppo solo i test dei file toccati; il pacchetto lo riceve chi controlla.
   if (a.kind === "work" && a.step === task.playbook.steps[0]?.id) lines.push(`Nel piano dichiara l'ambito della QA visuale in una riga: "QA visuale: solo desktop", "QA visuale: solo mobile" oppure "QA visuale: completo".`);
+  const proof = task.steps[planStep(task)]?.tests?.find((t) => t.step === a.step);
+  if (a.kind === "work" && step.status === "waiting_proof") lines.push(`Consegna ricevuta: il passo aspetta la prova dichiarata nel piano — ${proof?.command ?? "comando mancante"}. Il rapporto lo esegue e lo scrive il motore: non scriverlo tu.`);
+  if (proof && a.step !== planStep(task)) lines.push(`Prova dichiarata nel piano per questo passo: ${proof.command} — esito atteso: ${proof.expected}.`);
+  if (a.kind === "review" && d.allowSkip) lines.push(`Ogni passo di lavoro non saltato deve avere una prova in tests: command (node, npm o curl, senza concatenazioni) e expected. Senza prove il piano non si chiude.`);
+  if (a.kind === "review" && d.allowSkip && task.steps[planStep(task)]?.tests?.length) lines.push(`Prove dichiarate dal piano: ${task.steps[planStep(task)].tests.map((t) => `${t.step}: ${t.command} → ${t.expected}`).join("; ")}.`);
   if (a.kind === "work") lines.push(`Esegui solo i test dei file che tocchi: la suite intera la esegue il motore.`);
   // Un task senza interfaccia non si prova col browser: la QA usa script, comandi o API.
   if (a.kind === "gate" && !visualApplicable(task)) lines.push(`Questo task non ha interfaccia: prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.`);
+  // Giri successivi di un controllo: solo i difetti già segnalati e le righe cambiate, non il diff intero da capo.
+  if ((a.kind === "review" || a.kind === "gate") && ((step.pastDefects ?? []).length || (a.kind === "review" && step.round > 0))) {
+    const past = a.kind === "gate" ? step.pastDefects ?? [] : step.feedback.slice(-3);
+    lines.push(``, `CONTROLLO DI SEGUITO (non è il primo giro). Non rileggere tutto il diff da capo. Verifica solo: (1) che questi difetti già segnalati siano chiusi:`, ...past.map((p) => `- ${p}`),
+      `(2) che le righe cambiate dall'ultimo controllo non abbiano introdotto regressioni${step.prevHead ? ` (git diff ${step.prevHead}..HEAD)` : ""}.`,
+      `Un rilievo nuovo su codice che il task non ha toccato NON è bloccante: mettilo in followups di yano_submit (lavoro successivo) e consegna comunque. Boccia solo per difetti dimostrati nelle righe cambiate o falle sfruttabili introdotte dal task. Non rilanciare la suite e non cercare nel disco (niente find /): massimo ${GATE_INFERENCES} inferenze.`);
+  }
   lines.push(...packageLines(task, a, pkg));
   if (d.role !== a.role && a.kind !== "review") lines.push(`Ruolo originale: ${d.role}.`);
   if (step.feedback.length) lines.push(``, `Da correggere (più recente in fondo):`, ...step.feedback.slice(-3).map((f) => `- ${f}`));

@@ -77,6 +77,7 @@ yano design list             marchi ammessi, commit fissato, versione dell'estra
 yano design brand <marchio> [--project <cartella>] [--team dev]
 yano design ref <url>       [--project <cartella>] [--team dev]
 yano retry <task> ["nota"]   riprende i passi bloccati
+yano solo <task> "motivo"   modalità solo: il controllo di indipendenza non blocca il task
 yano waive <task> "motivo"   rinuncia alla QA visuale bloccata (resta NON ESEGUITA)
 yano extend <task> <NM> "motivo"   proroga il tetto di token del task (registrata) e riprende
 yano ok <task>               conferma la verifica e chiude il task
@@ -1862,7 +1863,10 @@ try {
     const t = parseTask(args);
     await engine({ op: "create", project: t.project === "-" ? undefined : path.resolve(t.project), title: t.title, description: t.description, team: t.team, playbook: t.playbook, ...(t.design ? { design: t.design } : {}), ...(t.development ? { development: t.development } : {}), ...(t.credentials ? { credentials: t.credentials } : {}), requestedBy: `${env.owner()} da terminale` });
   } else if (cmd === "retry") await engine({ op: "retry", taskId: a, note: b });
-  else if (cmd === "waive") {
+  else if (cmd === "solo") {
+    if (!a || !b) throw new Error('uso: yano solo <task> "motivo"');
+    await engine({ op: "solo", taskId: a, reason: args.slice(1).join(" "), by: `${env.owner()} da terminale` });
+  } else if (cmd === "waive") {
     if (!a || !b) throw new Error('uso: yano waive <task> "motivo"');
     await engine({ op: "skipVisual", taskId: a, reason: args.slice(1).join(" "), by: `${env.owner()} da terminale` });
   } else if (cmd === "extend") {

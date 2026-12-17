@@ -4,6 +4,7 @@
 // I test di questo file condividono un motore solo (YANO_HOME e YANO_BROKER si leggono all'import).
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { playbookProofs } from "./fixtures/proofs.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -118,7 +119,7 @@ const newTask = async (hook) => {
       const files = type === "work" ? [`${step}.txt`] : [];
       for (const f of files) fs.writeFileSync(path.join(task.worktree, f), step);
       const result = { assignmentId: m.assignmentId, verdict: VERDICT[type], summary: `ok ${step}`, files, models: [type === "review" || type === "gate" ? "b" : "a"] };
-      if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"] });
+      if (step === "plan" && type === "work") Object.assign(result, { frontend: "app", paths: ["src/"], tests: playbookProofs(live0.playbook, result.skip) });
       if (type === "judgment") result.suppressions = SUPPRESSIONS;
       await request(agent, { op: "submit", taskId: task.id, role: name, result }, 2000).catch(() => {});
     });

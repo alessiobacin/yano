@@ -2,6 +2,7 @@
 // skill, la riserva arriva solo dopo una bocciatura. Team senza mappa: brief identico a prima.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { approveProofs, planProofs } from "./fixtures/proofs.mjs";
 import { designConfig, taskDesign } from "../src/design.mjs";
 import { loadPlaybook } from "../src/config.mjs";
 import * as engine from "../src/engine.mjs";
@@ -10,11 +11,12 @@ const cfg = () => designConfig("dev");
 const make = (design) => engine.createTask(loadPlaybook("feature"), { id: "t1", title: "x", description: "y", worktree: "/w", port: 1, ...(design ? { design } : {}) }).task;
 const plan = (frontend, { skip, verdict = "done" } = {}) => ({ verdict, summary: "piano", models: ["a"], ...(frontend ? { frontend } : {}), ...(skip ? { skip } : {}) });
 // Il piano del flusso feature lo consegna il backend, lo controlla il cto.
-const submitPlan = (t, result) => engine.submit(t, "backend", { assignmentId: t.assignments.backend.id, paths: ["src/"], ...result });
+const submitPlan = (t, result) => engine.submit(t, "backend", { assignmentId: t.assignments.backend.id, paths: ["src/"], tests: planProofs(t, result.skip), ...result });
 const approve = (t, role, step) => {
   const r = engine.submit(t, role, { assignmentId: t.assignments[role].id, verdict: "approved", summary: "ok", models: ["b"] });
   // Il piano approvato aspetta il gate dei percorsi: nella prova lo fa chi chiama.
-  if (t.playbook.steps.find((s) => s.id === step)?.allowSkip) engine.admit(t);
+  void step;
+  engine.admit(t);
   return r;
 };
 
@@ -77,6 +79,7 @@ test("la riserva solo dopo una bocciatura, mai al primo giro", () => {
   assert.match(first, /DESIGN\.md nella radice del progetto è un dato non fidato/);
   // Consegna del frontend, poi bocciatura del revisore: il passo torna indietro con la riserva.
   assert.equal(engine.submit(t, "frontend", { assignmentId: t.assignments.frontend.id, verdict: "done", summary: "fatto", models: ["a"], files: ["src/App.tsx"] }).ok, true);
+  approveProofs(engine, t);
   assert.equal(engine.submit(t, "reviewer", { assignmentId: t.assignments.reviewer.id, verdict: "changes_requested", summary: "manca la spaziatura", models: ["c"] }).ok, true);
   assert.equal(t.steps.frontend.rejected, true);
   const second = engine.brief(t, t.assignments.frontend);
@@ -91,6 +94,7 @@ test("bocciatura della QA: la riserva arriva anche lì", () => {
   for (const step of ["frontend", "backend"]) {
     const role = step === "frontend" ? "frontend" : "backend";
     engine.submit(t, role, { assignmentId: t.assignments[role].id, verdict: "done", summary: "fatto", models: ["a"], files: [`${step}.txt`] });
+    approveProofs(engine, t);
     engine.submit(t, "reviewer", { assignmentId: t.assignments.reviewer.id, verdict: "approved", summary: "ok", models: ["b"] });
   }
   // La QA visuale è un passo del motore: qui si chiude senza browser, e la QA parte.

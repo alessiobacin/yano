@@ -60,7 +60,7 @@ function ipv6Private(ip) {
   return /^ff[0-9a-f]{0,2}:/.test(s); // multicast
 }
 
-const isPublicIp = (ip) => (net.isIP(ip) === 4 ? !ipv4Private(ip) : net.isIP(ip) === 6 ? !ipv6Private(ip) : false);
+export const isPublicIp = (ip) => (net.isIP(ip) === 4 ? !ipv4Private(ip) : net.isIP(ip) === 6 ? !ipv6Private(ip) : false);
 
 export async function publicUrl(url, { lookup = dns.promises.lookup } = {}) {
   const bad = () => new Error("url non valida: serve un indirizzo https pubblico");

@@ -1016,7 +1016,7 @@ funzionano senza altri pacchetti. Il cargo dir è intestato all'utente `node` ch
 registry e cache, quindi senza (`chown`) ogni build con una dipendenza fallirebbe per `Permission denied`.
 Una versione approssimativa (`1.97`) o un canale (`stable`) fermano il
 controllo con `versione rust non valida`. I componenti non si dichiarano: ci sono sempre. Senza `rust`
-il Dockerfile resta quello di prima (contratto v39 in `docs/api-contract.md`).
+il Dockerfile resta quello di prima (contratto v40 in `docs/api-contract.md`).
 
 Per dare una CLI in più a un agente: `yano cli add dev backend supabase "gestire il database"`.
 
