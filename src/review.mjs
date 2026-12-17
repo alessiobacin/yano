@@ -8,16 +8,13 @@ const FAMILY_TOKENS = [
 
 // Provider e routing non identificano il modello; le famiglie ignote non si presumono indipendenti.
 export function modelFamily(model) {
-  const value = String(model ?? "").trim().toLowerCase();
+  const value = String(model ?? "").trim().toLowerCase().replace(/@[^@]*$/, "");
   if (!value) return "unknown";
   const tokens = value.split(/[/:@]/).filter(Boolean);
   const routed = ["azure", "bedrock", "vertex", "openrouter", "opencode-go", "group", "custom"].includes(tokens[0]) ? tokens.slice(1) : tokens;
-  for (const token of routed) {
-    const found = FAMILY_TOKENS.find(([needle]) => token === needle || token.startsWith(`${needle}-`) || token.startsWith(`${needle}.`));
-    if (found) return found[1];
-  }
-  const explicit = routed[0]?.split(/[-.]/)[0];
-  return explicit || "unknown";
+  const leaf = routed.at(-1);
+  const found = FAMILY_TOKENS.find(([needle]) => leaf === needle || leaf?.startsWith(`${needle}-`) || leaf?.startsWith(`${needle}.`));
+  return found?.[1] ?? leaf ?? "unknown";
 }
 
 const distinct = (items) => [...new Set(items.filter(Boolean))];

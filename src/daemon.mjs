@@ -317,32 +317,35 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return engine.brief(task, a, pkg, mems);
   };
 
+  async function selectReviewModel(task, role) {
+    const a = task.assignments[role];
+    // Il revisore non eredita né il contesto né la famiglia dell'autore quando esiste un worker sano.
+    if (a?.kind !== "review" || a.reviewer?.assignmentId === a.id) return;
+    const configured = modelsOf(task).agents?.[role];
+    if (!configured || configured === AUTO_MODEL) return;
+    let served = [];
+    let listError;
+    try { served = await listServed(); } catch (err) { listError = err; }
+    const selected = await selectReviewer({
+      configured,
+      authorModels: task.steps?.[a.step]?.authorModels ?? [],
+      served,
+      isHealthy: modelUp,
+    });
+    if (listError && selected.reason !== "configured-different-family") {
+      selected.reason = "model-list-unavailable";
+      selected.detail = listError.message;
+    }
+    a.reviewer = { ...selected, assignmentId: a.id };
+    modelsOf(task).agents[role] = selected.model;
+    save(task);
+    log(`[${task.id}] review ${a.id}: ${selected.model} (${selected.family}), ${selected.reason}`);
+  }
+
   const dispatch = async (task, role) => {
     const a = task.assignments[role];
     if (!a) return;
-    // Il revisore non eredita né il contesto né la famiglia dell'autore quando esiste un worker sano.
-    if (a.kind === "review" && a.reviewer?.assignmentId !== a.id) {
-      const configured = modelsOf(task).agents?.[role];
-      if (configured && configured !== AUTO_MODEL) {
-        let served = [];
-        let listError;
-        try { served = await listServed(); } catch (err) { listError = err; }
-        const selected = await selectReviewer({
-          configured,
-          authorModels: task.steps?.[a.step]?.authorModels ?? [],
-          served,
-          isHealthy: modelUp,
-        });
-        if (listError && selected.reason !== "configured-different-family") {
-          selected.reason = "model-list-unavailable";
-          selected.detail = listError.message;
-        }
-        a.reviewer = { ...selected, assignmentId: a.id };
-        modelsOf(task).agents[role] = selected.model;
-        save(task);
-        log(`[${task.id}] review ${a.id}: ${selected.model} (${selected.family}), ${selected.reason}`);
-      }
-    }
+    await selectReviewModel(task, role);
     // Il cambio di modello per questo task (v38, §C.4): il marker si consuma al primo dispatch del
     // passo, quindi una sola riapertura, con la sessione del passo e il modello nuovo.
     const parked = task.pendingModels?.[role];
@@ -1425,6 +1428,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   async function spawnAgentInner(task, role) {
     const id = agentId(task, role);
     refuseStale(id);
+    // onDemand apre il processo prima del dispatch: la scelta deve precedere anche quel primo avvio.
+    await selectReviewModel(task, role);
     // Un ruolo senza modello esplicito non parte: né col routing automatico né senza `--model`.
     const model = modelsOf(task).agents?.[role];
     if (!model || model === AUTO_MODEL) throw Object.assign(new Error(`nessun modello per il ruolo ${role} del task ${task.id}: il lancio è rifiutato`), { noModel: true });

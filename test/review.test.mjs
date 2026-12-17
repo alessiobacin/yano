@@ -8,7 +8,9 @@ test("famiglia: provider, alias e versioni non cambiano l'identità", () => {
   assert.equal(modelFamily("opencode-go:deepseek-v4.1-flash"), "deepseek");
   assert.equal(modelFamily("group:kimi-k3.1-pro"), "moonshot");
   assert.equal(modelFamily("anthropic:claude-sonnet-4-5"), "anthropic");
-  assert.equal(modelFamily("custom:muse-spark-1.3"), "muse");
+  assert.equal(modelFamily("custom:muse-spark-1.3"), "muse-spark-1.3");
+  assert.equal(modelFamily("autore"), modelFamily("fornitore:autore"));
+  assert.notEqual(modelFamily("m/arch"), modelFamily("m/cto"));
   assert.equal(modelFamily(""), "unknown");
 });
 

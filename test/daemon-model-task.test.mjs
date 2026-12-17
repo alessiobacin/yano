@@ -119,8 +119,18 @@ const t63 = structuredClone(t62);
 t63.id = "t63";
 t63.assignments = { reviewer: { id: "t63-1", role: "reviewer", step: "backend", kind: "review" } };
 t63.steps.backend.authorModels = [MUSE, DEEP, KIMI, "group:altro-controllore"];
+// Anche chi parte su richiesta deve scegliere il modello prima di aprire il processo.
+const t64 = structuredClone(t59);
+t64.id = "t64";
+t64.onDemand = true;
+t64.assignments = {};
+t64.tabs = {};
+t64.models.agents.reviewer = KIMI;
+t64.steps.backend.authorModels = [KIMI, MUSE];
+t64.steps.backend.blockedPhase = "review";
+t64.steps.backend.blockReason = "review da ripetere";
 
-for (const task of [t59, t60, t61, t62, t63]) fs.writeFileSync(path.join(tasksDir, `${task.id}.json`), JSON.stringify(task, null, 2) + "\n");
+for (const task of [t59, t60, t61, t62, t63, t64]) fs.writeFileSync(path.join(tasksDir, `${task.id}.json`), JSON.stringify(task, null, 2) + "\n");
 const levelsFile = path.join(HOME, "levels.json");
 fs.writeFileSync(levelsFile, JSON.stringify({ version: 1, orchestrator: KIMI, manager: KIMI, workers: [MUSE, DEEP], advisor: KIMI }, null, 2) + "\n");
 const teamFile = path.join(teamDir("dev"), "team.json");
@@ -230,6 +240,14 @@ test("review: sceglie un worker sano di famiglia diversa e registra la scelta", 
   assert.equal(t.assignments.reviewer.reviewer.family, "moonshot");
   assert.equal(t.assignments.reviewer.reviewer.fallback, false);
   assert.equal(spawned.filter((s) => s.id === "t62.reviewer").at(-1).model, KIMI);
+});
+
+test("review onDemand: selezione prima del primo avvio", async () => {
+  const before = spawned.length;
+  await call({ op: "retry", taskId: "t64" });
+  const t = saved("t64");
+  assert.equal(t.models.agents.reviewer, DEEP);
+  assert.equal(spawned.slice(before).find((s) => s.id === "t64.reviewer")?.model, DEEP);
 });
 
 test("review: senza famiglie diverse sane conserva il configurato e dichiara il fallback", async () => {
