@@ -208,7 +208,8 @@ test("primo fallimento: la ricerca sul testo completo sopravvive al troncamento"
 console.log("not ok 3 - test/foo.test.mjs > nome rosso # duration_ms=123\\nEADDRINUSE");
 console.log("x".repeat(70 * 1024));
 console.log("riepilogo in coda: 1 fallimento");
-process.exit(1);
+// exitCode e non exit(): 140 KB su stdout in pipe non sono ancora scaricati e la coda si perde.
+process.exitCode = 1;
 `);
   await withCmd("node suite.mjs", async () => {
     const r = await ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false });
