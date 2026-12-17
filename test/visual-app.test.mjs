@@ -6,11 +6,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startApp, waitForApp } from "../src/visual/checks.mjs";
+import { freePort } from './ports.mjs';
 import { migrateStartCommand, startCommandError, setStartCommand, summarize } from "../src/engine.mjs";
 import { runVisual } from "../src/visual.mjs";
 
-const PORT = 3110;
-const URL_ = `http://127.0.0.1:${PORT}/`;
+// Ogni file ha porte effimere: la suite gira in parallelo senza collisioni.
+const PORT = await freePort();
+const url = () => `http://127.0.0.1:${PORT}/`;
 const FIXTURE = new URL("fixtures/visual/app-server.mjs", import.meta.url);
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "yano-visual-app-"));
 // Chiave finta a pezzi: la storia di git è per sempre e la scansione legge i segreti veri.
@@ -40,7 +42,7 @@ test("comando dichiarato: parte, ambiente isolato, log, stop chiude la porta", {
   fs.copyFileSync(FIXTURE, path.join(dir, "server.mjs"));
   const app = startApp(dir, PORT, { argv: ["node", "server.mjs", "--port", "{port}"], env: { ...process.env, YANO_TEAM_TOKEN: FAKE_TOKEN } });
   try {
-    assert.equal(await waitForApp(URL_, 20_000), true, "la pagina fixture deve rispondere 200");
+    assert.equal(await waitForApp(url(), 20_000), true, "la pagina fixture deve rispondere 200");
     const env = await (await fetch(`http://127.0.0.1:${PORT}/env`)).json();
     const inside = (p) => p && path.resolve(p).startsWith(path.resolve(dir, ".yano"));
     assert.equal(env.PORT, String(PORT));
@@ -52,7 +54,7 @@ test("comando dichiarato: parte, ambiente isolato, log, stop chiude la porta", {
     app.stop();
   }
   await sleep(300);
-  await assert.rejects(() => fetch(URL_), "dopo lo stop la porta è chiusa");
+  await assert.rejects(() => fetch(url()), "dopo lo stop la porta è chiusa");
 });
 
 test("fail-closed: shell, percorsi esterni, .. e flag di codice non passano, nessun processo", () => {

@@ -1,6 +1,6 @@
 // Il motore vero con l'aggiornamento automatico: merge sul proprio repo, coda ferma durante l'attesa,
 // suite prima di ogni avvio, tests_failed con avviso, retry (contratto v14, C/D/H).
-// Broker finto su 127.0.0.1:3360 (porta riservata a questo task), radice del motore e suite/riavvio/
+// Broker finto su una porta effimera scelta dal sistema, radice del motore e suite/riavvio/
 // health iniettati: nessuna build, nessun riavvio reale, nessun host esterno.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +12,6 @@ import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const PORT = 3360;
 const FIX = fileURLToPath(new URL("fixtures/scan/", import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-update-daemon-"));
 process.env.YANO_HOME = path.join(tmp, "home");
@@ -24,8 +23,8 @@ delete process.env.YANO_UPDATE;
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
 const { connect, request, T } = await import("../src/bus.mjs");

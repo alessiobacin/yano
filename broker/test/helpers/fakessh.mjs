@@ -1,3 +1,4 @@
+import net from 'node:net';
 import ssh2 from 'ssh2';
 
 const { Server, utils } = ssh2;
@@ -81,8 +82,11 @@ export async function startFakeSsh({
     });
   });
 
-  await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
-  const address = server.address();
+  // noDelay: senza, ogni comando ssh sul loopback aspetta l'ACK ritardato del TCP (~80 ms).
+  const listener = net.createServer({ noDelay: true }, (socket) => server.injectSocket(socket));
+  listener.on('error', (e) => server.emit('error', e));
+  await new Promise((resolve) => listener.listen(port, '127.0.0.1', resolve));
+  const address = listener.address();
   return {
     port: address.port,
     host: '127.0.0.1',
@@ -96,7 +100,7 @@ export async function startFakeSsh({
       const hostPart = address.port === 22 ? host : `[${host}]:${address.port}`;
       return `${hostPart} ssh-ed25519 ${keyB64}`;
     },
-    close: () => new Promise((r) => server.close(r)),
+    close: () => new Promise((r) => listener.close(r)),
   };
 }
 

@@ -157,3 +157,10 @@ test("agente: il livello basta, il modello è un'eccezione, senza né l'uno né 
 test("dipendenze: nulla da installare, Dockerfile invariato", () => {
   assert.equal(dockerfileFor({}, "ARG TEAM\nX"), "ARG TEAM\nX");
 });
+
+test("dipendenza rust: toolchain fissata con rustfmt e clippy; versione non valida rifiutata", () => {
+  const out = dockerfileFor({ rust: "1.97.0" }, "ARG TEAM\nX");
+  assert.match(out, /--default-toolchain 1\.97\.0 -c rustfmt -c clippy/);
+  assert.match(out, /PATH=\/opt\/rust\/cargo\/bin/);
+  assert.throws(() => dockerfileFor({ rust: "latest; rm -rf /" }, "ARG TEAM\nX"), /versione rust non valida/);
+});

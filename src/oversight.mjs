@@ -75,3 +75,21 @@ export function taskSummary(task) {
     .join("; ");
   return `${steps}${live ? ` | al lavoro: ${live}` : ""}`;
 }
+
+/** Elenco compatto dei task vivi per l'orchestratore: una riga ciascuno, niente diario né consumi. */
+export function liveSummary(tasks) {
+  const finished = new Set(["done", "cancelled", "closed", "merged", "failed"]);
+  const live = tasks.filter((t) => !finished.has(t.status));
+  return {
+    conclusi: tasks.length - live.length,
+    vivi: live.map((t) => {
+      const blocked = Object.entries(t.steps ?? {}).filter(([, s]) => s?.status === "blocked");
+      return {
+        id: t.id, titolo: String(t.title ?? "").slice(0, 70), stato: t.status, ...(t.paused ? { inPausa: true } : {}),
+        passi: Object.entries(t.steps ?? {}).map(([id, s]) => `${id}:${s?.status}`).join(" "),
+        ...(blocked.length ? { bloccato: blocked.map(([id, s]) => `${id}: ${String(s.reason ?? s.blockedReason ?? s.feedback?.at?.(-1) ?? "").replace(/\s+/g, " ").slice(0, 160)}`) } : {}),
+      };
+    }),
+    nota: "elenco compatto: per un solo task usa yano_status con taskId",
+  };
+}

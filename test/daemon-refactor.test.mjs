@@ -1,5 +1,5 @@
 // Effetti refactoring del daemon: inventario, approvazioni (decide/unfreeze) con YANO_HOME usa e getta.
-// Broker finto su 127.0.0.1:3100 (porta riservata a questo task). Nessun docker, nessun agente vero.
+// Broker finto su una porta effimera scelta dal sistema. Nessun docker, nessun agente vero.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,10 +9,8 @@ import { createServer } from "node:net";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 
-const PORT = 3100;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-daemon-ref-"));
 process.env.YANO_HOME = path.join(tmp, "home");
-process.env.YANO_BROKER = `mqtt://127.0.0.1:${PORT}`;
 delete process.env.YANO_TESTS_CMD;
 
 // Task già presenti in HOME/tasks, come li troverebbe il motore dopo un riavvio.
@@ -96,7 +94,8 @@ fs.writeFileSync(path.join(project, "routes.mjs"), 'router.get("/dashboard", h);
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
 const server = createServer(aedes.handle);
-await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
 
 const { startDaemon } = await import("../src/daemon.mjs");
 const { connect, request } = await import("../src/bus.mjs");

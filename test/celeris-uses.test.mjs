@@ -8,13 +8,13 @@ import path from "node:path";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-celeris-uses-"));
 process.env.YANO_HOME = path.join(tmp, "home");
-process.env.CELERIS_BASE_URL = "http://127.0.0.1:3100";
 delete process.env.CELERIS_API_KEY;
 // Chiave finta costruita a pezzi: nessuno scanner la confonde con un segreto vero.
 const fakeKey = (tag) => ["celeris", "finta", tag].join("-");
 
 const srv = await import("./fixtures/celeris-server.mjs");
-await srv.start(3100);
+const server = await srv.start(0);
+process.env.CELERIS_BASE_URL = `http://127.0.0.1:${server.address().port}`;
 const engine = await import("../src/engine.mjs");
 const { planProofs, approveProofs } = await import("./fixtures/proofs.mjs");
 const env = await import("../src/env.mjs");

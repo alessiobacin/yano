@@ -4,11 +4,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { freePort } from './ports.mjs';
 
 // Il broker apre un socket unix: nel container /tmp è una cartella del Mac e non li supporta, /dev/shm sì.
 const tmp = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'yano-vault-health-'));
 process.env.YANO_HOME = path.join(tmp, 'home');
-process.env.YANO_VAULT_PORT = '3210'; // porta riservata a questo task
+const port = await freePort();
+process.env.YANO_VAULT_PORT = String(port); // porta effimera: niente collisioni in parallelo
 
 const vault = await import('../src/vault.mjs');
 const health = await import('../src/health.mjs');
@@ -42,7 +44,7 @@ test('parte, risponde davvero, non parte due volte, si ferma', async () => {
 
   const check = await health.checkVault();
   assert.equal(check.ok, true, check.detail);
-  assert.match(check.detail, /3210/);
+  assert.match(check.detail, new RegExp(String(port)));
 
   // health controlla la risposta, non solo che ci sia un processo
   const again = await vault.start();

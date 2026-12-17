@@ -1,5 +1,6 @@
 // Funzioni deterministiche eseguite nel browser dalla QA visuale. Non leggono né riportano il
 // testo della pagina: solo posizioni e selettori brevi (tag, id, classi).
+import { MEASURES } from "./measures.mjs";
 export function overflowProbe(w, h) {
   const short = (el) => [el.tagName.toLowerCase(), el.id && `#${el.id}`, ...(el.classList || [])].join("");
   const out = [];
@@ -62,9 +63,26 @@ export function hitProbe(x, y) {
   return { hit: true };
 }
 
+// Una sola traversata del browser per i controlli deterministici: ogni `run-code` separato costa
+// più della logica stessa. Resta una stringa: girà dentro `page.evaluate`, non in Node.
+const probeInBrowser = `async ({ w, h, label, x, y, axePath }) => {
+  const rect = (${labelProbe.toString()})(label);
+  const cx = x ?? (rect.rect ? Math.round(rect.rect.x + rect.rect.w / 2) : 0);
+  const cy = y ?? (rect.rect ? Math.round(rect.rect.y + rect.rect.h / 2) : 0);
+  const out = { overflow: (${overflowProbe.toString()})(w, h), labelRect: rect, hit: (${hitProbe.toString()})(cx, cy), axe: { status: "missing", violations: [] } };
+  if (window.axe && window.axe.run) {
+    const r = await window.axe.run(document, { resultTypes: ["violations"] });
+    out.axe = { status: "ok", violations: (r.violations || []).filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => ({ rule: v.id, impact: v.impact, selector: (v.nodes[0] && v.nodes[0].target || []).join(" ") })) };
+  }
+  return out;
+}`;
+
 // Costruisce il codice passato a `playwright-cli run-code`: la funzione qui sopra, invocata nel
 // browser con page.evaluate. Restano pure stringhe: nessun testo della pagina viaggia con esse.
 export const code = {
+  // Un solo run-code per tutti i controlli: il resize prima del reload serve a non perdere gli
+  // errori console della pagina ricaricata. I campi sono quelli dei controlli separati di prima.
+  probe: ({ width = MEASURES[0].width, height = MEASURES[0].height, label, x, y, axe }) => `async page => { const e = []; page.on("console", (m) => { if (m.type() === "error") e.push(1) }); page.on("pageerror", () => e.push(1)); await page.setViewportSize({ width: ${width}, height: ${height} }); await page.reload({ waitUntil: "networkidle" }); if (${JSON.stringify(axe)}) { try { await page.addScriptTag({ path: ${JSON.stringify(axe)} }); } catch {} } const r = await page.evaluate((${probeInBrowser}), { w: ${width}, h: ${height}, label: ${JSON.stringify(label)}, x: ${x ?? "null"}, y: ${y ?? "null"} }); return { consoleErrors: e.length, ...r }; }`,
   console: `async page => { const e = []; page.on("console", (m) => { if (m.type() === "error") e.push(1) }); page.on("pageerror", () => e.push(1)); await page.reload({ waitUntil: "networkidle" }); return { count: e.length } }`,
   overflow: (w, h) => `async page => page.evaluate(([w, h]) => (${overflowProbe.toString()})(w, h), [${w}, ${h}])`,
   // Il risultato di run-code deve essere un oggetto: il booleano viaggia dentro.

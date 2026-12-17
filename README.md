@@ -1116,6 +1116,27 @@ yano mcp key rm telefono
 
 `/mcp`: `send_request`, `read_replies`, `status`, `cancel`. `/mcp/team/<nome>`: `create_task`, `status`, `cancel`, `approve` (solo per i propri task; progetti solo sotto `~/Development`). Una chiave orchestratore equivale a far lavorare Yano sul tuo Mac: trattala come una password.
 
+**Cosa aspetta te** (funziona anche a motore fermo)
+
+```bash
+yano pending                    # approvazioni, credenziali, domande, blocchi, verifiche, coda
+yano pending --json             # la stessa lista in JSON
+yano pending --telegram         # la manda su Telegram, spezzata a 4000 caratteri
+```
+
+Ogni riga finisce con il comando da lanciare; elenco vuoto: `niente in attesa: tutto va avanti da solo`. Legge `~/.yano/tasks/*.json` e `~/.yano/queue.json`, non parla col motore. In chat: `/pending` risponde con lo stesso elenco, senza passare dall'orchestratore. I testi passano da `diary.redact`: i segreti noti e quelli riconoscibili diventano `***`.
+
+**Pagina di stato** (sola lettura, solo Tailscale, con chiave, porta 3100)
+
+```bash
+yano page key add telefono      # stampa la chiave una volta sola e l'indirizzo
+yano page                       # accesa/spenta, indirizzo, chiavi
+yano page key rm telefono
+yano page serve --host 127.0.0.1 --port 3100   # prova locale, primo piano; senza chiavi serve dati finti
+```
+
+Si apre solo sull'indirizzo IPv4 Tailscale e solo con almeno una chiave: senza Tailscale resta chiusa (l'unica eccezione è `--host 127.0.0.1`, mai `0.0.0.0` né la LAN). `?k=<chiave>` fa un `303` e diventa un cookie di sessione di 12 h, `HttpOnly` e `SameSite=Strict`; `Authorization: Bearer <chiave>` vale per `curl`. Mostra task, passi, coda, attese, durata e consumo. Solo `GET`: nessuna approvazione e nessuna modifica dalla pagina, `Cache-Control: no-store`, `nosniff`, `X-Frame-Options: DENY`, CSP senza script. La chiave sta in `~/.yano/page.json` come impronta sha256 (`0600`), si vede una volta sola. Per guardare la pagina senza chiave, senza Tailscale e senza toccare `~/.yano`: `yano page serve --host 127.0.0.1 --port 3100` con l'elenco delle chiavi vuoto — su loopback esplicito serve dati finti, in sola lettura (è la modalità che usa la QA visuale). Su un host Tailscale senza chiavi la pagina resta chiusa.
+
 **Richieste ricorrenti**
 
 ```bash
@@ -1172,6 +1193,8 @@ yano whatsapp optout <progetto> --phone +393331234567
 
 ## QA visuale
 
+La sonda unica (`createPage.probe()`) raggruppa i controlli DOM in un solo viaggio del browser: **ottimizza la suite** (`test/visual-dom.test.mjs`). La **QA visuale completa** (`check()` in `src/visual.mjs`) resta fuori dall'ottimizzazione di questo task: usa ancora i controlli separati perché include `hscroll` e `tapTargets`, non coperti dalla sonda, e gira fuori dalla suite. Nessun test è stato rimosso o saltato.
+
 Quando il task tocca una pagina (frontend non saltato, oppure file di interfaccia consegnati), il motore esegue **da solo** una QA visuale **prima** della QA, come la scansione: nessun agente per i controlli.
 
 **Nove misure, in ordine, e due fasi.**
@@ -1208,6 +1231,16 @@ Rapporto in `.yano/visual/<passo>.json` (versione 2: `scope`, `recheck`, `measur
 
 Serve `playwright-cli` dove gira il motore (c'è nell'immagine base dei container; sul Mac va installato).
 
+Ogni comando `playwright-cli` ha **120 s** e **un solo nuovo tentativo** quando scade: sotto carico un
+comando può essere lento e un timeout transitorio non deve far fallire il giro. Il secondo timeout, o
+qualunque altro errore (browser, exit status), si propaga subito come errore vero, senza essere
+mascherato. Il test DOM reale (`test/visual-dom.test.mjs`) ha un timeout proprio di **300 s**,
+dimensionato su due tentativi più gli altri controlli; il timeout globale della suite resta 60 s.
+`createPw()` passa a ogni comando l'ambiente del browser (`PLAYWRIGHT_MCP_BROWSER=chromium`,
+`PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright` e `CHROME_PATH=/usr/local/bin/chrome` se i percorsi
+esistono), anche quando la suite gira con l'ambiente ridotto: senza quelle variabili `playwright-cli`
+cerca Chrome di sistema e il test DOM fallisce con `Chromium distribution 'chrome' is not found`.
+
 Variabili: `YANO_VISUAL_MODELS`, `YANO_VISUAL_MAX_CALLS` (16), `YANO_VISUAL_TIMEOUT_MS` (30000), `YANO_VISUAL=off` (nessuno screenshot inviato), `YANO_VISUAL_LLM` (base finta, solo test), `YANO_VISUAL_AXE`.
 
 I test usano un finto server del modello su `127.0.0.1:3300`: nessuna chiamata reale.
@@ -1224,6 +1257,7 @@ La suite del progetto la esegue **il motore**, non gli agenti: prima di ogni inc
 - **Opt-out solo per i test del motore**: `startDaemon({ tests: { sandbox: false } })` fa girare la suite sul Mac come prima. Ogni test che avvia il motore lo dichiara esplicitamente e `test/no-local-suite.test.mjs` lo verifica: nessun interruttore d'ambiente, così nessun file può “perdere” l'opt-out o propagarlo ai figli.
 - **Pacchetto di revisione** nel brief di chi controlla: elenco dei file toccati, diff (troncato a 20000 caratteri, con il percorso del file completo), esito della suite con gli errori e l'indicazione dell'isolamento, riepilogo della scansione e l'ordine di non rilanciare la suite.
 - **In sviluppo** l'agente esegue solo i test dei file che tocca: la suite intera è compito del motore.
+- I comandi git del progetto leggono `git` dalle sedi standard anche se `PATH` contiene solo `node`: il controllo `unit-launcher-git-path` (`yano-checks.json`, `test/helpers/engine-git-path-check.mjs`) verifica `changedFiles` e `diffRange` con `PATH` ristretto, così il gate unit non muore con `spawnSync git ENOENT`.
 - **Review: solo i bloccanti rimandano indietro**: chi controlla classifica i rilievi (`findings`) e il motore impone la coerenza — un bloccante non si approva, con soli ritocchi si consegna `approved` e l'autore li applica al giro successivo. `changes_requested` senza `findings` resta la bocciatura di prima (il testo di `summary` è il bloccante implicito). Gate, QA, scansioni e sicurezza non sono toccati.
 - **QA senza interfaccia**: se il task non ha pagine (frontend saltato e nessun file di interfaccia), il gate prova i criteri di accettazione con script, comandi o chiamate API, senza browser né screenshot.
 - **Controlli in parallelo**: nel playbook `feature` QA e revisione di sicurezza partono insieme, sullo stesso commit, su porte diverse (3100 e 3101) e senza modificare i file. Il merge parte solo se passano entrambi; se uno boccia, i difetti di tutti e due tornano allo sviluppatore in un solo giro. Security resta saltabile dal piano come prima.
@@ -1296,6 +1330,9 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano ok`, `yano no`, `yano resume` | verifica di un task unito: conferma e chiude, rifiuta con nota, riesuma un agente o il team |
 | `yano team …`, `model …`, `cli …`, `build` | team e modelli |
 | `yano cron …`, `telegram …`, `mcp …`, `autostart …` | da fuori e in automatico |
+| `yano pending [--json\|--telegram]` | tutto ciò che aspetta te (approvazioni, credenziali, domande, blocchi, verifiche, coda) con il comando da lanciare; funziona a motore fermo |
+| `yano page`, `yano page key add\|rm <nome>`, `yano page serve` | pagina di stato in sola lettura, solo Tailscale e con chiave |
+
 | `yano whatsapp setup\|status\|consent\|optout\|send\|approve\|list\|cancel\|off` | invio WhatsApp per progetto: canale, coda, intervallo e tetto, consenso e opt-out, approvazione dal terminale |
 | `yano memory [status\|list\|search\|retry\|rm\|stats\|start]` | memoria degli agenti: salvati/in attesa/falliti, cosa ha scritto yano, ricerca, recupero e riscrittura, cancellazione a monte, misura, avvio |
 | `yano shots <url>`, `yano demo <cartella>` | screenshot e app di prova |
@@ -1333,7 +1370,19 @@ npm test            # motore, MQTT e git veri; agenti e Herdr simulati
 ```
 
 `npm test` azzera le variabili `YANO_*` dell'ambiente in cui gira (`test/scrub-env.mjs`): dentro un
-container di yano i test userebbero altrimenti i topic e le credenziali dell'agente.
+container di yano i test userebbero altrimenti i topic e le credenziali dell'agente. Lo stesso
+preload, che gira per ogni file, dà a ciascuno **HOME, TMPDIR e `YANO_HOME`/`YANO_WORK` propri**, sotto
+il TMPDIR della suite: mai la `~/.yano` o la `~/.ssh` vera. I file girano quindi **in parallelo**
+(`--test-concurrency=6`, quante sono le CPU del container) e ognuno ascolta su **porte effimere**
+(il servizio binda `0` e la porta si legge dal socket; `test/ports.mjs` serve a chi deve saperla prima
+dell'avvio). I test del motore avviano daemon veri e browser: se l'host è molto carico o la memoria
+scarseggia, abbassa la concorrenza (`--test-concurrency=3`) invece di alzare i timeout. Per il debug:
+`npm test -- --test-concurrency=1` (un file alla volta) e
+`node --import ./test/scrub-env.mjs --test test/<file>.test.mjs` per un solo file.
+
+`test/suite-isolation.test.mjs` è la guardia dell'isolamento: fa fallire la suite se ricompare una
+porta fissa, se un file non ha HOME/TMPDIR propri sotto il TMPDIR della suite o se `npm test` torna
+seriale.
 
 L'analisi degli argomenti dei comandi sta in `src/cliargs.mjs` con `test/cli-args.test.mjs`: un caso per
 ogni comando dispatchato in `bin/yano.mjs` e una guardia che confronta i comandi del dispatch e i flag

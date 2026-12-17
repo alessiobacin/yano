@@ -1,5 +1,6 @@
 // Memoria degli agenti a motore vero (contratto v19): bocciature, consulenze, suite, servizio fermo.
-// Motore + MQTT veri, agenti e supermemory finti. Il broker ascolta su una porta effimera.
+// Motore + MQTT veri, agenti e supermemory finti. Il broker ascolta su una porta effimera scelta dal sistema.
+process.env.YANO_MEMORY_BREAKER = "off";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { playbookProofs } from "./fixtures/proofs.mjs";

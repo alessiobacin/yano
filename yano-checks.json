@@ -122,6 +122,12 @@
         "test/engine-plan-tests.test.mjs"
       ],
       "reason": "t90-128: pin DNS aggregato in un solo --resolve per URL dual-stack, IPv6 tra parentesi"
+    },
+    {
+      "id": "unit-launcher-git-path",
+      "stage": "unit",
+      "command": ["node", "test/helpers/engine-git-path-check.mjs"],
+      "reason": "Riproduce 'unit non eseguito: spawnSync git ENOENT': con PATH del launcher limitato a node, changedFiles e diffRange del motore devono trovare git e i test mirati devono partire."
     }
   ]
 }

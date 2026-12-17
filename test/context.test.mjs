@@ -1,4 +1,4 @@
-// Soglia di compattazione (80k) e impostazioni pi che la applicano, dentro e fuori i container.
+// Soglia di compattazione (50k) e impostazioni pi che la applicano, dentro e fuori i container.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -22,12 +22,12 @@ const withEnv = (value, run) => {
   }
 };
 
-test("soglia: default 80000, si cambia da YANO_CONTEXT_TOKENS, valori senza senso tornano al default", () => {
-  assert.equal(DEFAULT_TOKENS, 80000);
-  withEnv(undefined, () => assert.equal(compactTokens(), 80000));
+test("soglia: default 50000, si cambia da YANO_CONTEXT_TOKENS, valori senza senso tornano al default", () => {
+  assert.equal(DEFAULT_TOKENS, 50000);
+  withEnv(undefined, () => assert.equal(compactTokens(), 50000));
   withEnv("90000", () => assert.equal(compactTokens(), 90000));
   withEnv("120000", () => assert.equal(compactTokens(), 120000));
-  for (const bad of ["0", "-1", "abc", "", "12000.5", "1e3", " "]) withEnv(bad, () => assert.equal(compactTokens(), 80000, bad));
+  for (const bad of ["0", "-1", "abc", "", "12000.5", "1e3", " "]) withEnv(bad, () => assert.equal(compactTokens(), 50000, bad));
   // Un valore passato a mano vale più dell'ambiente: così i test non dipendono dal Mac.
   withEnv("90000", () => assert.equal(compactTokens("45000"), 45000));
 });
@@ -36,9 +36,9 @@ test("pi compatta sopra la soglia anche con finestre enormi; le finestre piccole
   const models = [{ id: "grande", contextWindow: 1_000_000 }, { id: "medio", contextWindow: 200_000 }, { id: "piccolo", contextWindow: 128_000 }];
   const c = compactionFor(models);
   // reserveTokens non è solo una soglia: pi compatta sopra min(finestra - reserve, finestra * 90%).
-  assert.deepEqual(c.modelOverrides, { "llmproxy/grande": { reserveTokens: 920000 }, "llmproxy/medio": { reserveTokens: 120000 }, "llmproxy/piccolo": { reserveTokens: 48000 } });
-  assert.equal(effectiveThreshold(1_000_000, c.modelOverrides["llmproxy/grande"]), 80000);
-  assert.equal(effectiveThreshold(200_000, c.modelOverrides["llmproxy/medio"]), 80000);
+  assert.deepEqual(c.modelOverrides, { "llmproxy/grande": { reserveTokens: 950000 }, "llmproxy/medio": { reserveTokens: 150000 }, "llmproxy/piccolo": { reserveTokens: 78000 } });
+  assert.equal(effectiveThreshold(1_000_000, c.modelOverrides["llmproxy/grande"]), 50000);
+  assert.equal(effectiveThreshold(200_000, c.modelOverrides["llmproxy/medio"]), 50000);
   // 128k con una soglia di 120000: lascerebbe meno di 16k di risposta, quindi si tiene il default di pi (111616).
   assert.equal(effectiveThreshold(128_000), 111616);
   assert.equal(compactionFor([{ id: "piccolo", contextWindow: 128_000 }], 120000).modelOverrides, undefined);
@@ -49,7 +49,7 @@ test("pi compatta sopra la soglia anche con finestre enormi; le finestre piccole
 
 test("modelli senza finestra nota non hanno override; soglia più bassa sposta tutti gli override", () => {
   const models = [{ id: "senza" }, { id: "storta", contextWindow: "molto" }, null, { contextWindow: 1_000_000 }, { id: "grande", contextWindow: 1_000_000 }];
-  assert.deepEqual(compactionFor(models).modelOverrides, { "llmproxy/grande": { reserveTokens: 920000 } });
+  assert.deepEqual(compactionFor(models).modelOverrides, { "llmproxy/grande": { reserveTokens: 950000 } });
   assert.deepEqual(compactionFor(models, 300000).modelOverrides, { "llmproxy/grande": { reserveTokens: 700000 } });
   // Soglia più alta della finestra: nessun override, ci pensa pi col suo default.
   assert.equal(compactionFor([{ id: "grande", contextWindow: 1_000_000 }], 1_500_000).modelOverrides, undefined);
@@ -63,7 +63,7 @@ test("le impostazioni dell'agente conservano il resto del file e si riscrivono u
   assert.deepEqual(twice, once);
   assert.deepEqual(JSON.parse(JSON.stringify(twice)), once);
   assert.deepEqual({ ...once, compaction: undefined }, { ...base, compaction: undefined });
-  assert.equal(once.compaction.modelOverrides["llmproxy/grande"].reserveTokens, 920000);
+  assert.equal(once.compaction.modelOverrides["llmproxy/grande"].reserveTokens, 950000);
   // Un blocco compaction vecchio (soglia diversa) viene sostituito, non duplicato.
   const stale = agentSettings({ ...base, compaction: { modelOverrides: { "llmproxy/vecchio": { reserveTokens: 1 } } } }, models);
   assert.deepEqual(Object.keys(stale.compaction.modelOverrides), ["llmproxy/grande"]);
@@ -114,10 +114,10 @@ test("la soglia finisce nelle impostazioni degli agenti nel container", async ()
   assert.deepEqual(host.providers, undefined);
   assert.equal(host.defaultProvider, "llmproxy");
   assert.equal(host.quietStartup, true);
-  assert.equal(host.compaction.modelOverrides["llmproxy/grande"].reserveTokens, 920000);
+  assert.equal(host.compaction.modelOverrides["llmproxy/grande"].reserveTokens, 950000);
   // Senza modelli non si inventa nessun override per modello, ma la soglia globale c'è lo stesso.
   assert.equal(JSON.parse(box.piSettings([])).compaction.modelOverrides, undefined);
-  assert.equal(JSON.parse(box.piSettings([])).compaction.reserveTokens, 920000);
+  assert.equal(JSON.parse(box.piSettings([])).compaction.reserveTokens, 950000);
 });
 
 test("l'id di sessione verso la cache: solo caratteri ammessi, lunghezza limitata, altrimenti niente", async () => {
@@ -136,7 +136,7 @@ test("REGRESSIONE: gli agenti partono col nome vero del modello, la soglia vale 
   // senza reserveTokens globale, compatta solo a ~984k. I dati reali: contesti fino a 900k, 3 compattazioni.
   const models = [{ id: "llmproxy", contextWindow: 1_000_000 }];
   const c = compactionFor(models);
-  assert.equal(c.reserveTokens, 920000);
+  assert.equal(c.reserveTokens, 950000);
   // Senza il globale pi userebbe il suo default (finestra - 16384 ≈ 984k): il bug osservato.
   assert.equal(effectiveThreshold(1_000_000), 900000);
   assert.equal(1_000_000 - c.reserveTokens, DEFAULT_TOKENS);
@@ -144,5 +144,5 @@ test("REGRESSIONE: gli agenti partono col nome vero del modello, la soglia vale 
   assert.equal(compactionFor([]).reserveTokens, 1_000_000 - DEFAULT_TOKENS);
   // Soglia impossibile (non lascia spazio alla risposta): nessun globale, vale il default di pi.
   assert.equal(compactionFor([], 990_000).reserveTokens, undefined);
-  assert.equal(agentSettings({}, []).compaction.reserveTokens, 920000);
+  assert.equal(agentSettings({}, []).compaction.reserveTokens, 950000);
 });

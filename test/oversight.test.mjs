@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkAssignment, checkTask, assignmentDue, stepEstimateMin, taskEstimateMin } from "../src/oversight.mjs";
+import { liveSummary, checkAssignment, checkTask, assignmentDue, stepEstimateMin, taskEstimateMin } from "../src/oversight.mjs";
 
 const MIN = 60_000;
 const opt = { margin: 10 * MIN, answer: 5 * MIN };
@@ -44,4 +44,13 @@ test("task: l'orchestratore viene avvisato una volta, dopo stima + 10 minuti, e 
   assert.equal(r.action, "overdue");
   assert.equal(checkTask({ ...t, activeMs: 80 * MIN, overdueNotifiedAt: 79 * MIN }, 80 * MIN + 1, { margin: 10 * MIN }).action, "none");
   assert.equal(checkTask({ ...t, activeMs: 80 * MIN, steps: { a: { status: "blocked" } } }, 80 * MIN).action, "none");
+});
+
+test("elenco per l'orchestratore: solo i task vivi, una riga ciascuno, ben sotto i 12k caratteri", () => {
+  const many = Array.from({ length: 200 }, (_, i) => ({ id: `t${i}`, title: "x".repeat(500), status: i < 5 ? "running" : "done", steps: { a: { status: i === 0 ? "blocked" : "done", reason: "y".repeat(900) } }, diary: Array(500).fill("riga lunga") }));
+  const r = liveSummary(many);
+  assert.equal(r.conclusi, 195);
+  assert.equal(r.vivi.length, 5);
+  assert.ok(r.vivi[0].bloccato[0].length < 170);
+  assert.ok(JSON.stringify(r).length < 3000, "l'elenco intero occupava decine di migliaia di token");
 });

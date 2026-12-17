@@ -81,10 +81,10 @@ test("la prova della cache manda una sessione stabile e legge anche la forma ann
       res.end(JSON.stringify({ usage: { input_tokens: 500, input_tokens_details: calls === 1 ? { cached_tokens: 0 } : { cached_tokens: 8 } } }));
     });
   });
-  await new Promise((r) => up.listen(3250, "127.0.0.1", r));
+  await new Promise((r) => up.listen(0, "127.0.0.1", r));
   t.after(() => { up.closeAllConnections(); up.close(); });
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "yano-cache-")), "models.json");
-  fs.writeFileSync(file, JSON.stringify({ providers: { llmproxy: { baseUrl: "http://127.0.0.1:3250", apiKey: "CHIAVE-FINTA", models: [{ id: "finto" }] } } }));
+  fs.writeFileSync(file, JSON.stringify({ providers: { llmproxy: { baseUrl: `http://127.0.0.1:${up.address().port}`, apiKey: "CHIAVE-FINTA", models: [{ id: "finto" }] } } }));
 
   const r = await checkCache({ file });
   assert.equal(r.ok, true, r.detail);

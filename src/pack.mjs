@@ -14,6 +14,8 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const ALLOWED = /^(team\.json|README\.md|(prompts|skills|playbooks)\/[\w.-]+(\/[\w.-]+)*)$/;
 const AGENT_ALLOWED = /^(README\.md|(prompts|skills)\/[\w.-]+(\/[\w.-]+)*)$/;
 const APT = /^[a-z0-9][a-z0-9.+-]{1,80}$/;
+// Versione esatta di Rust (es. 1.97.0): rustup la installa con rustfmt e clippy.
+const RUST = /^\d+\.\d+\.\d+$/;
 const NPM = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(@[\w.^~-]+)?$/;
 const safePath = (f) => ALLOWED.test(f) && !f.split("/").includes("..");
 const safeAgentPath = (f) => AGENT_ALLOWED.test(f) && !f.split("/").includes("..");
@@ -155,6 +157,7 @@ export function validateTeam(dir) {
   for (const e of team.extensions ?? []) if (!EXTENSIONS[e]) fail(`estensione sconosciuta: ${e} (${Object.keys(EXTENSIONS).join(", ")})`);
   for (const p of team.dependencies?.apt ?? []) if (!APT.test(p)) fail(`pacchetto apt non valido: ${p}`);
   for (const p of team.dependencies?.npm ?? []) if (!NPM.test(p)) fail(`pacchetto npm non valido: ${p}`);
+  if (team.dependencies?.rust !== undefined && !RUST.test(String(team.dependencies.rust))) fail(`versione rust non valida: ${team.dependencies.rust} (serve x.y.z)`);
   for (const v of team.variables ?? []) {
     try {
       checkName(v.name);
@@ -282,6 +285,7 @@ export function validateAgent(pkg) {
   for (const e of pkg?.extensions ?? []) if (!EXTENSIONS[e]) fail(`estensione sconosciuta: ${e} (${Object.keys(EXTENSIONS).join(", ")})`);
   for (const p of pkg?.dependencies?.apt ?? []) if (!APT.test(p)) fail(`pacchetto apt non valido: ${p}`);
   for (const p of pkg?.dependencies?.npm ?? []) if (!NPM.test(p)) fail(`pacchetto npm non valido: ${p}`);
+  if (pkg?.dependencies?.rust !== undefined && !RUST.test(String(pkg.dependencies.rust))) fail(`versione rust non valida: ${pkg.dependencies.rust} (serve x.y.z)`);
   return errors;
 }
 
@@ -313,11 +317,17 @@ export function unpack(file, dir) {
 
 // Il Dockerfile lo scrive yano, dalle sole dipendenze dichiarate.
 export function dockerfileFor(dependencies = {}, template = fs.readFileSync(path.join(ROOT, "teams", "base.Dockerfile"), "utf8")) {
-  const { apt = [], npm = [] } = dependencies;
+  const { apt = [], npm = [], rust = null } = dependencies;
+  if (rust !== null && !RUST.test(String(rust))) throw new Error(`versione rust non valida: ${rust}`);
   for (const p of apt) if (!APT.test(p)) throw new Error(`pacchetto apt non valido: ${p}`);
   for (const p of npm) if (!NPM.test(p)) throw new Error(`pacchetto npm non valido: ${p}`);
   let run = "";
   if (apt.length) run += `RUN apt-get update && apt-get install -y --no-install-recommends ${apt.join(" ")} && rm -rf /var/lib/apt/lists/*\n`;
+  if (rust) {
+    // Toolchain fissa in /opt, leggibile dall'utente node; cargo, rustfmt e clippy sul PATH.
+    run += `ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH=/opt/rust/cargo/bin:$PATH\n`;
+    run += `RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/* && curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain ${rust} -c rustfmt -c clippy && chmod -R a+rX /opt/rust\n`;
+  }
   if (npm.length) run += `RUN npm install -g ${npm.join(" ")} && npm cache clean --force\n`;
   return run ? template.replace("ARG TEAM\n", () => `ARG TEAM\n${run}`) : template;
 }

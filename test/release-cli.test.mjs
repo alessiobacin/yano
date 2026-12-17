@@ -10,13 +10,15 @@ import { fileURLToPath } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-release-cli-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// Il finto broker sceglie la porta vera dopo il bind; qui intanto un valore innocuo.
+process.env.YANO_VAULT_PORT = "0";
 const bin = fileURLToPath(new URL("../bin/yano.mjs", import.meta.url));
 const project = path.join(tmp, "sito");
 fs.mkdirSync(project, { recursive: true });
 
 // Spawn asincrono: serve quando il finto broker vive in questo processo.
 const yanoAsync = (args) => new Promise((resolve) => {
-  const child = spawn(process.execPath, [bin, ...args], { env: { ...process.env, YANO_HOME: process.env.YANO_HOME, YANO_VAULT_PORT: "3211" }, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [bin, ...args], { env: { ...process.env, YANO_HOME: process.env.YANO_HOME, YANO_VAULT_PORT: process.env.YANO_VAULT_PORT }, stdio: ["ignore", "pipe", "pipe"] });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (d) => (stdout += d));
@@ -39,10 +41,13 @@ const fakeBroker = (handler) =>
         res.end(JSON.stringify(out));
       });
     });
-    server.listen(3211, "127.0.0.1", () => resolve({ seen, close: () => new Promise((r) => server.close(r)) }));
+    server.listen(0, "127.0.0.1", () => {
+      process.env.YANO_VAULT_PORT = String(server.address().port);
+      resolve({ seen, close: () => new Promise((r) => server.close(r)) });
+    });
   });
 
-const yano = (args) => spawnSync(process.execPath, [bin, ...args], { input: "", encoding: "utf8", env: { ...process.env, YANO_HOME: process.env.YANO_HOME, YANO_VAULT_PORT: "3211" } });
+const yano = (args) => spawnSync(process.execPath, [bin, ...args], { input: "", encoding: "utf8", env: { ...process.env, YANO_HOME: process.env.YANO_HOME, YANO_VAULT_PORT: process.env.YANO_VAULT_PORT } });
 // Le dipendenze del progetto (mqtt, ssh2) possono mancare in un checkout appena clonato.
 const available = spawnSync(process.execPath, [bin], { encoding: "utf8" }).status === 0;
 const skip = available ? false : "dipendenze del progetto non installate";
@@ -127,7 +132,8 @@ test("release rollback chiede al broker col token del Mac e stampa l'esito", { s
       res.end(JSON.stringify({ ok: true, from: "sito-def5678-1", commit: null, digest: null }));
     });
   });
-  await new Promise((r) => server.listen(3211, "127.0.0.1", r));
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  process.env.YANO_VAULT_PORT = String(server.address().port);
   try {
     const r = await yanoAsync(["release", "rollback", "sito", "--to", "sito-def5678-1"]);
     assert.equal(r.status, 0, r.stderr);

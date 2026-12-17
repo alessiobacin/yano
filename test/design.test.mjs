@@ -1,4 +1,4 @@
-// Design: scelta del task, marchio scaricato (server finto sulla porta riservata 3310), sito di
+// Design: scelta del task, marchio scaricato (server finto su una porta effimera), sito di
 // riferimento con estrattore finto. Nessuna richiesta vera a github, nessun browser.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -58,8 +58,8 @@ test("marchio: un solo file, tetto di dimensione, mai sopra un DESIGN.md esisten
     res.writeHead(404);
     res.end("no");
   });
-  await new Promise((r) => server.listen(3310, "127.0.0.1", r));
-  process.env.YANO_DESIGN_RAW = "http://127.0.0.1:3310";
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  process.env.YANO_DESIGN_RAW = `http://127.0.0.1:${server.address().port}`;
   try {
     const to = await brand({ name: "apple", project: dir });
     assert.equal(to, path.join(dir, "DESIGN.md"));
