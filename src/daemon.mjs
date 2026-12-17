@@ -46,6 +46,7 @@ import * as analystApi from "./analyst.mjs";
 import * as analystRun from "./analystrun.mjs";
 import * as healthApi from "./health.mjs";
 import { effectiveLevels, improve, swapText, modeText, stateKey } from "./fallback.mjs";
+import { selectReviewer } from "./review.mjs";
 import * as profiles from "./profiles.mjs";
 import { availabilityFile } from "./gateway.mjs";
 import { loadDeclaredLevels, levelsRuleErrors, levelsErrors, writeActive, readActive, levelsHash } from "./config.mjs";
@@ -330,7 +331,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // Memoria nell'incarico (v19): poche righe, tetti stretti, servizio giù tollerato. Mai un throw.
   const briefFor = async (task, a, pkg) => {
     let mems = [];
-    if (task.memory?.enabled === true) {
+    if (a.kind !== "review" && task.memory?.enabled === true) {
       // Anche quando il motore potrebbe leggere la memoria, l'agente non può senza il suo token:
       // il brief lo dice invece di lasciarglielo scoprire dallo strumento.
       if (!agentMemoryToken(task.team).token) mems = { unavailable: true, reason: "manca il token del team" };
@@ -367,6 +368,36 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   };
 
+  async function selectReviewModel(task, role) {
+    const a = task.assignments[role];
+    // Il revisore non eredita né il contesto né la famiglia dell'autore quando esiste un worker sano.
+    if (a?.kind !== "review" || a.reviewer?.assignmentId === a.id) return;
+    const configured = modelsOf(task).agents?.[role];
+    if (!configured || configured === AUTO_MODEL) return;
+    let served = [];
+    let listError;
+    try { served = await listServed(); } catch (err) { listError = err; }
+    const step = task.steps?.[a.step];
+    const selected = await selectReviewer({
+      configured,
+      authorModels: step?.authorModels ?? [],
+      advisorModels: step?.advisorModels ?? [],
+      lead: role === task.playbook?.escalateTo,
+      served,
+      isHealthy: modelUp,
+    });
+    if (listError && selected.reason !== "configured-different-family") {
+      selected.reason = "model-list-unavailable";
+      selected.detail = listError.message;
+      // Lista non disponibile ≠ nessuna alternativa: niente fallback sulla stessa famiglia.
+      selected.fallback = false;
+    }
+    a.reviewer = { ...selected, assignmentId: a.id };
+    modelsOf(task).agents[role] = selected.model;
+    save(task);
+    log(`[${task.id}] review ${a.id}: ${selected.model} (${selected.family}), ${selected.reason}`);
+  }
+
   // Un team è occupato solo se un altro suo task ha un incarico aperto o un passo in corso: le tab ferme non contano.
   const BUSY_STEP = /^(working|reviewing|escalating|judging|scanning|testing)/;
   const teamBusy = (team, exceptId) => [...tasks.values()].some((t) => t.team === team && t.id !== exceptId && t.status === "running" && !t.paused &&
@@ -374,6 +405,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const dispatch = async (task, role) => {
     const a = task.assignments[role];
     if (!a) return;
+    await selectReviewModel(task, role);
     // Il cambio di modello per questo task (v38, §C.4): il marker si consuma al primo dispatch del
     // passo, quindi una sola riapertura, con la sessione del passo e il modello nuovo.
     const parked = task.pendingModels?.[role];
@@ -409,7 +441,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // Passo diverso, tab aperta senza incarico, o nessuna tab (dopo `ok` o una sospensione): la tab si
     // riapre sul passo dell'incarico, quindi con la stessa sessione pi. L'incarico parte quando
     // l'agente si ricollega.
-    if (!ref || (ref.step ?? "idle") !== a.step) return relaunch(agentId(task, role));
+    if (!ref || (ref.step ?? "idle") !== a.step || (a.kind === "review" && ref.assignment !== a.id)) return relaunch(agentId(task, role));
     // Prima di ogni incarico di controllo il rapporto del commit corrente; se c'è già si riusa.
     if (CONTROL_KINDS.has(a.kind)) await testsStep(task, a);
     // Il cronometro del passo parte con l'incarico, dopo la suite: quel tempo non è dell'agente.
@@ -1005,7 +1037,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // L'attesa è fuori da tempi e timeout: durationMs parte dentro la prova, dopo l'acquisizione.
       const r = await heavy.run({ taskId: task.id, step: a?.step ?? null, kind: "suite", onWait: heavyWait(task, a?.step ?? null, "suite") }, () => task.box ? testsInBox(task, { startedAt, reuseFailed }) : ensureReport({ projectRoot: task.root, suiteDir: dir, env: task.tmp ? { TMPDIR: task.tmp } : undefined, sandbox: tests.sandbox, reuseFailed, startedAt }));
       const { report } = r;
-      const invalidated = r.invalidated ?? (startedAt && previousCommit && previousCommit !== report.commit ? { reason: "commit vecchio", sha: previousCommit } : null);
+      const invalidated = startedAt && previousCommit && previousCommit !== report.commit ? { reason: "commit vecchio", sha: previousCommit } : r.invalidated;
       if (invalidated) {
         const commits = invalidated.sha ? `, ${String(invalidated.sha).slice(0, 12)} → ${report.commit.slice(0, 12)}` : "";
         engine.record(task, { type: "tests", status: "invalidated", text: `Suite: rapporto invalido (${invalidated.reason}${commits}); rieseguita sul commit corrente` });
@@ -1495,6 +1527,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   async function spawnAgentInner(task, role) {
     const id = agentId(task, role);
     refuseStale(id);
+    // onDemand apre il processo prima del dispatch: la scelta deve precedere anche quel primo avvio.
+    await selectReviewModel(task, role);
     // Un ruolo senza modello esplicito non parte: né col routing automatico né senza `--model`.
     const model = modelsOf(task).agents?.[role];
     if (!model || model === AUTO_MODEL) throw Object.assign(new Error(`nessun modello per il ruolo ${role} del task ${task.id}: il lancio è rifiutato`), { noModel: true });
@@ -1514,10 +1548,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const protectedNames = task.app ? appsApi.productionNames(appsApi.load().apps[task.app]) : [];
     const secrets = env.envFor(task.team, team, protectedNames);
     // La sessione pi è quella del passo che l'agente sta per ricevere.
-    const step = task.assignments?.[role]?.step;
+    const assignment = task.assignments?.[role];
+    const step = assignment?.step;
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
     const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url(), role);
-    const command = herdr.agentCommand({ id, role, step, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
+    const command = herdr.agentCommand({ id, role, step, session: assignment?.kind === "review" ? assignment.id : undefined, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
     // L'agente non vede la HOME del motore: la chiave di supermemory (`~/.supermemory/...`) non è
     // raggiungibile per costruzione, non per una blacklist di comandi. Il container ha già la sua.
     const agentHome = !task.box ? sanitizedHome(task) : null;
@@ -1539,7 +1574,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // step dice con quale sessione è stata aperta: se cambia, va riaperta (vedi dispatch).
     // I residenti tengono aperto il workspace con la tab "in attesa"; i team su richiesta no.
     const opened = herdr.openTab({ workspace: team.label ?? team.name, tab: `${role} ${task.id}`, cwd: task.box ? task.root : task.worktree, script, keep: !team.onDemand });
-    if (opened) task.tabs[role] = { ...opened, step };
+    if (opened) task.tabs[role] = { ...opened, step, ...(assignment?.kind === "review" ? { assignment: assignment.id } : {}) };
     else log(`[${task.id}] workspace ${team.label ?? team.name} non è di yano: nessuna tab per ${role}`);
   }
 

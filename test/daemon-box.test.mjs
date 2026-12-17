@@ -10,6 +10,7 @@ import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-box-"));
+delete process.env.YANO_TOPICS;
 process.env.YANO_HOME = path.join(tmp, "home");
 
 const { Aedes } = await import("aedes");
@@ -44,6 +45,10 @@ const boxes = {
     calls.push(args);
     if (!args.includes("--json")) return "";
     return JSON.stringify({ commit: "a".repeat(40), status: "passed", command: "npm test", durationMs: 1, counts: { pass: 1, fail: 0 }, errors: "" });
+  },
+  execStatus: (_team, command, opts) => {
+    calls.push([...command, JSON.stringify(opts)]);
+    return { status: 0, stdout: "ok 1\n", stderr: "" };
   },
 };
 
@@ -125,4 +130,24 @@ test("la suite nel container gira con TMPDIR della cartella temporanea del task"
   assert.ok(suite, "la suite è stata eseguita nel container");
   assert.deepEqual(suite.slice(0, 2), ["env", `TMPDIR=${task.tmp}`], "TMPDIR del task, non quella del Mac");
   assert.equal(task.tmp, `/work/tmp/${task.id}`, "cartella del task, non della macchina");
+});
+
+test("le prove dichiarate girano nel container e chiudono l'attesa", async () => {
+  const task = await create(mkProject("box-proof"), "prove nel box");
+  task.steps.plan.status = "done";
+  task.steps.plan.tests = playbookProofs(task.playbook);
+  task.paths = ["src/"];
+  task.admitted = true;
+  task.steps.backend.status = "working";
+  task.assignments.backend = { id: `${task.id}-90`, role: "backend", step: "backend", kind: "work" };
+  const before = calls.length;
+  await call({ op: "submit", taskId: task.id, role: "backend", result: { assignmentId: task.assignments.backend.id, verdict: "done", summary: "lavoro", files: ["src/a.mjs"] } });
+  assert.ok(["review_queued", "reviewing"].includes(task.steps.backend.status), "la prova non torna all'autore per un percorso inesistente sul Mac");
+  assert.equal(task.steps.backend.proof.exitCode, 0);
+  const proof = calls.slice(before).find((a) => a[0] === "node" && a[1] === "--version");
+  assert.ok(proof, "la prova dichiarata gira nel container");
+  const opts = JSON.parse(proof.at(-1));
+  assert.equal(opts.cwd, task.worktree, "nel worktree del task dentro il container");
+  assert.deepEqual(opts.env, { TMPDIR: task.tmp }, "TMPDIR del task, non quella del Mac");
+  assert.ok(fs.existsSync(path.join(task.root, ".yano", "proofs", task.id, ".yano", "tests", "declared.json")), "il rapporto resta sul Mac")
 });

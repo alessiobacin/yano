@@ -768,3 +768,15 @@ test("il revisore legge la consegna come dichiarazione dell'autore, non come pro
   send(t, "backend", "done", { summary: "tutto funziona" });
   assert.match(engine.brief(t, t.assignments.reviewer), /dichiarazione dell'autore, non è una prova/);
 });
+
+test("il fallback per famiglia non consente al revisore di coincidere con l'advisor", () => {
+  const t = toBuild();
+  t.steps.backend.authorModels = ["openai:gpt-5.2"];
+  t.steps.backend.advisorModels = ["anthropic:claude-sonnet-4-5"];
+  send(t, "backend", "done");
+  t.assignments.reviewer.reviewer = { family: "openai", fallback: true };
+  const r = engine.submit(t, "reviewer", { assignmentId: t.assignments.reviewer.id, verdict: "approved", summary: "s", models: ["anthropic:claude-sonnet-4-5"] });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(t.steps.backend.status, "blocked");
+  assert.match(r.effects.find((e) => e.type === "notify").reason, /controllo non indipendente/);
+});
