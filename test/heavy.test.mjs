@@ -259,18 +259,18 @@ test("PID vivo ma lock fermo oltre la scadenza: PID riusato, la coda riprende", 
 
 test("heartbeat: una prova lunga non viene scavalcata, a fine prova il turno passa", async () => {
   const file = tmpFile();
-  const gate = noSleepGate(file, { staleMs: 40, heartbeatMs: 5 });
+  const gate = noSleepGate(file, { staleMs: 600, heartbeatMs: 30 });
   let entered = 0;
   const order = [];
   const p1 = gate.run({ taskId: "a" }, async () => {
     entered++;
     order.push("a-in");
-    await new Promise((r) => setTimeout(r, 120)); // tre volte la scadenza
+    await new Promise((r) => setTimeout(r, 1800)); // tre volte la scadenza (margini larghi: sotto carico i 40 ms saltavano)
     order.push("a-out");
   });
   while (!order.length) await new Promise((r) => setImmediate(r));
   const p2 = gate.run({ taskId: "b" }, async () => { entered++; order.push("b"); });
-  await new Promise((r) => setTimeout(r, 90));
+  await new Promise((r) => setTimeout(r, 1300));
   assert.deepEqual(order, ["a-in"], "il proprietario rinfresca il lock: nessuno scavalca");
   await Promise.all([p1, p2]);
   assert.deepEqual(order, ["a-in", "a-out", "b"]);
