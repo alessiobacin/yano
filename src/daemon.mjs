@@ -539,6 +539,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (task.status !== "running" || task.paused) continue;
       const blocked = Object.entries(task.steps ?? {}).filter(([, st]) => st?.status === "blocked").map(([id]) => id);
       const st = (task.stuck ??= { since: {}, retries: 0 });
+      // Blocchi per tetto nati prima del tipo esplicito: si riconoscono dal motivo e seguono la scala di decisione.
+      for (const id of blocked) {
+        const sp = task.steps[id];
+        if (!sp.blockedBy?.kind && /tetto di consumo/.test(String(sp.blockReason ?? ""))) { sp.blockedBy = { kind: "cap" }; save(task); }
+      }
       for (const id of Object.keys(st.since)) if (!blocked.includes(id)) delete st.since[id];
       if (!blocked.length) { if (st.retries || st.orch || st.owner) { task.stuck = { since: {}, retries: 0 }; save(task); } continue; }
       for (const id of blocked) st.since[id] ??= now;
