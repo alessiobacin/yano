@@ -17,6 +17,9 @@ export default async function (pi: ExtensionAPI) {
   const { createToolGuard, timeoutText, wasteReason } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolguard.mjs")).href);
   const { cacheSessionId, mustForceCompaction, compactTokens } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "context.mjs")).href);
   const { shorten, saveFull, failedOf } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "toolout.mjs")).href);
+  const { createReadGuard, shortenGrep } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "readguard.mjs")).href);
+  const readGuard = createReadGuard();
+  const readNotes = new Map<string, string>();
   const memoryApi = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "memory.mjs")).href);
   // llmProxy ritrova la cache dei prompt solo con una sessione stabile: quella del passo pi.
   // Una volta per richiesta; i tentativi successivi riusano gli stessi header.
@@ -81,6 +84,12 @@ export default async function (pi: ExtensionAPI) {
   };
   // pi conta i timeout in secondi e non ne ha uno: senza tetto il comando attende per sempre.
   pi.on("tool_call", async (event: any) => {
+    if (event.toolName === "read" && process.env.YANO_READGUARD !== "off") {
+      const r = readGuard.beforeRead(event.input ?? {});
+      if (r.block) return { block: true, reason: r.reason };
+      if (r.note && event.toolCallId) readNotes.set(event.toolCallId, r.note);
+      return;
+    }
     if (event.toolName !== "bash") return;
     const waste = wasteReason(event.input?.command);
     if (waste) return { block: true, reason: waste };
@@ -116,6 +125,16 @@ export default async function (pi: ExtensionAPI) {
       // Il comando è stato chiuso da noi: l'agente deve sapere perché e cosa fare.
       const d = toolguard.detail(event.toolCallId) ?? { limitMs: toolguard.limitMs, command: "" };
       return { content: [...(event.content ?? []), { type: "text" as const, text: timeoutText(d.limitMs, d.command) }], isError: true };
+    }
+    if (event.toolName === "read" && readNotes.has(event.toolCallId)) {
+      const note = readNotes.get(event.toolCallId)!;
+      readNotes.delete(event.toolCallId);
+      return { content: [...(event.content ?? []), { type: "text" as const, text: note }] };
+    }
+    if ((event.toolName === "grep" || event.toolName === "find") && process.env.YANO_READGUARD !== "off") {
+      const out = (event.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
+      const short = shortenGrep(out);
+      if (short !== null) return { content: [{ type: "text" as const, text: short }] };
     }
     if (event.toolName === "bash") {
       // Un comando lungo non deve mangiarsi il contesto: il modello legge poco, l'integrale sta su file.
@@ -162,7 +181,7 @@ export default async function (pi: ExtensionAPI) {
   pi.on("agent_settled", async (event: any, context: any) => forceCompaction(event, context));
   // Anche a sessione ripresa: un orchestratore fermo non fa turni e il contesto resterebbe enorme.
   pi.on("session_start", async (event: any, context: any) => { setTimeout(() => forceCompaction(event, context), 5000); });
-  pi.on("session_compact", async () => { usage = addUsage(usage, { compactions: 1 }); });
+  pi.on("session_compact", async () => { usage = addUsage(usage, { compactions: 1 }); readGuard.reset(); });
   const seen = new Set<string>();
   // Ultimo testo dell'orchestratore: se è una domanda e l'utente non c'è, parte l'avviso.
   let spoken = "";
@@ -263,6 +282,7 @@ export default async function (pi: ExtensionAPI) {
         seen.add(m.assignmentId);
         served.clear();
         resetUsed();
+        readGuard.reset();
         // Avanzi del passo precedente: a incarico nuovo non deve girare niente.
         reapNow("nuovo incarico");
         // Contatori a zero solo per un incarico nuovo: i giri di correzione sommano.

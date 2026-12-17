@@ -38,6 +38,7 @@ import * as developmentApi from "./development.mjs";
 import { ensureReport, cachedReport, firstFailure, reportPath, readReport, writeReport, labelTriage, suiteBlocking, runChecks, targetedTests, runTargeted, timeoutMs, redact, suiteEnv, runDeclared } from "./tests.mjs";
 import { preflight } from "./preflight.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
+import * as codeMapApi from "./codemap.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
 import * as analystApi from "./analyst.mjs";
@@ -339,7 +340,25 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
     const list = Array.isArray(mems) ? mems : [];
     task.steps[a.step].memory = { used: list.length, chars: list.reduce((n, m) => n + m.text.length, 0) };
-    return engine.brief(task, a, pkg, mems);
+    const text = engine.brief(task, a, pkg, mems);
+    const map = mapFor(task, a);
+    return map.length ? `${text}\n\n${map.join("\n")}` : text;
+  };
+  // Mappa del codice (src/codemap.mjs): nei passi di lavoro i file del piano, nei controlli quelli toccati.
+  // Il piano non la riceve: non sa ancora quali file. YANO_CODEMAP=off la spegne.
+  const mapFor = (task, a) => {
+    if (process.env.YANO_CODEMAP === "off" || !task.worktree || a.step === task.playbook?.steps?.[0]?.id) return [];
+    try {
+      const run = wtGit(task) ?? ((...x) => git(task.worktree, ...x));
+      const files = a.kind === "work" ? task.paths ?? [] : [...new Set([...(task.touched ?? []), ...(task.paths ?? [])])];
+      if (!files.length) return [];
+      const out = codeMapApi.codeMap(files, (f) => run("show", `HEAD:${f}`), { budgetTokens: a.kind === "work" ? 1500 : 1000, query: `${task.title} ${task.description ?? ""}`.slice(0, 2000) });
+      task.steps[a.step].codemap = { files: files.length, tokens: Math.ceil(out.join("\n").length / 4) };
+      return out;
+    } catch (err) {
+      log(`[${task.id}] mappa del codice non costruita: ${err.message}`);
+      return [];
+    }
   };
 
   // Un team è occupato solo se un altro suo task ha un incarico aperto o un passo in corso: le tab ferme non contano.
