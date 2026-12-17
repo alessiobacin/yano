@@ -258,7 +258,7 @@ test('mcp ristretto: un token legacy di vault.tokens con il nome esatto resta fu
 });
 
 test('mcp ristretto: il team con il nome esatto nel grant non apre il segreto', async () => {
-  const { home, broker, url } = await arcBoot();
+  const { home, broker, url, upstream } = await arcBoot();
   try {
     // grant team preesistente, poi il segreto è diventato agentOnly
     const teamToken = addTeamToken(home, 'dev').token;
@@ -271,11 +271,12 @@ test('mcp ristretto: il team con il nome esatto nel grant non apre il segreto', 
     assert.equal((await teamCall.json()).error.code, 'FORBIDDEN');
   } finally {
     await broker.close();
+    await upstream.close();
   }
 });
 
 test('mcp ristretto: il team con "*" non lo vede e non lo usa; la revoca del ruolo chiude subito', async () => {
-  const { home, broker, url, backend, frontend } = await arcBoot();
+  const { home, broker, url, backend, frontend, upstream } = await arcBoot();
   try {
     // il team vede solo i suoi segreti: questo è riservato al ruolo
     const teamSecrets = await fetch(`${url}/v1/secrets`, { headers: { authorization: 'Bearer tok-star' } });
@@ -313,5 +314,6 @@ test('mcp ristretto: il team con "*" non lo vede e non lo usa; la revoca del ruo
     assert.deepEqual((await after.json()).secrets, []);
   } finally {
     await broker.close();
+    await upstream.close();
   }
 });

@@ -259,7 +259,8 @@ yano vault add <nome> [--kind ssh|web …]     aggiunge (valori chiesti di nasco
 yano vault list                              nomi, tipo, destinazione, team autorizzati (mai valori)
 yano vault edit <nome> [opzioni]             modifica destinazione o credenziale
 yano vault rm <nome>                         elimina
-yano vault allow <team> <segreto…|*>         concede (crea il token del team se manca)
+yano vault allow <team> <segreto…|*>         concede (crea il token del team se manca; un segreto
+                                             mcp.agentOnly va concesso solo a `team/ruolo`)
 yano vault deny <team> <segreto…|*>          revoca
 yano vault web <team> on|off                 concede o nega il login web
 yano vault token <team> [--rotate]           mostra una volta / ruota il token del container
@@ -12305,7 +12306,7 @@ si accoda il resto; non si allarga questo task.
 | `broker/test/http.test.mjs` | `agentOnly` con team `*`, due identità, errori e bypass HTTP |
 | `broker/test/mfa-push.test.mjs` + `helpers/fakemcp.mjs` | ARC realistico e legacy: approvazione, action ambigua/testuale, app/testo/tempo, telefono/listener assente, denied legacy, timeout, nessun doppio click |
 | `broker/test/mfa-sms.test.mjs`, `mfa-login.test.mjs` | regressione HMAC/cache/rotta; TLS mancante/meta; bind invalidi; HTTPS con cert/key generati in TMPDIR e CA esplicita |
-| `test/vault-cli.test.mjs`, `test/vault.test.mjs` | flag e merge CLI, token mai in output/argv, grant `team/ruolo`, team grant rifiutato, deny/rm/rotate; `vaultEnv`/`agentVault` e pulizia |
+| `test/vault-cli.test.mjs`, `test/vault.test.mjs` | flag e merge CLI, token mai in output/argv, grant `team/ruolo`, team grant rifiutato, deny/rm/rotate; `vaultEnv`/`agentVault` (anche con grant di ruolo senza voce del team) e pulizia |
 | `test/secrets.test.mjs` | `usableMcp` solo autorizzato, altri permessi conservati |
 | `test/daemon.test.mjs` | spawn dei due ruoli host/container: token corretto, nessun Android al ruolo negato, orchestrator invariato |
 | `test/readme.test.mjs`, `broker/test/readme.test.mjs` | link guida, vincoli chiave e checklist, nessuna istruzione di abbassare TLS/auth |

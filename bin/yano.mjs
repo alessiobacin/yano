@@ -135,7 +135,8 @@ yano projects                cartelle che l'orchestratore può leggere (yano pro
 yano vault list              nomi, destinazioni, usabilità e team autorizzati
 yano vault edit <nome> [opzioni] [--password-stdin]   modifica destinazione o credenziale
 yano vault rm <nome>         elimina
-yano vault allow <team|team/ruolo> <segreto…|*>  concede (anche al singolo ruolo; crea il token se manca)
+yano vault allow <team|team/ruolo> <segreto…|*>  concede (crea il token se manca; un segreto
+                                             mcp.agentOnly va solo a team/ruolo)
 yano vault deny <team|team/ruolo> <segreto…|*>   revoca
 yano vault web <team> on|off                 concede o nega il login web
 yano vault token <team|team/ruolo> | --host | --rotate  mostra una volta il token del container

@@ -205,3 +205,17 @@ test('push ARC: notifica sparita prima della lettura → 504, mai un falso dinie
     await mcp.close();
   }
 });
+
+test('push ARC: la scadenza parte da `now` come nel ramo legacy, non dall orologio di sistema', async () => {
+  const mcp = await startArcMcp({ notifications: [arcNotification()] });
+  try {
+    // scadenza già passata: nessun click, anche se la notifica giusta c'è
+    await assert.rejects(
+      awaitPushApproval({ cfg: arcCfg(), secret: apiSecret(mcp.origin), submittedAt: Date.now(), now: Date.now() - 60_000, timeoutMs: 1200 }),
+      (e) => e.code === 'TIMEOUT' && e.status === 504,
+    );
+    assert.deepEqual(mcp.actions, []);
+  } finally {
+    await mcp.close();
+  }
+});

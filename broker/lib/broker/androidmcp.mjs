@@ -71,7 +71,13 @@ export function notificationsOf(value) {
   return Array.isArray(list) ? list.filter((n) => n && typeof n === 'object') : [];
 }
 
-const stamp = (value) => (typeof value === 'number' ? value : Date.parse(String(value ?? '')));
+const stamp = (value) => {
+  if (typeof value === 'number') {
+    // epoch in secondi o millisecondi: sotto 1e11 sono secondi (fino al 5138 in ms)
+    return value < 1e11 ? value * 1000 : value;
+  }
+  return Date.parse(String(value ?? ''));
+};
 
 /** App, testo e tempo: la notifica è quella del servizio solo se tutti e tre tornano. */
 export function matchesNotification(n, cfg, notBeforeMs) {

@@ -111,6 +111,9 @@ test('filtro della notifica: app, testo e tempo insieme', () => {
   assert.equal(matchesNotification({ package_name: APP, big_text: TEXT, timestamp: now }, cfg, now - 60_000), true);
   // timestamp come epoch in millisecondi
   assert.equal(matchesNotification({ ...good, timestamp: now }, cfg, now - 60_000), true);
+  // e in secondi: la stessa notifica non deve sembrare vecchia
+  assert.equal(matchesNotification({ ...good, timestamp: Math.floor(now / 1000) }, cfg, now - 60_000), true);
+  assert.equal(matchesNotification({ ...good, timestamp: Math.floor((now - 3600_000) / 1000) }, cfg, now - 60_000), false);
 });
 
 test('azione: titolo esatto, ambiguo rifiutato, mai il primo bottone', () => {

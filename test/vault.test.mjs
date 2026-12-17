@@ -254,10 +254,16 @@ test('agentOnly: nessuna scorciatoia — orchestratore con "*", ruoli senza gran
   assert.ok(!hidden(vault.agentVault('orchestrator', 'http://broker')), 'il nome esatto non apre');
   vault.revokeOrchestrator(vault.dir, ['ANDROID_PHONE']);
 
-  // un ruolo di un team senza voce nella policy non riceve nemmeno il collegamento al broker
-  vault.addAgentToken(vault.dir, 'senzapolicy/backend');
+  // un ruolo senza voce di team e senza grant non riceve nemmeno il collegamento al broker
+  const roleToken = vault.addAgentToken(vault.dir, 'senzapolicy/backend').token;
   assert.deepEqual(vault.vaultEnv('senzapolicy', 'http://broker', 'backend'), {});
   assert.equal(vault.agentVault('senzapolicy', 'http://broker', 'backend'), null);
+
+  // B2: `yano vault allow senzapolicy/backend a-server` scrive policy.agents, non policy.teams:
+  // il grant del ruolo deve bastare da solo, altrimenti la CLI stampa un token che non apre niente.
+  vault.grantAgent(vault.dir, 'senzapolicy/backend', ['a-server']);
+  assert.equal(vault.vaultEnv('senzapolicy', 'http://broker', 'backend').YANO_VAULT_TOKEN, roleToken);
+  assert.deepEqual(vault.agentVault('senzapolicy', 'http://broker', 'backend').secrets.map((s) => s.name), ['a-server']);
 
   vault.removeSecret('ANDROID_PHONE');
 });

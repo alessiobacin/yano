@@ -275,11 +275,14 @@ export function vaultEnv(team, base = urlForContainer(), role) {
     const token = orchestratorToken(dir);
     return token ? { YANO_VAULT_URL: url(), YANO_VAULT_TOKEN: token } : {};
   }
-  // Il team deve essere nel playbook: senza voce non c'è nessun collegamento al broker.
-  const rules = loadPolicy(dir).teams[team];
-  if (!rules) return {};
+  // Il team deve essere nel playbook, oppure basta il grant esplicito del ruolo
+  // (`yano vault allow team/ruolo <segreto>` scrive `agents`, non `teams`): senza, la CLI
+  // stampa un token che non apre niente.
+  const policy = loadPolicy(dir);
+  const roleToken = role ? agentToken(dir, `${team}/${role}`) : null;
+  if (!policy.teams[team] && !(roleToken && policy.agents?.[`${team}/${role}`])) return {};
   // Il ruolo ha un token suo ed è l'unico che apre un segreto `mcp.agentOnly`: si preferisce sempre.
-  const token = (role && agentToken(dir, `${team}/${role}`)) || agentToken(dir, team);
+  const token = roleToken || agentToken(dir, team);
   if (!token) return {};
   return { YANO_VAULT_URL: base, YANO_VAULT_TOKEN: token };
 }

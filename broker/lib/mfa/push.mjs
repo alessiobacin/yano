@@ -58,9 +58,9 @@ async function rpc({ secret, method, params, timeoutMs = 30000, redact = (s) => 
  * ARC 1.13.0: solo due tool sulle notifiche. Il primo elenco fa da stato — se il telefono o il
  * listener non rispondono ci si ferma —, poi si interroga a passi brevi fino alla scadenza.
  */
-async function arcApprove({ cfg, secret, submittedAt, timeoutMs, redact, lookup }) {
+async function arcApprove({ cfg, secret, submittedAt, now, timeoutMs, redact, lookup }) {
   const notBeforeMs = submittedAt - cfg.clockSkewSec * 1000;
-  const deadline = Date.now() + timeoutMs;
+  const deadline = now + timeoutMs;
   const list = async () => {
     const call = await rpc({
       secret,
@@ -74,12 +74,13 @@ async function arcApprove({ cfg, secret, submittedAt, timeoutMs, redact, lookup 
     if (call.isError) throw unavailable('il telefono non ha restituito le notifiche: controlla il collegamento e il listener');
     return notificationsOf(jsonBlock(call.text));
   };
-  let found = (await list()).filter((n) => matchesNotification(n, cfg, notBeforeMs));
-  while (!found.length) {
+  let found = [];
+  for (;;) {
     const leftMs = deadline - Date.now();
     if (leftMs <= 0) throw new YError('TIMEOUT', 'nessuna approvazione entro il tempo previsto');
-    await new Promise((r) => setTimeout(r, Math.min(ARC_SLICE_MS, leftMs)));
     found = (await list()).filter((n) => matchesNotification(n, cfg, notBeforeMs));
+    if (found.length) break;
+    await new Promise((r) => setTimeout(r, Math.min(ARC_SLICE_MS, leftMs)));
   }
   // più notifiche del servizio: non si sceglie la prima, si dice che è ambiguo
   if (found.length > 1) throw new YError('MFA_RESOLVER_FAILED', 'più notifiche del servizio: non si sceglie la prima');
@@ -106,7 +107,7 @@ export async function awaitPushApproval({ cfg, secret, submittedAt, now = Date.n
   const list = await rpc({ secret, method: 'tools/list', timeoutMs: 10000, redact, lookup });
   const names = new Set((list.value.tools ?? []).map((t) => t?.name));
   // ARC 1.13.0: i due tool reali delle notifiche, non quelli astratti del ramo legacy
-  if (names.has(ARC_LIST) && names.has(ARC_ACTION)) return await arcApprove({ cfg, secret, submittedAt, timeoutMs, redact, lookup });
+  if (names.has(ARC_LIST) && names.has(ARC_ACTION)) return await arcApprove({ cfg, secret, submittedAt, now, timeoutMs, redact, lookup });
   const missing = REQUIRED_TOOLS.filter((n) => !names.has(n));
   if (missing.length) throw unavailable(`server Android MCP senza i tool richiesti: ${missing.join(', ')}`);
 
