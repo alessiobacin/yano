@@ -238,6 +238,7 @@ export const SPECS = {
   "waive": { flags: {} },
   solo: { flags: {} },
   ok: { flags: {} },
+  scheda: { flags: { "--days": true, "--json": false } },
   no: { flags: {} },
   resume: { flags: {} },
   close: { flags: {} },

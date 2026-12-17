@@ -80,7 +80,8 @@ yano retry <task> ["nota"]   riprende i passi bloccati
 yano solo <task> "motivo"   modalità solo: il controllo di indipendenza non blocca il task
 yano waive <task> "motivo"   rinuncia alla QA visuale bloccata (resta NON ESEGUITA)
 yano extend <task> <NM> "motivo"   proroga il tetto di token del task (registrata) e riprende
-yano ok <task>               conferma la verifica e chiude il task
+yano ok <task> [difetti N] ["nota"]  conferma la verifica e chiude il task; difetti = problemi trovati da te
+yano scheda [--days N] [--json]  costo e qualità per task (token, costo, tempi, giri, difetti)
 yano no <task> "cosa cambiare"   rifiuta: riapre il team con la nota (come resume)
 yano resume <task> [ruolo] "cosa cambiare"   riesuma un agente o il team, anche a task chiuso
 yano close <task>            chiude gli agenti del task
