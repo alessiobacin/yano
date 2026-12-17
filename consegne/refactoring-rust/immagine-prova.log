@@ -399,3 +399,33 @@ più una riga superata.
 - Criterio F.6 (docker build + rustc/cargo/rustfmt/clippy --version, doctor, analyze, profile, bridge,
   gate nel container): **non eseguibile qui**, prerequisiti assenti come in H.1. Non invento output.
   Resta da chiudere su un motore con runtime container e con il team refactoring-rust presente.
+## I. Giro t94-41 (ripresa): stato reale, nulla di inventato
+
+Verifica di questo giro con gli stessi mezzi; l'esito del codice è invariato e positivo,
+i prerequisiti di F.6 restano assenti.
+
+$ TMPDIR=/work/tmp/t94 node --test test/pack.test.mjs
+ℹ tests 13
+ℹ pass 13
+ℹ fail 0
+
+$ command -v docker podman nerdctl buildah ctr crictl
+(nessun output: nessun runtime container installato)
+$ ls /var/run/docker.sock
+ls: cannot access '/var/run/docker.sock': No such file or directory
+$ echo "DOCKER_HOST=${DOCKER_HOST:-EMPTY}"
+DOCKER_HOST=EMPTY
+$ id -u ; command -v sudo
+1000
+(nessun output: niente sudo) → `docker build` non è eseguibile qui, non per difetto del builder.
+$ unshare -r true
+unshare: unshare failed: Operation not permitted
+
+$ find / -maxdepth 4 -iname "*refactoring-rust*" 2>/dev/null
+/work/tasks/t94/consegne/refactoring-rust   # solo il log: il team t93 non è su disco
+$ git ls-tree -r --name-only HEAD | grep refactoring-rust
+consegne/refactoring-rust/immagine-prova.log
+
+Dunque F.6 (docker build + rustc/cargo/rustfmt/clippy --version, doctor, analyze, profile,
+bridge, gate dentro il container) resta **non eseguibile in questo ambiente**. Non invento
+output: la prova della toolchain fuori immagine (§B, §G.3) resta la migliore possibile qui.
