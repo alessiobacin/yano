@@ -29,6 +29,36 @@ test('daemon: il token del broker non passa da command.env, che finisce in argv'
   assert.match(src, /splitBrokerEnv\(command\.env, vaultInfo, secrets\)/, 'il token deve viaggiare nei segreti, non nell ambiente del comando');
 });
 
+test('launchScript: i segreti passati per sbaglio in env finiscono nel file 0600, mai in argv', async () => {
+  const { launchScript } = await import('../src/herdr.mjs');
+  const roleToken = ['token', 'orchestratore', 'finto'].join('-');
+  const mqttPw = ['pw', 'bus', 'finto'].join('-');
+  const runDir = path.join(tmp, 'run-leak');
+  const script = launchScript({
+    id: 't92.orch', env: { YANO_AGENT: 'orchestrator', YANO_VAULT_TOKEN: roleToken, YANO_MQTT_PASSWORD: mqttPw },
+    cwd: '/work', args: [], secrets: {}, runDir,
+  });
+  const text = fs.readFileSync(script, 'utf8');
+  assert.ok(!text.includes(roleToken), 'il token non deve stare nello script');
+  assert.ok(!text.includes(mqttPw), 'la password MQTT non deve stare nello script');
+  const secretFile = script.replace(/\.sh$/, '.secrets');
+  assert.equal(fs.statSync(secretFile).mode & 0o777, 0o600);
+  const body = fs.readFileSync(secretFile, 'utf8');
+  assert.match(body, new RegExp(`^export YANO_VAULT_TOKEN='${roleToken}'$`, 'm'));
+  assert.match(body, new RegExp(`^export YANO_MQTT_PASSWORD='${mqttPw}'$`, 'm'));
+});
+
+test('launchScript: YANO_MCP vuoto non genera --env-file col percorso del Mac nel container', async () => {
+  const { launchScript } = await import('../src/herdr.mjs');
+  const runDir = path.join(tmp, 'run-empty-mcp');
+  // YANO_MCP e' sempre impostato da agentCommand, anche '{}': non e' un segreto, non deve forzare un file.
+  const script = launchScript({ id: 't92.empty', container: 'yano-dev', env: { YANO_AGENT: 'dev/backend', YANO_MCP: '{}' }, cwd: '/work', args: [], secrets: {}, runDir });
+  const text = fs.readFileSync(script, 'utf8');
+  assert.ok(!/--env-file/.test(text), 'senza veri segreti non ci deve essere --env-file');
+  assert.ok(!text.includes(runDir), 'il percorso del Mac non deve comparire nel docker exec');
+  assert.ok(fs.existsSync(script.replace(/\.sh$/, '.secrets')) === false, 'nessun file segreti per un MCP vuoto');
+});
+
 test('docker exec: il token del ruolo sta solo nel file 0600, mai in argv', async () => {
   const { splitBrokerEnv } = await import('../src/daemon.mjs');
   const { launchScript } = await import('../src/herdr.mjs');
