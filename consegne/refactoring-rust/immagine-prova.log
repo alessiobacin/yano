@@ -1,4 +1,11 @@
-# Prova d'immagine con Rust 1.97.0 — output reale
+# Rust 1.97.0 nel builder dei team — Dockerfile generato, toolchain provata fuori immagine
+#
+# ----------------------------------------------------------------
+# STATO F.6: BLOCCATO / NON SODDISFATTO.
+# Questo documento NON contiene una prova d'immagine né una build Docker riuscita.
+# Il criterio F.6 resta aperto: manca un runtime container, manca il team refactoring-rust
+# (t93) su disco e mancano come sottocomandi CLI i comandi nominati dal criterio.
+# ----------------------------------------------------------------
 #
 # Task t94 (Builder team: supporto Rust 1.97.0 + prova immagine), passo "backend".
 # Incarico t94-7. Data: 2026-12-16 (UTC). Macchina: Linux aarch64 (container di lavoro, non-root).
@@ -20,6 +27,8 @@
 # Contratto: docs/api-contract.md §"Contratto v39", §F.6.
 
 ## A. Il Dockerfile che il builder genera per dependencies.rust = "1.97.0"
+
+# Dockerfile generato localmente dal builder, NON buildato: nessuna immagine è stata costruita.
 
 # ATTENZIONE: questa sezione è stata rigenerata con il builder corrente (post-fix). La riga
 # `chmod -R a+rX /opt/rust` senza `chown` che compariva prima di questa rigenerazione era il
