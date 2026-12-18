@@ -474,6 +474,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const up = updateState();
     if (up.phase === "pending") return "aggiornamento del motore in attesa di riavvio";
     if (up.phase === "restarting") return "aggiornamento del motore in corso";
+    // Aggiornamento che non può partire (suite rossa, rollback): il lavoro NON si ferma. Si continua sul motore
+    // che gira; l'aggiornamento si riprova da solo (unfreeze) e la suite rossa diventa un task di correzione.
+    if (up.phase === "tests_failed" || up.phase === "broken") return null;
     let now = null;
     try { now = head(ROOT); } catch { return null; }
     if (!sameRev(now, REV)) return `il codice su disco è ${shortRev(now)}, il motore gira su ${shortRev(REV)}`;

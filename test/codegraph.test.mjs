@@ -67,10 +67,15 @@ test("omcode: senza configurazione o con errore HTTP, errore leggibile col nome 
   try { await assert.rejects(() => codeOverview(), /omni-memory non configurato/); } finally {
     if (oldDir === undefined) delete process.env.OMNI_CONFIG_DIR; else process.env.OMNI_CONFIG_DIR = oldDir;
   }
+  // Senza OMNI_YANO_SCOPE lo scope si legge da .om/config.json della radice: una radice vuota non ne ha.
+  const oldRoot = process.env.YANO_ROOT;
+  process.env.YANO_ROOT = path.join(tmp, "radice-senza-om");
   setEnv({ OMNI_CODE_URL: "http://om.test", OMNI_CODE_KEY: FAKE_KEY, OMNI_YANO_SCOPE: undefined });
-  await assert.rejects(() => codeOverview(), /scope del progetto mancante/);
-  setEnv({ OMNI_CODE_URL: "http://om.test", OMNI_CODE_KEY: FAKE_KEY, OMNI_YANO_SCOPE: "${OMNI_YANO_SCOPE}" });
-  await assert.rejects(() => codeOverview(), /scope del progetto mancante/);
+  try {
+    await assert.rejects(() => codeOverview(), /scope del progetto mancante/);
+    setEnv({ OMNI_CODE_URL: "http://om.test", OMNI_CODE_KEY: FAKE_KEY, OMNI_YANO_SCOPE: "${OMNI_YANO_SCOPE}" });
+    await assert.rejects(() => codeOverview(), /scope del progetto mancante/);
+  } finally { if (oldRoot === undefined) delete process.env.YANO_ROOT; else process.env.YANO_ROOT = oldRoot; }
   setEnv({ OMNI_CODE_URL: "http://om.test", OMNI_CODE_KEY: FAKE_KEY, OMNI_YANO_SCOPE: "scope-prova" });
   const oldFetch = globalThis.fetch;
   globalThis.fetch = async () => ({ ok: false, status: 503, text: async () => "{}" });
