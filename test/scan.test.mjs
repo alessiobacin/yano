@@ -264,3 +264,16 @@ test("i sorgenti di yano non contengono valori con la forma che gitleaks segnala
     }
   }
 });
+
+test("controlli propri: il file delle eccezioni approvate non segnala se stesso (motivi con 0.0.0.0)", async () => {
+  const { default: fs } = await import("node:fs");
+  const { default: os } = await import("node:os");
+  const { default: path } = await import("node:path");
+  const { scan } = await import("../src/scan.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scan-own-"));
+  fs.writeFileSync(path.join(dir, ".yano-scan-ignore.json"), JSON.stringify({ version: 1, ignore: [{ tool: "yano", rule: "ascolto-0.0.0.0", file: "a.mjs", reason: "il literal '0.0.0.0' è solo in un test" }] }, null, 2));
+  fs.writeFileSync(path.join(dir, "server.mjs"), "server.listen(80, '0.0.0.0');\n");
+  const { report } = scan(dir, { tools: [], outDir: path.join(dir, ".yano", "scan") });
+  const own = report.findings.filter((f) => f.rule === "ascolto-0.0.0.0").map((f) => f.file);
+  assert.deepEqual(own, ["server.mjs"]);
+});

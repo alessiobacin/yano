@@ -155,6 +155,7 @@ const isGrave = (f) =>
 const hasPackages = (file) => /"node_modules\/|"dependencies"\s*:\s*\{\s*"/.test(fs.readFileSync(file, "utf8"));
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".yano"]);
+const OWN_EXEMPT = new Set([".yano-scan-ignore.json"]);
 const TEXT = /\.(m?js|cjs|jsx|tsx?|py|go|rb|php|ya?ml|json|env|toml|sh|pem|key|txt|html)$|^\.env/;
 const walk = (dir, base = dir, out = []) => {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -177,6 +178,8 @@ function ownChecks(root) {
       found.push(finding({ tool: "yano", rule: "file-sensibile-leggibile", severity: "medium", file, message: "file sensibile leggibile da gruppo o altri" }));
     }
     if (!TEXT.test(path.basename(file)) || fs.statSync(full).size > 512 * 1024) continue;
+    // Il file delle eccezioni approvate descrive proprio le segnalazioni (es. "0.0.0.0" nei motivi): non è codice.
+    if (OWN_EXEMPT.has(file)) continue;
     const lines = fs.readFileSync(full, "utf8").split("\n");
     const hit = (re) => lines.findIndex((l) => re.test(l)) + 1;
     const listen = hit(/['"]0\.0\.0\.0['"]/);

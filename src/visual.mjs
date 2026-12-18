@@ -8,7 +8,8 @@ import { pathToFileURL } from "node:url";
 import { askOne, loadModels, llmTarget, toPixels } from "./visual/ask.mjs";
 import { newSession, startApp, waitForApp, axeFile } from "./visual/checks.mjs";
 import { MEASURES, SAMPLE, measuresFor, scopeFromPlan } from "./visual/measures.mjs";
-import { readFeatures, flowCode, covered } from "./visual/features.mjs";
+import { readFeatures, flowCode, covered, goalsOf, flowsOf } from "./visual/features.mjs";
+import { runGoal, celerisClient, celerisTarget, findingText } from "./visual/s1.mjs";
 
 const MAX_LABELS = 6;
 const CHECKS = ["console", "overflow", "hscroll", "axe", "tapTargets"];
@@ -78,6 +79,8 @@ const lines = (report) => {
     `Emulazione Chromium${report.emulation ? " (telefono e tablet con open --mobile: touch e hover:none)" : ""}: è un'emulazione, non un dispositivo reale. WebKit/Safari non è provato.`,
     `Modelli: ${report.models.join(", ") || "nessuno"}; chiamate: ${report.calls}`,
     ...report.findings.slice(0, 10).map((f) => `- ${f.id}${f.measure ? ` (${f.measure})` : ""}: ${f.text}`),
+    ...((report.goals ?? []).length ? [``, `Obiettivi (utente sintetico Celeris): ${report.goals.map((g) => `${g.id}=${g.verdict}${g.via ? ` (${g.via})` : ""}`).join(", ")}`] : []),
+    ...(report.advisories ?? []).map((x) => `- avviso di usabilità: ${x.text}`),
     ...report.errors.map((e) => `! ${e}`),
   ];
 };
@@ -95,7 +98,7 @@ export function writeVisual(dir, report, name = "report") {
 
 const inside = (px, py, r) => px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
 
-export async function runVisual({ dir, port, plan = "", remaining = 16, recheck = false, app: declared = null, deps = {} } = {}) {
+export async function runVisual({ dir, port, plan = "", remaining = 16, recheck = false, app: declared = null, learned = {}, deps = {} } = {}) {
   const env = deps.env ?? process.env;
   const models = deps.models ?? loadModels();
   const timeoutMs = deps.timeoutMs ?? models.timeoutMs;
@@ -211,8 +214,8 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
     const fm = readFeatures(dir);
     report.features = [];
     if (fm.error) { errors.push(fm.error); add({ measure: SAMPLE.desktop, kind: "feature", text: fm.error }); }
-    if (fm.features.length && desktopSession?.page?.flow) {
-      for (const f of fm.features) {
+    if (flowsOf(fm.features).length && desktopSession?.page?.flow) {
+      for (const f of flowsOf(fm.features)) {
         let r;
         try { r = await desktopSession.page.flow(flowCode(f, url)); } catch (err) { r = { ok: false, error: err.message }; }
         report.features.push({ id: f.id, title: f.title, ok: !!r?.ok, ...(r?.ok ? {} : { error: r?.error ?? "nessuna risposta" }) });
@@ -220,7 +223,28 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
       }
     }
     const featuresOk = report.features.length > 0 && report.features.every((f) => f.ok);
-    const coveredLabels = new Set(featuresOk ? covered(fm.features, extractLabels(plan)) : []);
+    const coveredLabels = new Set(featuresOk ? covered(flowsOf(fm.features), extractLabels(plan)) : []);
+
+    // Obiettivi: un utente sintetico (Celeris) cerca la strada; l'oracolo è l'expect della feature.
+    // Il testo della pagina esce verso Celeris solo alle stesse condizioni degli screenshot.
+    report.goals = [];
+    report.advisories = [];
+    const goals = goalsOf(fm.features);
+    if (goals.length && desktopSession?.page?.flow) {
+      const target = canSend ? (deps.celerisTarget !== undefined ? deps.celerisTarget : await celerisTarget(env)) : null;
+      const decide = deps.decide ?? (target ? celerisClient({ ...target, fetch: deps.fetch }) : null);
+      const run = (snippet) => desktopSession.page.flow(snippet);
+      for (const g of goals) {
+        const prev = learned?.[g.id];
+        const known = prev && prev.goal === g.goal && prev.start === (g.start ?? null) ? prev.keys : null;
+        let r;
+        try { r = await runGoal({ run, feature: g, url, decide, known }); } catch (err) { r = { id: g.id, title: g.title, goal: g.goal, verdict: "not_run", reason: err.message }; }
+        report.goals.push({ ...r, start: g.start ?? null });
+        if (r.verdict === "failed") add({ measure: SAMPLE.desktop, kind: "goal", feature: g.id, text: findingText(r) });
+        else if (r.verdict === "usability") report.advisories.push({ kind: "usability", feature: g.id, text: findingText(r) });
+        else if (r.verdict === "not_run") notTried(SAMPLE.desktop, `obiettivo «${g.title}» non provato: ${r.reason}`);
+      }
+    }
 
     // Aggregato per compatibilità: somma dei controlli su tutte le misure eseguite.
     for (const c of report.checks) {
@@ -320,16 +344,39 @@ function appFromArgs(rest) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const [dir, portArg, ...rest] = process.argv.slice(2);
   if (!dir || !portArg) {
-    console.error("uso: node src/visual.mjs <cartella> <porta> [--json] [--plan <file>] [--remaining <n>] [--recheck] [--app-json <json>]");
+    console.error("uso: node src/visual.mjs <cartella> <porta> [--json] [--plan <file>] [--remaining <n>] [--recheck] [--app-json <json>] [--learned <file>]");
     process.exit(2);
   }
   const planAt = rest.indexOf("--plan");
   const plan = planAt >= 0 ? fs.readFileSync(rest[planAt + 1], "utf8") : process.env.YANO_VISUAL_PLAN ?? "";
   const remAt = rest.indexOf("--remaining");
   const remaining = remAt >= 0 ? Number(rest[remAt + 1]) : Number(process.env.YANO_VISUAL_REMAINING ?? loadModels().maxCalls);
-  const report = await runVisual({ dir, port: Number(portArg), plan, remaining, recheck: rest.includes("--recheck"), app: appFromArgs(rest) });
+  const learnedAt = rest.indexOf("--learned");
+  let learned = {};
+  try { if (learnedAt >= 0) learned = JSON.parse(fs.readFileSync(rest[learnedAt + 1], "utf8")); } catch { learned = {}; }
+  const report = await runVisual({ dir, port: Number(portArg), plan, remaining, recheck: rest.includes("--recheck"), app: appFromArgs(rest), learned });
   writeVisual(dir, report, "report");
   if (rest.includes("--json")) process.stdout.write(JSON.stringify(report) + "\n");
   else process.stdout.write(summaryLines(report).join("\n") + "\n");
   process.exit(report.status === "failed" ? 2 : 0);
+}
+
+// Percorsi imparati dagli obiettivi (s1.mjs): vivono nella radice del progetto, fuori da git, e
+// tornano al giro dopo come replay senza modelli. Solo quelli riusciti; un obiettivo cambiato si scarta.
+export const learnedFile = (root) => path.join(root, ".yano", "visual", "learned.json");
+export function readLearned(root) {
+  try { const j = JSON.parse(fs.readFileSync(learnedFile(root), "utf8")); return j && typeof j === "object" && !Array.isArray(j) ? j : {}; } catch { return {}; }
+}
+export function saveLearned(root, goals = []) {
+  const cur = readLearned(root);
+  let changed = false;
+  for (const g of goals) {
+    if (!["ok", "usability"].includes(g.verdict) || !Array.isArray(g.learned) || !g.learned.length) continue;
+    cur[g.id] = { goal: g.goal, start: g.start ?? null, keys: g.learned.slice(0, 20), at: new Date().toISOString() };
+    changed = true;
+  }
+  if (!changed) return false;
+  fs.mkdirSync(path.dirname(learnedFile(root)), { recursive: true });
+  fs.writeFileSync(learnedFile(root), JSON.stringify(cur, null, 2) + "\n", { mode: 0o600 });
+  return true;
 }

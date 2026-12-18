@@ -26,7 +26,7 @@ import { startMcp } from "./mcp.mjs";
 import { createHeavyGate } from "./heavy.mjs";
 import { startPage } from "./statuspage.mjs";
 import { scan, writeScan } from "./scan.mjs";
-import { runVisual, writeVisual, summaryLines } from "./visual.mjs";
+import { runVisual, writeVisual, summaryLines, readLearned, saveLearned } from "./visual.mjs";
 import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
 import { formatTokens } from "./usage.mjs";
@@ -1366,13 +1366,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const app = task.appCommand?.argv ?? null;
     // Il passo è già girato (correzioni dopo un rilievo): si rifà tutto il desktop per le regressioni.
     const recheck = (task.history ?? []).some((h) => h.type === "deliver" && h.kind === "visual" && h.verdict !== "skipped");
-    if (!task.box) return runVisual({ dir, port: task.port, plan, remaining, recheck, app });
+    const learned = readLearned(task.root);
+    if (!task.box) return runVisual({ dir, port: task.port, plan, remaining, recheck, app, learned });
     // Nel container gira la stessa CLI e stampa il rapporto in JSON; anche un'uscita 2 porta il rapporto.
     const planFile = path.join(dir, ".yano", "visual", "plan.txt");
     await boxes.writeFile(task.team, planFile, plan);
+    const learnedIn = path.join(dir, ".yano", "visual", "learned.json");
+    await boxes.writeFile(task.team, learnedIn, JSON.stringify(learned));
     // Il comando arriva come argv di docker exec: mai un file del worktree.
     const appArg = app ? ["--app-json", JSON.stringify(app)] : [];
-    const args = ["node", path.join(boxes.APP, "src", "visual.mjs"), dir, String(task.port), "--json", "--plan", planFile, "--remaining", String(remaining), ...(recheck ? ["--recheck"] : []), ...appArg];
+    const args = ["node", path.join(boxes.APP, "src", "visual.mjs"), dir, String(task.port), "--json", "--plan", planFile, "--remaining", String(remaining), ...(recheck ? ["--recheck"] : []), "--learned", learnedIn, ...appArg];
     try { return JSON.parse(await boxes.exec(task.team, args)); }
     catch (err) { if (err.stdout) { try { return JSON.parse(err.stdout); } catch {} } throw err; }
   }
@@ -1387,6 +1390,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         ? await heavy.run({ taskId: task.id, step, kind: "visual", onWait: heavyWait(task, step, "QA visuale") }, () => (visual ?? runVisualTask)(task, step))
         : { status: "skipped" };
       if (report.status !== "skipped") writeVisual(task.root, report, step);
+      try { if (report.goals?.length && saveLearned(task.root, report.goals)) log(`[${task.id}] obiettivi: percorsi imparati salvati per il prossimo giro`); } catch (err) { log(`[${task.id}] percorsi imparati non salvati: ${err.message}`); }
     } catch (err) {
       report = { status: "failed", findings: [], probes: [], models: [], calls: 0, errors: [`QA visuale non eseguita: ${err.message}`] };
     } finally {
