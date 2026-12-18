@@ -162,6 +162,56 @@
       "reason": "Chiave finta con prefisso celeris-finta usata solo in test con fixture locale su 127.0.0.1:3100, mai inviata a servizio reale; in HEAD costruita a pezzi via fakeKey join, gitleaks su albero attuale pulito",
       "by": "Alessio da terminale",
       "at": "2026-11-30T06:12:04.015Z"
+    },
+    {
+      "tool": "yano",
+      "rule": "ascolto-0.0.0.0",
+      "file": "broker/test/mfa-login.test.mjs",
+      "line": 70,
+      "commit": null,
+      "reason": "'0.0.0.0' e' un literal di test in un array di indirizzi da rifiutare: il test verifica che assertTailnetBind respinga il bind su 0.0.0.0; nessun socket aperto, nessun bind reale.",
+      "by": "Alessio via Telegram",
+      "at": "2026-12-18T23:06:28.898Z"
+    },
+    {
+      "tool": "yano",
+      "rule": "ascolto-0.0.0.0",
+      "file": "broker/test/release.test.mjs",
+      "line": 51,
+      "commit": null,
+      "reason": "'0.0.0.0' e' testo simulato di fixture (output finto di `ss -ltn`) usato per provare il rilevamento di un'app pubblica; non e' un bind reale.",
+      "by": "Alessio via Telegram",
+      "at": "2026-12-18T23:06:28.898Z"
+    },
+    {
+      "tool": "yano",
+      "rule": "cors-aperto",
+      "file": "src/scan.mjs",
+      "line": 184,
+      "commit": null,
+      "reason": "La riga contiene la regex della regola cors-aperto stessa (/access-control-allow-origin/i); il rilevatore non emette alcun header CORS reale con credenziali.",
+      "by": "Alessio via Telegram",
+      "at": "2026-12-18T23:06:28.898Z"
+    },
+    {
+      "tool": "yano",
+      "rule": "ascolto-0.0.0.0",
+      "file": "test/statuspage.test.mjs",
+      "line": 98,
+      "commit": null,
+      "reason": "Spawn di prova con --host 0.0.0.0 per verificare che `page serve` rifiuti l'host non ammesso (atteso errore 'host non ammesso' ed exit != 0); il servizio non ascolta mai su 0.0.0.0.",
+      "by": "Alessio via Telegram",
+      "at": "2026-12-18T23:06:28.898Z"
+    },
+    {
+      "tool": "yano",
+      "rule": "ascolto-0.0.0.0",
+      "file": "test/suite-isolation.test.mjs",
+      "line": 90,
+      "commit": null,
+      "reason": "Riga di commento che cita l'esempio app.listen(3000, \"0.0.0.0\") per spiegare la regola di isolamento della suite; e' un commento, nessun codice eseguibile.",
+      "by": "Alessio via Telegram",
+      "at": "2026-12-18T23:06:28.898Z"
     }
   ]
 }
