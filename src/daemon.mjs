@@ -637,6 +637,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (!enginePassesRecovered) { enginePassesRecovered = true; await recoverEnginePasses(); }
     for (const task of tasks.values()) {
       if (task.status !== "running" || task.paused) continue;
+      // Rete di sicurezza: gate bocciati con tutti i controlli chiusi e nessuno al lavoro (es. un gate chiuso dal capo
+      // per escalation, che non passa dalla consegna) restavano fermi per sempre. Si rilasciano i difetti allo sviluppatore.
+      if (!Object.keys(task.assignments ?? {}).length && Object.values(task.steps ?? {}).some((s) => s?.status === "gate_failed")) {
+        const fx = engine.gateRelease(task);
+        if (fx.length) { log(`[${task.id}] gate bocciati fermi: difetti rimandati allo sviluppatore`); save(task); try { await run(task, fx); } catch (err) { log(`[${task.id}] rilascio gate: ${err.message}`); } }
+      }
       const blocked = Object.entries(task.steps ?? {}).filter(([, st]) => st?.status === "blocked").map(([id]) => id);
       const st = (task.stuck ??= { since: {}, retries: 0 });
       // Blocchi per tetto nati prima del tipo esplicito: si riconoscono dal motivo e seguono la scala di decisione.
