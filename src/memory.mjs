@@ -18,7 +18,8 @@ export const MAX_WRITE_ATTEMPTS = 3;
 // --rotate` chiede comunque di riavviare il container (il vecchio token resta valido fino a lì), e la
 // memoria serve solo agli agenti di quel team. Costo evitato: uno stat per ogni incarico.
 export const TOKEN_RECHECK_MS = 2000;
-const RECALL_MS = 1500;
+// om impiega 1-2 s a cercare (embedding): con 1,5 s di attesa molti incarichi partivano senza memoria.
+const RECALL_MS = Number(process.env.YANO_MEMORY_RECALL_MS) || 4000;
 
 import { omConfig, yanoScope } from "./omshim.mjs";
 const omConfigured = () => Boolean(omConfig() && yanoScope());
