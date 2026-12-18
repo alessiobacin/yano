@@ -107,6 +107,9 @@ function roleFor(task, id) {
   return def(task, id).role;
 }
 
+// Rete di sicurezza del motore: riprova ad assegnare i passi pronti di un task rimasto senza nessuno al lavoro.
+export const kick = (task) => schedule(task);
+
 // Assegna tutto ciò che può partire: dipendenze soddisfatte e ruolo libero.
 function schedule(task) {
   const effects = [];

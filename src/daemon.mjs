@@ -237,11 +237,20 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (!needs) continue;
     memory.recover(task);
     save(task);
-    void memory.flush(task, { save: () => save(task), onError: (reason) => {
-      const text = `memoria non scritta: ${reason}`;
-      log(`[${task.id}] ${text}`);
-      (task.log ??= []).push({ at: new Date().toISOString(), text });
-    } });
+    // Il proxy della memoria parte insieme al motore: un flush immediato trovava la porta chiusa, tre errori
+    // aprivano l'interruttore per 10 minuti e scattava un falso «om giù». Si aspetta che sia su.
+    void (async () => {
+      for (const end = Date.now() + 60_000; Date.now() < end; ) {
+        if ((await memory.ping({ timeoutMs: 1000 }).catch(() => ({ ok: false }))).ok) break;
+        await new Promise((r) => setTimeout(r, 2000).unref?.());
+      }
+      memory.breakerReset();
+      await memory.flush(task, { save: () => save(task), onError: (reason) => {
+        const text = `memoria non scritta: ${reason}`;
+        log(`[${task.id}] ${text}`);
+        (task.log ??= []).push({ at: new Date().toISOString(), text });
+      } });
+    })();
   }
   // YANO_MEMORY=off vale anche per i task già creati: la misura deve dirlo.
   for (const id of memory.alignMemory(tasks.values())) {
@@ -638,7 +647,25 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (!enginePassesRecovered) { enginePassesRecovered = true; await recoverEnginePasses(); }
     for (const task of tasks.values()) {
       if (task.status !== "running" || task.paused) continue;
+      // Rete di sicurezza: gate bocciati con tutti i controlli chiusi e nessuno al lavoro (es. un gate chiuso dal capo
+      // per escalation, che non passa dalla consegna) restavano fermi per sempre. Si rilasciano i difetti allo sviluppatore.
+      if (!Object.keys(task.assignments ?? {}).length && Object.values(task.steps ?? {}).some((s) => s?.status === "gate_failed")) {
+        const fx = engine.gateRelease(task);
+        if (fx.length) { log(`[${task.id}] gate bocciati fermi: difetti rimandati allo sviluppatore`); save(task); try { await run(task, fx); } catch (err) { log(`[${task.id}] rilascio gate: ${err.message}`); } }
+      }
       const blocked = Object.entries(task.steps ?? {}).filter(([, st]) => st?.status === "blocked").map(([id]) => id);
+      // Task fermo senza motivo: nessuno al lavoro, niente bloccato, passi pronti in attesa (es. un lancio rimandato
+      // dall'aggiornamento del motore). Dopo 2 minuti il motore riprova ad assegnarli invece di aspettare per sempre.
+      const ready = Object.values(task.steps ?? {}).some((s) => ["pending", "queued", "review_queued", "fix_queued", "escalate_queued", "judgment_queued"].includes(s?.status));
+      if (!blocked.length && !task.engineBusy && !Object.keys(task.assignments ?? {}).length && ready) {
+        task.idleSince ??= now;
+        if (now - task.idleSince > 120_000) {
+          delete task.idleSince;
+          const fx = engine.kick(task);
+          save(task);
+          if (fx.length) { log(`[${task.id}] task fermo senza nessuno al lavoro: riparto i passi pronti`); try { await run(task, fx); } catch (err) { log(`[${task.id}] ripartenza: ${err.message}`); } }
+        }
+      } else if (task.idleSince) delete task.idleSince;
       const st = (task.stuck ??= { since: {}, retries: 0 });
       // Blocchi per tetto nati prima del tipo esplicito: si riconoscono dal motivo e seguono la scala di decisione.
       for (const id of blocked) {
@@ -905,6 +932,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           else if (!result.ok) log(`[${task.id}] prova fallita su ${e.step}, torna all'agente: ${result.error}`);
           else if (!r.ok) log(`[${task.id}] prova fallita su ${e.step}, torna all'agente: ${r.error ?? ""}`);
         } catch (err) {
+          // Il lancio del passo successivo è solo rimandato (motore in aggiornamento): ripartirà da solo, non è un blocco.
+          if (err.postponed) { log(`[${task.id}] ${err.message}: riparte dopo l'aggiornamento`); continue; }
           log(`[${task.id}] prova non riuscita su ${e.step}: ${err.message}`);
           await blockStep(task, e.step, `prova non riuscita: ${err.message}`, "proof");
         }
@@ -2106,8 +2135,36 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
   // Voci di memoria rimaste in coda (servizio fermo un momento): si riprovano ogni minuto, senza aspettare un riavvio.
+  // om giù: avviso speciale una volta sola (con quanti ricordi aspettano nel buffer locale) e avviso di ritorno
+  // quando le voci sono sincronizzate. Soglia: interruttore aperto o voci in attesa da più di OM_ALERT_MS.
+  const OM_ALERT_MS = Number(process.env.YANO_OM_ALERT_MS) || 5 * 60_000;
+  const omWatch = { since: 0, alerted: false };
+  const omAlert = () => {
+    let waiting = 0;
+    let oldest = Infinity;
+    for (const task of tasks.values()) for (const q of task.memory?.queue ?? []) if (q.text) { waiting += 1; oldest = Math.min(oldest, Date.parse(q.at) || Date.now()); }
+    const open = memory.breakerState().open;
+    const now = Date.now();
+    const bad = open || (waiting > 0 && now - oldest > 60_000);
+    if (bad) {
+      omWatch.since ||= now;
+      if (!omWatch.alerted && now - omWatch.since >= OM_ALERT_MS) {
+        omWatch.alerted = true;
+        log(`OMNI-MEMORY GIÙ: ${waiting} ricordi nel buffer locale`);
+        notifier?.raise("om:down", `🚨🧠 OMNI-MEMORY NON FUNZIONA\n${open ? "Il servizio non risponde (interruttore aperto)." : "Le scritture non passano."}\n${waiting} ricordi sono salvati nel buffer locale di yano e verranno sincronizzati da soli appena om torna su. I task continuano a lavorare.\nControlla: yano health · omni-memory su BACKUP.`);
+      }
+    } else if (omWatch.alerted && waiting === 0) {
+      omWatch.alerted = false; omWatch.since = 0;
+      log("omni-memory di nuovo su: buffer sincronizzato");
+      notifier?.clear("om:down");
+      notifier?.raise("om:up", "✅🧠 Omni-memory è tornata su: il buffer locale di yano è stato sincronizzato.");
+    } else omWatch.since = 0;
+  };
   const retryMemory = () => {
     if (!memory.enabled()) return;
+    try { omAlert(); } catch (err) { log(`avviso memoria: ${err.message}`); }
+    // Interruttore aperto: niente raffica di tentativi che falliscono subito; si riprova alla riapertura.
+    if (memory.breakerState().open) return;
     for (const task of tasks.values()) {
       if (task.memory?.enabled !== true || !(task.memory.queue ?? []).some((q) => q.text)) continue;
       for (const q of task.memory.queue) if (q.text && q.status === "failed") { q.attempts = 0; q.status = "pending"; }
@@ -2175,6 +2232,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Il capo lavora anche a tetto raggiunto: la sua decisione è l'uscita, non lo si ferma.
       if (s.kind === "task" && a.kind === "escalation") continue;
       if (s.kind === "task" && capGrant(task, a.id, s.why)) continue;
+      // Passo: il lavoro non si ferma al primo tetto. Il motore concede da solo dei giri (configurabili); solo a giri finiti decide il capo.
+      if (s.kind === "step") {
+        const lim = consumption.limits();
+        task.stepExtra ??= {};
+        if ((task.stepExtra[s.role] ?? 0) < lim.stepGrantRounds) {
+          task.stepExtra[s.role] = (task.stepExtra[s.role] ?? 0) + 1;
+          save(task);
+          log(`[${task.id}] ${s.role}: giro di concessione ${task.stepExtra[s.role]}/${lim.stepGrantRounds} (${s.why})`);
+          try { remember(task, memory.entries.decision(task, { what: "concessione al passo", text: `${s.role} giro ${task.stepExtra[s.role]}/${lim.stepGrantRounds}: ${s.why}` })); } catch { /* idem */ }
+          continue;
+        }
+      }
       capped.add(a.id);
       const text = `tetto di consumo raggiunto: ${s.why}. Agente fermato per non spendere altri token.`;
       log(`[${task.id}] ${s.role}: ${text}`);

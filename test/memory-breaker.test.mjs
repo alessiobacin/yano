@@ -14,3 +14,16 @@ test("dopo 3 errori di rete di fila il servizio si considera fermo e le chiamate
   mem.breakerReset();
   assert.equal(mem.breakerState().open, false);
 });
+
+test("om giù: le voci restano nel buffer locale senza consumare tentativi e non diventano mai failed", async () => {
+  process.env.YANO_MEMORY_URL = "http://127.0.0.1:1";
+  mem.breakerReset();
+  const task = { id: "t1", root: "/tmp/x", memory: { enabled: true, written: [], queue: [] } };
+  mem.remember(task, [{ ns: "utente", kind: "decisione", text: "[decisione] ricordo da non perdere" }]);
+  for (let i = 0; i < 6; i++) await mem.flush(task);
+  assert.equal(task.memory.queue.length, 1);
+  assert.equal(task.memory.queue[0].status, "pending");
+  assert.equal(task.memory.queue[0].attempts, 0);
+  assert.match(task.memory.queue[0].error, /rete/);
+  mem.breakerReset();
+});

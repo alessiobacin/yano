@@ -224,12 +224,15 @@ test("una consulenza fallita non consuma il tetto, non lascia lezioni e si legge
   // quindi `written` resta vuoto e la coda tiene le due voci con i tentativi contati.
   // Il flush parte da solo (`void flush` dentro `remember`): si aspetta che il tentativo sia
   // registrato, senza fidarsi di un tempo fisso.
-  for (let i = 0; i < 50 && !(t.memory.queue.length === 2 && t.memory.queue.every((q) => (q.attempts ?? 0) >= 1)); i += 1) await wait(100);
+  // Errori di rete: la voce resta nel buffer locale senza consumare tentativi (si registra l'errore).
+  for (let i = 0; i < 50 && !(t.memory.queue.length === 2 && t.memory.queue.some((q) => /rete/.test(q.error ?? ""))); i += 1) await wait(100);
   assert.deepEqual(t.memory.written, [], "senza servizio non si dà per scritto niente");
   assert.equal(t.memory.queue.length, 2, "le due lezioni restano in coda");
   assert.deepEqual(t.memory.queue.map((q) => q.kind), ["consulenza", "consulenza"]);
   assert.deepEqual(t.memory.queue.map((q) => q.status), ["pending", "pending"], "sotto il limite si ritenta");
-  assert.ok(t.memory.queue.every((q) => (q.attempts ?? 0) >= 1), "i tentativi falliti sono contati");
+  // Con l'interruttore aperto il flush si ferma alla prima voce: le altre aspettano, nessuna consuma tentativi.
+  assert.ok(t.memory.queue.some((q) => /rete/.test(q.error ?? "")), "errore di rete registrato");
+  assert.ok(t.memory.queue.every((q) => (q.attempts ?? 0) === 0), "tentativi non consumati dagli errori di rete");
   // Riuscita, uscita, tetto del task: due fallite non lo consumano.
   t.advisor = { model: "forte", maxPerStep: 5, maxPerTask: 2 };
   t.consults = [];
