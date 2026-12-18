@@ -902,6 +902,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           else if (!result.ok) log(`[${task.id}] prova fallita su ${e.step}, torna all'agente: ${result.error}`);
           else if (!r.ok) log(`[${task.id}] prova fallita su ${e.step}, torna all'agente: ${r.error ?? ""}`);
         } catch (err) {
+          // Il lancio del passo successivo è solo rimandato (motore in aggiornamento): ripartirà da solo, non è un blocco.
+          if (err.postponed) { log(`[${task.id}] ${err.message}: riparte dopo l'aggiornamento`); continue; }
           log(`[${task.id}] prova non riuscita su ${e.step}: ${err.message}`);
           await blockStep(task, e.step, `prova non riuscita: ${err.message}`, "proof");
         }
