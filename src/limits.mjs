@@ -181,6 +181,7 @@ function optsObject(opts, allowed, where) {
 }
 
 function defaultLevelName(field) {
+  // Con livelli duplicati il default vive sul primo livello corrispondente (nel template sempre L0).
   return LEVELS.find((lvl) => field.levels[lvl] === field.default) ?? fail("default non corrisponde a un livello");
 }
 

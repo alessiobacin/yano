@@ -254,6 +254,22 @@ test("setLimit rifiuta input non validi prima di qualunque I/O", () => {
   assert.equal(fs.existsSync(home), false, "nessuna directory creata dagli input rifiutati");
 });
 
+test("livelli duplicati: default sul primo livello, setLimit sincronizza solo quello", () => {
+  freshHome();
+  const cfg0 = limitsConfig();
+  cfg0.fields.contextTokens.default = cfg0.fields.contextTokens.levels.L1;
+  cfg0.fields.contextTokens.levels.L0 = cfg0.fields.contextTokens.levels.L1;
+  writeActive(cfg0);
+  const dup = limitsConfig().fields.contextTokens.levels.L0;
+  assert.equal(effectiveLimits({ env: {} }).contextTokens, dup);
+  setLimit("contextTokens", dup + 1, { level: "L1" });
+  assert.equal(limitsConfig().fields.contextTokens.default, dup);
+  assert.equal(effectiveLimits({ env: {} }).contextTokens, dup);
+  setLimit("contextTokens", dup + 2, { level: "L0" });
+  assert.equal(limitsConfig().fields.contextTokens.default, dup + 2);
+  assert.equal(effectiveLimits({ env: {} }).contextTokens, dup + 2);
+});
+
 test("effectiveLimits: opzioni sconosciute, selettori non validi e config malformata rifiutati", () => {
   freshHome();
   limitsConfig();
