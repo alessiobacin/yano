@@ -154,7 +154,7 @@ test("merge: rapporto vecchio + suite verde su HEAD → merge e invalidazione ne
   const { t, counter, injected } = await scenario("merge-green", false);
   await waitFor(() => injected());
   await waitFor(() => t.status === "review_pending");
-  await waitFor(() => t.history.some((h) => /rapporto invalido/.test(h.text ?? "")));
+  await waitFor(() => fs.existsSync(diary.fileFor(t)) && /rapporto invalido/.test(fs.readFileSync(diary.fileFor(t), "utf8")));
   const text = fs.readFileSync(diary.fileFor(t), "utf8");
   assert.match(text, /rapporto invalido.*commit vecchio/);
   const current = git(t.worktree, "rev-parse", "HEAD");
