@@ -1368,7 +1368,9 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
 }
 
 // Identità di una segnalazione grave: tool|rule|file|line|commit. Mai il valore del segreto.
-const scanKeys = (findings) => [...new Set(findings.filter((f) => f.grave).map((f) => [f.tool, f.rule, f.file, f.line ?? "", f.commit ?? ""].join("|")))].sort();
+// Rilevanti per il giro di scansione: le gravi più i controlli propri deterministici dello scanner locale.
+const isScanRelevant = (f) => f.grave === true || (f.tool === "yano" && (f.rule === "ascolto-0.0.0.0" || f.rule === "cors-aperto"));
+const scanKeys = (findings) => [...new Set(findings.filter(isScanRelevant).map((f) => [f.tool, f.rule, f.file, f.line ?? "", f.commit ?? ""].join("|")))].sort();
 const splitKey = (k) => {
   const [tool, rule, file, line, commit] = k.split("|");
   return { tool, rule, file, line: line ? Number(line) : null, commit: commit || null };
@@ -1437,11 +1439,12 @@ export function scanResult(task, stepId, { status = "ok", findings = [], summary
     record(task, { type: "blocked", step: stepId, kind: "scan", text: `Scansione non eseguita: ${summary}` });
     return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: summary }, ...schedule(task)] };
   }
-  if (grave) {
-    const keys = scanKeys(findings);
+  const relevant = findings.filter(isScanRelevant);
+  if (relevant.length > 0) {
+    const keys = scanKeys(relevant);
     const joined = keys.join("\n");
     // Solo posizione e regola: i valori dei segreti non entrano nel motore né nel diario.
-    const texts = findings.filter((f) => f.grave).slice(0, 5).map((f) => `${f.file || "?"}:${f.line ?? "?"} ${f.rule}`);
+    const texts = relevant.slice(0, 5).map((f) => `${f.file || "?"}:${f.line ?? "?"} ${f.rule}`);
     const text = `Scan: ${texts.join("; ")}`;
     log(task, `scansione grave su ${stepId}: ${text} (${clean ? "" : "non pulita"})`);
     // Gruppo già giudicato: correggere non serve, e riproporlo farebbe un ciclo.
@@ -2250,7 +2253,7 @@ export function brief(task, a, pkg, mems = []) {
     lines.push(
       ``,
       `La scansione ha già bocciato una volta gli stessi rilievi: correggerli non li ha tolti.`,
-      `Rilievi gravi (senza valori):`,
+      `Rilievi rilevanti (senza valori):`,
       ...(step.graveKeys ?? []).map((k) => { const f = splitKey(k); return `- ${f.tool} ${f.rule} ${f.file}:${f.line ?? "?"} ${f.commit ?? ""}`.trim(); }),
       `Se sono falsi positivi proponi le eccezioni in suppressions: [{tool, rule, file, line, commit, reason}], una per rilievo, con un motivo concreto e verificabile. Non scrivere .yano-scan-ignore.json: le eccezioni le salva yano solo dopo l'ok dell'utente (yano approve), e senza ok non valgono.`,
       `Se sono difetti veri non proporre eccezioni: scrivi in summary il difetto con la correzione e il test.`,
