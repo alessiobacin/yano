@@ -2102,8 +2102,36 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
   }
   // Voci di memoria rimaste in coda (servizio fermo un momento): si riprovano ogni minuto, senza aspettare un riavvio.
+  // om giù: avviso speciale una volta sola (con quanti ricordi aspettano nel buffer locale) e avviso di ritorno
+  // quando le voci sono sincronizzate. Soglia: interruttore aperto o voci in attesa da più di OM_ALERT_MS.
+  const OM_ALERT_MS = Number(process.env.YANO_OM_ALERT_MS) || 5 * 60_000;
+  const omWatch = { since: 0, alerted: false };
+  const omAlert = () => {
+    let waiting = 0;
+    let oldest = Infinity;
+    for (const task of tasks.values()) for (const q of task.memory?.queue ?? []) if (q.text) { waiting += 1; oldest = Math.min(oldest, Date.parse(q.at) || Date.now()); }
+    const open = memory.breakerState().open;
+    const now = Date.now();
+    const bad = open || (waiting > 0 && now - oldest > OM_ALERT_MS);
+    if (bad) {
+      omWatch.since ||= now;
+      if (!omWatch.alerted && (open || now - omWatch.since >= 0)) {
+        omWatch.alerted = true;
+        log(`OMNI-MEMORY GIÙ: ${waiting} ricordi nel buffer locale`);
+        notifier?.raise("om:down", `🚨🧠 OMNI-MEMORY NON FUNZIONA\n${open ? "Il servizio non risponde (interruttore aperto)." : "Le scritture non passano."}\n${waiting} ricordi sono salvati nel buffer locale di yano e verranno sincronizzati da soli appena om torna su. I task continuano a lavorare.\nControlla: yano health · omni-memory su BACKUP.`);
+      }
+    } else if (omWatch.alerted && waiting === 0) {
+      omWatch.alerted = false; omWatch.since = 0;
+      log("omni-memory di nuovo su: buffer sincronizzato");
+      notifier?.clear("om:down");
+      notifier?.raise("om:up", "✅🧠 Omni-memory è tornata su: il buffer locale di yano è stato sincronizzato.");
+    } else if (!waiting) omWatch.since = 0;
+  };
   const retryMemory = () => {
     if (!memory.enabled()) return;
+    try { omAlert(); } catch (err) { log(`avviso memoria: ${err.message}`); }
+    // Interruttore aperto: niente raffica di tentativi che falliscono subito; si riprova alla riapertura.
+    if (memory.breakerState().open) return;
     for (const task of tasks.values()) {
       if (task.memory?.enabled !== true || !(task.memory.queue ?? []).some((q) => q.text)) continue;
       for (const q of task.memory.queue) if (q.text && q.status === "failed") { q.attempts = 0; q.status = "pending"; }

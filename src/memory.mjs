@@ -180,7 +180,11 @@ const items = (data) => {
 
 // Il corpo è questo e solo questo: il server 0.0.9 rifiuta ogni chiave in più con 400
 // `unrecognized_keys` (contratto v26, A). `text` non si manda più: il testo è `content`.
-export async function document(ns, { text, meta = {} } = {}, { timeoutMs = 3000 } = {}) {
+// Scrittura: non blocca nessuno (parte dopo, in coda), quindi aspetta quanto serve. Il proxy locale mette in fila le
+// scritture verso om e om impiega 1-3 s a scrivere (embedding): con 3 s di attesa le raffiche andavano in timeout,
+// l'interruttore si apriva e le voci restavano non salvate (guasto del 18/12).
+export const WRITE_MS = Number(process.env.YANO_MEMORY_WRITE_MS) || 30_000;
+export async function document(ns, { text, meta = {} } = {}, { timeoutMs = WRITE_MS } = {}) {
   if (!/^[a-z0-9_-]+$/.test(ns ?? "")) return { ok: false, error: "namespace non valido" };
   const route = `/ns/${ns}/document`;
   const r = await http("POST", `${nsBase()}/${ns}/document`, { content: text, metadata: meta }, timeoutMs);
@@ -290,9 +294,12 @@ async function runFlush(task, { save, onError } = {}) {
       okCount += 1;
       continue;
     }
-    rec.attempts = (rec.attempts ?? 0) + 1;
     rec.error = r.error ?? "scrittura rifiutata";
+    // Un errore di rete o il servizio fermo non consumano i tentativi: la voce resta nel buffer locale
+    // finché om torna su. Solo un rifiuto vero del server (es. 400) conta come tentativo.
+    if (!/→ rete:/.test(rec.error)) rec.attempts = (rec.attempts ?? 0) + 1;
     rec.status = rec.attempts >= MAX_WRITE_ATTEMPTS ? "failed" : "pending";
+    if (/interruttore aperto/.test(rec.error)) { touched = true; failCount += 1; break; }
     touched = true;
     failCount += 1;
     try { onError?.(rec.error); } catch { /* il registro non ferma il motore */ }
