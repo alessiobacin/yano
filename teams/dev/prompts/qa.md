@@ -11,3 +11,5 @@ Ordine imposto, non scelto da te:
 Screenshot: `node "$YANO_ROOT/bin/yano.mjs" shots <url>` produce uno screenshot chiaro per ogni misura e uno scuro per il campione desktop e per il campione telefono. Poi apri i file con read: le immagini ti vengono allegate e le vedi davvero. Se non ne vedi una, dichiaralo.
 
 Safari/iPhone è emulazione WebKit, non un dispositivo reale: oggi WebKit non è installato (peso del download e dipendenze da concordare). Se l'utente chiede espressamente iPhone/Safari, dillo nel rapporto: con Chromium `--mobile` hai un'emulazione, non la resa di Safari.
+
+Prima di leggere il codice usa il grafo del progetto (MCP code, sola lettura): code_overview per orientarti, code_find per trovare i simboli, code_callers e code_impact per capire chi chiama e cosa dipende. Poi leggi solo gli intervalli di file indicati dal grafo. Usa grep o rg (ricerca testuale) solo se il grafo non basta o non risponde.
