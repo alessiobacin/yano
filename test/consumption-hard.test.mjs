@@ -54,3 +54,12 @@ test("tetto duro: ogni giro di concessione al passo alza i tetti di passo", () =
   const g3 = t(); g3.stepExtra = { backend: 3 };
   assert.deepEqual(hardStops(beat({ input: 10, inferences: 5, compactions: 10 }), [g3], lim), []);
 });
+
+test("l'orchestratore, agente di lunga vita, non riceve i problemi \"per passo\"", async () => {
+  const c = await import("../src/consumption.mjs");
+  const usage = { inferences: 400, compactions: 30, input: 1, output: 1, cacheRead: 100, cacheWrite: 0, maxContext: 10000 };
+  const beats = new Map([["orchestrator", { busy: true, usage, ctx: 10000, model: "x" }], ["t1.backend", { busy: true, usage, ctx: 10000, model: "x" }]]);
+  const out = c.checkLive(beats, c.limits());
+  assert.equal(out.filter((f) => f.text.startsWith("orchestrator:") && /in un passo/.test(f.text)).length, 0);
+  assert.ok(out.some((f) => f.text.startsWith("t1.backend:") && /compattazioni in un passo/.test(f.text)), "i passi veri restano controllati");
+});

@@ -54,7 +54,7 @@ const k = formatTokens;
  * Regole sul conteggio di un solo passo (o di una parte): vale per i dati chiusi e per quelli vivi.
  * `who` è come si chiama nel messaggio ("t5 passo backend").
  */
-export function checkUsage(who, usage, lim = limits(), { live = false, cacheExpected = true } = {}) {
+export function checkUsage(who, usage, lim = limits(), { live = false, cacheExpected = true, stepRules = true } = {}) {
   const out = [];
   const u = usage ?? emptyUsage();
   const ctx = u.maxContext ?? 0;
@@ -64,13 +64,14 @@ export function checkUsage(who, usage, lim = limits(), { live = false, cacheExpe
   if (!live && ctx > lim.threshold * lim.noCompactFactor && !(u.compactions > 0)) {
     out.push(finding(`nocompact:${who}`, "alta", `${who}: contesto arrivato a ${k(ctx)} token senza nessuna compattazione (soglia ${k(lim.threshold)}).`, { rule: "nocompact" }));
   }
-  if ((u.compactions ?? 0) > lim.stepCompactions) {
+  // L'orchestratore è un agente di lunga vita, non un passo: i tetti "per passo" non hanno senso (lo limita il budget orario).
+  if (stepRules && (u.compactions ?? 0) > lim.stepCompactions) {
     out.push(finding(`compactions:${who}`, "media", `${who}: ${u.compactions} compattazioni in un passo, gira a vuoto: il riassunto non basta a ripartire.`, { rule: "compactions" }));
   }
-  if ((u.inferences ?? 0) > lim.stepInferences) {
+  if (stepRules && (u.inferences ?? 0) > lim.stepInferences) {
     out.push(finding(`inferences:${who}`, "media", `${who}: ${u.inferences} inferenze in un passo (limite ${lim.stepInferences}).`, { rule: "inferences" }));
   }
-  if (weightedTokens(u) > lim.stepTokens) {
+  if (stepRules && weightedTokens(u) > lim.stepTokens) {
     out.push(finding(`tokens:${who}`, "alta", `${who}: ${k(weightedTokens(u))} token in un passo (limite ${k(lim.stepTokens)}).`, { rule: "tokens" }));
   }
   const read = readTokens(u);
@@ -87,7 +88,7 @@ export function checkLive(beats, lim = limits(), noCache = () => false) {
   for (const [id, b] of beats ?? []) {
     if (!b?.busy || !b.usage) continue;
     const live = { ...b.usage, maxContext: Math.max(b.usage.maxContext ?? 0, b.ctx ?? 0) };
-    out.push(...checkUsage(id, live, lim, { live: true, cacheExpected: !noCache(b.model) }));
+    out.push(...checkUsage(id, live, lim, { live: true, cacheExpected: !noCache(b.model), stepRules: id !== "orchestrator" }));
   }
   return out;
 }
