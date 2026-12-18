@@ -20,7 +20,7 @@ Agenti con MCP `code` (`yano code-mcp`, esposizione `deferred`, sola lettura). N
 `yano` è nel `PATH` grazie al link `/usr/local/bin/yano` creato dai Dockerfile dei team:
 - team `dev`: `cto`, `backend`, `frontend`, `reviewer`, `qa`, `security`
 - team `team-and-agent-builder`: `researcher`, `designer`, `builder`, `tester`, `agent-builder`
-Nei container gli agenti ricevono `YANO_CODE_URL` e `YANO_TEAM_TOKEN` dal motore; lo scope arriva come `OMNI_YANO_SCOPE` dal motore quando è impostato nel `.env`/ambiente del team (`envFor`/`boxEnv`), altrimenti `codeScope()` lo legge da `.om/config.json` del repo. Se manca in entrambi i posti gli strumenti `code_*` rispondono `scope del progetto mancante`.
+Nei container gli agenti ricevono `YANO_CODE_URL` e `YANO_TEAM_TOKEN` dal motore; lo scope arriva come `OMNI_YANO_SCOPE` dal motore quando è impostato nel `.env`/ambiente del team (`envFor`/`boxEnv`), altrimenti `codeScope()` lo legge da `.om/config.json` del repo. Se manca in entrambi i posti gli strumenti `code_*` rispondono `scope del progetto mancante`. Sul percorso Mac, prima di passare lo scope all'agente, il daemon usa `envFor(...).OMNI_YANO_SCOPE`, poi `process.env.OMNI_YANO_SCOPE`, poi `yanoScope(task.root)` (`src/daemon.mjs:320`).
 
 ## Strumenti MCP
 
