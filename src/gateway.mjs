@@ -11,6 +11,7 @@ import { readSecrets } from "./secrets.mjs";
 import { cacheSessionId } from "./context.mjs";
 import { REV } from "./rev.mjs";
 import { codeConfig } from "./omcode.mjs";
+import * as envVault from "./env.mjs";
 
 export const PORT = Number(process.env.YANO_GATEWAY_PORT || 7046);
 
@@ -43,6 +44,8 @@ const MEMORY_ACTIONS = { search: "r", profile: "r", document: "w" };
 // Il grafo del codice è in sola lettura per gli agenti; code_index resta al motore sul Mac.
 const CODE_READ = new Set(["code_overview", "code_find", "code_callers", "code_impact"]);
 export const codeUpstream = () => { const c = codeConfig(); return c ? { base: c.url, key: c.key } : null; };
+// Celeris (decisioni veloci della QA a obiettivi, visual/s1.mjs): la chiave resta sul Mac, il team usa la sua password.
+export const celerisUpstream = () => { const key = envVault.get("CELERIS_API_KEY"); return key ? { base: (envVault.get("CELERIS_BASE_URL") || "https://inference.celeris.ai/celeris-1-decision").replace(/\/+$/, ""), key } : null; };
 
 // Guasti visti in diretta (credito finito, limiti, errori del provider): il daemon li legge e rivede subito i modelli.
 export const availabilityFile = () => path.join(process.env.YANO_HOME || path.join(os.homedir(), ".yano"), "availability.jsonl");
@@ -60,7 +63,7 @@ function recordFailure(file, model, status, team, log) {
 const sameToken = (a, b) => typeof a === "string" && typeof b === "string" &&
   timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
-export function startGateway({ port = PORT, failures = availabilityFile(), llm = llmUpstream, memory = memoryUpstream, code = codeUpstream, tokens = () => readSecrets()?.gateway ?? {}, log = () => {} } = {}) {
+export function startGateway({ port = PORT, failures = availabilityFile(), llm = llmUpstream, memory = memoryUpstream, code = codeUpstream, celeris = celerisUpstream, tokens = () => readSecrets()?.gateway ?? {}, log = () => {} } = {}) {
   const teamOf = (req) => {
     const token = req.headers["x-api-key"] || String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
     return token ? Object.entries(tokens()).find(([, t]) => sameToken(t, token))?.[0] : undefined;
@@ -104,6 +107,12 @@ export function startGateway({ port = PORT, failures = availabilityFile(), llm =
         const strict = req.headers["x-llmproxy-strict-model"];
         if (strict === "true" || strict === "false") headers["x-llmproxy-strict-model"] = strict;
         else if (strictDefault() && req.method === "POST") headers["x-llmproxy-strict-model"] = "true";
+      } else if (url.pathname === "/celeris/v1/systemone") {
+        if (req.method !== "POST") return reply(res, 403, "operazione non consentita");
+        const up = celeris();
+        if (!up) return reply(res, 503, "Celeris non configurato");
+        target = `${up.base}/v1/systemone`;
+        headers = { authorization: `Bearer ${up.key}`, "content-type": "application/json" };
       } else if (codeReq) {
         const op = codeReq[1];
         if (req.method !== "POST" || !CODE_READ.has(op)) {

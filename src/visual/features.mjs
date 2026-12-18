@@ -25,6 +25,15 @@ const validExpect = (e) => {
   return k.length === 1 && EXPECT_KINDS.includes(k[0]) && str(e[k[0]]);
 };
 
+// Obiettivo (QA con utente sintetico, s1.mjs): niente passi, solo cosa vuole fare l'utente, da dove
+// parte, i dati che può scrivere e cosa deve vedersi alla fine. La strada la trova Celeris.
+const isGoal = (f) => f && f.goal !== undefined;
+const validGoal = (f) => str(f.goal) && (f.start === undefined || (str(f.start) && f.start.startsWith("/"))) &&
+  (f.data === undefined || (f.data && typeof f.data === "object" && !Array.isArray(f.data) && Object.keys(f.data).length <= 10 && Object.entries(f.data).every(([k, v]) => str(k) && typeof v === "string" && v.length <= 300))) &&
+  (f.steps === undefined || (Array.isArray(f.steps) && f.steps.length === 0));
+export const goalsOf = (features) => features.filter(isGoal);
+export const flowsOf = (features) => features.filter((f) => !isGoal(f));
+
 export function readFeatures(dir) {
   let raw;
   try { raw = JSON.parse(fs.readFileSync(path.join(dir, FEATURES_FILE), "utf8")); } catch (err) {
@@ -33,7 +42,7 @@ export function readFeatures(dir) {
   }
   const list = Array.isArray(raw) ? raw : raw?.features;
   if (!Array.isArray(list)) return { features: [], error: `${FEATURES_FILE}: serve una lista "features"` };
-  const bad = list.find((f) => !f || !/^[\w.-]{1,80}$/.test(f.id ?? "") || !str(f.title) || !Array.isArray(f.steps) || !f.steps.every(validStep) || !Array.isArray(f.expect) || !f.expect.length || !f.expect.every(validExpect));
+  const bad = list.find((f) => !f || !/^[\w.-]{1,80}$/.test(f.id ?? "") || !str(f.title) || !(isGoal(f) ? validGoal(f) : Array.isArray(f.steps) && f.steps.every(validStep)) || !Array.isArray(f.expect) || !f.expect.length || !f.expect.every(validExpect));
   if (bad) return { features: [], error: `${FEATURES_FILE}: voce non valida (${String(bad?.id ?? JSON.stringify(bad)).slice(0, 80)}): servono id, title, steps e expect validi` };
   return { features: list.slice(0, MAX_FEATURES), error: null };
 }
@@ -48,12 +57,12 @@ const stepCode = (s) => {
   if (k === "press") return `await page.keyboard.press(${J(v)});`;
   return `await page.waitForTimeout(${Number(v)});`;
 };
-const expectCode = (e) => {
+export const expectCode = (e) => {
   const [k, v] = Object.entries(e)[0];
   if (k === "text") return `if (!(await page.getByText(${J(v)}).first().isVisible())) throw new Error('testo non visibile: ' + ${J(v)});`;
   if (k === "noText") return `if (await page.getByText(${J(v)}).first().isVisible().catch(() => false)) throw new Error('testo che non deve esserci: ' + ${J(v)});`;
   if (k === "selector") return `if (!(await page.locator(${J(v)}).first().isVisible())) throw new Error('elemento non visibile: ' + ${J(v)});`;
-  return `if (!new URL(page.url()).pathname.startsWith(${J(v)})) throw new Error('pagina sbagliata: ' + new URL(page.url()).pathname);`;
+  return `{ const p = page.url().replace(/^[a-z]+:\\/\\/[^/]+/i, '').split(/[?#]/)[0] || '/'; if (!p.startsWith(${J(v)})) throw new Error('pagina sbagliata: ' + p); }`;
 };
 
 // Un solo run-code per funzione: torna {ok} oppure {ok:false, error} sulla prima riga (come gli altri).
@@ -65,6 +74,6 @@ export function flowCode(feature, url) {
 // Le etichette del piano che la mappa copre già (titolo, testi cliccati o attesi): per quelle non
 // serve chiedere al modello di visione.
 export function covered(features, labels) {
-  const words = features.flatMap((f) => [f.title, ...f.steps.flatMap((s) => { const v = Object.values(s)[0]; return typeof v === "string" ? [v] : v && typeof v === "object" ? [v.label, v.selector].filter(Boolean) : []; }), ...f.expect.map((e) => Object.values(e)[0])]).map((x) => String(x).toLowerCase());
+  const words = features.flatMap((f) => [f.title, ...(f.steps ?? []).flatMap((s) => { const v = Object.values(s)[0]; return typeof v === "string" ? [v] : v && typeof v === "object" ? [v.label, v.selector].filter(Boolean) : []; }), ...f.expect.map((e) => Object.values(e)[0])]).map((x) => String(x).toLowerCase());
   return labels.filter((l) => words.some((w) => w.includes(l.toLowerCase())));
 }
