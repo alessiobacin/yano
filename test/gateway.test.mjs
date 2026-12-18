@@ -3,6 +3,33 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { startGateway, memoryAccess } from "../src/gateway.mjs";
 
+test("gateway code: il token del team legge il grafo ma non può scrivere o reindicizzare", { timeout: 10_000 }, async (t) => {
+  const seen = [];
+  const up = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* scarta */ }
+    seen.push({ url: req.url, auth: req.headers.authorization });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ result: { ok: true } }));
+  });
+  await new Promise((r) => up.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${up.address().port}`;
+  let called = 0;
+  const gw = await startGateway({ port: 0, code: () => { called++; return { base, key: "CHIAVE-MAC" }; }, tokens: () => ({ dev: "pw-dev" }) });
+  t.after(() => { gw.closeAllConnections(); gw.close(); up.closeAllConnections(); up.close(); });
+  const post = (p, body = "{}") => fetch(`http://127.0.0.1:${gw.address().port}${p}`, { method: "POST", headers: { "x-api-key": "pw-dev", "content-type": "application/json" }, body });
+  for (const op of ["code_overview", "code_find", "code_callers", "code_impact"]) {
+    const r = await post(`/code/v1/${op}`);
+    assert.equal(r.status, 200, op);
+  }
+  assert.equal(seen.length, 4);
+  assert.ok(seen.every((x) => x.auth === "Bearer CHIAVE-MAC" && x.url.startsWith("/v1/code_")));
+  const write = await post("/code/v1/code_index");
+  assert.equal(write.status, 403);
+  assert.equal((await post("/v1/code_index")).status, 404);
+  assert.equal(called >= 4, true);
+  assert.equal(seen.some((x) => x.url === "/v1/code_index"), false);
+});
+
 test("namespace: i propri in scrittura, quelli comuni in lettura, gli altri no", () => {
   assert.equal(memoryAccess("dev", "ruolo_dev_qa"), "rw");
   assert.equal(memoryAccess("dev", "team_dev"), null, "team_* non lo usa nessuno: permesso morto, via");

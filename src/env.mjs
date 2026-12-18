@@ -16,7 +16,7 @@ export const CORE = [
   { name: "CELERIS_API_KEY", description: "Chiave di Celeris (decisioni veloci del motore), solo motore", secret: true },
   { name: "CELERIS_BASE_URL", description: "Facoltativo: indirizzo di Celeris (default https://inference.celeris.ai/celeris-1-decision)" },
 ];
-const ENGINE_ONLY = new Set(["LLMPROXY_API_KEY", "LLMPROXY_BASE_URL", "TELEGRAM_BOT_TOKEN", "CELERIS_API_KEY", "CELERIS_BASE_URL"]);
+const ENGINE_ONLY = new Set(["LLMPROXY_API_KEY", "LLMPROXY_BASE_URL", "TELEGRAM_BOT_TOKEN", "CELERIS_API_KEY", "CELERIS_BASE_URL", "OMNI_CODE_KEY", "OMNI_CODE_URL"]);
 
 // Nomi che cambierebbero il comportamento dei processi.
 const RESERVED = /^(YANO_(?!OWNER$)|PI_|LD_|DYLD_)|^(PATH|HOME|SHELL|USER|NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV)$/;

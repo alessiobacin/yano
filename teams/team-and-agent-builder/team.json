@@ -21,16 +21,6 @@
       "secret": true
     },
     {
-      "name": "OMNI_CODE_URL",
-      "description": "URL locale di omni-memory per il grafo del codice",
-      "secret": false
-    },
-    {
-      "name": "OMNI_CODE_KEY",
-      "description": "Chiave di omni-memory per il grafo del codice (solo lettura)",
-      "secret": true
-    },
-    {
       "name": "OMNI_YANO_SCOPE",
       "description": "Facoltativa: scope del progetto in omni-memory (di default .om/config.json)",
       "secret": false
@@ -90,12 +80,12 @@
           ],
           "exposure": "deferred",
           "requires": [
-            "OMNI_CODE_URL",
-            "OMNI_CODE_KEY"
+            "YANO_CODE_URL",
+            "YANO_TEAM_TOKEN"
           ],
           "env": {
-            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
-            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_CODE_URL": "${YANO_CODE_URL}",
+            "OMNI_CODE_KEY": "${YANO_TEAM_TOKEN}",
             "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
           }
         }
@@ -119,12 +109,12 @@
           ],
           "exposure": "deferred",
           "requires": [
-            "OMNI_CODE_URL",
-            "OMNI_CODE_KEY"
+            "YANO_CODE_URL",
+            "YANO_TEAM_TOKEN"
           ],
           "env": {
-            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
-            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_CODE_URL": "${YANO_CODE_URL}",
+            "OMNI_CODE_KEY": "${YANO_TEAM_TOKEN}",
             "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
           }
         }
@@ -157,12 +147,12 @@
           ],
           "exposure": "deferred",
           "requires": [
-            "OMNI_CODE_URL",
-            "OMNI_CODE_KEY"
+            "YANO_CODE_URL",
+            "YANO_TEAM_TOKEN"
           ],
           "env": {
-            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
-            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_CODE_URL": "${YANO_CODE_URL}",
+            "OMNI_CODE_KEY": "${YANO_TEAM_TOKEN}",
             "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
           }
         }
@@ -187,12 +177,12 @@
           ],
           "exposure": "deferred",
           "requires": [
-            "OMNI_CODE_URL",
-            "OMNI_CODE_KEY"
+            "YANO_CODE_URL",
+            "YANO_TEAM_TOKEN"
           ],
           "env": {
-            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
-            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_CODE_URL": "${YANO_CODE_URL}",
+            "OMNI_CODE_KEY": "${YANO_TEAM_TOKEN}",
             "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
           }
         }
@@ -225,12 +215,12 @@
           ],
           "exposure": "deferred",
           "requires": [
-            "OMNI_CODE_URL",
-            "OMNI_CODE_KEY"
+            "YANO_CODE_URL",
+            "YANO_TEAM_TOKEN"
           ],
           "env": {
-            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
-            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_CODE_URL": "${YANO_CODE_URL}",
+            "OMNI_CODE_KEY": "${YANO_TEAM_TOKEN}",
             "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
           }
         }

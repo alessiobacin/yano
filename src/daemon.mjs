@@ -39,7 +39,7 @@ import { ensureReport, cachedReport, firstFailure, reportPath, readReport, write
 import { preflight } from "./preflight.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as codeMapApi from "./codemap.mjs";
-import { reindexCode } from "./omcode.mjs";
+import { reindexCode, engineCodeConfig } from "./omcode.mjs";
 import { run as childRun } from "./child.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
@@ -86,6 +86,20 @@ export function reviewPack(task, a, pack) {
 // Cosa può chiedere un agente in container parlando sotto yano/teams/<team>: chiedere il permesso
 // sì (serve al broker), approvare mai: la decisione è dell utente sul Mac.
 export const TEAM_OPS = new Set(["submit", "consult", "consulted", "guard", "progress"]);
+
+// Esito reale di commitFiles: l'indice del Mac si aggiorna solo quando nasce un commit.
+// Nel container il commit vive solo là: l'indice si aggiorna al merge, mai sul worktree interno.
+export async function commitStep(task, step, files, { log = () => {}, onError, boxes = boxApi, commit = commitFiles, reindex = reindexCode } = {}) {
+  let committed = false;
+  try {
+    committed = commit(task.worktree, files, `yano(${step}): ${task.title}`, task.box ? boxes.worktreeGit(task.team, task.worktree) : undefined);
+  } catch (err) {
+    if (onError) await onError({ event: "commit_failed", step, reason: err.message });
+    else throw err;
+  }
+  if (committed && !task.box) await reindex(task.worktree ?? task.root, { log }).catch((err) => log(`[code-index] ${err.message}`));
+  return committed;
+}
 
 /** Ogni quanto il motore ricontrolla le credenziali mancanti. Default 60s, minimo 5s. */
 export function credentialsRecheckMs(env = process.env) {
@@ -297,6 +311,19 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // Un avviso solo, e solo quando la memoria resta spenta: niente rumore quando funziona.
     if (!token) log(memory.agentWarning(team, error));
     return memory.agentEnv({ token, port: GATEWAY_PORT });
+  };
+  // Gli agenti leggono il grafo dal gateway col token del team: nessuna chiave di scrittura di om.
+  const codeAgentEnv = (task) => {
+    if (!engineCodeConfig()) return {};
+    const { token } = agentMemoryToken(task.team);
+    if (!token) return {};
+    const scope = env.envFor(task.team, loadTeam(task.team)).OMNI_YANO_SCOPE || process.env.OMNI_YANO_SCOPE || yanoScope(task.root || ROOT);
+    const host = task.box ? "host.docker.internal" : "127.0.0.1";
+    return {
+      YANO_TEAM_TOKEN: token,
+      YANO_CODE_URL: `http://${host}:${GATEWAY_PORT}/code`,
+      ...(scope ? { OMNI_YANO_SCOPE: scope } : {}),
+    };
   };
   const agentId = (task, role) => `${task.id}.${role}`;
   // task.box si decide alla creazione: cambiare team.json non tocca i task in corso.
@@ -892,10 +919,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   async function run(task, effects) {
     for (const e of effects) {
       if (e.type === "commit") {
-        let committed = false;
-        try { commitFiles(task.worktree, e.files, `yano(${e.step}): ${task.title}`, wtGit(task)); committed = true; }
-        catch (err) { await notify(task, { event: "commit_failed", step: e.step, reason: err.message }); }
-        if (committed) await reindexCode(task.worktree ?? task.root, { log }).catch((err) => log(`[code-index] ${err.message}`));
+        await commitStep(task, e.step, e.files, { log, onError: (ev) => notify(task, ev) });
       } else if (e.type === "dispatch") {
         log(`[${task.id}] ${e.role} <- ${e.assignment.step}`);
         // Nei team numerosi un agente parte solo quando gli tocca.
@@ -1583,12 +1607,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // I nomi di production non arrivano all'agente nemmeno se concessi (t67, G1).
     const protectedNames = task.app ? appsApi.productionNames(appsApi.load().apps[task.app]) : [];
     const secrets = env.envFor(task.team, team, protectedNames);
+    const codeEnv = codeAgentEnv(task);
     // La sessione pi è quella del passo che l'agente sta per ricevere.
     const assignment = task.assignments?.[role];
     const step = assignment?.step;
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
     const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url(), role);
-    const command = herdr.agentCommand({ id, role, step, session: assignment?.kind === "review" ? assignment.id : undefined, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, secrets, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
+    const command = herdr.agentCommand({ id, role, step, session: assignment?.kind === "review" ? assignment.id : undefined, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, { ...secrets, ...codeEnv }, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
     // L'agente non vede la HOME del motore: la chiave di supermemory (`~/.supermemory/...`) non è
     // raggiungibile per costruzione, non per una blacklist di comandi. Il container ha già la sua.
     const agentHome = !task.box ? sanitizedHome(task) : null;
@@ -1601,6 +1626,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       YANO_MEMORY_SPACES: memory.spaces(task, role).join(","),
       // Nel container l'indirizzo e il token li mette box.mjs; sul Mac questo helper.
       ...(task.box || task.memory?.enabled !== true ? {} : memoryAgentEnv(task.team)),
+      ...codeEnv,
     });
     // Stesso token del ruolo sul Mac e dentro il docker exec; argv resta pulito (vedi splitBrokerEnv).
     const launched = splitBrokerEnv(command.env, vaultInfo, secrets);

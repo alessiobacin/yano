@@ -12959,3 +12959,56 @@ RUN apt-get update && apt-get install -y --no-install-recommends <apt dichiarati
   l'immagine); nessun cross-compile dichiarabile.
 - La build dell'immagine richiede rete (rustup) al momento della build: resta un passo di build, non
   di esecuzione.
+
+---
+
+# Contratto v41 — grafo del codice: chiave di scrittura solo al motore, MCP code nei container (task t118)
+
+## A. Regola di sicurezza
+
+`OMNI_CODE_KEY` autorizza anche `/v1/code_index`: **non è una credenziale di agente**. Resta nel `.env` del
+motore e non entra mai nell'ambiente di un processo agente, sul Mac o in container:
+- `ENGINE_ONLY` in `src/env.mjs` esclude `OMNI_CODE_KEY` e `OMNI_CODE_URL` da `envFor` (team e orchestratore).
+- `boxEnv` in `src/box.mjs` non li passa; passa `YANO_CODE_URL` (`http://host.docker.internal:<porta>/code`) e il
+  token del team `YANO_TEAM_TOKEN` (già previsto), e `OMNI_YANO_SCOPE` risolto da `envFor` (da `~/.yano/.env`).
+- Sul Mac `codeAgentEnv` in `src/daemon.mjs` passa `YANO_CODE_URL=http://127.0.0.1:<porta>/code`, il token e
+  `OMNI_YANO_SCOPE` risolto da `envFor` (poi ambiente e `.om/config.json`).
+- Lo script di lancio sul Mac (ramo host di `launchScript`, `src/herdr.mjs`) fa `unset OMNI_CODE_KEY OMNI_CODE_URL`:
+  le chiavi di scrittura presenti nell'ambiente del motore non vengono ereditate dall'agente.
+- `YANO_TEAM_TOKEN` viaggia solo nel file di lancio `0600`, mai in argv (`SECRET_ENV` in `src/herdr.mjs`).
+- I due `team.json` (`dev`, `team-and-agent-builder`) non dichiarano più variabili `OMNI_CODE_*`: l'MCP `code`
+  usa `${YANO_CODE_URL}` e `${YANO_TEAM_TOKEN}`.
+
+## B. Gateway: rotte del grafo del codice
+
+`POST /code/v1/<nome>` (anche `/code/<nome>`), con token del team in `x-api-key` o `Authorization: Bearer`:
+- solo per i quattro nomi in `CODE_READ`: `code_overview`, `code_find`, `code_callers`, `code_impact`;
+- `code_index` o qualunque altro nome → `403`; metodo diverso da POST → `403`;
+- senza token valido → `401`;
+- il gateway chiama `${OMNI_CODE_URL}/v1/<nome>` con la chiave del motore (header `Authorization: Bearer`);
+  se il grafo non è configurato → `503 "grafo del codice non configurato"`.
+- Nessun'altra rotta cambia: `/llm/*`, `/memory/*`, `/version` restano come prima.
+
+## C. MCP `code` e container
+
+- In container il comando `yano` è nel `PATH`: i Dockerfile dei team creano `/usr/local/bin/yano -> /opt/yano/bin/yano.mjs`.
+  Lo spawn di `yano code-mcp` non dà `ENOENT`.
+- `src/omcode.mjs`: `codeConfig()` preferisce `YANO_CODE_URL` + `YANO_TEAM_TOKEN` (agente via gateway);
+  altrimenti `engineCodeConfig()` legge `OMNI_CODE_URL`/`OMNI_CODE_KEY` dal `.env` (o `process.env`), poi `omConfig()`.
+- `reindexCode` usa sempre la chiave del motore (`engineCodeConfig`), mai il token del team.
+
+## D. Reindex dopo commit e merge
+
+- Commit di un passo: `committed` è solo l'esito di `commitFiles` (vero solo se nasce un commit); con working
+  tree pulito resta `false` e non parte `code_index`. Se il task **non** è in container e `committed` è vero,
+  `reindexCode(task.worktree ?? task.root)`.
+  Per i team in container non si indicizza il worktree del container: si indicizza il repo del Mac dopo il merge
+  (`reindexCode(task.root)` in `mergeStep`).
+- Errori di indice o di om: solo log, commit e merge non falliscono.
+
+## E. Test
+
+- `test/secrets.test.mjs`: l'ambiente di un team e dell'orchestratore non contiene `OMNI_CODE_KEY`/`OMNI_CODE_URL`.
+- `test/gateway.test.mjs`: token team su `/code/v1/code_overview` → inoltra; `code_index`, `write` e metodi non POST → `403`; senza token → `401`; grafo non configurato → `503`.
+- `test/box.test.mjs`: l'ambiente del container non contiene chiavi di scrittura om, contiene `YANO_CODE_URL` e token.
+- `test/codegraph.test.mjs`: `team.json` senza variabili om, solo `YANO_CODE_URL`/`YANO_TEAM_TOKEN`; spawn di `yano code-mcp` senza ENOENT con link nel Dockerfile; reindex salta il worktree del container e indicizza dopo il merge; commit del passo con albero pulito → `committed=false` e nessun `code_index`, con modifica → commit creato, `committed=true` e reindex.

@@ -26,6 +26,6 @@ COPY teams/advisor.md ./teams/advisor.md
 COPY teams/${TEAM} ./teams/${TEAM}
 
 # L'agente gira come utente normale: il codice deve restare leggibile anche se sul Mac i file sono privati.
-RUN chmod -R a+rX /opt/yano && mkdir -p /work && chown node:node /work
+RUN chmod -R a+rX /opt/yano && ln -sf /opt/yano/bin/yano.mjs /usr/local/bin/yano && mkdir -p /work && chown node:node /work
 USER node
 WORKDIR /work
