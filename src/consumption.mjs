@@ -30,7 +30,7 @@ export function limits(threshold = compactTokens()) {
     // Un passo che ricompatta più spesso di così gira a vuoto: il riassunto non basta a ripartire.
     stepCompactions: envNum("YANO_LIMIT_STEP_COMPACTIONS", 8),
     // Tetto duro: oltre queste compattazioni (più una per ogni milione di proroga) il passo si ferma e decide il capo.
-    hardCompactions: envNum("YANO_HARD_COMPACTIONS", 3),
+    hardCompactions: envNum("YANO_HARD_COMPACTIONS", 6),
     // Il piano è un passo di sola lettura e decisione: oltre questo numero di inferenze gira a vuoto.
     planInferences: envNum("YANO_LIMIT_PLAN_INFERENCES", 80),
   };

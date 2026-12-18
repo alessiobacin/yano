@@ -27,14 +27,14 @@ test("tetto duro: troppe inferenze, o il totale del task, fermano; agenti fermi 
   assert.deepEqual(hardStops(beat({ cacheRead: 99_000_000 }), [task({ assignments: {} })], lim), []);
 });
 
-test("tetto duro: oltre 3 compattazioni il passo si ferma, la proroga ne concede una per milione", () => {
+test("tetto duro: oltre 6 compattazioni il passo si ferma, la proroga ne concede una per milione", () => {
   const t = () => task({ assignments: { backend: { id: "a1", step: "backend" } } });
-  assert.deepEqual(hardStops(beat({ input: 10, inferences: 5, compactions: 3 }), [t()], lim), []);
-  const r = hardStops(beat({ input: 10, inferences: 5, compactions: 4 }), [t()], lim);
+  assert.deepEqual(hardStops(beat({ input: 10, inferences: 5, compactions: 6 }), [t()], lim), []);
+  const r = hardStops(beat({ input: 10, inferences: 5, compactions: 7 }), [t()], lim);
   assert.equal(r.length, 1);
   assert.match(r[0].why, /compattazioni/);
   const ext = t(); ext.extraTokens = 2_000_000;
-  assert.deepEqual(hardStops(beat({ input: 10, inferences: 5, compactions: 5 }), [ext], lim), []);
+  assert.deepEqual(hardStops(beat({ input: 10, inferences: 5, compactions: 8 }), [ext], lim), []);
 });
 
 test("tetto duro: il piano si ferma a 80 inferenze, gli altri passi no", () => {
