@@ -238,11 +238,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     save(task);
     // Il proxy della memoria parte insieme al motore: un flush immediato trovava la porta chiusa, tre errori
     // aprivano l'interruttore per 10 minuti e scattava un falso «om giù». Si aspetta che sia su.
-    setTimeout(() => void memory.flush(task, { save: () => save(task), onError: (reason) => {
-      const text = `memoria non scritta: ${reason}`;
-      log(`[${task.id}] ${text}`);
-      (task.log ??= []).push({ at: new Date().toISOString(), text });
-    } }), Number(process.env.YANO_MEMORY_BOOT_DELAY_MS ?? 15_000)).unref?.();
+    void (async () => {
+      for (const end = Date.now() + 60_000; Date.now() < end; ) {
+        if ((await memory.ping({ timeoutMs: 1000 }).catch(() => ({ ok: false }))).ok) break;
+        await new Promise((r) => setTimeout(r, 2000).unref?.());
+      }
+      memory.breakerReset();
+      await memory.flush(task, { save: () => save(task), onError: (reason) => {
+        const text = `memoria non scritta: ${reason}`;
+        log(`[${task.id}] ${text}`);
+        (task.log ??= []).push({ at: new Date().toISOString(), text });
+      } });
+    })();
   }
   // YANO_MEMORY=off vale anche per i task già creati: la misura deve dirlo.
   for (const id of memory.alignMemory(tasks.values())) {
