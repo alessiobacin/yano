@@ -236,11 +236,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (!needs) continue;
     memory.recover(task);
     save(task);
-    void memory.flush(task, { save: () => save(task), onError: (reason) => {
+    // Il proxy della memoria parte insieme al motore: un flush immediato trovava la porta chiusa, tre errori
+    // aprivano l'interruttore per 10 minuti e scattava un falso «om giù». Si aspetta che sia su.
+    setTimeout(() => void memory.flush(task, { save: () => save(task), onError: (reason) => {
       const text = `memoria non scritta: ${reason}`;
       log(`[${task.id}] ${text}`);
       (task.log ??= []).push({ at: new Date().toISOString(), text });
-    } });
+    } }), Number(process.env.YANO_MEMORY_BOOT_DELAY_MS ?? 15_000)).unref?.();
   }
   // YANO_MEMORY=off vale anche per i task già creati: la misura deve dirlo.
   for (const id of memory.alignMemory(tasks.values())) {
@@ -2120,10 +2122,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     for (const task of tasks.values()) for (const q of task.memory?.queue ?? []) if (q.text) { waiting += 1; oldest = Math.min(oldest, Date.parse(q.at) || Date.now()); }
     const open = memory.breakerState().open;
     const now = Date.now();
-    const bad = open || (waiting > 0 && now - oldest > OM_ALERT_MS);
+    const bad = open || (waiting > 0 && now - oldest > 60_000);
     if (bad) {
       omWatch.since ||= now;
-      if (!omWatch.alerted && (open || now - omWatch.since >= 0)) {
+      if (!omWatch.alerted && now - omWatch.since >= OM_ALERT_MS) {
         omWatch.alerted = true;
         log(`OMNI-MEMORY GIÙ: ${waiting} ricordi nel buffer locale`);
         notifier?.raise("om:down", `🚨🧠 OMNI-MEMORY NON FUNZIONA\n${open ? "Il servizio non risponde (interruttore aperto)." : "Le scritture non passano."}\n${waiting} ricordi sono salvati nel buffer locale di yano e verranno sincronizzati da soli appena om torna su. I task continuano a lavorare.\nControlla: yano health · omni-memory su BACKUP.`);
@@ -2133,7 +2135,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       log("omni-memory di nuovo su: buffer sincronizzato");
       notifier?.clear("om:down");
       notifier?.raise("om:up", "✅🧠 Omni-memory è tornata su: il buffer locale di yano è stato sincronizzato.");
-    } else if (!waiting) omWatch.since = 0;
+    } else omWatch.since = 0;
   };
   const retryMemory = () => {
     if (!memory.enabled()) return;
