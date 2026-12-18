@@ -43,7 +43,24 @@
         "git": "storia e stato del repository",
         "rg": "ricerca nel codice"
       },
-      "mcp": {},
+      "mcp": {
+        "code": {
+          "command": "yano",
+          "args": [
+            "code-mcp"
+          ],
+          "exposure": "deferred",
+          "requires": [
+            "OMNI_CODE_URL",
+            "OMNI_CODE_KEY"
+          ],
+          "env": {
+            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
+            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
+          }
+        }
+      },
       "level": "manager"
     },
     "backend": {
@@ -64,6 +81,22 @@
             "@upstash/context7-mcp"
           ],
           "exposure": "deferred"
+        },
+        "code": {
+          "command": "yano",
+          "args": [
+            "code-mcp"
+          ],
+          "exposure": "deferred",
+          "requires": [
+            "OMNI_CODE_URL",
+            "OMNI_CODE_KEY"
+          ],
+          "env": {
+            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
+            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
+          }
         }
       },
       "level": "worker"
@@ -91,6 +124,22 @@
             "@upstash/context7-mcp"
           ],
           "exposure": "deferred"
+        },
+        "code": {
+          "command": "yano",
+          "args": [
+            "code-mcp"
+          ],
+          "exposure": "deferred",
+          "requires": [
+            "OMNI_CODE_URL",
+            "OMNI_CODE_KEY"
+          ],
+          "env": {
+            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
+            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
+          }
         }
       },
       "level": "worker"
@@ -104,7 +153,24 @@
         "git": "vedere le differenze",
         "rg": "ricerca nel codice"
       },
-      "mcp": {},
+      "mcp": {
+        "code": {
+          "command": "yano",
+          "args": [
+            "code-mcp"
+          ],
+          "exposure": "deferred",
+          "requires": [
+            "OMNI_CODE_URL",
+            "OMNI_CODE_KEY"
+          ],
+          "env": {
+            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
+            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
+          }
+        }
+      },
       "excludeTools": [
         "edit",
         "write"
@@ -123,7 +189,24 @@
         "npm": "avviare l'app",
         "curl": "controllare che risponda"
       },
-      "mcp": {},
+      "mcp": {
+        "code": {
+          "command": "yano",
+          "args": [
+            "code-mcp"
+          ],
+          "exposure": "deferred",
+          "requires": [
+            "OMNI_CODE_URL",
+            "OMNI_CODE_KEY"
+          ],
+          "env": {
+            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
+            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
+          }
+        }
+      },
       "level": "worker"
     },
     "security": {
@@ -138,7 +221,24 @@
         "npm": "npm audit sulle dipendenze",
         "curl": "provare richieste ostili"
       },
-      "mcp": {},
+      "mcp": {
+        "code": {
+          "command": "yano",
+          "args": [
+            "code-mcp"
+          ],
+          "exposure": "deferred",
+          "requires": [
+            "OMNI_CODE_URL",
+            "OMNI_CODE_KEY"
+          ],
+          "env": {
+            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
+            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
+          }
+        }
+      },
       "excludeTools": [
         "edit"
       ],
@@ -152,5 +252,22 @@
   "advisor": {
     "maxPerStep": 2,
     "maxPerTask": 5
-  }
+  },
+  "variables": [
+    {
+      "name": "OMNI_CODE_URL",
+      "description": "URL locale di omni-memory per il grafo del codice",
+      "secret": false
+    },
+    {
+      "name": "OMNI_CODE_KEY",
+      "description": "Chiave di omni-memory per il grafo del codice (solo lettura)",
+      "secret": true
+    },
+    {
+      "name": "OMNI_YANO_SCOPE",
+      "description": "Facoltativa: scope del progetto in omni-memory (di default .om/config.json)",
+      "secret": false
+    }
+  ]
 }

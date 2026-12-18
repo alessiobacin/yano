@@ -20,13 +20,14 @@ export function omConfig() {
 
 /** Scope del progetto yano: `.om/config.json` del repo (messo da yano in om), oppure OMNI_YANO_SCOPE. */
 export function yanoScope(root = process.env.YANO_ROOT || path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")) {
-  if (process.env.OMNI_YANO_SCOPE) return process.env.OMNI_YANO_SCOPE;
+  const env = process.env.OMNI_YANO_SCOPE;
+  if (env && !env.startsWith("${")) return env;
   try { return JSON.parse(fs.readFileSync(path.join(root, ".om", "config.json"), "utf8")).scopeId ?? null; } catch { return null; }
 }
 
 const KINDS = { decision: "decision", procedure: "procedure", problem: "problem", fix: "procedure", antipattern: "antipattern", test: "artifact" };
 
-async function omCall(cfg, op, body, timeoutMs = op === "memory_remember" ? 25_000 : 8000) {
+export async function omCall(cfg, op, body, timeoutMs = op === "memory_remember" ? 25_000 : 8000) {
   const r = await fetch(`${cfg.url}/v1/${op}`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${cfg.key}` },

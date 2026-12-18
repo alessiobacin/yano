@@ -19,6 +19,21 @@
       "name": "BRAVE_API_KEY",
       "description": "Facoltativa: ricerca web (alternativa a Tavily)",
       "secret": true
+    },
+    {
+      "name": "OMNI_CODE_URL",
+      "description": "URL locale di omni-memory per il grafo del codice",
+      "secret": false
+    },
+    {
+      "name": "OMNI_CODE_KEY",
+      "description": "Chiave di omni-memory per il grafo del codice (solo lettura)",
+      "secret": true
+    },
+    {
+      "name": "OMNI_YANO_SCOPE",
+      "description": "Facoltativa: scope del progetto in omni-memory (di default .om/config.json)",
+      "secret": false
     }
   ],
   "agents": {
@@ -67,6 +82,22 @@
             "BRAVE_API_KEY"
           ],
           "exposure": "deferred"
+        },
+        "code": {
+          "command": "yano",
+          "args": [
+            "code-mcp"
+          ],
+          "exposure": "deferred",
+          "requires": [
+            "OMNI_CODE_URL",
+            "OMNI_CODE_KEY"
+          ],
+          "env": {
+            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
+            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
+          }
         }
       },
       "level": "worker"
@@ -80,7 +111,24 @@
         "curl": "leggere pagine e API pubbliche",
         "npm": "cercare pacchetti (npm view, npm search)"
       },
-      "mcp": {},
+      "mcp": {
+        "code": {
+          "command": "yano",
+          "args": [
+            "code-mcp"
+          ],
+          "exposure": "deferred",
+          "requires": [
+            "OMNI_CODE_URL",
+            "OMNI_CODE_KEY"
+          ],
+          "env": {
+            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
+            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
+          }
+        }
+      },
       "level": "manager"
     },
     "builder": {
@@ -101,6 +149,22 @@
             "@upstash/context7-mcp"
           ],
           "exposure": "deferred"
+        },
+        "code": {
+          "command": "yano",
+          "args": [
+            "code-mcp"
+          ],
+          "exposure": "deferred",
+          "requires": [
+            "OMNI_CODE_URL",
+            "OMNI_CODE_KEY"
+          ],
+          "env": {
+            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
+            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
+          }
         }
       },
       "level": "worker"
@@ -115,7 +179,24 @@
         "npm": "cercare pacchetti (npm view, npm search)",
         "node": "yano team pack"
       },
-      "mcp": {},
+      "mcp": {
+        "code": {
+          "command": "yano",
+          "args": [
+            "code-mcp"
+          ],
+          "exposure": "deferred",
+          "requires": [
+            "OMNI_CODE_URL",
+            "OMNI_CODE_KEY"
+          ],
+          "env": {
+            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
+            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
+          }
+        }
+      },
       "level": "worker"
     },
     "agent-builder": {
@@ -136,6 +217,22 @@
             "@upstash/context7-mcp"
           ],
           "exposure": "deferred"
+        },
+        "code": {
+          "command": "yano",
+          "args": [
+            "code-mcp"
+          ],
+          "exposure": "deferred",
+          "requires": [
+            "OMNI_CODE_URL",
+            "OMNI_CODE_KEY"
+          ],
+          "env": {
+            "OMNI_CODE_URL": "${OMNI_CODE_URL}",
+            "OMNI_CODE_KEY": "${OMNI_CODE_KEY}",
+            "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
+          }
         }
       },
       "level": "worker"

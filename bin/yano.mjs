@@ -30,6 +30,7 @@ import * as teams from "../src/teams.mjs";
 import * as paperclip from "../src/paperclip.mjs";
 import * as diary from "../src/diary.mjs";
 import * as memory from "../src/memory.mjs";
+import { startCodeMcp } from "../src/codemcp.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
 import * as design from "../src/design.mjs";
@@ -156,6 +157,7 @@ yano inventory <progetto|task> [--json]  inventario deterministico (exit 2 se in
 yano parity <task> [--json] referto del gate di parità
 yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
 yano mcp key add <nome> [--team <team>] | yano mcp key rm <nome>
+yano code-mcp                server MCP stdio del grafo del codice (omni-memory, sola lettura)
 yano pending [--json] [--telegram]   cosa aspetta te, con il comando da lanciare
 yano page                    pagina di stato: accesa/spenta, indirizzo, chiavi
 yano page key add <nome> | yano page key rm <nome>
@@ -1905,6 +1907,7 @@ try {
   else if (cmd === "pending") await pendingCommand(...args);
   else if (cmd === "page") await pageCommand(...args);
   else if (cmd === "memory") await memoryCommand(...args);
+  else if (cmd === "code-mcp") startCodeMcp();
   else if (cmd === "down") await down();
   else if (cmd === "requirements" || cmd === "install") {
     // Un'implementazione sola: l'ingresso senza dipendenze bin/install.mjs (funziona su un clone pulito).

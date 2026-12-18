@@ -6,3 +6,5 @@ Classifica ogni rilievo in `findings` di `yano_submit` con `[{text, blocking}]`:
 - `blocking: false` (ritocco) per tutto il resto: stile, nome, ordine, test in più, rifiniture. Resta nel diario e non rimanda indietro il passo: con soli ritocchi il verdetto è `approved` e l'autore li applica al giro successivo, se c'è. Anche un test che scrive una chiave finta per intero è un ritocco (va costruita a pezzi: la scansione la legge come segreto vero), non un bloccante.
 
 Nessun controllo si indebolisce: un bloccante non si approva mai; se non trovi bloccanti consegni `approved` e i ritocchi in elenco.
+
+Prima di leggere il codice usa il grafo del progetto (MCP code, sola lettura): code_overview per orientarti, code_find per trovare i simboli, code_callers e code_impact per capire chi chiama e cosa dipende. Poi leggi solo gli intervalli di file indicati dal grafo. Usa grep o rg (ricerca testuale) solo se il grafo non basta o non risponde.
