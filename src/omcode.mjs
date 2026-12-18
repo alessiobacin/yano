@@ -1,5 +1,5 @@
 // Grafo del codice su omni-memory: solo lettura per gli agenti, piu' l'indice del repo yano.
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { omConfig, yanoScope, omCall } from "./omshim.mjs";
@@ -39,9 +39,18 @@ export const codeImpact = read("code_impact");
 export const codeIndex = read("code_index");
 
 function head(root) {
-  const r = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" });
-  return r.status === 0 ? r.stdout.trim() : null;
+  return new Promise((resolve) => {
+    execFile("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }, (err, stdout) => resolve(err ? null : stdout.trim()));
+  });
 }
+
+let reindexQueue = Promise.resolve();
+
+const serialize = (fn) => {
+  const run = reindexQueue.then(fn, fn);
+  reindexQueue = run.catch(() => {});
+  return run;
+};
 
 function readState(stateFile) {
   try { const s = JSON.parse(fs.readFileSync(stateFile, "utf8")); return s && typeof s.scopes === "object" ? s : { scopes: {} }; }
@@ -49,11 +58,19 @@ function readState(stateFile) {
 }
 
 /** Reindicizza il repo se HEAD e' cambiato (dopo commit o merge). Non lancia mai: il motore non si ferma.
- * shortcut: reindex sincrono a ogni commit, se il repo cresce si passa a una coda; oggi ~1 chiamata HTTP. */
+ * Le chiamate sono serializzate: due reindex concorrenti non si sovrascrivono lo stato. */
 export async function reindexCode(root, { stateFile = path.join(process.env.YANO_HOME || path.join(process.env.HOME || ".", ".yano"), "code-index.json"), call = (op, params) => codeCall(op, params, { cfg: engineCodeConfig() }), log = () => {} } = {}) {
+  return serialize(() => reindexOnce(root, { stateFile, call, log }));
+}
+
+async function reindexOnce(root, { stateFile, call, log }) {
   const repo = path.resolve(root);
-  const commit = head(repo);
-  if (!commit) return { indexed: false, error: "commit corrente non leggibile" };
+  const commit = await head(repo);
+  if (!commit) {
+    const error = "commit corrente non leggibile";
+    log(`[code-index] ${error}`);
+    return { indexed: false, error };
+  }
   const scope = codeScope();
   if (!scope) {
     const error = "scope del progetto mancante";

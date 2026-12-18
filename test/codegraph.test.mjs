@@ -11,6 +11,9 @@ import { commitStep } from "../src/daemon.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-codegraph-"));
 const FAKE_KEY = ["sk", "finta", "codegraph"].join("-");
+// L'ambiente del box espone il gateway vero: i test usano solo i finti om qui sotto.
+delete process.env.YANO_CODE_URL;
+delete process.env.YANO_TEAM_TOKEN;
 const ENV_KEYS = ["OMNI_CODE_URL", "OMNI_CODE_KEY", "OMNI_YANO_SCOPE"];
 const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 const setEnv = (v) => { for (const k of ENV_KEYS) { if (v[k] === undefined) delete process.env[k]; else process.env[k] = v[k]; } };
@@ -143,6 +146,46 @@ test("reindexCode: indicizza il commit corrente una volta, salta se già fatto, 
     assert.equal(r6.commit, fourthSha);
     assert.equal(done.length, 5, "dopo un errore riprova lo stesso commit");
   } finally { restore(); }
+});
+
+test("reindexCode: chiamate concorrenti serializzate, una sola code_index, stato all'ultimo commit", async () => {
+  const stateFile = path.join(tmp, "state", "concurrent.json");
+  const sha = gitCmd(repo, "rev-parse", "HEAD");
+  setEnv({ OMNI_CODE_URL: "http://om.test", OMNI_CODE_KEY: FAKE_KEY, OMNI_YANO_SCOPE: "scope-concorrente" });
+  let active = 0, maxActive = 0;
+  const calls = [];
+  const call = async (op, params) => {
+    assert.equal(op, "code_index");
+    active += 1; maxActive = Math.max(maxActive, active);
+    calls.push(params);
+    await new Promise((r) => setTimeout(r, 50));
+    active -= 1;
+    return { ok: true };
+  };
+  try {
+    const [a, b] = await Promise.all([
+      reindexCode(repo, { stateFile, call }),
+      reindexCode(repo, { stateFile, call }),
+    ]);
+    assert.equal(maxActive, 1, "nessuna chiamata in parallelo");
+    assert.equal(calls.length, 1, "una sola code_index per lo stesso commit");
+    assert.deepEqual([a.indexed, b.indexed].sort(), [false, true]);
+    const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    assert.equal(state.scopes["scope-concorrente"], sha);
+  } finally { restore(); }
+});
+
+test("reindexCode: root non git risponde indexed falso e logga il motivo", async () => {
+  const nonGit = fs.mkdtempSync(path.join(tmp, "non-git-"));
+  const stateFile = path.join(tmp, "state", "non-git.json");
+  const logs = [];
+  let called = false;
+  const call = async () => { called = true; return { ok: true }; };
+  const r = await reindexCode(nonGit, { stateFile, call, log: (m) => logs.push(m) });
+  assert.equal(r.indexed, false);
+  assert.match(r.error, /commit corrente non leggibile/);
+  assert.equal(called, false);
+  assert.match(logs.join("\n"), /\[code-index\] .*commit corrente non leggibile/);
 });
 
 test("commit del passo: committed è solo l'esito di commitFiles, reindex solo se committa davvero", async () => {
