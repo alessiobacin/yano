@@ -6,18 +6,26 @@ Yano lo aggiorna a ogni commit del motore e a ogni merge andato a buon fine; nes
 
 ## Configurazione
 
-`OMNI_CODE_URL` e `OMNI_CODE_KEY` (nel `.env` di yano, dichiarate in `team.json` di `dev` e `team-and-agent-builder`).
-Se mancano si usa la configurazione locale di om (`~/.config/omni`, come `omshim.mjs`).
-Chiave e URL si passano agli agenti via `env` dell'MCP; il server remoto non si modifica.
+`OMNI_CODE_URL` e `OMNI_CODE_KEY` (nel `.env` di yano) sono **solo del motore**: la chiave autorizza anche
+`/v1/code_index`, quindi non arriva ai team, ai container né all'orchestratore (`ENGINE_ONLY` in `src/env.mjs`).
+Se mancano si usa la configurazione locale di om (`~/.config/omni`, come `omshim.mjs`); il server remoto non si modifica.
 
-Agenti con MCP `code` (`yano code-mcp`, esposizione `deferred`, sola lettura):
+Gli agenti leggono il grafo dal gateway (`src/gateway.mjs`): ricevono `YANO_CODE_URL` (`…/code`) e il token
+del team `YANO_TEAM_TOKEN`. Il gateway inoltra solo `code_overview`, `code_find`, `code_callers`, `code_impact`
+con la chiave del motore; qualunque altra rotta `code_*` (in particolare `code_index`) risponde `403`.
+L'MCP `code` (`yano code-mcp`) usa `YANO_CODE_URL` + `YANO_TEAM_TOKEN` quando ci sono, altrimenti la
+configurazione del motore. Il server MCP resta spento se mancano URL o chiave (`usableMcp`).
+
+Agenti con MCP `code` (`yano code-mcp`, esposizione `deferred`, sola lettura). Nei container il comando
+`yano` è nel `PATH` grazie al link `/usr/local/bin/yano` creato dai Dockerfile dei team:
 - team `dev`: `cto`, `backend`, `frontend`, `reviewer`, `qa`, `security`
 - team `team-and-agent-builder`: `researcher`, `designer`, `builder`, `tester`, `agent-builder`
-Il server MCP resta spento se `OMNI_CODE_URL` o `OMNI_CODE_KEY` mancano (`usableMcp`). `OMNI_YANO_SCOPE` è facoltativa.
+`OMNI_YANO_SCOPE` è facoltativa; nei container arriva dal motore quando è impostata.
 
 ## Strumenti MCP
 
-Tutti sono POST verso `${OMNI_CODE_URL}/v1/<nome>`, con body JSON `{ ...parametri, scopeId }`, header `Authorization: Bearer ${OMNI_CODE_KEY}`, timeout 8 s.
+Tutti sono POST verso `${OMNI_CODE_URL}/v1/<nome>`, con body JSON `{ ...parametri, scopeId }`, header `Authorization: Bearer ${chiave}`, timeout 8 s.
+Per l'agente `${OMNI_CODE_URL}` è il gateway col token del team; sul Mac per il motore è l'URL di om con la sua chiave.
 La risposta è `result` (o il corpo intero se non c'è `result`). In errore: HTTP non 2xx → `"<nome>: HTTP <status>"`.
 
 | strumento | parametri | uso |
@@ -34,7 +42,10 @@ Uno strumento sconosciuto o un errore di om risponde con `result.isError: true` 
 
 `reindexCode(root)` in `src/omcode.mjs` legge `git rev-parse HEAD` e chiama `/v1/code_index` con `{ scopeId, root, commit }` solo se il commit è cambiato rispetto a `$YANO_HOME/code-index.json`, dove lo stato è tenuto per scope (`scopes[scope]`).
 Se om non risponde, l'errore si registra nel log e il commit non viene segnato: al prossimo giro si riprova.
-Richiamato dal motore solo dopo un commit riuscito di un passo e dopo un merge andato a buon fine (`src/daemon.mjs`); non fa fallire commit o merge.
+Richiamato dal motore sul Mac con la chiave del motore: dopo un commit di un passo solo se `commitFiles` ha
+creato davvero un commit (`committed` vero; con working tree pulito non parte) e il task non è in container
+(`task.box` falso: il commit nel container resta là), e dopo un merge andato a buon fine sul repo del Mac
+(`task.root`). Non fa fallire commit o merge.
 
 ## Regola nei prompt
 

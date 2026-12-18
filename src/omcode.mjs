@@ -3,10 +3,18 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { omConfig, yanoScope, omCall } from "./omshim.mjs";
+import { get as envGet } from "./env.mjs";
 
-// La chiave dedicata (OMNI_CODE_KEY/URL) vince sulla configurazione om del computer.
+// Nel container (e sul Mac) gli agenti leggono dal gateway col token del team, mai con la chiave om.
+// La chiave dedicata del motore (OMNI_CODE_KEY/URL) vince sulla configurazione om del computer.
 export function codeConfig() {
-  const url = process.env.OMNI_CODE_URL, key = process.env.OMNI_CODE_KEY;
+  const gw = process.env.YANO_CODE_URL, token = process.env.YANO_TEAM_TOKEN;
+  if (gw && token) return { url: gw.replace(/\/$/, ""), key: token };
+  return engineCodeConfig();
+}
+
+export function engineCodeConfig() {
+  const url = envGet("OMNI_CODE_URL"), key = envGet("OMNI_CODE_KEY");
   if (url && key) return { url: url.replace(/\/$/, ""), key };
   return omConfig();
 }
@@ -42,7 +50,7 @@ function readState(stateFile) {
 
 /** Reindicizza il repo se HEAD e' cambiato (dopo commit o merge). Non lancia mai: il motore non si ferma.
  * shortcut: reindex sincrono a ogni commit, se il repo cresce si passa a una coda; oggi ~1 chiamata HTTP. */
-export async function reindexCode(root, { stateFile = path.join(process.env.YANO_HOME || path.join(process.env.HOME || ".", ".yano"), "code-index.json"), call = (op, params) => codeIndex(params), log = () => {} } = {}) {
+export async function reindexCode(root, { stateFile = path.join(process.env.YANO_HOME || path.join(process.env.HOME || ".", ".yano"), "code-index.json"), call = (op, params) => codeCall(op, params, { cfg: engineCodeConfig() }), log = () => {} } = {}) {
   const repo = path.resolve(root);
   const commit = head(repo);
   if (!commit) return { indexed: false, error: "commit corrente non leggibile" };
