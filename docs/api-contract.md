@@ -1904,15 +1904,17 @@ Due campi nuovi del passo (facoltativi, nei task esistenti assenti):
           "judged": ["gitleaks|generic-api-key|src/config.js|3|"] }
 ```
 
-- `graveKeys`: le chiavi (ordinate) delle segnalazioni **gravi** del giro precedente.
+- `graveKeys`: le chiavi (ordinate) delle segnalazioni **rilevanti** del giro precedente. Dalla revisione di t119 (t117) sono rilevanti per il giro di scansione `f.grave === true || (f.tool === "yano" && (f.rule === "ascolto-0.0.0.0" || f.rule === "cors-aperto"))`: anche i controlli propri deterministici dello scanner locale arrivano al giudizio e alle eccezioni, anche con `report.grave` `false` (il campo `grave` dei singoli finding non cambia). Gli altri finding non gravi restano ignorati.
 - `judged`: i gruppi di chiavi già passati al giudizio di security (una voce per gruppo, unito con
   `\n`). Serve a non chiedere due volte lo stesso giudizio.
 
 ## B. `engine.scanResult` — quando si passa a security
 
-Con `grave: true` il motore calcola
-`keys = findings.filter(f => f.grave).map(k => [tool, rule, file, line, commit].join("|")).sort()`
-(deduplicate; `line`/`commit` assenti → stringa vuota) e `joined = keys.join("\n")`. Poi, in
+Il motore calcola `keys` sui finding **rilevanti** (la regola del punto A) —
+`findings.filter(f => f.grave || (f.tool === "yano" && (f.rule === "ascolto-0.0.0.0" || f.rule === "cors-aperto")))`
+qualunque sia `report.grave` — con `[tool, rule, file, line, commit].join("|")` ordinato
+(deduplicate; `line`/`commit` assenti → stringa vuota) e `joined = keys.join("\n")`: il giro di
+scansione (`sendBack`, giudizio, `suppressions`, `pending`) scatta quando `keys` non è vuoto. Poi, in
 quest'ordine, senza LLM e senza euristiche sul testo:
 
 | Condizione | Esito |
@@ -1923,7 +1925,9 @@ quest'ordine, senza LLM e senza euristiche sul testo:
 
 Casi che ne derivano, tutti voluti:
 
-- **prima** scansione grave → sviluppatori (un'eccezione non si propone al primo colpo);
+- **prima** scansione con segnalazioni rilevanti → sviluppatori (un'eccezione non si propone al primo
+  colpo), anche se `report.grave` è `false` (i 4 `ascolto-0.0.0.0` e il `cors-aperto` dei controlli
+  propri: `t119`);
 - dopo un giro di correzioni con le **stesse** segnalazioni → security;
 - dopo un giro con segnalazioni **diverse** (`tool`/`rule`/`file`/`line`/`commit` cambiati) → di nuovo
   sviluppatori: una segnalazione nuova (o un segreto vero su un'altra riga o in un altro commit) non
@@ -1952,7 +1956,7 @@ segnalazione nuova.
 
 ```
 La scansione ha già bocciato una volta gli stessi rilievi: correggerli non li ha tolti.
-Rilievi gravi (senza valori):
+Rilievi rilevanti (senza valori):
 - <tool> <rule> <file>:<line> <commit>
 Se sono falsi positivi proponi le eccezioni in suppressions: [{tool, rule, file, line, commit, reason}],
 una per rilievo, con un motivo concreto e verificabile. Non scrivere .yano-scan-ignore.json: le
