@@ -2171,6 +2171,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Il capo lavora anche a tetto raggiunto: la sua decisione è l'uscita, non lo si ferma.
       if (s.kind === "task" && a.kind === "escalation") continue;
       if (s.kind === "task" && capGrant(task, a.id, s.why)) continue;
+      // Passo: il lavoro non si ferma al primo tetto. Il motore concede da solo dei giri (configurabili); solo a giri finiti decide il capo.
+      if (s.kind === "step") {
+        const lim = consumption.limits();
+        task.stepExtra ??= {};
+        if ((task.stepExtra[s.role] ?? 0) < lim.stepGrantRounds) {
+          task.stepExtra[s.role] = (task.stepExtra[s.role] ?? 0) + 1;
+          save(task);
+          log(`[${task.id}] ${s.role}: giro di concessione ${task.stepExtra[s.role]}/${lim.stepGrantRounds} (${s.why})`);
+          try { remember(task, memory.entries.decision(task, { what: "concessione al passo", text: `${s.role} giro ${task.stepExtra[s.role]}/${lim.stepGrantRounds}: ${s.why}` })); } catch { /* idem */ }
+          continue;
+        }
+      }
       capped.add(a.id);
       const text = `tetto di consumo raggiunto: ${s.why}. Agente fermato per non spendere altri token.`;
       log(`[${task.id}] ${s.role}: ${text}`);

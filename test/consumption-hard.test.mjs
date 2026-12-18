@@ -44,3 +44,13 @@ test("tetto duro: il piano si ferma a 80 inferenze, gli altri passi no", () => {
   assert.match(hardStops(beat(u), [plan], lim)[0].why, /nel piano/);
   assert.deepEqual(hardStops(beat(u), [work], lim), []);
 });
+
+test("tetto duro: ogni giro di concessione al passo alza i tetti di passo", () => {
+  const t = () => task({ assignments: { backend: { id: "a1", step: "backend" } } });
+  assert.equal(hardStops(beat({ input: 10, inferences: 5, compactions: 8 }), [t()], lim).length, 1);
+  const g1 = t(); g1.stepExtra = { backend: 1 };
+  assert.deepEqual(hardStops(beat({ input: 10, inferences: 5, compactions: 8 }), [g1], lim), []);
+  assert.equal(hardStops(beat({ input: 10, inferences: 5, compactions: 10 }), [g1], lim).length, 1);
+  const g3 = t(); g3.stepExtra = { backend: 3 };
+  assert.deepEqual(hardStops(beat({ input: 10, inferences: 5, compactions: 10 }), [g3], lim), []);
+});
