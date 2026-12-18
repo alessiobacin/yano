@@ -351,3 +351,14 @@ test("progetto nuovo e vuoto: il brief con un'interfaccia lo rende non solo back
   assert.equal(dev.backendOnlyOf(["README.md"], undefined, { brief: "script che sincronizza due database" }).backendOnly, true);
   assert.equal(dev.backendOnlyOf(["src/a.mjs"], undefined, { brief: "aggiungi una dashboard" }).backendOnly, true, "con codice decidono i file");
 });
+
+test("escalate: una scansione già partita (scanning) torna da rifare invece di restare appesa", () => {
+  const playbook = dev.recipe(pb(), { type: "medio", backendOnly: false });
+  const { task } = engine.createTask(playbook, { id: "t1", title: "x", description: "y", root: "/r", worktree: "/w", base: "main", port: 3100 });
+  task.development = { type: "medio", backendOnly: false, evidence: [], sensitive: false, escalatedAt: null, chosenBy: "utente" };
+  task.steps.scan.status = "scanning";
+  const r = dev.escalate(task, { paths: ["src/auth/session.ts"], diff: "" });
+  assert.deepEqual(r.added, ["reviewer", "security"]);
+  assert.equal(r.reset, true);
+  assert.equal(task.steps.scan.status, "pending", "la scansione non resta in scanning mentre reviewer e security aspettano");
+});

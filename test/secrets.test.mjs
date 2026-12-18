@@ -213,6 +213,22 @@ test("Celeris: la chiave sta nel catalogo come segreto e non arriva a nessun age
   }
 });
 
+test("om code: la chiave di scrittura resta al motore, mai a un team o all'orchestratore", () => {
+  // Valori finti a pezzi: mai una chiave intera nel sorgente.
+  const key = ["om", "finta", "scrittura"].join("-");
+  env.set("OMNI_CODE_KEY", key);
+  env.set("OMNI_CODE_URL", "http://om.finto:8080");
+  try {
+    const team = { name: "dev", agents: {}, variables: [{ name: "OMNI_CODE_KEY", description: "x" }, { name: "OMNI_CODE_URL", description: "x" }] };
+    assert.equal(env.envFor("dev", team).OMNI_CODE_KEY, undefined);
+    assert.equal(env.envFor("dev", team).OMNI_CODE_URL, undefined);
+    assert.equal(env.envFor("orchestrator").OMNI_CODE_KEY, undefined);
+  } finally {
+    env.remove("OMNI_CODE_KEY");
+    env.remove("OMNI_CODE_URL");
+  }
+});
+
 test("telefono Android: il server MCP c'è solo per il ruolo che ha il grant", () => {
   const spec = { 'android-phone': { url: 'http://100.64.0.7:8080/mcp', requires: ['ANDROID_PHONE'] } };
   // ruolo senza grant: il segreto non è nel suo perimetro, quindi nessun server

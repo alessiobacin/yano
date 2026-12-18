@@ -42,7 +42,7 @@ RUN python3 -m venv /opt/scan-venv \
  && /opt/scan-venv/bin/pip install --no-cache-dir /tmp/wheels/semgrep-"${SEMGREP_VERSION}"-*.whl \
  && ln -s /opt/scan-venv/bin/semgrep /usr/local/bin/semgrep \
  && rm -rf /tmp/wheels \
- && gitleaks --version && osv-scanner --version && semgrep --version && npm --version
+ && gitleaks --version && osv-scanner --version && semgrep --version && ln -sf /opt/yano/bin/yano.mjs /usr/local/bin/yano && npm --version
 
 WORKDIR /opt/yano
 COPY package.json package-lock.json ./

@@ -11,6 +11,7 @@ import { ENGINE_ROOT, baseTag, buildArgs } from "./imagetag.mjs";
 import { dockerfileFor } from "./pack.mjs";
 import { agentSettings } from "./context.mjs";
 import { ensureSecrets } from "./secrets.mjs";
+import { envFor } from "./env.mjs";
 import { PORT, llmUpstream } from "./gateway.mjs";
 import { vaultEnv } from "./vault.mjs";
 
@@ -95,6 +96,7 @@ export async function buildImage(team, { log = console.log } = {}) {
 
 // Collegamenti e password passano all'avvio, mai dentro l'immagine.
 export function boxEnv(team, secrets) {
+  const scope = envFor(team).OMNI_YANO_SCOPE;
   return {
     YANO_BROKER: "mqtt://host.docker.internal:1883",
     YANO_MQTT_USER: `team-${team}`,
@@ -103,6 +105,8 @@ export function boxEnv(team, secrets) {
     YANO_HOME: "/home/node/.yano",
     YANO_MEMORY_URL: `http://host.docker.internal:${PORT}/memory`,
     YANO_TEAM_TOKEN: secrets.gateway[team],
+    YANO_CODE_URL: `http://host.docker.internal:${PORT}/code`,
+    ...(scope ? { OMNI_YANO_SCOPE: scope } : {}),
     // I server si raggiungono solo dal broker dei segreti, e solo se il playbook di sicurezza lo concede.
     ...vaultEnv(team),
   };

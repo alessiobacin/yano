@@ -6,7 +6,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { codeOverview, codeFind, codeCallers, codeImpact, codeIndex, reindexCode } from "../src/omcode.mjs";
-import { usableMcp } from "../src/herdr.mjs";
+import { usableMcp, launchScript } from "../src/herdr.mjs";
+import { commitStep } from "../src/daemon.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-codegraph-"));
 const FAKE_KEY = ["sk", "finta", "codegraph"].join("-");
@@ -144,6 +145,42 @@ test("reindexCode: indicizza il commit corrente una volta, salta se già fatto, 
   } finally { restore(); }
 });
 
+test("commit del passo: committed è solo l'esito di commitFiles, reindex solo se committa davvero", async () => {
+  const work = path.join(tmp, "commit-step");
+  fs.mkdirSync(work, { recursive: true });
+  gitCmd(work, "init", "-q");
+  gitCmd(work, "config", "user.email", "test@example.invalid");
+  gitCmd(work, "config", "user.name", "test");
+  fs.writeFileSync(path.join(work, "a.txt"), "uno\n");
+  gitCmd(work, "add", "a.txt");
+  gitCmd(work, "commit", "-qm", "primo");
+  const before = gitCmd(work, "rev-parse", "HEAD");
+  const indexed = [];
+  const index = async (root) => { indexed.push(root); return { indexed: true }; };
+  const task = { title: "prova", root: work, worktree: work };
+
+  // Albero pulito: commitFiles ritorna false, nessun commit nuovo e nessuna reindicizzazione.
+  const clean = await commitStep(task, "backend", ["a.txt"], { reindex: index, log: () => {} });
+  assert.equal(clean, false);
+  assert.equal(gitCmd(work, "rev-parse", "HEAD"), before);
+  assert.equal(indexed.length, 0, "nessun code_index con working tree pulito");
+
+  // Modifica presente: il commit c'è e parte la reindicizzazione.
+  fs.writeFileSync(path.join(work, "a.txt"), "due\n");
+  const dirty = await commitStep(task, "backend", ["a.txt"], { reindex: index, log: () => {} });
+  assert.equal(dirty, true);
+  assert.notEqual(gitCmd(work, "rev-parse", "HEAD"), before);
+  assert.deepEqual(indexed, [work]);
+
+  // In container il commit resta nel container: nessun indice finché non c'è il merge.
+  const boxIndexed = [];
+  fs.writeFileSync(path.join(work, "a.txt"), "tre\n");
+  const boxTask = { ...task, box: true };
+  const boxed = await commitStep(boxTask, "backend", ["a.txt"], { boxes: { worktreeGit: () => undefined }, reindex: async (root) => { boxIndexed.push(root); }, log: () => {} });
+  assert.equal(boxed, true);
+  assert.equal(boxIndexed.length, 0, "task in container: niente indice del worktree interno");
+});
+
 test("team dev e team builder: strumenti code_* in sola lettura a tutti i ruoli e regola nel prompt", () => {
   for (const team of ["dev", "team-and-agent-builder"]) {
     const t = JSON.parse(fs.readFileSync(path.join(process.cwd(), "teams", team, "team.json"), "utf8"));
@@ -153,9 +190,10 @@ test("team dev e team builder: strumenti code_* in sola lettura a tutti i ruoli 
       assert.equal(cfg.command, "yano");
       assert.deepEqual(cfg.args, ["code-mcp"]);
       assert.equal(cfg.exposure, "deferred");
-      assert.ok(cfg.requires.includes("OMNI_CODE_URL") && cfg.requires.includes("OMNI_CODE_KEY"));
-      assert.equal(cfg.env.OMNI_CODE_URL, "${OMNI_CODE_URL}");
-      assert.equal(cfg.env.OMNI_CODE_KEY, "${OMNI_CODE_KEY}");
+      assert.ok(cfg.requires.includes("YANO_CODE_URL") && cfg.requires.includes("YANO_TEAM_TOKEN"));
+      assert.ok(!cfg.requires.includes("OMNI_CODE_KEY"));
+      assert.equal(cfg.env.OMNI_CODE_URL, "${YANO_CODE_URL}");
+      assert.equal(cfg.env.OMNI_CODE_KEY, "${YANO_TEAM_TOKEN}");
       assert.equal(cfg.env.OMNI_YANO_SCOPE, "${OMNI_YANO_SCOPE}");
       const prompt = fs.readFileSync(path.join(process.cwd(), "teams", team, "prompts", agent.prompt), "utf8");
       for (const tool of ["code_overview", "code_find", "code_callers", "code_impact"]) assert.match(prompt, new RegExp(tool));
@@ -163,15 +201,33 @@ test("team dev e team builder: strumenti code_* in sola lettura a tutti i ruoli 
       assert.match(prompt, /\brg\b/i);
       assert.match(prompt, /grafo/i);
     }
-    for (const v of ["OMNI_CODE_URL", "OMNI_CODE_KEY", "OMNI_YANO_SCOPE"]) assert.ok(t.variables?.some((x) => x.name === v), `${team}: manca variabile ${v}`);
+    assert.ok(t.variables?.some((x) => x.name === "OMNI_YANO_SCOPE"), `${team}: manca OMNI_YANO_SCOPE`);
+    for (const v of ["OMNI_CODE_URL", "OMNI_CODE_KEY"]) assert.ok(!t.variables?.some((x) => x.name === v), `${team}: chiave di scrittura esposta`);
   }
 });
 
+test("herdr: sul Mac il lancio dell'agente non eredita OMNI_CODE_KEY e OMNI_CODE_URL", () => {
+  const dir = fs.mkdtempSync(path.join(tmp, "host-env-"));
+  const bin = path.join(dir, "bin");
+  const runDir = path.join(dir, "run");
+  fs.mkdirSync(bin, { recursive: true });
+  const fake = path.join(bin, "pi-bolt");
+  fs.writeFileSync(fake, '#!/bin/bash\nprintf "%s|%s|%s|%s\\n" "${OMNI_CODE_URL-}" "${OMNI_CODE_KEY-}" "${YANO_CODE_URL-}" "${YANO_TEAM_TOKEN-}"\n', { mode: 0o755 });
+  const script = launchScript({ id: "t1.qa", env: { YANO_CODE_URL: "http://gw.local/code", YANO_TEAM_TOKEN: "tok-team" }, cwd: dir, args: [], runDir });
+  const r = spawnSync("bash", [script], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OMNI_CODE_URL: "http://om.test", OMNI_CODE_KEY: FAKE_KEY },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "||http://gw.local/code|tok-team");
+});
+
 test("usableMcp: code resta acceso con URL e chiave, spento senza", () => {
-  const mcp = { code: { command: "yano", args: ["code-mcp"], exposure: "deferred", requires: ["OMNI_CODE_URL", "OMNI_CODE_KEY"], env: { OMNI_CODE_URL: "${OMNI_CODE_URL}", OMNI_CODE_KEY: "${OMNI_CODE_KEY}" } } };
-  assert.deepEqual(Object.keys(usableMcp(mcp, { OMNI_CODE_URL: "http://om.local", OMNI_CODE_KEY: FAKE_KEY })), ["code"]);
+  const mcp = { code: { command: "yano", args: ["code-mcp"], exposure: "deferred", requires: ["YANO_CODE_URL", "YANO_TEAM_TOKEN"], env: { OMNI_CODE_URL: "${YANO_CODE_URL}", OMNI_CODE_KEY: "${YANO_TEAM_TOKEN}" } } };
+  assert.deepEqual(Object.keys(usableMcp(mcp, { YANO_CODE_URL: "http://gw.local/code", YANO_TEAM_TOKEN: "tok" })), ["code"]);
   assert.deepEqual(usableMcp(mcp, {}), {});
-  assert.deepEqual(usableMcp(mcp, { OMNI_CODE_URL: "http://om.local" }), {});
+  assert.deepEqual(usableMcp(mcp, { YANO_CODE_URL: "http://gw.local/code" }), {});
 });
 
 test("codemcp: il server MCP stdio elenca solo i quattro strumenti di lettura e non muore sugli errori", async () => {

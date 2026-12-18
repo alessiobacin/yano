@@ -223,7 +223,10 @@ export function escalate(task, { paths = [], diff = "", ignore = [] } = {}) {
   dev.sensitiveKey = key;
   const scan = stepOf(task, "scan");
   let reset = false;
-  if (changed && scan && task.steps[scan.id]?.status === "done") {
+  const scanState = scan ? task.steps[scan.id]?.status : null;
+  // Una scansione già partita ("scanning") mentre entrano reviewer e security va rifatta una volta sola
+  // (solo quando i gate sono appena stati aggiunti): altrimenti resta appesa e i gate aspettano per sempre.
+  if (scan && ((changed && scanState === "done") || (added.length && scanState === "scanning"))) {
     task.steps[scan.id].status = "pending";
     reset = true;
   }

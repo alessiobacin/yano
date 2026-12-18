@@ -32,9 +32,26 @@ test("container: nessuna cartella del Mac, niente socket docker, niente privileg
   assert.ok(!args.join(" ").includes("docker.sock"));
   assert.ok(args.includes("--cap-drop") && args.includes("no-new-privileges"));
   assert.equal(args[args.indexOf("--memory") + 1], "8g");
-  const env = boxEnv("dev", { mqtt: { dev: "m" }, gateway: { dev: "g" } });
+  const envApi = await import("../src/env.mjs");
+  const oldScope = process.env.OMNI_YANO_SCOPE;
+  delete process.env.OMNI_YANO_SCOPE;
+  envApi.set("OMNI_YANO_SCOPE", "scope-da-env");
+  let env;
+  try { env = boxEnv("dev", { mqtt: { dev: "m" }, gateway: { dev: "g" } }); } finally {
+    envApi.remove("OMNI_YANO_SCOPE");
+    if (oldScope !== undefined) process.env.OMNI_YANO_SCOPE = oldScope;
+  }
+  assert.equal(env.OMNI_YANO_SCOPE, "scope-da-env", "lo scope risolto dal motore da .env arriva nel container");
   assert.equal(env.YANO_TOPICS, "yano/teams/dev");
   assert.ok(!args.join(" ").includes(env.YANO_MQTT_PASSWORD + " "));
+  assert.equal(env.YANO_CODE_URL, "http://host.docker.internal:7046/code");
+  assert.equal(env.OMNI_CODE_KEY, undefined);
+  assert.equal(env.OMNI_CODE_URL, undefined);
+  for (const f of ["teams/base.Dockerfile", "teams/dev/Dockerfile", "teams/team-and-agent-builder/Dockerfile", "teams/yano-base.Dockerfile"]) {
+    assert.match(fs.readFileSync(path.join(process.cwd(), f), "utf8"), /ln -sf \/opt\/yano\/bin\/yano\.mjs \/usr\/local\/bin\/yano/);
+  }
+  assert.ok(fs.statSync(path.join(process.cwd(), "bin/yano.mjs")).mode & 0o111, "bin/yano.mjs eseguibile");
+  assert.match(fs.readFileSync(path.join(process.cwd(), "bin/yano.mjs"), "utf8"), /^#!\/usr\/bin\/env node/);
 
   const herdr = await import("../src/herdr.mjs");
   const cmd = herdr.agentCommand({ id: "t1.qa", role: "qa", cwd: "/work/tasks/t1", team: "dev", spec: { model: "group:kimi-k3.1-pro", skills: ["qa-and-release"] }, promptFile: "/home/node/yano-run/t1.qa.md", extensions: ["caveman"], box: { name: "yano-dev", root: APP, agentDir: AGENT_DIR } });

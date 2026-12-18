@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { readSecrets } from "./secrets.mjs";
 import { cacheSessionId } from "./context.mjs";
 import { REV } from "./rev.mjs";
+import { codeConfig } from "./omcode.mjs";
 
 export const PORT = Number(process.env.YANO_GATEWAY_PORT || 7046);
 
@@ -39,6 +40,9 @@ export function memoryAccess(team, namespace) {
 export const strictDefault = () => process.env.YANO_STRICT_MODEL !== "0";
 
 const MEMORY_ACTIONS = { search: "r", profile: "r", document: "w" };
+// Il grafo del codice è in sola lettura per gli agenti; code_index resta al motore sul Mac.
+const CODE_READ = new Set(["code_overview", "code_find", "code_callers", "code_impact"]);
+export const codeUpstream = () => { const c = codeConfig(); return c ? { base: c.url, key: c.key } : null; };
 
 // Guasti visti in diretta (credito finito, limiti, errori del provider): il daemon li legge e rivede subito i modelli.
 export const availabilityFile = () => path.join(process.env.YANO_HOME || path.join(os.homedir(), ".yano"), "availability.jsonl");
@@ -56,7 +60,7 @@ function recordFailure(file, model, status, team, log) {
 const sameToken = (a, b) => typeof a === "string" && typeof b === "string" &&
   timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
-export function startGateway({ port = PORT, failures = availabilityFile(), llm = llmUpstream, memory = memoryUpstream, tokens = () => readSecrets()?.gateway ?? {}, log = () => {} } = {}) {
+export function startGateway({ port = PORT, failures = availabilityFile(), llm = llmUpstream, memory = memoryUpstream, code = codeUpstream, tokens = () => readSecrets()?.gateway ?? {}, log = () => {} } = {}) {
   const teamOf = (req) => {
     const token = req.headers["x-api-key"] || String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
     return token ? Object.entries(tokens()).find(([, t]) => sameToken(t, token))?.[0] : undefined;
@@ -83,6 +87,7 @@ export function startGateway({ port = PORT, failures = availabilityFile(), llm =
       let target;
       let headers;
       const space = /^\/memory\/([A-Za-z0-9_-]+)\/(\w+)$/.exec(url.pathname);
+      const codeReq = /^\/code\/(?:v1\/)?([a-z_]+)$/.exec(url.pathname);
       if (url.pathname.startsWith("/llm/")) {
         const route = url.pathname.slice(4);
         if (!LLM_ROUTES[`${req.method} ${route}`]) return reply(res, 403, "operazione non consentita");
@@ -99,6 +104,16 @@ export function startGateway({ port = PORT, failures = availabilityFile(), llm =
         const strict = req.headers["x-llmproxy-strict-model"];
         if (strict === "true" || strict === "false") headers["x-llmproxy-strict-model"] = strict;
         else if (strictDefault() && req.method === "POST") headers["x-llmproxy-strict-model"] = "true";
+      } else if (codeReq) {
+        const op = codeReq[1];
+        if (req.method !== "POST" || !CODE_READ.has(op)) {
+          log(`gateway: ${team} rifiutato su code/${op}`);
+          return reply(res, 403, `il team ${team} non può usare code/${op}`);
+        }
+        const up = code();
+        if (!up) return reply(res, 503, "grafo del codice non configurato");
+        target = `${up.base}/v1/${op}`;
+        headers = { authorization: `Bearer ${up.key}`, "content-type": "application/json" };
       } else if (space) {
         const [, namespace, action] = space;
         const access = memoryAccess(team, namespace);
