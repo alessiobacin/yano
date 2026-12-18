@@ -10,7 +10,7 @@ import { ROOT, loadPlaybook } from "../src/config.mjs";
 import { planProofs, approveProofs } from "./fixtures/proofs.mjs";
 
 // HOME/TMPDIR isolati: nessun accesso a ~/.yano o ~/.ssh reali.
-const TMP = fs.mkdtempSync(path.join("/work/tmp/t119", "ownchecks-"));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "ownchecks-"));
 process.env.HOME = path.join(TMP, "home");
 process.env.TMPDIR = path.join(TMP, "tmp");
 fs.mkdirSync(process.env.HOME, { recursive: true });
