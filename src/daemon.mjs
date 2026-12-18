@@ -646,6 +646,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (fx.length) { log(`[${task.id}] gate bocciati fermi: difetti rimandati allo sviluppatore`); save(task); try { await run(task, fx); } catch (err) { log(`[${task.id}] rilascio gate: ${err.message}`); } }
       }
       const blocked = Object.entries(task.steps ?? {}).filter(([, st]) => st?.status === "blocked").map(([id]) => id);
+      // Task fermo senza motivo: nessuno al lavoro, niente bloccato, passi pronti in attesa (es. un lancio rimandato
+      // dall'aggiornamento del motore). Dopo 2 minuti il motore riprova ad assegnarli invece di aspettare per sempre.
+      const ready = Object.values(task.steps ?? {}).some((s) => ["pending", "queued", "review_queued", "fix_queued", "escalate_queued", "judgment_queued"].includes(s?.status));
+      if (!blocked.length && !task.engineBusy && !Object.keys(task.assignments ?? {}).length && ready) {
+        task.idleSince ??= now;
+        if (now - task.idleSince > 120_000) {
+          delete task.idleSince;
+          const fx = engine.kick(task);
+          save(task);
+          if (fx.length) { log(`[${task.id}] task fermo senza nessuno al lavoro: riparto i passi pronti`); try { await run(task, fx); } catch (err) { log(`[${task.id}] ripartenza: ${err.message}`); } }
+        }
+      } else if (task.idleSince) delete task.idleSince;
       const st = (task.stuck ??= { since: {}, retries: 0 });
       // Blocchi per tetto nati prima del tipo esplicito: si riconoscono dal motivo e seguono la scala di decisione.
       for (const id of blocked) {
