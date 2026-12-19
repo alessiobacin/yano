@@ -59,8 +59,9 @@ yano release approve <task>  promuove in production la versione provata in stagi
 yano release reject <task> --note "…"   rimanda indietro il lavoro (la produzione non si tocca)
 yano release rollback <app> [--to <backup>]   riporta production all'ultimo backup (o a quello indicato)
 yano queue [list] [--all]    coda dei task: cosa aspetta di partire (--all: anche le concluse)
-yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--dev veloce|medio|approfondito] [--design '<json>']
+yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--dev veloce|medio|approfondito] [--design '<json>'] [--replaces qN]
 yano queue remove <id>       toglie una voce non ancora avviata
+yano queue after <id> <qN,qN|->  ricollega una voce non partita a nuove dipendenze ("-" = nessuna)
 yano queue start <id>        rilascia una voce che aspetta l'utente
 yano queue max [n]           quanti task alla volta (1-8, default 2)
 yano analyst                analisi giornaliera dei run: prossima, spesa, proposte aperte
@@ -660,8 +661,8 @@ async function queueCommand(...rest) {
     return;
   }
   if (action === "add") {
-    const { project, title, brief, team, playbook, after, needsUser, parallel, design: choice, development } = parseQueueAdd(more);
-    const { item } = await engine({ op: "queue", action: "add", project: project === "-" ? "-" : path.resolve(project), title, description: brief, team, playbook, after, needsUser, parallel, ...(choice ? { design: choice } : {}), ...(development ? { development } : {}) }, { print: false });
+    const { project, title, brief, team, playbook, after, needsUser, parallel, design: choice, development, replaces } = parseQueueAdd(more);
+    const { item } = await engine({ op: "queue", action: "add", project: project === "-" ? "-" : path.resolve(project), title, description: brief, team, playbook, after, needsUser, parallel, ...(choice ? { design: choice } : {}), ...(development ? { development } : {}), ...(replaces ? { replaces } : {}) }, { print: false });
     console.log(`${item.id}: in coda (${item.status})`);
     return;
   }
@@ -669,6 +670,13 @@ async function queueCommand(...rest) {
     if (!more[0]) throw new Error("uso: yano queue remove <id>");
     const { removed } = await engine({ op: "queue", action: "remove", id: more[0] }, { print: false });
     console.log(`${removed}: tolta dalla coda`);
+    return;
+  }
+  if (action === "after") {
+    if (!more[0] || !more[1]) throw new Error("uso: yano queue after <id> <qN,qN | ->");
+    const after = more[1] === "-" ? [] : more[1].split(",").map((s) => s.trim()).filter(Boolean);
+    const { item } = await engine({ op: "queue", action: "after", id: more[0], after }, { print: false });
+    console.log(`${item.id}: dopo ${item.after.join(", ") || "niente"} (${item.status})`);
     return;
   }
   if (action === "start") {
