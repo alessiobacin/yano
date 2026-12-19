@@ -2192,6 +2192,7 @@ function designLines(task, a) {
 // Chi controlla riceve il pacchetto pronto: la suite la esegue il motore, una volta per commit.
 const CONTROL_KINDS = new Set(["review", "gate", "judgment"]);
 export const DIFF_LIMIT = 20000;
+export const ERRORS_LIMIT = 12000;
 const shortSha = (sha) => String(sha ?? "").slice(0, 7);
 
 // Righe del pacchetto in ordine fisso. Nessun I/O: pkg lo prepara il daemon.
@@ -2216,8 +2217,16 @@ function packageLines(task, a, pkg) {
     // Il rapporto dice dove è girata la suite: fuori da un container è un avviso, non un dettaglio.
     if (t.isolation?.warning) lines.push(`Isolamento: ${t.isolation.warning}`);
   }
-  // Gli errori non si accorciano: si mostrano tutti, ma solo quando c'è qualcosa da correggere.
-  if (t.status !== "passed" && t.errors?.trim()) lines.push("Errori della suite:", t.errors);
+  // Gli errori si mostrano solo quando c'è qualcosa da correggere. Oltre ERRORS_LIMIT si tiene l'inizio e la
+  // fine (il riepilogo dei test falliti sta in coda) e il resto resta nel rapporto: un brief da 66k caratteri
+  // (t149) riempiva il contesto già dopo la compattazione e il passo compattava a ciclo continuo.
+  if (t.status !== "passed" && t.errors?.trim()) {
+    const err = t.errors;
+    if (err.length > ERRORS_LIMIT) {
+      const head = Math.floor(ERRORS_LIMIT / 3);
+      lines.push("Errori della suite:", err.slice(0, head), "… (errori tagliati nel mezzo) …", err.slice(-(ERRORS_LIMIT - head)), `Errori troncati: il rapporto completo è in ${pkg.testsFile ?? ".yano/tests/<commit>.json"}`);
+    } else lines.push("Errori della suite:", err);
+  }
   const scan = (def(task, a.step)?.needs ?? []).filter((n) => def(task, n)?.type === "scan");
   lines.push(`Scansione: ${scan.map((n) => task.steps[n].summary || "rapporto non disponibile").join("; ") || "non eseguita"}`);
   lines.push("Non rilanciare la suite: il rapporto qui sopra vale per il commit corrente.");

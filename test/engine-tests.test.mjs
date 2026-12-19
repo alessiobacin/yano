@@ -56,9 +56,9 @@ test("saltati e isolamento: il controllore sa quanti test non sono girati e dove
   assert.match(local, /Isolamento: docker non disponibile: HOME temporanea/);
 });
 
-test("gli errori della suite entrano completi nel brief", () => {
+test("gli errori della suite entrano completi nel brief (fino a ERRORS_LIMIT)", () => {
   const t = make();
-  const errors = `# fail 3\n${"dettaglio\n".repeat(1500)}ULTIMO ERRORE`;
+  const errors = `# fail 3\n${"dettaglio\n".repeat(900)}ULTIMO ERRORE`;
   const brief = engine.brief(t, assign(t, "reviewer", "backend", "review"), pkg({ tests: tests({ status: "failed", counts: { pass: 1, fail: 3 }, errors }) }));
   assert.match(brief, /Test: failed/);
   assert.ok(brief.includes(errors));
@@ -177,4 +177,17 @@ test("un segreto del motore non arriva al controllore nemmeno passando dal rappo
     if (oldCmd === undefined) delete process.env.YANO_TESTS_CMD;
     else process.env.YANO_TESTS_CMD = oldCmd;
   }
+});
+
+test("errori della suite molto lunghi: inizio e coda nel brief, il resto nel rapporto", () => {
+  const t = make();
+  const a = assign(t, "reviewer", "backend", "review");
+  const errors = "INIZIO\n" + "riga di errore\n".repeat(8000) + "FINE-RIEPILOGO";
+  const text = engine.brief(t, a, pkg({ testsFile: "/p/.yano/tests/abc.json", tests: tests({ status: "failed", counts: { pass: 1, fail: 2 }, errors }) }));
+  assert.match(text, /INIZIO/);
+  assert.match(text, /FINE-RIEPILOGO/);
+  assert.match(text, /Errori troncati: il rapporto completo è in \/p\/\.yano\/tests\/abc\.json/);
+  assert.ok(text.length < errors.length / 4);
+  const short = engine.brief(t, a, pkg({ tests: tests({ status: "failed", counts: { pass: 1, fail: 2 }, errors: "breve" }) }));
+  assert.equal(short.includes("troncati"), false);
 });

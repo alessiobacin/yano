@@ -81,7 +81,7 @@ export function reviewPack(task, a, pack) {
   }
   // readReport ripulisce i valori sensibili noti: un rapporto vecchio non può riportarli nel brief.
   const report = task.tests.commit ? readReport(task.root, task.tests.commit) : null;
-  return { commit: pack?.commit ?? null, files: pack?.files ?? "", diff, diffFile, tests: { ...task.tests, errors: report?.errors ?? "" } };
+  return { commit: pack?.commit ?? null, files: pack?.files ?? "", diff, diffFile, testsFile: task.tests.commit ? reportPath(task.root, task.tests.commit) : undefined, tests: { ...task.tests, errors: report?.errors ?? "" } };
 }
 
 // Cosa può chiedere un agente in container parlando sotto yano/teams/<team>: chiedere il permesso
