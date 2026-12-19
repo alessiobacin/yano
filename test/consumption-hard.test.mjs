@@ -132,3 +132,22 @@ test("checkLive usa i task ricevuti e l'orchestratore resta senza regole per pas
   assert.equal(out.filter((f) => f.text.startsWith("orchestrator:") && /in un passo/.test(f.text)).length, 0);
   assert.ok(out.some((f) => f.text.startsWith("t1.backend:") && /compattazioni in un passo \(limite 6\)/.test(f.text)), "i passi veri restano controllati");
 });
+
+test("limiti: null usa la configurazione, un numero non viene ignorato in silenzio", () => {
+  assert.equal(limits(null).stepTokens, limits().stepTokens);
+  assert.throws(() => limits(50_000), /limiti: oggetto atteso/);
+});
+
+test("ruolo o team malformati non rompono controlli e tetti", () => {
+  const weird = task({
+    team: "bad/team",
+    playbook: { steps: [{ id: "backend", role: "bad/role" }] },
+    assignments: { "bad/role": { id: "a1", step: "backend" } },
+    steps: { backend: { usage: { cacheRead: 9_000_000, inferences: 50 } } },
+  });
+  const beats = beat({ cacheRead: 9_000_000, inferences: 50 }, "bad/role");
+  assert.doesNotThrow(() => checkLive(beats, undefined, () => false, [weird]));
+  assert.equal(hardStops(beats, [weird]).length, 1);
+  assert.equal(checkTasks([weird])[0].rule, "tokens");
+  assert.equal(taskCapReason(weird), null);
+});

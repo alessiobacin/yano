@@ -18,6 +18,8 @@ const envNum = (name, fallback) => {
 // Le sei soglie vengono da config/limits.json passando per effectiveLimits; qui restano solo
 // l'adattatore, i fattori (contesto/cache) e i giri di concessione derivati dalle chiavi `rounds`.
 export function limits(selector = {}) {
+  if (selector === null || selector === undefined) selector = {};
+  if (typeof selector !== "object" || Array.isArray(selector)) throw new TypeError("limiti: oggetto atteso");
   const cfg = selector.config ?? limitsConfig();
   const eff = effectiveLimits({ ...selector, config: cfg });
   return {
@@ -33,13 +35,23 @@ export function limits(selector = {}) {
   };
 }
 
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const UNSAFE_ID = new Set(["__proto__", "prototype", "constructor"]);
+const safeId = (v) => typeof v === "string" && !UNSAFE_ID.has(v) && SAFE_ID.test(v);
 const maxRoundsOf = (cfg) => Math.max(0, ...Object.values(cfg.fields).flatMap((f) => Object.keys(f.rounds)).map(Number).filter(Number.isFinite));
-const grantOf = (task, role, max) => Math.min(max, Math.max(0, Math.trunc(Number(task?.stepExtra?.[role]) || 0)));
-const taskGrant = (task, max) => Math.min(max, Math.max(0, ...Object.values(task?.stepExtra ?? {}).map((n) => Math.trunc(Number(n) || 0))));
-const selectorFor = (task, role, max) => ({
-  ...(task?.team !== undefined ? { team: task.team } : {}),
-  ...(role !== undefined ? { role } : {}),
-  round: grantOf(task, role, max),
+const grantOf = (task, role, max) => role === undefined ? 0 : Math.min(max, Math.max(0, Math.trunc(Number(task?.stepExtra?.[role]) || 0)));
+const taskGrant = (task, max) => Math.min(max, Math.max(0, ...Object.entries(task?.stepExtra ?? {}).filter(([k]) => safeId(k)).map(([, n]) => Math.trunc(Number(n) || 0))));
+const selectorFor = (task, role, max) => {
+  const r = safeId(role) ? role : undefined;
+  return {
+    ...(safeId(task?.team) ? { team: task.team } : {}),
+    ...(r !== undefined ? { role: r } : {}),
+    round: grantOf(task, r, max),
+  };
+};
+const taskSelector = (task, max) => ({
+  ...(safeId(task?.team) ? { team: task.team } : {}),
+  round: taskGrant(task, max),
 });
 const limFor = (lim, task, role, cfg, max) => lim ?? limits({ ...selectorFor(task, role, max), config: cfg });
 const roleOfStep = (task, stepId) => task.playbook?.steps?.find((d) => d.id === stepId)?.role
@@ -150,7 +162,7 @@ export function taskCapReason(task, lim) {
   if (!task || task.status !== "running") return null;
   const cfg = lim ? null : limitsConfig();
   const max = cfg ? maxRoundsOf(cfg) : 0;
-  const current = lim ?? limits({ ...(task.team !== undefined ? { team: task.team } : {}), round: taskGrant(task, max), config: cfg });
+  const current = lim ?? limits({ ...taskSelector(task, max), config: cfg });
   let sum = 0;
   for (const st of Object.values(task.steps ?? {})) if (st?.usage) sum += weightedTokens(st.usage);
   const cap = taskCap(current, task);
@@ -172,7 +184,7 @@ export function checkTasks(tasks, lim, noCache = () => false) {
       const current = limFor(lim, task, roleOfStep(task, stepId), cfg, max);
       out.push(...checkUsage(`${task.id} passo ${stepId}`, step.usage, current, { live: false, cacheExpected: !noCache(model) }));
     }
-    const total = lim ?? limits({ ...(task.team !== undefined ? { team: task.team } : {}), round: taskGrant(task, max), config: cfg });
+    const total = lim ?? limits({ ...taskSelector(task, max), config: cfg });
     const cap = taskCap(total, task);
     if (weightedTokens(sum) > cap) {
       out.push(finding(`task:${task.id}`, "alta", `${task.id}: ${k(weightedTokens(sum))} token in tutto il task (limite ${k(cap)}).`, { rule: "task" }));
