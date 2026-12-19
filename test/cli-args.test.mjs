@@ -240,6 +240,7 @@ test("parseLimits grant: un solo margine, why obbligatorio e close-task booleano
   assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--amount", "2", "--why", "chiude"]), /esattamente uno/);
   assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10"]), /--why/);
   assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "  "]), /--why/);
+  assert.equal(parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "  ok  "]).why, "ok", "why grant trimmata (t151 review)");
   assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--close-task=true"]), /non vuole un valore/);
   assert.throws(() => parseLimits(["grant", "t1", "maxParallelGlobal", "--to", "10", "--why", "ok"]), /campo non valido/);
   for (const value of ["0", "-1", "1.5", "x"]) assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", value, "--why", "ok"]), /intero positivo/);

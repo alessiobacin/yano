@@ -204,7 +204,6 @@ export function parseParity(argv) {
 
 // `yano limits show|set|grant|answer ... [--json]` (t146/t151): parser dedicato sul contratto daemon.
 const LIMITS_PARALLEL = ["maxParallelGlobal", "maxParallelSameProject", "maxParallelOverlapping", "overlapPolicy"];
-const LIMITS_PARALLEL_NUMERIC = LIMITS_PARALLEL.slice(0, 3);
 const LIMITS_FIELDS = ["contextTokens", "compactions", "stepInferences", "stepTokens", "taskTokens", "planInferences"];
 const LIMITS_LEVELS = ["L0", "L1", "L2", "L3"];
 const LIMITS_ROUNDS = ["0", "1", "2", "3"];
@@ -269,7 +268,7 @@ function limitsGrantPayload(values, { direct = false } = {}) {
   if (values["--to"] !== undefined) out.to = limitsPositiveInt(values["--to"], "--to");
   if (values["--amount"] !== undefined) out.amount = limitsPositiveInt(values["--amount"], "--amount");
   if (values["--role"] !== undefined) out.role = limitsId(values["--role"], "ruolo");
-  if (values["--why"] !== undefined) out.why = values["--why"];
+  if (values["--why"] !== undefined) out.why = values["--why"].trim();
   if (direct) { out.closeTask = values["--close-task"] === true; out.level = 2; }
   else if (values["--close-task"] === true) out.closeTask = true;
   return out;
@@ -346,7 +345,6 @@ export function parseLimits(argv) {
     Object.assign(out, limitsGrantPayload(values));
     if (!Object.keys(out).some((k) => !["action", "taskId", "answerAction", "proposalId", "json"].includes(k))) out.closeTask = false;
     if (values["--why"] !== undefined && values["--why"].trim() === "") throw uso("--why non vuota");
-    if (out.why !== undefined) out.why = out.why.trim();
   }
   return out;
 }
