@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "fields": {
+    "contextTokens": {
+      "description": "Token di contesto prima della compattazione automatica",
+      "unit": "token",
+      "effect": "Sopra questa soglia il modello compatta il contesto prima di continuare.",
+      "env": "YANO_CONTEXT_TOKENS",
+      "default": 50000,
+      "levels": {
+        "L0": 50000,
+        "L1": 75000,
+        "L2": 100000,
+        "L3": 150000
+      },
+      "roles": {},
+      "rounds": {
+        "0": "L0",
+        "1": "L1",
+        "2": "L2",
+        "3": "L3"
+      },
+      "teams": {}
+    },
+    "compactions": {
+      "description": "Compattazioni ammesse in un passo",
+      "unit": "compattazioni",
+      "effect": "Oltre questo numero di compattazioni in un passo il lavoro si ferma e si divide.",
+      "env": "YANO_HARD_COMPACTIONS",
+      "default": 6,
+      "levels": {
+        "L0": 6,
+        "L1": 9,
+        "L2": 12,
+        "L3": 15
+      },
+      "roles": {},
+      "rounds": {
+        "0": "L0",
+        "1": "L1",
+        "2": "L2",
+        "3": "L3"
+      },
+      "teams": {}
+    },
+    "stepInferences": {
+      "description": "Inferenze ammesse in un passo",
+      "unit": "inferenze",
+      "effect": "Oltre questo numero di inferenze in un passo l'agente si ferma e passa al capo.",
+      "env": "YANO_LIMIT_STEP_INFERENCES",
+      "default": 150,
+      "levels": {
+        "L0": 150,
+        "L1": 225,
+        "L2": 300,
+        "L3": 375
+      },
+      "roles": {},
+      "rounds": {
+        "0": "L0",
+        "1": "L1",
+        "2": "L2",
+        "3": "L3"
+      },
+      "teams": {}
+    },
+    "stepTokens": {
+      "description": "Token pesati ammessi in un passo",
+      "unit": "token",
+      "effect": "Oltre questo numero di token in un passo l'agente si ferma; researcher, architect e designer hanno il doppio.",
+      "env": "YANO_LIMIT_STEP_TOKENS",
+      "default": 8000000,
+      "levels": {
+        "L0": 8000000,
+        "L1": 12000000,
+        "L2": 16000000,
+        "L3": 20000000
+      },
+      "roles": {
+        "researcher": {
+          "L0": 16000000,
+          "L1": 24000000,
+          "L2": 32000000,
+          "L3": 40000000
+        },
+        "architect": {
+          "L0": 16000000,
+          "L1": 24000000,
+          "L2": 32000000,
+          "L3": 40000000
+        },
+        "designer": {
+          "L0": 16000000,
+          "L1": 24000000,
+          "L2": 32000000,
+          "L3": 40000000
+        }
+      },
+      "rounds": {
+        "0": "L0",
+        "1": "L1",
+        "2": "L2",
+        "3": "L3"
+      },
+      "teams": {}
+    },
+    "taskTokens": {
+      "description": "Token pesati ammessi in tutto il task",
+      "unit": "token",
+      "effect": "Oltre questo numero di token in tutto il task il lavoro si ferma.",
+      "env": "YANO_LIMIT_TASK_TOKENS",
+      "default": 30000000,
+      "levels": {
+        "L0": 30000000,
+        "L1": 45000000,
+        "L2": 60000000,
+        "L3": 75000000
+      },
+      "roles": {},
+      "rounds": {
+        "0": "L0",
+        "1": "L1",
+        "2": "L2",
+        "3": "L3"
+      },
+      "teams": {}
+    },
+    "planInferences": {
+      "description": "Inferenze ammesse nel piano",
+      "unit": "inferenze",
+      "effect": "Oltre questo numero di inferenze il piano si ferma e si divide.",
+      "env": "YANO_LIMIT_PLAN_INFERENCES",
+      "default": 80,
+      "levels": {
+        "L0": 80,
+        "L1": 120,
+        "L2": 160,
+        "L3": 200
+      },
+      "roles": {},
+      "rounds": {
+        "0": "L0",
+        "1": "L1",
+        "2": "L2",
+        "3": "L3"
+      },
+      "teams": {}
+    }
+  }
+}
