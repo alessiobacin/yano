@@ -1,5 +1,6 @@
 // L'aggiornamento del motore, da solo: riconoscimento del proprio repo, fasi ammesse, guardie del
 // rollback, stato su file (contratto v14, A/B/H). Nessun docker, nessun MQTT, nessun ~/.yano reale.
+import "./scrub-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -12,6 +13,7 @@ process.env.YANO_HOME = path.join(tmp, "home");
 
 const selfUpdate = await import("../src/selfupdate.mjs");
 const { ROOT } = await import("../src/config.mjs");
+const { createWorktree, mergeTask } = await import("../src/git.mjs");
 
 const git = (dir, ...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" }).trim();
 const newRepo = (name) => {
@@ -493,6 +495,104 @@ test("dipendenze rotte dopo il rollback: broken, nessun riavvio", async () => {
   assert.match(next.reason, /dipendenze/);
   assert.equal(restarted, false);
   assert.equal(git(repo, "rev-parse", "HEAD"), from, "il codice è comunque tornato indietro");
+});
+
+// --- Drift della suite dopo l'update: si committa solo ciò che l'update ha dichiarato ---
+
+test("suite verde che modifica un file dell'update: un commit selettivo, main pulita, merge non bloccato", async () => {
+  const repo = newRepo("drift-selettivo");
+  fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "src", "x.mjs"), "export const x = 1;\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-m", "motore");
+  const base = git(repo, "rev-parse", "HEAD");
+  const pending = state({ phase: "pending", taskId: "t11", from: base, commit: base, files: ["src/x.mjs"], attempts: 0 });
+  const after = await selfUpdate.execute(pending, {
+    root: repo,
+    suite: () => {
+      fs.writeFileSync(path.join(repo, "src", "x.mjs"), "export const x = 2;\n");
+      return { status: "passed" };
+    },
+    restart: async () => {},
+  });
+  assert.equal(after.phase, "restarting");
+  assert.equal(git(repo, "status", "--porcelain"), "", "main è pulita dopo il self-update");
+  assert.notEqual(after.commit, base);
+  assert.equal(after.commit, git(repo, "rev-parse", "HEAD"), "lo stato punta al commit davvero avviato");
+  assert.equal(git(repo, "rev-list", "--count", `${base}..HEAD`), "1", "un solo commit nuovo");
+  assert.deepEqual(git(repo, "show", "--name-only", "--pretty=format:", "HEAD").split("\n").filter(Boolean), ["src/x.mjs"]);
+
+  // Il merge successivo in coda trova main pulita e riesce davvero.
+  const wt = createWorktree(repo, "tmerge");
+  fs.writeFileSync(path.join(wt.worktree, "lavoro.txt"), "fatto\n");
+  git(wt.worktree, "add", "-A");
+  git(wt.worktree, "commit", "-m", "lavoro del task");
+  const merged = await mergeTask({ id: "tmerge", root: repo, base: wt.base, worktree: wt.worktree, branch: wt.branch, title: "prova merge" });
+  assert.deepEqual(merged, { ok: true });
+});
+
+test("drift fuori dai file dell'update: non entra nel commit e non viene toccato", async () => {
+  const repo = newRepo("drift-estraneo");
+  fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "src", "x.mjs"), "export const x = 1;\n");
+  fs.writeFileSync(path.join(repo, "note.txt"), "originale\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-m", "base");
+  const base = git(repo, "rev-parse", "HEAD");
+  const pending = state({ phase: "pending", taskId: "t12", from: base, commit: base, files: ["src/x.mjs"], attempts: 0 });
+  const after = await selfUpdate.execute(pending, {
+    root: repo,
+    suite: () => {
+      fs.writeFileSync(path.join(repo, "src", "x.mjs"), "export const x = 2;\n");
+      fs.writeFileSync(path.join(repo, "note.txt"), "modificato\n");
+      return { status: "passed" };
+    },
+    restart: async () => {},
+  });
+  assert.equal(after.phase, "restarting");
+  assert.equal(fs.readFileSync(path.join(repo, "note.txt"), "utf8"), "modificato\n", "il file estraneo resta intatto");
+  const dirty = git(repo, "status", "--porcelain");
+  assert.match(dirty, /note\.txt/);
+  assert.doesNotMatch(dirty, /src\/x\.mjs/, "il file dell'update è committato");
+  assert.deepEqual(git(repo, "show", "--name-only", "--pretty=format:", "HEAD").split("\n").filter(Boolean), ["src/x.mjs"]);
+});
+
+test("commit del drift rifiutato dall'hook: tests_failed, nessun riavvio, contenuto pronto per il retry", async () => {
+  const repo = newRepo("drift-hook");
+  fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "src", "x.mjs"), "export const x = 1;\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-m", "base");
+  const base = git(repo, "rev-parse", "HEAD");
+  const hook = path.join(repo, ".git", "hooks", "pre-commit");
+  fs.writeFileSync(hook, "#!/bin/sh\necho 'hook rifiuta' >&2\nexit 1\n");
+  fs.chmodSync(hook, 0o755);
+  let restarted = false;
+  const events = [];
+  const pending = state({ phase: "pending", taskId: "t13", from: base, commit: base, files: ["src/x.mjs"], attempts: 0 });
+  const next = await selfUpdate.execute(pending, {
+    root: repo,
+    suite: () => {
+      fs.writeFileSync(path.join(repo, "src", "x.mjs"), "export const x = 2;\n");
+      return { status: "passed" };
+    },
+    restart: async () => { restarted = true; },
+    notify: (s, text) => events.push([s.phase, text]),
+  });
+  assert.equal(next.phase, "tests_failed");
+  assert.match(next.reason, /commit/);
+  assert.equal(restarted, false, "nessun riavvio senza commit del drift");
+  assert.equal(events.at(-1)[0], "tests_failed");
+  assert.match(events.at(-1)[1], /yano update retry/);
+  assert.equal(git(repo, "rev-parse", "HEAD"), base, "nessun commit creato");
+  assert.equal(fs.readFileSync(path.join(repo, "src", "x.mjs"), "utf8"), "export const x = 2;\n", "il contenuto resta per il retry");
+
+  // Rimosso l'hook, il retry committa lo stesso contenuto e prosegue.
+  fs.rmSync(hook, { force: true });
+  const retried = await selfUpdate.execute(selfUpdate.retry(selfUpdate.load()), { root: repo, suite: () => ({ status: "passed" }), restart: async () => {} });
+  assert.equal(retried.phase, "restarting");
+  assert.equal(git(repo, "status", "--porcelain"), "");
+  assert.notEqual(git(repo, "rev-parse", "HEAD"), base);
 });
 
 test("un controllo stale dopo il riavvio vale come guasto: rollback, non idle", async () => {

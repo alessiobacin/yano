@@ -2,6 +2,7 @@
 // suite prima di ogni avvio, tests_failed con avviso, retry (contratto v14, C/D/H).
 // Broker finto su una porta effimera scelta dal sistema, radice del motore e suite/riavvio/
 // health iniettati: nessuna build, nessun riavvio reale, nessun host esterno.
+import "./scrub-env.mjs";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { playbookProofs } from "./fixtures/proofs.mjs";
@@ -64,10 +65,12 @@ let images = 0;
 let healthOk = true;
 let servicesCalls = 0;
 let servicesFail = false;
+let suiteEdit = null;
 const steps = []; // ordine osservato: suite, services, restart
 const suite = async () => {
   suiteCalls++;
   steps.push("suite");
+  suiteEdit?.();
   return { status: suiteStatus, commit: git(engineRepo, "rev-parse", "HEAD"), errors: "" };
 };
 // Gestore segreti e broker: riavviati prima del motore (contratto v24, E).
@@ -175,6 +178,7 @@ const resetUpdate = () => {
   healthOk = true;
   servicesCalls = 0;
   servicesFail = false;
+  suiteEdit = null;
   steps.length = 0;
   notices.length = 0;
   raised.length = 0;
@@ -425,4 +429,34 @@ test("servizi non riavviati: coda ferma in tests_failed, il motore non riparte",
   assert.equal(selfUpdate.blocks(selfUpdate.load()), true);
   await waitFor(() => notices.some((n) => n.phase === "tests_failed"));
   settleTasks();
+});
+
+test("commit del drift rifiutato: tests_failed, evento self_update e avviso consegnato, nessun riavvio", { timeout: 90_000 }, async () => {
+  resetUpdate();
+  settleTasks();
+  const hook = path.join(engineRepo, ".git", "hooks", "pre-commit");
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, "#!/bin/sh\necho 'hook rifiuta' >&2\nexit 1\n");
+  fs.chmodSync(hook, 0o755);
+  const before = git(engineRepo, "rev-parse", "HEAD");
+  suiteEdit = () => fs.appendFileSync(path.join(engineRepo, "src", "engine.mjs"), "// drift della suite\n");
+  try {
+    pendingState();
+    await daemon.promote();
+    const state = selfUpdate.load();
+    assert.equal(state.phase, "tests_failed");
+    assert.match(state.reason, /commit/);
+    assert.equal(restarts, 0, "nessun riavvio con il commit rifiutato");
+    await waitFor(() => notices.some((n) => n.phase === "tests_failed"));
+    const event = notices.find((n) => n.phase === "tests_failed");
+    assert.match(event.reason, /yano update retry/);
+    assert.ok(raised.some((r) => r.key === "self-update" && /aggiorna/.test(r.text)), "avviso all'utente consegnato");
+    assert.ok(daemon.tasks.get("t2")?.history.some((h) => h.type === "self_update"), "riga nel diario del task");
+    assert.equal(git(engineRepo, "rev-parse", "HEAD"), before, "nessun commit creato");
+    assert.match(fs.readFileSync(path.join(engineRepo, "src", "engine.mjs"), "utf8"), /drift della suite/);
+  } finally {
+    suiteEdit = null;
+    fs.rmSync(hook, { force: true });
+    git(engineRepo, "reset", "--hard", before);
+  }
 });

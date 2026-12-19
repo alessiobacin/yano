@@ -955,6 +955,10 @@ finché non riavvii a mano.
    dipendenze (anche quelle di sviluppo della radice: la suite gira subito dopo e ne ha bisogno), poi
    esegue la suite su `main`. Se qualcosa non passa **non si riavvia**: resta sul codice che sta
    funzionando, la coda resta ferma e ricevi un avviso (anche su Telegram se sei assente).
+   Se la suite lascia modifiche in `main` su file toccati dall'aggiornamento, il motore le committa
+   subito (solo quei file: `main` resta pulita e il merge successivo non si blocca). Un file fuori
+   dall'aggiornamento non viene toccato. Se il commit fallisce non si riavvia: fase `tests_failed`
+   con l'avviso (anche su Telegram), il contenuto resta per `yano update retry`.
 4. Ricostruisce le immagini dei team in container, **riavvia il gestore segreti** (sempre: costa un
    secondo e a quel punto non c'è nessun incarico aperto) e il broker MQTT **solo se la sua
    configurazione è cambiata**, poi si riavvia col codice nuovo; il gateway rinasce con lui.

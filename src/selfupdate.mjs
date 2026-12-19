@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, ROOT, readJson, writeJson } from "./config.mjs";
-import { head } from "./git.mjs";
+import { commitFiles, head } from "./git.mjs";
 import { checkAll, staleFails } from "./health.mjs";
 import { install } from "./deps.mjs";
 import { ensureReport } from "./tests.mjs";
@@ -150,6 +150,20 @@ export async function execute(state, { root = ROOT, deps = (files) => install(fi
     const reason = `la suite su main non passa (${report?.status ?? "not_run"}) sul commit ${short(state.commit)}`;
     const next = save(testsFailed(state, reason));
     await notify(next, `yano non si aggiorna: ${reason}. Il motore resta sul codice che sta funzionando e la coda è ferma.${advise(next.phase)}`);
+    return next;
+  }
+  // La suite può scrivere in main file dell'update: senza commit bloccherebbero il prossimo merge.
+  // Si committano solo i file dichiarati dall'update (mai quelli dell'utente) e solo se sono cambiati.
+  try {
+    const files = state.files ?? [];
+    if (files.length && commitFiles(root, files, `yano(self-update): modifiche della suite su ${short(state.commit)}${state.taskId ? ` (${state.taskId})` : ""}`)) {
+      state = { ...state, commit: head(root), at: at() };
+      log(`aggiornamento: modifiche della suite committate in ${short(state.commit)}`);
+    }
+  } catch (err) {
+    const reason = `commit delle modifiche della suite non riuscito: ${err.message}`;
+    const next = save(testsFailed(state, reason));
+    await notify(next, `yano non si aggiorna: ${reason}. La coda è ferma.${advise(next.phase)}`);
     return next;
   }
   if (state.images && images) {
