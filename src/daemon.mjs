@@ -450,8 +450,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // Failover: il modello è caduto, l'agente va riaperto qualunque sia il passo dell'incarico. restartStep indica
     // il passo di un blocco di indipendenza (t145: marker `plan`, incarico `design`) e il marker non si
     // consumava mai: l'agente restava vivo sul modello esaurito (429) per ore. Un cambio chiesto a mano
-    // (coordinatore) resta invece legato al passo e non interrompe un incarico sano.
-    if (parked && (a.step === parked.step || parked.by === "failover")) {
+    // (coordinatore) resta invece legato al passo e non interrompe un incarico in corso (working !== false).
+    if (parked && (a.step === parked.step || parked.by === "failover" || a.working === false)) {
       delete task.pendingModels[role];
       if (!Object.keys(task.pendingModels).length) delete task.pendingModels;
       try { await relaunch(agentId(task, role)); save(task); return; }
