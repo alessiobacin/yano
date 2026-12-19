@@ -34,21 +34,31 @@ const usableThreshold = (n) => n !== null && n <= DEFAULT_WINDOW;
 // La soglia configurabile: esplicito valido > env valida > configurazione (file attivo e selettore).
 // Tutto ciò che non è valido ricade sul valore configurato, mai su un numero scritto qui.
 export function compactTokens(value, selector = {}) {
-  const opts = selectorOptions(selector);
   if (value !== undefined) {
     const explicit = parseEnvNumber(value);
     if (usableThreshold(explicit)) return explicit;
   }
   const env = { ...process.env };
   if (!usableThreshold(parseEnvNumber(env.YANO_CONTEXT_TOKENS))) delete env.YANO_CONTEXT_TOKENS;
+  if (usableThreshold(parseEnvNumber(env.YANO_CONTEXT_TOKENS))) return parseEnvNumber(env.YANO_CONTEXT_TOKENS);
+  const opts = selectorOptions(selector);
+  let fromConfig;
   try {
-    return effectiveLimits({ ...opts, env }).contextTokens;
+    fromConfig = effectiveLimits({ ...opts, env }).contextTokens;
   } catch (err) {
     // File attivo corrotto, lock non ottenuto o cartella inaccessibile: degrada sul template.
     // Un selettore non valido continua a essere rifiutato anche col config del template.
     const config = JSON.parse(fs.readFileSync(LIMITS_TEMPLATE, "utf8"));
-    return effectiveLimits({ ...opts, env, config }).contextTokens;
+    fromConfig = effectiveLimits({ ...opts, env, config }).contextTokens;
   }
+  // Il file attivo è scritto dall'utente ma validateConfig non mette un tetto: una soglia oltre la
+  // finestra spegnerebbe compattazione e rete di sicurezza. Oltre il tetto si ricade sul template
+  // (stesso selettore); se anche quello è fuori tetto, errore chiaro invece di una soglia assurda.
+  if (usableThreshold(fromConfig)) return fromConfig;
+  const config = JSON.parse(fs.readFileSync(LIMITS_TEMPLATE, "utf8"));
+  const fromTemplate = effectiveLimits({ ...opts, env, config }).contextTokens;
+  if (!usableThreshold(fromTemplate)) throw new Error("compactTokens: soglia configurata oltre la finestra (" + fromTemplate + "), correggi config/limits.json");
+  return fromTemplate;
 }
 
 // Blocco "compaction" di pi. La soglia si ottiene con reserveTokens = finestra - soglia:
