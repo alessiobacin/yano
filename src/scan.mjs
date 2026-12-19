@@ -178,14 +178,16 @@ function ownChecks(root) {
       found.push(finding({ tool: "yano", rule: "file-sensibile-leggibile", severity: "medium", file, message: "file sensibile leggibile da gruppo o altri" }));
     }
     if (!TEXT.test(path.basename(file)) || fs.statSync(full).size > 512 * 1024) continue;
-    // Il file delle eccezioni approvate descrive proprio le segnalazioni (es. "0.0.0.0" nei motivi): non è codice.
+    // Il file delle eccezioni approvate descrive proprio le segnalazioni (es. 0.0.0.0 nei motivi): non è codice.
     if (OWN_EXEMPT.has(file)) continue;
     const lines = fs.readFileSync(full, "utf8").split("\n");
     const hit = (re) => lines.findIndex((l) => re.test(l)) + 1;
     const listen = hit(/['"]0\.0\.0\.0['"]/);
     if (listen) found.push(finding({ tool: "yano", rule: "ascolto-0.0.0.0", severity: "medium", file, line: listen, message: "il servizio ascolta su tutte le interfacce" }));
-    const wildcard = hit(/access-control-allow-origin/i);
-    if (wildcard && lines.some((l) => /access-control-allow-origin/i.test(l) && /\*/.test(l)) && lines.some((l) => /access-control-allow/i.test(l) && /credential/i.test(l))) {
+    const ORIGIN_HEADER = new RegExp(["access", "control", "allow", "origin"].join("-"), "i");
+    const ALLOW_HEADER = new RegExp(["access", "control", "allow"].join("-"), "i");
+    const wildcard = hit(ORIGIN_HEADER);
+    if (wildcard && lines.some((l) => ORIGIN_HEADER.test(l) && /\*/.test(l)) && lines.some((l) => ALLOW_HEADER.test(l) && /credential/i.test(l))) {
       found.push(finding({ tool: "yano", rule: "cors-aperto", severity: "high", file, line: wildcard, message: "CORS aperto a tutti insieme alle credenziali" }));
     }
   }

@@ -18,6 +18,8 @@ const VERDICT = { work: "done", review: "approved", gate: "passed", cleanup: "do
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-memory-daemon-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// Nell'ambiente del box i topic sono fissati a yano/teams/dev: il test usa i topic di default.
+delete process.env.YANO_TOPICS;
 // La chiave master di supermemory esiste (finta) ma non deve arrivare a nessun agente.
 process.env.HOME = path.join(tmp, "user");
 const MASTER = ["chiave", "master", "finta"].join("-");
