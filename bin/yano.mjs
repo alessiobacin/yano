@@ -16,7 +16,7 @@ import * as box from "../src/box.mjs";
 import * as recurring from "../src/recurring.mjs";
 import * as analyst from "../src/analyst.mjs";
 import * as queueFile from "../src/queue.mjs";
-import { limitsShow, setParallelLimit, PARALLEL_FIELDS, PARALLEL_RANGES } from "../src/limits.mjs";
+import { limitsShow, setLimit, setParallelLimit, PARALLEL_FIELDS, PARALLEL_RANGES } from "../src/limits.mjs";
 import * as notify from "../src/notify.mjs";
 import * as whatsapp from "../src/whatsapp.mjs";
 import * as mcp from "../src/mcp.mjs";
@@ -66,8 +66,10 @@ yano queue remove <id>       toglie una voce non ancora avviata
 yano queue after <id> <qN,qN|->  ricollega una voce non partita a nuove dipendenze ("-" = nessuna)
 yano queue start <id>        rilascia una voce che aspetta l'utente
 yano queue max [n]           quanti task alla volta (1-8, default 2; scorciatoia di maxParallelGlobal)
-yano limits show [--json]    soglie e parallelismo configurabile (campi: maxParallelGlobal, maxParallelSameProject, maxParallelOverlapping, overlapPolicy)
-yano limits set <campo> <valore>  imposta una soglia di parallelismo (stessi campi di show)
+yano limits show [--json]    soglie e parallelismo configurabile (solo --json; --level/--round/--role/--team valgono per set, --to/--amount/--why/--close-task/--proposal per grant/answer)
+yano limits set <campo> <valore> [--level L0|L1|L2|L3] [--round 0|1|2|3] [--role <ruolo>] [--team <team>]  imposta una soglia (campi soglia: contextTokens, compactions, stepInferences, stepTokens, taskTokens, planInferences; campi paralleli: maxParallelGlobal, maxParallelSameProject, maxParallelOverlapping, overlapPolicy)
+yano limits grant <task> <campo> (--to <n> | --amount <n>) --why "…" [--role <ruolo>] [--close-task] [--json]  concede margine L2 via motore
+yano limits answer <task> <resume|grant|split|postpone|cancel> [<campo>] [--proposal <id>] [--role <ruolo>] [--to <n>] [--amount <n>] [--why "…"] [--close-task] [--json]  risponde a una richiesta di margine via motore
 yano analyst                analisi giornaliera dei run: prossima, spesa, proposte aperte
 yano analyst run            esegue adesso l'analisi (tetti e una volta al giorno valgono)
 yano analyst stats [--date AAAA-MM-GG]   statistiche del giorno, le stesse che legge l'analista
@@ -706,8 +708,13 @@ async function queueCommand(...rest) {
   throw new Error("uso: yano queue [list] | add | remove <id> | start <id> | max [n]");
 }
 
+// t151: grant/answer passano dal motore (MQTT request); broker assente = errore su stderr, exit 1.
+async function daemonCall(op, payload = {}) {
+  return engine({ op, ...payload }, { print: false });
+}
+
 // Limiti e parallelismo (t146): soglie + tre tetti e politica di sovrapposizione, con descrizione per campo.
-function limitsCommand(...rest) {
+async function limitsCommand(...rest) {
   const parsed = parseLimits(rest.length ? rest : ["show"]);
   const { json, action } = parsed;
   if (action === "show") {
@@ -731,9 +738,41 @@ function limitsCommand(...rest) {
   if (action === "set") {
     const { field, value } = parsed;
     limitsShow();
-    if (field !== "overlapPolicy" && !Number.isSafeInteger(value)) throw new Error(`valore non valido per ${field}: serve un intero tra ${PARALLEL_RANGES[field][0]} e ${PARALLEL_RANGES[field][1]}`);
-    setParallelLimit(field, value);
-    console.log(`${field}: ${limitsShow().parallel[field].value}`);
+    if (PARALLEL_FIELDS.includes(field) || field === "overlapPolicy") {
+      if (field !== "overlapPolicy" && !Number.isSafeInteger(value)) throw new Error(`valore non valido per ${field}: serve un intero tra ${PARALLEL_RANGES[field][0]} e ${PARALLEL_RANGES[field][1]}`);
+      setParallelLimit(field, value);
+      console.log(json ? JSON.stringify({ field, value: limitsShow().parallel[field].value }, null, 2) : `${field}: ${limitsShow().parallel[field].value}`);
+      return;
+    }
+    const opts = {};
+    if (parsed.level !== undefined) opts.level = parsed.level;
+    if (parsed.round !== undefined) opts.round = parsed.round;
+    if (parsed.role !== undefined) opts.role = parsed.role;
+    if (parsed.team !== undefined) opts.team = parsed.team;
+    setLimit(field, value, opts);
+    console.log(json ? JSON.stringify({ field, value, ...opts }, null, 2) : `${field}: ${value}`);
+    return;
+  }
+  if (action === "grant") {
+    const { taskId, field, level, role, to, amount, why, closeTask } = parsed;
+    const data = await daemonCall("limitsGrant", { taskId, ...(role !== undefined ? { role } : {}), level, field, ...(to !== undefined ? { to } : {}), ...(amount !== undefined ? { amount } : {}), why, ...(closeTask ? { closeTask: true } : {}) });
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  if (action === "answer") {
+    const { taskId, answerAction, field, proposalId, role, to, amount, why, closeTask } = parsed;
+    const payload = { taskId, action: answerAction };
+    if (proposalId !== undefined) payload.proposalId = proposalId;
+    if (answerAction === "grant") {
+      if (field !== undefined) payload.field = field;
+      if (role !== undefined) payload.role = role;
+      if (to !== undefined) payload.to = to;
+      if (amount !== undefined) payload.amount = amount;
+      if (why !== undefined) payload.why = why;
+      if (closeTask) payload.closeTask = true;
+    }
+    const data = await daemonCall("limitsAnswer", payload);
+    console.log(JSON.stringify(data, null, 2));
     return;
   }
 }
@@ -1972,9 +2011,9 @@ try {
   else if (cmd === "cli") cli(...args);
   else if (cmd === "model") await modelCommand(...args);
   else if (cmd === "shots") console.log(shots(...args).join("\n"));
+  else if (cmd === "limits") await limitsCommand(...args);
   else if (cmd === "status") await engine({ op: "status", taskId: a });
   else if (cmd === "queue") await queueCommand(...args);
-  else if (cmd === "limits") limitsCommand(...args);
   else if (cmd === "chat") await chatCommand(...args);
   else if (cmd === "analyst") await analystCommand(...args);
   else if (cmd === "update") await updateCommand(...args);
