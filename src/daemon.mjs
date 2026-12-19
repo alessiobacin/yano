@@ -1641,7 +1641,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     let model = modelsOf(task).agents?.[role];
     // Ruolo aggiunto dopo (escalation a reviewer/security) mentre i modelli erano in ripiego: rimasto "llmproxy".
     // Si sceglie ora dai livelli attivi, un controllore diverso dagli autori se c'è, invece di rifiutare per sempre.
-    if (!model || model === AUTO_MODEL) {
+    // Solo i controlli (qa, reviewer, security): un autore senza modello resta rifiutato com'era.
+    if ((!model || model === AUTO_MODEL) && ["qa", "reviewer", "security"].includes(role)) {
       const levels = loadLevels();
       const authors = new Set(Object.entries(task.models?.agents ?? {}).filter(([r, m]) => r !== role && m && m !== AUTO_MODEL && ["backend", "frontend", "fullstack", "builder", "designer"].includes(r)).map(([, m]) => m));
       const pool = [...(levels.workers ?? []), levels.manager].filter((m) => m && m !== AUTO_MODEL);
