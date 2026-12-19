@@ -34,6 +34,9 @@ const docs = [];
 const searches = [];
 let docSeq = 0;
 let refuseTaskId = null;
+let refuseNs = null;
+const posts = [];
+let memoryInFlight = 0;
 const json = { "content-type": "application/json" };
 const memoryServer = http.createServer((req, res) => {
   const chunks = [];
@@ -54,11 +57,27 @@ const memoryServer = http.createServer((req, res) => {
     if (req.url.endsWith("/document")) {
       const extra = Object.keys(body).filter((k) => k !== "content" && k !== "metadata");
       if (extra.length) return res.writeHead(400, json).end(JSON.stringify({ error: "unrecognized_keys", keys: extra }));
-      // Rifiuta il primo documento di un task preciso: nessun test ne consuma il guasto.
-      if (refuseTaskId && body.metadata?.task === refuseTaskId) { refuseTaskId = null; return res.writeHead(500, json).end(JSON.stringify({ error: "guasto finto" })); }
-      const doc = { id: `d${++docSeq}`, ns, content: body.content, metadata: body.metadata };
-      docs.push(doc);
-      return res.writeHead(200, json).end(JSON.stringify({ id: doc.id, status: "queued" }));
+      // Rifiuto deciso all'arrivo, prima di ogni ritardo: vale anche se il task nasce dopo la richiesta.
+      const refused = (refuseNs && ns === refuseNs) || (refuseTaskId && body.metadata?.task === refuseTaskId);
+      if (refuseNs && ns === refuseNs) refuseNs = null;
+      if (refuseTaskId && body.metadata?.task === refuseTaskId) refuseTaskId = null;
+      const post = { ns, task: body.metadata?.task ?? null, kind: body.metadata?.kind ?? null, status: refused ? 500 : 200 };
+      posts.push(post);
+      memoryInFlight += 1;
+      const reply = async () => {
+        try {
+          // Il ruolo dell'autore arriva in ritardo: la consulenza del progetto non deve bastare.
+          if (!refused && body.metadata?.kind === "consulenza" && String(ns).startsWith("ruolo_")) await new Promise((r) => setTimeout(r, 150));
+          if (refused) return res.writeHead(500, json).end(JSON.stringify({ error: "guasto finto" }));
+          const doc = { id: `d${++docSeq}`, ns, content: body.content, metadata: body.metadata };
+          docs.push(doc);
+          res.writeHead(200, json).end(JSON.stringify({ id: doc.id, status: "queued" }));
+        } finally {
+          memoryInFlight -= 1;
+        }
+      };
+      void reply();
+      return;
     }
     if (req.url.endsWith("/search")) {
       searches.push(ns);
@@ -215,8 +234,23 @@ const newTask = async (extra = {}) => {
   const project = newProject();
   const task = await call({ op: "create", project, title: "prova memoria", team: "dev", ...extra });
   const t = daemon.tasks.get(task.id);
-  const { briefs } = await attach(task);
-  return { project, task, t, briefs };
+  const { briefs, agents } = await attach(task);
+  return { project, task, t, briefs, agents };
+};
+
+const memoryPending = (t) => (t.memory?.queue ?? []).some((q) => q.status !== "failed" && (q.attempts ?? 0) < memory.MAX_WRITE_ATTEMPTS);
+// Quiescenza prima di uno snapshot: coda svuotata, richieste HTTP concluse, docs aggiornati.
+const drainMemory = async () => {
+  for (const end = Date.now() + 30_000; Date.now() < end; ) {
+    for (const t of daemon.tasks.values()) if (memoryPending(t)) await memory.flush(t, { onError: () => {} });
+    await new Promise((r) => setTimeout(r, 10));
+    if (memoryInFlight === 0 && ![...daemon.tasks.values()].some(memoryPending)) return;
+  }
+  throw new Error(`memoria non ferma: ${memoryInFlight} richieste, coda=${[...daemon.tasks.values()].filter(memoryPending).map((t) => t.id).join(",")}`);
+};
+const closeTask = async (task, agents = []) => {
+  for (const a of agents) await new Promise((r) => a.end(true, r));
+  try { await call({ op: "close", taskId: task.id }); } catch { /* già chiuso */ }
 };
 
 after(async () => {
@@ -265,8 +299,8 @@ test("bocciatura, consulenza e ripresa: i fallimenti finiscono in memoria e torn
   await waitFor(() => docs.some((d) => d.ns === slug && d.metadata.kind === "fallito" && /review backend/.test(d.content)));
   await waitFor(() => docs.some((d) => d.ns === authorSpace && d.metadata.kind === "fallito"));
   // La consulenza è un ricordo a sé, nel progetto e nel ruolo di chi l'ha chiesta.
-  await waitFor(() => docs.some((d) => d.metadata.kind === "consulenza" && /prova prima il caso limite/.test(d.content)));
-  assert.ok(docs.some((d) => d.ns === authorSpace && d.metadata.kind === "consulenza"));
+  await waitFor(() => docs.some((d) => d.ns === authorSpace && d.metadata.kind === "consulenza" && /prova prima il caso limite/.test(d.content)));
+  assert.ok(docs.some((d) => d.ns === authorSpace && d.metadata.kind === "consulenza"), "la consulenza arriva anche nel ruolo dell'autore");
 
   // Chi controlla non riceve il ruolo dell'autore: né nell'elenco né nelle ricerche.
   const reviewerEnv = agentEnvs.get(`${task.id}.reviewer`);
@@ -311,15 +345,26 @@ test("bocciatura, consulenza e ripresa: i fallimenti finiscono in memoria e torn
 
 test("servizio fermo: il task prosegue e il brief dice che la memoria non c'è", { timeout: 120_000 }, async () => {
   const url = process.env.YANO_MEMORY_URL;
+  await drainMemory();
   process.env.YANO_MEMORY_URL = "http://127.0.0.1:1";
-  const before = docs.length;
-  const { task, briefs } = await newTask();
-  const backendBrief = await waitFor(() => briefs.find((b) => b.role === "backend" && /passo "backend" \(work\)/.test(b.text)));
-  assert.match(backendBrief.text, /# Memoria degli agenti: non disponibile \(il servizio non risponde\)\. Prosegui con il codice\./);
-  assert.match(backendBrief.text, /passo "backend" \(work\)/);
-  assert.equal(docs.length, before, "servizio fermo: nessuna scrittura");
-  assert.equal(daemon.tasks.get(task.id).steps.plan.status, "done", "il task prosegue lo stesso");
-  process.env.YANO_MEMORY_URL = url;
+  let task;
+  let agents = [];
+  try {
+    const before = docs.length;
+    const started = await newTask();
+    task = started.task;
+    agents = started.agents;
+    const { briefs } = started;
+    const backendBrief = await waitFor(() => briefs.find((b) => b.role === "backend" && /passo "backend" \(work\)/.test(b.text)));
+    assert.match(backendBrief.text, /# Memoria degli agenti: non disponibile \(il servizio non risponde\)\. Prosegui con il codice\./);
+    assert.match(backendBrief.text, /passo "backend" \(work\)/);
+    assert.equal(docs.length, before, "servizio fermo: nessuna scrittura");
+    assert.equal(daemon.tasks.get(task.id).steps.plan.status, "done", "il task prosegue lo stesso");
+  } finally {
+    await closeTask(task, agents);
+    process.env.YANO_MEMORY_URL = url;
+    await drainMemory();
+  }
 });
 
 test("YANO_MEMORY=off: nessuna scrittura e nessun blocco", { timeout: 120_000 }, async () => {
@@ -342,8 +387,10 @@ test("scrittura rifiutata: riga nel registro, voce in coda, ritentata al prossim
   // Il primo documento di questo task è rifiutato dal server severo.
   try {
     const project = newProject();
+    refuseNs = memory.projectSpace(project);
+    const slug = refuseNs;
     const task = await call({ op: "create", project, title: "prova memoria rifiutata", team: "dev" });
-    refuseTaskId = task.id;
+    assert.ok(posts.some((p) => p.ns === slug && p.status === 500), "rifiuto armato prima che il task esista");
     await attach(task);
     const t = daemon.tasks.get(task.id);
     await waitFor(() => t.log.some((l) => /^memoria non scritta: POST \/ns\/[a-z0-9_-]+\/document → HTTP 500$/.test(l.text)), 60_000);
@@ -368,6 +415,7 @@ test("scrittura rifiutata: riga nel registro, voce in coda, ritentata al prossim
     await waitFor(() => t.steps.backend?.memory?.chars > 0, 60_000);
   } finally {
     refuseTaskId = null;
+    refuseNs = null;
   }
 });
 
