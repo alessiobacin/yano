@@ -170,7 +170,12 @@ export default async function (pi: ExtensionAPI) {
   const forceCompaction = (_event: any, context: any) => {
     try {
       const tokens = context?.getContextUsage?.()?.tokens;
-      if (!mustForceCompaction({ tokens, threshold: compactTokens(), last: lastForced })) return;
+      // Soglia dal file attivo: ruolo e team arrivano dall'ambiente, il giro dal passo in corso.
+      const selector: any = {};
+      if (process.env.YANO_ROLE) selector.role = process.env.YANO_ROLE;
+      if (process.env.YANO_TEAM) selector.team = process.env.YANO_TEAM;
+      if (Number.isInteger(stepContext?.round)) selector.round = stepContext.round;
+      if (!mustForceCompaction({ tokens, threshold: compactTokens(undefined, selector), last: lastForced })) return;
       lastForced = Date.now();
       const note = (m: string) => { try { fs.appendFileSync(path.join(process.env.YANO_HOME ?? path.join(os.homedir(), ".yano"), "compaction.log"), `${new Date().toISOString()} ${me} ${m}\n`); } catch {} };
       note(`contesto a ${tokens} token: compattazione forzata`);
