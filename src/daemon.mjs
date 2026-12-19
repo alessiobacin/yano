@@ -1661,7 +1661,29 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, {}, { vault: vaultInfo }) },
       herdr: api,
     });
-    writeJson(orchFile, herdr.openTab({ workspace: herdrApi.ORCHESTRATOR.workspace, tab: ORCH, cwd: os.homedir(), script: plan.script }));
+    writeJson(orchFile, { ...herdr.openTab({ workspace: herdrApi.ORCHESTRATOR.workspace, tab: ORCH, cwd: os.homedir(), script: plan.script }), codeKey: orchCodeKey() });
+  }
+  // Il codice che l'orchestratore carica all'avvio (estensione e prompt): se un aggiornamento lo cambia,
+  // un orchestratore vecchio non vede i nuovi strumenti (es. replaces). Si riavvia quando è fermo.
+  function orchCodeKey() {
+    const h = createHash("sha256");
+    for (const p of [path.join(ROOT, "extension", "yano.ts"), path.join(ROOT, "teams", "orchestrator.md")]) { try { h.update(fs.readFileSync(p)); } catch { h.update("-"); } }
+    return h.digest("hex").slice(0, 16);
+  }
+  let orchIdleSince = 0;
+  async function refreshStaleOrchestrator(now = Date.now()) {
+    if (!online.has(ORCH) || fs.existsSync(path.join(HOME, "orchestrator-off"))) { orchIdleSince = 0; return; }
+    let saved = {};
+    try { saved = readJson(orchFile) ?? {}; } catch { return; }
+    if (saved.codeKey === orchCodeKey()) { orchIdleSince = 0; return; }
+    if (beats.get(ORCH)?.busy) { orchIdleSince = 0; return; }
+    orchIdleSince ||= now;
+    if (now - orchIdleSince < 60_000) return;
+    orchIdleSince = 0;
+    log("orchestratore: estensione o prompt cambiati con l'aggiornamento, riavvio mentre è fermo");
+    online.delete(ORCH);
+    beats.delete(ORCH);
+    await relaunch(ORCH);
   }
 
   // Supervisore: l'orchestratore e gli agenti con un incarico devono essere vivi.
@@ -2206,6 +2228,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   const liveTick = async () => {
     retryMemory();
+    await refreshStaleOrchestrator().catch((err) => log(`orchestratore: ${err.message}`));
     await liveFailures();
     await probeTaskModels();
     await resumePending();
@@ -2819,7 +2842,19 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   });
 
   const ops = {
-    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false, development, replaces }) {
+    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false, development, replaces, overflow }) {
+      // Dall'orchestratore (pezzi, seguiti): oltre il massimo di task in parallelo non si parte subito,
+      // si va in coda. Senza questo i pezzi partivano tutti insieme (6 task, Mac a carico 36).
+      if (overflow === "queue" && !queueId) {
+        const busy = occupants().filter((o) => !o.paused).length;
+        const max = queueApi.setMax(queueApi.load());
+        if (busy >= max) {
+          const fromQueue = replaces ? tasks.get(replaces)?.queueId ?? null : null;
+          const item = await withQueue((state) => ({ changed: true, value: queueApi.add(state, { project, title, description, team: teamName, playbook: wanted, images, design: design ?? null, parallel, development, ...(fromQueue && state.items.some((i) => i.id === fromQueue) ? { replaces: fromQueue } : {}) }) }));
+          log(`[${item.id}] in coda invece di partire: ${busy} task già al lavoro (massimo ${max})`);
+          return { queued: item.id, title: item.title, status: item.status, note: `${busy} task già al lavoro (massimo ${max}): messo in coda come ${item.id}, parte da solo` };
+        }
+      }
       // Tipo di sviluppo e credenziali si controllano PRIMA del worktree: se qualcosa non va il task non nasce.
       const devType = developmentApi.normalizeType(development);
       const creds = normalizeCredentials(declared);
