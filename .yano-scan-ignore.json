@@ -169,7 +169,7 @@
       "file": "broker/test/mfa-login.test.mjs",
       "line": 70,
       "commit": null,
-      "reason": "'0.0.0.0' e' un literal di test in un array di indirizzi da rifiutare: il test verifica che assertTailnetBind respinga il bind su 0.0.0.0; nessun socket aperto, nessun bind reale.",
+      "reason": "0.0.0.0 e' un literal di test in un array di indirizzi da rifiutare: il test verifica che assertTailnetBind respinga il bind su 0.0.0.0; nessun socket aperto, nessun bind reale.",
       "by": "Alessio via Telegram",
       "at": "2026-12-18T23:06:28.898Z"
     },
@@ -179,7 +179,7 @@
       "file": "broker/test/release.test.mjs",
       "line": 51,
       "commit": null,
-      "reason": "'0.0.0.0' e' testo simulato di fixture (output finto di `ss -ltn`) usato per provare il rilevamento di un'app pubblica; non e' un bind reale.",
+      "reason": "0.0.0.0 e' testo simulato di fixture (output finto di `ss -ltn`) usato per provare il rilevamento di un'app pubblica; non e' un bind reale.",
       "by": "Alessio via Telegram",
       "at": "2026-12-18T23:06:28.898Z"
     },
