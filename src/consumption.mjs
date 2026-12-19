@@ -20,8 +20,9 @@ const envNum = (name, fallback) => {
 export function limits(selector = {}) {
   if (selector === null || selector === undefined) selector = {};
   if (typeof selector !== "object" || Array.isArray(selector)) throw new TypeError("limiti: oggetto atteso");
-  const cfg = selector.config ?? limitsConfig();
-  const eff = effectiveLimits({ ...selector, config: cfg });
+  const { task, ...options } = selector;
+  const cfg = options.config ?? limitsConfig();
+  const eff = applyGrants(effectiveLimits({ ...options, config: cfg }), task, options.role);
   return {
     ...eff,
     threshold: eff.contextTokens,
@@ -44,16 +45,36 @@ const taskGrant = (task, max) => Math.min(max, Math.max(0, ...Object.entries(tas
 const selectorFor = (task, role, max) => {
   const r = safeId(role) ? role : undefined;
   return {
+    task,
     ...(safeId(task?.team) ? { team: task.team } : {}),
     ...(r !== undefined ? { role: r } : {}),
     round: grantOf(task, r, max),
   };
 };
 const taskSelector = (task, max) => ({
+  task,
   ...(safeId(task?.team) ? { team: task.team } : {}),
   round: taskGrant(task, max),
 });
-const limFor = (lim, task, role, cfg, max) => lim ?? limits({ ...selectorFor(task, role, max), config: cfg });
+// L'ultimo grant valido per campo sostituisce il tetto base: grant > round/stepExtra > ruolo/team > livello > env.
+const applyGrants = (base, task, role) => {
+  const chosen = new Map();
+  for (const grant of Array.isArray(task?.grants) ? task.grants : []) {
+    if (typeof grant?.field !== "string" || !Number.isFinite(grant.to)) continue;
+    if (grant.field !== "taskTokens" && grant.role !== role) continue;
+    chosen.set(grant.field, grant.to);
+  }
+  if (chosen.size === 0) return base;
+  const legacyExtra = Math.max(0, Number(task?.extraTokens) || 0);
+  const out = { ...base };
+  for (const [field, to] of chosen) {
+    if (!Object.hasOwn(out, field)) continue;
+    out[field] = to - (field === "taskTokens" ? legacyExtra : 0);
+  }
+  if (Object.hasOwn(out, "contextTokens")) out.threshold = out.contextTokens;
+  return out;
+};
+const limFor = (lim, task, role, cfg, max) => applyGrants(lim ?? limits({ ...selectorFor(task, role, max), config: cfg }), task, role);
 const roleOfStep = (task, stepId) => task.playbook?.steps?.find((d) => d.id === stepId)?.role
   ?? (task.history ?? []).filter((h) => h.step === stepId && h.role).at(-1)?.role ?? stepId;
 const taskCap = (lim, task) => lim.taskTokens + Math.max(0, Number(task?.extraTokens) || 0);
@@ -162,7 +183,7 @@ export function taskCapReason(task, lim) {
   if (!task || task.status !== "running") return null;
   const cfg = lim ? null : limitsConfig();
   const max = cfg ? maxRoundsOf(cfg) : 0;
-  const current = lim ?? limits({ ...taskSelector(task, max), config: cfg });
+  const current = applyGrants(lim ?? limits({ ...taskSelector(task, max), config: cfg }), task, undefined);
   let sum = 0;
   for (const st of Object.values(task.steps ?? {})) if (st?.usage) sum += weightedTokens(st.usage);
   const cap = taskCap(current, task);
