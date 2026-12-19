@@ -129,6 +129,28 @@ test("conflitto: `kind: \"conflict\"`, il worktree non resta a metà merge", asy
   assert.equal(fs.existsSync(path.join(project, ".git", "MERGE_HEAD")), false, "niente merge aperto in main");
 });
 
+// Due task partiti insieme con politica `parte` (t146) e finiscono sullo stesso file: il primo
+// entra in main, il secondo ribasa sul primo al merge e il conflitto arriva al revisore.
+test("due task sullo stesso file: il secondo ribasa al merge e trova il conflitto", async () => {
+  const project = newProject();
+  const mk = (id, testo) => {
+    const wt = createWorktree(project, id);
+    fs.writeFileSync(path.join(wt.worktree, "a.txt"), testo);
+    git(wt.worktree, "add", "-A");
+    git(wt.worktree, "commit", "-m", `lavoro ${id}`);
+    return { id, root: project, base: wt.base, worktree: wt.worktree, branch: wt.branch, title: `task ${id}` };
+  };
+  const first = mk("t10", "versione del primo\n");
+  const second = mk("t11", "versione del secondo\n");
+  assert.deepEqual(await mergeTask(first), { ok: true });
+  const r = await mergeTask(second);
+  assert.equal(r.ok, false);
+  assert.equal(r.kind, "conflict", "il ribasamento sul primo fa emergere il conflitto, non un merge sporco");
+  assert.equal(fs.readFileSync(path.join(project, "a.txt"), "utf8"), "versione del primo\n", "main tiene il primo");
+  assert.equal(fs.readFileSync(path.join(second.worktree, "a.txt"), "utf8"), "versione del secondo\n", "il lavoro del secondo è intatto per il revisore");
+  assert.equal(git(second.worktree, "status", "--porcelain"), "", "nessun merge a metà nel worktree");
+});
+
 test("changedPaths: modifiche non committate, in staging, committate e non tracciate", () => {
   const project = newProject();
   fs.writeFileSync(path.join(project, "b.txt"), "b\n");

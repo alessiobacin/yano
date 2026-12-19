@@ -126,13 +126,20 @@
     {
       "id": "unit-launcher-git-path",
       "stage": "unit",
-      "command": ["node", "test/helpers/engine-git-path-check.mjs"],
+      "command": [
+        "node",
+        "test/helpers/engine-git-path-check.mjs"
+      ],
       "reason": "Riproduce 'unit non eseguito: spawnSync git ENOENT': con PATH del launcher limitato a node, changedFiles e diffRange del motore devono trovare git e i test mirati devono partire."
     },
     {
       "id": "pack-rust-dockerfile",
       "stage": "unit",
-      "command": ["node", "--test", "test/pack.test.mjs"],
+      "command": [
+        "node",
+        "--test",
+        "test/pack.test.mjs"
+      ],
       "reason": "Il Dockerfile generato per dependencies.rust deve pinnare 1.97.0 con rustfmt e clippy, e il CARGO_HOME deve essere di node (chown): senza chown cargo fallisce con Permission denied (os error 13). Fallisce se il difetto torna."
     },
     {
@@ -197,6 +204,33 @@
         "test/limits-contract.test.mjs"
       ],
       "reason": "Scheda grants + contratto limits: copre src/scorecard.mjs, docs/api-contract.md e yano-checks.json leggendo i file reali ed eseguendo la CLI yano scheda in subprocess. NON copre la CLI limits ne i task t116c-B/CLI non ancora merged."
+    },
+    {
+      "id": "t146-3-plan-regression",
+      "command": [
+        "node",
+        "--test",
+        "test/limits.test.mjs",
+        "test/queue.test.mjs",
+        "test/pending.test.mjs",
+        "test/daemon-parallel.test.mjs",
+        "test/merge.test.mjs"
+      ],
+      "reason": "Difetto piano REV1: pending kind overlap non cablato in src/pending.mjs (pendingOf null), parallel:true scavalcava maxParallelOverlapping/policy, semantica max=2 non testata, ask in queue.pick senza paths. Se uno torna, pending.test.mjs o daemon-parallel.test.mjs diventano rossi."
+    },
+    {
+      "id": "t146-24-pyramid-env",
+      "command": [
+        "node",
+        "--test",
+        "test/daemon-pyramid.test.mjs",
+        "test/daemon-parallel.test.mjs",
+        "test/limits.test.mjs",
+        "test/queue.test.mjs",
+        "test/pending.test.mjs",
+        "test/merge.test.mjs"
+      ],
+      "reason": "Regressione t146-24: con env agente reale (YANO_TEAM presente) daemon-pyramid rifiutava submit e i tetti parallel di default fermavano il merge dei fixture; isolamento env in testa ai file di test daemon + tetti larghi nel fixture pyramid. Se torna, daemon-pyramid o daemon-parallel diventano rossi con il comando nudo."
     }
   ]
 }

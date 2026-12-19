@@ -145,6 +145,89 @@
         "3": "L3"
       },
       "teams": {}
+    },
+    "maxParallelGlobal": {
+      "description": "Task in esecuzione contemporaneamente in tutto yano",
+      "unit": "task",
+      "effect": "Oltre questo numero di task in esecuzione il prossimo task resta in coda, anche se tocca file diversi.",
+      "env": "YANO_MAX_PARALLEL_GLOBAL",
+      "default": 8,
+      "levels": {
+        "L0": 8,
+        "L1": 16,
+        "L2": 24,
+        "L3": 32
+      },
+      "roles": {},
+      "rounds": {
+        "0": "L0",
+        "1": "L1",
+        "2": "L2",
+        "3": "L3"
+      },
+      "teams": {}
+    },
+    "maxParallelSameProject": {
+      "description": "Task contemporanei sullo stesso progetto",
+      "unit": "task",
+      "effect": "Oltre questo numero di task sullo stesso progetto il prossimo resta in coda; alza per lavorare in parallelo su file diversi dello stesso progetto.",
+      "env": "YANO_MAX_PARALLEL_SAME_PROJECT",
+      "default": 4,
+      "levels": {
+        "L0": 4,
+        "L1": 8,
+        "L2": 16,
+        "L3": 32
+      },
+      "roles": {},
+      "rounds": {
+        "0": "L0",
+        "1": "L1",
+        "2": "L2",
+        "3": "L3"
+      },
+      "teams": {}
+    },
+    "maxParallelOverlapping": {
+      "description": "Task contemporanei che toccano gli stessi file",
+      "unit": "task",
+      "effect": "Oltre questo numero di task che si sovrappongono sui file il prossimo si ferma secondo la politica overlapPolicy (wait, start-and-review o ask).",
+      "env": "YANO_MAX_PARALLEL_OVERLAPPING",
+      "default": 1,
+      "levels": {
+        "L0": 1,
+        "L1": 2,
+        "L2": 4,
+        "L3": 8
+      },
+      "roles": {},
+      "rounds": {
+        "0": "L0",
+        "1": "L1",
+        "2": "L2",
+        "3": "L3"
+      },
+      "teams": {}
+    }
+  },
+  "parallel": {
+    "maxParallelGlobal": {
+      "description": "quanti task possono girare insieme in tutto yano, qualsiasi progetto"
+    },
+    "maxParallelSameProject": {
+      "description": "quanti task possono girare insieme sullo stesso progetto; 1 = comportamento storico, alzati per file diversi in parallelo"
+    },
+    "maxParallelOverlapping": {
+      "description": "quanti task che toccano gli stessi file possono girare insieme prima che la politica di sovrapposizione intervenga"
+    },
+    "overlapPolicy": {
+      "description": "cosa fare quando più task toccano gli stessi file: wait = il secondo resta fermo finche il primo non finisce; start-and-review = partono insieme, il merge ribasa e il revisore vede il conflitto; ask = il secondo si ferma e chiede il tuo ok (yano approve) prima di partire",
+      "default": "wait",
+      "values": [
+        "wait",
+        "start-and-review",
+        "ask"
+      ]
     }
   }
 }

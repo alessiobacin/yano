@@ -30,6 +30,16 @@
       ]
     },
     {
+      "id": "limits-parallel-cli",
+      "title": "Limiti di parallelismo configurabili da CLI",
+      "goal": "l'utente vuole alzare il numero di task in parallelo o decidere cosa succede quando due task toccano gli stessi file, usando yano limits show/set o yano queue max",
+      "start": "/",
+      "expect": [
+        { "text": "Coda" },
+        { "text": "Task" }
+      ]
+    },
+    {
       "id": "status-page-state-labels",
       "title": "Stati, attese e consumo leggibili in chiaro e scuro",
       "steps": [

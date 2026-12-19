@@ -29,12 +29,12 @@ const writeActive = (cfg) => {
 };
 const entries = (dir) => fs.readdirSync(dir, { withFileTypes: true }).map((e) => e.name).sort();
 
-const { limitsConfig, effectiveLimits, fieldSchema, setLimit, envOverride } = await import("../src/limits.mjs");
+const { limitsConfig, effectiveLimits, fieldSchema, setLimit, envOverride, parallelLimits, parallelConfigured, parallelSchema, setParallelLimit, limitsShow } = await import("../src/limits.mjs");
 
-test("template: versione, sei soglie complete, metadati, livelli, round e override ruoli", () => {
+test("template: versione, nove soglie complete, metadati, livelli, round e override ruoli", () => {
   assert.equal(template.version, 1);
-  assert.deepEqual(Object.keys(template.fields).sort(), ["compactions", "contextTokens", "planInferences", "stepInferences", "stepTokens", "taskTokens"]);
-  const defaults = { contextTokens: 50000, compactions: 6, stepInferences: 150, stepTokens: 8000000, taskTokens: 30000000, planInferences: 80 };
+  assert.deepEqual(Object.keys(template.fields).sort(), ["compactions", "contextTokens", "maxParallelGlobal", "maxParallelOverlapping", "maxParallelSameProject", "planInferences", "stepInferences", "stepTokens", "taskTokens"]);
+  const defaults = { contextTokens: 50000, compactions: 6, stepInferences: 150, stepTokens: 8000000, taskTokens: 30000000, planInferences: 80, maxParallelGlobal: 8, maxParallelSameProject: 4, maxParallelOverlapping: 1 };
   const levels = {
     contextTokens: [50000, 75000, 100000, 150000],
     compactions: [6, 9, 12, 15],
@@ -42,6 +42,9 @@ test("template: versione, sei soglie complete, metadati, livelli, round e overri
     stepTokens: [8000000, 12000000, 16000000, 20000000],
     taskTokens: [30000000, 45000000, 60000000, 75000000],
     planInferences: [80, 120, 160, 200],
+    maxParallelGlobal: [8, 16, 24, 32],
+    maxParallelSameProject: [4, 8, 16, 32],
+    maxParallelOverlapping: [1, 2, 4, 8],
   };
   for (const [name, field] of Object.entries(template.fields)) {
     assert.equal(typeof field.description, "string");
@@ -157,7 +160,7 @@ test("fieldSchema deriva dallo stesso oggetto letto, nessuna copia divergente", 
 test("effectiveLimits: livelli L0-L3, round, ruolo, team e catena di precedenza", () => {
   freshHome();
   limitsConfig();
-  const keys = ["contextTokens", "compactions", "stepInferences", "stepTokens", "taskTokens", "planInferences"];
+  const keys = ["contextTokens", "compactions", "stepInferences", "stepTokens", "taskTokens", "planInferences", "maxParallelGlobal", "maxParallelSameProject", "maxParallelOverlapping"];
   assert.deepEqual(Object.keys(effectiveLimits({ env: {} })), keys);
   assert.equal(effectiveLimits({ env: {} }).contextTokens, 50000);
   assert.equal(effectiveLimits({ level: "L2", env: {} }).contextTokens, 100000);
@@ -279,4 +282,64 @@ test("effectiveLimits: opzioni sconosciute, selettori non validi e config malfor
   assert.throws(() => effectiveLimits({ level: "L1", role: "a/b" }), /ruolo|identificatore/i);
   assert.throws(() => effectiveLimits({ level: "L1", team: "__proto__" }), /team|identificatore/i);
   assert.throws(() => effectiveLimits({ level: "L1", config: { version: 1, fields: {} } }), /manca|sconosciut|soglia|campo/i);
+});
+
+test("parallelo: template con descrizione per campo, politica di default wait e limiti effettivi", () => {
+  freshHome();
+  assert.equal(template.parallel.overlapPolicy.default, "wait");
+  assert.deepEqual(template.parallel.overlapPolicy.values, ["wait", "start-and-review", "ask"]);
+  for (const name of ["maxParallelGlobal", "maxParallelSameProject", "maxParallelOverlapping"]) {
+    assert.ok(template.fields[name].description.length > 10, `${name}: descrizione`);
+    assert.ok(template.fields[name].effect.length > 10, `${name}: effetto`);
+    assert.ok(template.parallel[name].description.length > 10, `${name}: descrizione sezione parallel`);
+  }
+  assert.ok(template.parallel.overlapPolicy.description.length > 10);
+  const p = parallelLimits();
+  assert.deepEqual(p, { maxParallelGlobal: 8, maxParallelSameProject: 4, maxParallelOverlapping: 1, overlapPolicy: "wait" });
+  const schema = parallelSchema();
+  assert.equal(schema.overlapPolicy.default, "wait");
+  assert.deepEqual(schema.overlapPolicy.values.map((v) => v.id), ["wait", "start-and-review", "ask"]);
+  for (const v of schema.overlapPolicy.values) assert.ok(v.description.length > 10, `policy ${v.id}: descrizione`);
+});
+
+test("parallelo: setParallelLimit scrive sul file attivo, range per campo (global/same 1-32, overlapping 1-8)", () => {
+  freshHome();
+  limitsConfig();
+  setParallelLimit("maxParallelGlobal", 4);
+  assert.equal(parallelLimits().maxParallelGlobal, 4);
+  assert.equal(limitsConfig().fields.maxParallelGlobal.default, 4);
+  setParallelLimit("maxParallelGlobal", 32);
+  assert.equal(parallelLimits().maxParallelGlobal, 32);
+  setParallelLimit("overlapPolicy", "ask");
+  assert.equal(parallelLimits().overlapPolicy, "ask");
+  assert.equal(limitsConfig().parallel.overlapPolicy.default, "ask");
+  for (const bad of [0, 33, 2.5, "3"]) assert.throws(() => setParallelLimit("maxParallelGlobal", bad), /1 e 32|intero/i);
+  for (const bad of [0, 9, 2.5]) assert.throws(() => setParallelLimit("maxParallelOverlapping", bad), /1 e 8|intero/i);
+  assert.throws(() => setParallelLimit("contextTokens", 3), /parallelo|sconosciut/i);
+  assert.throws(() => setParallelLimit("overlapPolicy", "forza"), /wait|start-and-review|ask/);
+  // env vince sul file per i tre limiti numerici.
+  assert.equal(parallelLimits({ env: { YANO_MAX_PARALLEL_GLOBAL: "7" } }).maxParallelGlobal, 7);
+});
+
+test("parallelo D2 regressione: senza configurazione esplicita vale lo storico; il solo globale configurato conta (review t146)", () => {
+  freshHome();
+  assert.equal(parallelConfigured(), false, "nessun file: non configurato");
+  limitsConfig();
+  assert.equal(parallelConfigured(), false, "template seminato coi default: non configurato");
+  setParallelLimit("maxParallelGlobal", 3);
+  assert.equal(parallelConfigured(), true, "solo il globale diverso dal default: configurato, il tetto va applicato");
+  assert.equal(parallelLimits().maxParallelGlobal, 3);
+});
+
+test("parallelo: limitsShow copre soglie e campi paralleli con descrizioni", () => {
+  freshHome();
+  limitsConfig();
+  const shown = limitsShow();
+  assert.equal(shown.fields.contextTokens.description, template.fields.contextTokens.description);
+  assert.equal(shown.parallel.maxParallelGlobal.value, 8);
+  assert.equal(shown.parallel.maxParallelSameProject.value, 4);
+  assert.equal(shown.parallel.overlapPolicy.value, "wait");
+  assert.ok(shown.parallel.maxParallelOverlapping.description.length > 10);
+  setParallelLimit("maxParallelOverlapping", 3);
+  assert.equal(limitsShow().parallel.maxParallelOverlapping.value, 3);
 });

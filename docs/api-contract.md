@@ -2482,7 +2482,7 @@ yano queue add <progetto> "titolo" ["brief"] [team] [playbook]
 yano queue list
 yano queue remove <id>
 yano queue start <id>                         rilascia una voce che aspetta l'utente
-yano queue max [n]                            mostra o imposta il massimo (1–8, default 2)
+yano queue max [n]                            mostra o imposta il massimo (1–32, default 2)
 ```
 
 Tutte passano da `engine({ op:"queue", … })` → servono il motore attivo, come `yano status`.
@@ -13023,6 +13023,31 @@ Questa sezione è il contratto dei sei tetti di `config/limits.json`. Trasporto:
 solito inbox MQTT del daemon, non nuove rotte HTTP. La busta resta `{reqId, op, taskId, ...input}`;
 in caso di errore la risposta è `{ok: false, error, code}`, dove `error` resta il testo leggibile e
 `code` è stabile per MCP/Telegram. Gli strumenti MCP sono soltanto adattatori delle stesse op.
+
+### Parallelismo configurabile (t146)
+
+`~/.yano/limits.json` (stesso file della scala L0-L3) porta anche tre tetti interi (globali e stesso
+progetto 1-32, sovrapposti 1-8) e una politica, mutualmente coerenti in `limitsShow().parallel`:
+`maxParallelGlobal` (task ovunque, default 8), `maxParallelSameProject` (task sullo stesso progetto,
+default 4), `maxParallelOverlapping` (task che toccano gli stessi file prima che la politica intervenga,
+default 1) e `overlapPolicy` (`wait` | `start-and-review` | `ask`, default `wait`).
+Sovrapposizione = intersezione non vuota fra percorsi attesi/dichiarati (`paths` del piano, `touched`
+dal diff) di task sullo stesso progetto. `wait`: oltre il tetto il task resta fermo
+(`paused.reason = "sovrapposizione"`, ripartenza automatica a fermo sparito). `start-and-review`: i task
+partono insieme; al merge il secondo ribasa sul primo (`mergeTask` integra la base nel worktree) e
+l'eventuale conflitto arriva al revisore come `kind: "conflict"`. `ask`: il secondo si ferma con
+`pending.kind = "overlap"` (etichetta con task e file) e parte solo dopo l'ok dell'utente
+(`yano approve <task>`, registrato in `overlapApproved`). `yano queue max <n>` resta scorciatoia:
+validato 1-32 (stessa scala di `limits set`), scrive `maxParallelGlobal` in limits.json — la fonte del tetto globale: se toccato, il gate e `queue list` leggono da lì; `state.max` in queue.json è solo uno specchio scritto dalla scorciatoia, e vale come tetto solo finché l'utente non ha toccato `maxParallelGlobal`. I campi parallel si applicano uno a uno: campo mai toccato (uguale al default del template) = regola storica (un task per progetto, sovrapposizione 1 con `wait`, tetto globale da `state.max`); campo toccato = valore da limits.json. Un file coi soli default del template è «non configurato»: valgono le regole storiche. Lettura/scrittura: `yano limits show
+[--json]` e `yano limits set <campo> <valore>` (`--json` copre soglie, campi di parallelismo con
+descrizione/effetto e valori della politica). Il motivo per cui una voce in coda non parte è
+`queue.whyWaiting` (solo tetti: progetto occupato → limite globale; la sovrapposizione non si decide in
+coda: `queue.pick` non guarda i file e non esiste più `overlapOk`).
+
+Il gate di ammissione (`engine.conflicts`) valuta in quest'ordine per ogni task, fra i vivi dello stesso
+progetto con piano approvato o quasi: dichiarazione mancante di un precedente → fermo per ogni politica;
+sovrapposizione e tetto sovrapposti secondo la politica; tetto stesso progetto; tetto globale. La flag
+`parallel: true` del task esenta solo il tetto stesso progetto in `queue.pick`, mai il gate.
 
 ### Stati, attesa e transizioni
 

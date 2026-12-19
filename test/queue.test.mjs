@@ -130,13 +130,14 @@ test("start rilascia solo una voce che aspetta l'utente", () => {
   assert.equal(queue.release(state, fresh.id).status, "pending");
 });
 
-test("max fra 1 e 8, e si legge senza valore", () => {
+test("max fra 1 e 32 (scala limits), e si legge senza valore", () => {
   const state = queue.empty();
   assert.equal(queue.setMax(state), 2, "default 2");
   assert.equal(queue.setMax(state, 3), 3);
-  assert.equal(queue.setMax(state), 3);
-  for (const v of [0, 9, "abc", 2.5]) assert.throws(() => queue.setMax(state, v), /massimo non valido: serve un intero tra 1 e 8/);
-  assert.equal(state.max, 3);
+  assert.equal(queue.setMax(state, 16), 16, "la scorciatoia copre gli stessi valori di limits set");
+  assert.equal(queue.setMax(state), 16);
+  for (const v of [0, 33, "abc", 2.5]) assert.throws(() => queue.setMax(state, v), /massimo non valido: serve un intero tra 1 e 32/);
+  assert.equal(state.max, 16);
 });
 
 test("refresh: after e needsUser cambiano stato da soli", () => {
@@ -577,4 +578,38 @@ test("task diviso (replacedBy): la voce segue i pezzi, finisce quando finiscono 
   Object.assign(s2.items[0], { status: "started", taskId: "t9" });
   queue.reconcile(s2, { taskOf: () => ({ id: "t9", status: "cancelled" }), branchOf: () => false });
   assert.equal(s2.items[0].status, "stopped");
+});
+
+test("pick t146: tetti globale e stesso progetto; la sovrapposizione non si guarda qui (D4)", () => {
+  const state = queue.empty();
+  queue.add(state, { ...base, title: "uno", project: app, description: "tocca src/a.mjs" });
+  queue.add(state, { ...base, title: "due", project: app, description: "tocca src/b.mjs, file diversi" });
+  queue.add(state, { ...base, title: "tre", project: app, description: "anche src/a.mjs" });
+  const lim = { maxParallelGlobal: 4, maxParallelSameProject: 4, maxParallelOverlapping: 1, overlapPolicy: "wait" };
+  assert.deepEqual(queue.pick(state, [], lim).map((i) => i.id), ["q1", "q2", "q3"], "pick non guarda i file: stessi o diversi partono insieme entro i tetti; il gate ferma dopo il piano");
+
+  const same1 = { ...lim, maxParallelSameProject: 1 };
+  assert.deepEqual(queue.pick(state, [], same1).map((i) => i.id), ["q1"], "stesso progetto a 1: comportamento storico");
+
+  const withParallel = queue.empty();
+  queue.add(withParallel, { ...base, title: "uno", project: app });
+  queue.add(withParallel, { ...base, title: "due", project: app, parallel: true });
+  assert.deepEqual(queue.pick(withParallel, [], same1).map((i) => i.id), ["q1", "q2"], "parallel esenta solo il cap stesso-progetto in pick");
+
+  const glob1 = { ...lim, maxParallelGlobal: 1 };
+  const twoProjects = queue.empty();
+  queue.add(twoProjects, { ...base, title: "a", project: app });
+  queue.add(twoProjects, { ...base, title: "b", project: web });
+  assert.deepEqual(queue.pick(twoProjects, [], glob1).map((i) => i.id), ["q1"], "limite globale a 1: uno alla volta ovunque");
+});
+
+test("pick t146: un occupante sugli stessi file non ferma la voce; whyWaiting dice solo tetti", () => {
+  const state = queue.empty();
+  queue.add(state, { ...base, title: "stessi", project: app, description: "modifica src/a.mjs" });
+  const lim = { maxParallelGlobal: 4, maxParallelSameProject: 4, maxParallelOverlapping: 1, overlapPolicy: "wait" };
+  const occupants = [{ taskId: "t1", root: app, paths: ["src/a.mjs"] }];
+  assert.deepEqual(queue.pick(state, occupants, lim).map((i) => i.id), ["q1"], "la sovrapposizione la decide il gate dopo il piano, non pick");
+  assert.equal(queue.whyWaiting(state.items[0], occupants, lim), null, "whyWaiting non parla più di sovrapposizione");
+  const same1 = { ...lim, maxParallelSameProject: 1 };
+  assert.equal(queue.whyWaiting(state.items[0], occupants, same1).reason, "progetto occupato");
 });

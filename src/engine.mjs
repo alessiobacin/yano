@@ -397,6 +397,18 @@ export function decisionAwait(task, { kind, ok = true, by = "utente", blocks } =
     record(task, { type: "proposal", verdict: "approved", text: `proposta approvata da ${by}` });
     return { ok: true, effects: schedule(task) };
   }
+  if (kind === "overlap") {
+    const byTask = pending.by;
+    delete task.pending;
+    if (ok) {
+      task.overlapApproved = { by: byTask, at };
+      delete task.overlapDeniedBy;
+    } else {
+      task.overlapDeniedBy = byTask;
+    }
+    record(task, { type: "overlap", verdict: ok ? "approved" : "denied", text: ok ? `sovrapposizione con ${byTask} autorizzata da ${by}` : `sovrapposizione con ${byTask} negata da ${by}` });
+    return { ok: true, effects: [] };
+  }
   if (kind === "staging" || kind === "production") {
     delete task.pending;
     task.decisions[kind] = { ok, by, at };
@@ -1679,7 +1691,7 @@ export function merged(task, stepId, { ok, kind, detail = "", commit = null }) {
     return { ok: true, effects };
   }
   log(task, `merge rimandato (${kind}): ${detail}`);
-  record(task, { type: "merge_problem", step: stepId, text: `Merge rimandato (${kind}): ${detail}` });
+  record(task, { type: "merge_problem", step: stepId, text: kind === "conflict" ? `Merge rimandato (conflict) in ${task.id}: ${detail}` : `Merge rimandato (${kind}): ${detail}` });
   // Un conflitto è un tentativo fallito: la prossima volta si sa dov'era.
   const memo = kind === "conflict" && task.memory?.enabled === true ? [{ type: "memory", entries: memoryEntries.mergeConflict(task, { step: stepId, detail }) }] : [];
   if (kind === "suite_failed") {
@@ -2047,32 +2059,42 @@ export function contextOf(task, a) {
 }
 
 // Il gate dei percorsi (v17, C): funzione pura, nessun I/O. Per ogni task vivo il fermo o null.
-// Conta solo il primo precedente che ferma: la decisione è riproducibile.
-export function conflicts(list) {
-  const groups = new Map();
+// Ordine di precedenza: (createdAt, id). Dichiarazione mancante (invariata, tutte le politiche) →
+// sovrapposizione (precedenti ammessi, conteggio vs maxParallelOverlapping; start-and-review non ferma) →
+// limite progetto (precedenti ammessi stesso root vs maxParallelSameProject) → limite globale.
+// `parallel` esenta solo il cap progetto in queue.pick: qui non bypassa nulla (t146 D2).
+export function conflicts(list, limits) {
+  const maxGlobal = limits?.maxParallelGlobal ?? 8;
+  const maxSame = limits?.maxParallelSameProject ?? 4;
+  const cap = Math.max(1, limits?.maxParallelOverlapping ?? 1);
+  const policy = limits?.overlapPolicy ?? "wait";
   // Un task fermo per sovrapposizione resta in lista anche se nel frattempo un suo passo si è bloccato: senza, il fermo restava per sempre (t92) e nessun sblocco lo vedeva.
-  for (const t of list.filter((x) => occupying(x) || (x.status === "running" && x.paused))) groups.set(t.root, [...(groups.get(t.root) ?? []), t]);
+  const live = list.filter((x) => occupying(x) || (x.status === "running" && x.paused));
   const num = (id) => Number(String(id).replace(/^t/, "")) || 0;
   const setOf = (t) => [...new Set([...(t.paths ?? []), ...(t.touched ?? [])])];
   const out = {};
-  for (const group of groups.values()) {
-    group.sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")) || num(a.id) - num(b.id));
-    for (const [i, t] of group.entries()) {
-      out[t.id] = null;
-      if (t.parallel) continue;
-      for (const e of group.slice(0, i)) {
-        if (e.parallel) continue;
-        if (!Array.isArray(e.paths)) {
-          out[t.id] = { by: e.id, paths: [], reason: "dichiarazione mancante" };
-          break;
-        }
-        const common = overlap(setOf(e), setOf(t));
-        if (common.length) {
-          out[t.id] = { by: e.id, paths: common, reason: "sovrapposizione" };
-          break;
-        }
-      }
+  const admitted = new Set();
+  const sorted = [...live].sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")) || num(a.id) - num(b.id));
+  for (const [i, t] of sorted.entries()) {
+    const earlier = sorted.slice(0, i);
+    const prevSame = earlier.filter((e) => e.root === t.root);
+    const prevAdmittedSame = prevSame.filter((e) => admitted.has(e.id));
+    const prevAdmittedAll = earlier.filter((e) => admitted.has(e.id));
+    let verdict = null;
+    const unddeclared = prevSame.find((e) => !Array.isArray(e.paths));
+    if (unddeclared) verdict = { by: unddeclared.id, paths: [], reason: "dichiarazione mancante" };
+    if (!verdict && policy !== "start-and-review") {
+      const hits = prevAdmittedSame.filter((e) => t.overlapApproved?.by !== e.id && overlap(setOf(e), setOf(t)).length);
+      if (hits.length >= cap) verdict = { by: hits[0].id, paths: overlap(setOf(hits[0]), setOf(t)), reason: "sovrapposizione" };
     }
+    if (!verdict && prevAdmittedSame.length >= Math.max(1, maxSame)) {
+      verdict = { by: prevAdmittedSame[0].id, paths: [], reason: "limite progetto" };
+    }
+    if (!verdict && prevAdmittedAll.length >= Math.max(1, maxGlobal)) {
+      verdict = { by: prevAdmittedAll[0].id, paths: [], reason: "limite globale" };
+    }
+    out[t.id] = verdict;
+    if (verdict === null) admitted.add(t.id);
   }
   return out;
 }

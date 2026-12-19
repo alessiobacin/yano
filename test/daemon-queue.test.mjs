@@ -9,6 +9,8 @@ import { createServer } from "node:net";
 import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+// Isolamento dall'ambiente agente: YANO_TEAM/token/topics reali farebbero rifiutare le op.
+for (const k of ["YANO_TEAM", "YANO_TEAM_TOKEN", "YANO_TOPICS", "YANO_MQTT_USER", "YANO_MQTT_PASSWORD"]) delete process.env[k];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-queue-daemon-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 // Scansione finta: nessuno strumento reale (gitleaks/semgrep/osv) sui progetti finti.
@@ -226,13 +228,14 @@ test("max 2: due partenze su tre voci, la terza appena si libera un posto", asyn
   assert.deepEqual(ids.map((id) => item(id).taskId), launched, "stessi task, nessun doppione");
   assert.equal(taskFiles().length, before + 3);
 
-  // Il massimo si alza e si rifiuta fuori scala.
-  assert.equal((await call({ op: "queue", action: "max", value: 3 })).max, 3);
-  assert.equal((await call({ op: "queue", action: "max" })).max, 3);
-  for (const value of [0, 9, "abc"]) {
+  // Il massimo si alza (stessa scala di limits set: 1..32) e si rifiuta fuori scala.
+  assert.equal((await call({ op: "queue", action: "max", value: 16 })).max, 16);
+  assert.equal((await call({ op: "queue", action: "max" })).max, 16);
+  assert.equal((await call({ op: "queue", action: "list" })).max, 16, "la lista mostra il massimo effettivo da limits.json");
+  for (const value of [0, 33, "abc"]) {
     const r = await op({ op: "queue", action: "max", value });
     assert.equal(r.ok, false);
-    assert.match(r.error, /massimo non valido: serve un intero tra 1 e 8/);
+    assert.match(r.error, /massimo non valido: serve un intero tra 1 e 32/);
   }
   await call({ op: "queue", action: "max", value: 2 });
 });

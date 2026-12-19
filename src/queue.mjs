@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, readJson, writeJson, loadTeam } from "./config.mjs";
+import { normalizeMany } from "./paths.mjs";
 import { normalizeType } from "./development.mjs";
 import * as projectsApi from "./projects.mjs";
 
@@ -18,8 +19,20 @@ export const empty = () => ({ version: 1, max: DEFAULT_MAX, items: [], blocked: 
 const waitingText = (w) => {
   if (w.reason === "progetto occupato") return `fermo: progetto occupato da ${w.by}`;
   if (w.reason === "dichiarazione mancante") return `fermo: ${w.by} non ha ancora chiuso il piano (dichiarazione mancante)`;
+  if (w.reason === "sovrapposizione: serve il tuo ok") return `fermo: sovrapposizione con ${w.by}${w.paths?.length ? ` (${w.paths.join(", ")})` : ""} — serve il tuo ok (yano queue start <voce>)`;
+  if (w.reason === "limite globale") return `fermo: limite globale raggiunto (${w.by})`;
   return `fermo: ${w.reason} con ${w.by}${w.paths?.length ? ` (${w.paths.join(", ")})` : ""}`;
 };
+
+// File attesi di una voce prima del lancio (t146): percorsi espliciti se presenti, poi i token-path
+// di titolo e brief (src/a.mjs, docs/, package.json). Stima: il gate dopo il piano decide sul vero.
+export function expectedPaths(item) {
+  const text = `${item?.title ?? ""} ${item?.brief ?? item?.description ?? ""}`;
+  const found = text.match(/[\w.-]+(?:\/[\w.-]+)+\/?|[\w-]+\.[a-z]{1,8}\b/gi) ?? [];
+  const clean = found.map((p) => p.replace(/^[.,;:()\[\]<>"']+/, "").replace(/[.,;:()\[\]<>"']+$/, "")).filter((p) => p && !p.startsWith("http"));
+  const safe = (list) => { try { return normalizeMany(list); } catch { return list.filter((p) => typeof p === "string" && p); } };
+  return safe([...(item?.paths ?? []), ...clean]);
+}
 
 // Solo gli stati conclusi, come denylist: uno stato nuovo si vede da subito senza toccare il codice.
 const CONCLUDED = new Set(["done"]);
@@ -152,7 +165,7 @@ export function release(state, id) {
 
 export function setMax(state, value) {
   if (value !== undefined) {
-    if (!Number.isInteger(value) || value < 1 || value > 8) throw new Error("massimo non valido: serve un intero tra 1 e 8");
+    if (!Number.isInteger(value) || value < 1 || value > 32) throw new Error("massimo non valido: serve un intero tra 1 e 32");
     state.max = value;
   }
   return state.max ?? DEFAULT_MAX;
@@ -233,11 +246,16 @@ export function idleWaiting(state, occupants = []) {
   return state.items.filter((i) => i.status === "waiting_user");
 }
 
-// Quali voci partono adesso: ordine di id, posti liberi, un task per progetto salvo `parallel`.
+// Quali voci partono adesso (t146): ordine di id, tetti globale / stesso progetto.
+// La sovrapposizione non si guarda qui (D4): la decidono conflicts/gate dopo il piano, con i file veri.
+// Senza `limits` il comportamento è quello storico: `state.max` globale e un task per progetto.
 // Un task fermo per sovrapposizione conta nel progetto ma non nel tetto: tiene i file, non il posto.
 // Gli esperimenti stanno in fondo e non partono finché una voce normale non è ancora `pending`.
-export function pick(state, occupants = []) {
-  const busy = [...occupants];
+export function pick(state, occupants = [], limits) {
+  const maxGlobal = limits?.maxParallelGlobal ?? state.max ?? DEFAULT_MAX;
+  const maxSame = limits?.maxParallelSameProject ?? 1;
+  const safePaths = (list) => { try { return normalizeMany(list ?? []); } catch { return (list ?? []).filter((p) => typeof p === "string" && p); } };
+  const busy = occupants.map((o) => ({ ...o, paths: safePaths([...(o.paths ?? []), ...(o.touched ?? []), ...(o.expectedPaths ?? [])]) }));
   const taking = () => busy.filter((o) => !o.paused).length;
   const waiting = state.items.some((i) => i.status === "pending" && !i.experiment);
   const picked = [];
@@ -245,12 +263,29 @@ export function pick(state, occupants = []) {
   for (const item of [...state.items].sort(order)) {
     if (item.status !== "pending") continue;
     if (item.experiment && waiting) continue;
-    if (taking() >= (state.max ?? DEFAULT_MAX)) break;
-    if (!item.parallel && busy.some((o) => samePath(o.root, item.project))) continue;
-    busy.push({ root: item.project });
+    if (taking() >= maxGlobal) break;
+    if (!item.parallel) {
+      // Come prima: anche un task fermo per sovrapposizione tiene il suo progetto, non il posto globale.
+      const sameCount = busy.filter((o) => samePath(o.root, item.project)).length;
+      if (sameCount >= maxSame) continue;
+    }
+    busy.push({ root: item.project, paths: expectedPaths(item) });
     picked.push(item);
   }
   return picked;
+}
+
+// Perché una voce pending non parte (t146): stesso motivo con cui pick la tiene ferma.
+export function whyWaiting(item, occupants = [], limits) {
+  if (!item || item.status !== "pending") return null;
+  const maxGlobal = limits?.maxParallelGlobal ?? 2;
+  const maxSame = limits?.maxParallelSameProject ?? 1;
+  const live = occupants.filter((o) => !o.paused);
+  if (item.parallel) return null;
+  const same = live.filter((o) => samePath(o.root, item.project));
+  if (same.length >= maxSame && same[0]) return { by: same[0].taskId ?? same[0].root, paths: [], reason: "progetto occupato" };
+  if (live.length >= maxGlobal && live[0]) return { by: live[0].taskId ?? live[0].root, paths: [], reason: "limite globale" };
+  return null;
 }
 
 // Perché un task in corso non tiene il posto: un passo bloccato o una domanda aperta.
