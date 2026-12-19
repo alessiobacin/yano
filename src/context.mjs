@@ -1,23 +1,54 @@
 // Contesto delle inferenze: quando pi deve compattare, e le impostazioni che lo dicono.
 // Solo calcolo: nessun LLM, nessun effetto fuori dai file che riceve.
 import fs from "node:fs";
-import { effectiveLimits } from "./limits.mjs";
+import { effectiveLimits, parseEnvNumber } from "./limits.mjs";
 
 // La finestra che pi attribuisce a un modello che non conosce: quella del provider llmproxy.
 export const DEFAULT_WINDOW = 1000000;
 // Il minimo che pi tiene da parte per la risposta: sotto, la soglia scenderebbe troppo.
 export const RESERVE = 16384;
 
-// La soglia configurabile: un intero positivo esplicito (numero o cifre) vince; altrimenti il valore
-// configurato, cioè config/limits.json col file attivo di YANO_HOME e la sua env (vedi src/limits.mjs).
-export function compactTokens(value = process.env.YANO_CONTEXT_TOKENS, selector = {}) {
-  const n = typeof value === "number" ? value : /^\s*\d+\s*$/.test(String(value ?? "")) ? Number(value) : NaN;
-  if (Number.isInteger(n) && n > 0) return n;
-  const opts = selector && typeof selector === "object" && !Array.isArray(selector) ? { ...selector } : selector;
+const SELECTOR_KEYS = ["role", "team", "round"];
+const LIMITS_TEMPLATE = new URL("../config/limits.json", import.meta.url);
+
+// Il selettore ammette solo role/team/round: niente env, config o level iniettati da chi chiama.
+function selectorOptions(selector) {
+  if (selector === undefined) return {};
+  if (selector === null || typeof selector !== "object" || Array.isArray(selector)) throw new Error("compactTokens: selettore non valido, oggetto atteso");
+  const proto = Object.getPrototypeOf(selector);
+  if (proto !== Object.prototype && proto !== null) throw new Error("compactTokens: selettore non valido, oggetto atteso");
+  const opts = {};
+  for (const key of Object.keys(selector)) {
+    if (!SELECTOR_KEYS.includes(key)) throw new Error(`compactTokens: opzione sconosciuta ${key}`);
+    opts[key] = selector[key];
+  }
   // Il giro reale cresce oltre i livelli del template (maxRounds, escalation, merge): si ferma a L0..L3
   // invece di lanciare, altrimenti la rete di sicurezza dell'estensione resterebbe muta.
-  if (opts && typeof opts === "object" && Number.isInteger(opts.round)) opts.round = Math.max(0, Math.min(3, opts.round));
-  return effectiveLimits(opts ?? {}).contextTokens;
+  if (Number.isInteger(opts.round)) opts.round = Math.max(0, Math.min(3, opts.round));
+  return opts;
+}
+
+// Un numero oltre la finestra di pi non è una soglia: spegnerebbe compattazione e rete di sicurezza.
+const usableThreshold = (n) => n !== null && n <= DEFAULT_WINDOW;
+
+// La soglia configurabile: esplicito valido > env valida > configurazione (file attivo e selettore).
+// Tutto ciò che non è valido ricade sul valore configurato, mai su un numero scritto qui.
+export function compactTokens(value, selector = {}) {
+  const opts = selectorOptions(selector);
+  if (value !== undefined) {
+    const explicit = parseEnvNumber(value);
+    if (usableThreshold(explicit)) return explicit;
+  }
+  const env = { ...process.env };
+  if (!usableThreshold(parseEnvNumber(env.YANO_CONTEXT_TOKENS))) delete env.YANO_CONTEXT_TOKENS;
+  try {
+    return effectiveLimits({ ...opts, env }).contextTokens;
+  } catch (err) {
+    // File attivo corrotto, lock non ottenuto o cartella inaccessibile: degrada sul template.
+    // Un selettore non valido continua a essere rifiutato anche col config del template.
+    const config = JSON.parse(fs.readFileSync(LIMITS_TEMPLATE, "utf8"));
+    return effectiveLimits({ ...opts, env, config }).contextTokens;
+  }
 }
 
 // Blocco "compaction" di pi. La soglia si ottiene con reserveTokens = finestra - soglia:

@@ -288,7 +288,7 @@ function levelFor(field, opts) {
   return null;
 }
 
-function parseEnvNumber(raw) {
+export function parseEnvNumber(raw) {
   if (typeof raw === "number") return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
   if (typeof raw !== "string" || !/^\d+$/.test(raw)) return null;
   const value = Number(raw);
