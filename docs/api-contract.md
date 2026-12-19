@@ -13016,3 +13016,303 @@ motore e non entra mai nell'ambiente di un processo agente, sul Mac o in contain
 - `test/gateway.test.mjs`: token team su `/code/v1/code_overview` → inoltra; `code_index`, `write` e metodi non POST → `403`; senza token → `401`; grafo non configurato → `503`.
 - `test/box.test.mjs`: l'ambiente del container non contiene chiavi di scrittura om, contiene `YANO_CODE_URL` e token.
 - `test/codegraph.test.mjs`: `team.json` senza variabili om, solo `YANO_CODE_URL`/`YANO_TEAM_TOKEN`; spawn di `yano code-mcp` senza ENOENT con link nel Dockerfile; reindex salta il worktree del container e indicizza dopo il merge; commit del passo con albero pulito → `committed=false` e nessun `code_index`, con modifica → commit creato, `committed=true` e reindex.
+
+## Scala dei limiti L0-L3 e op daemon (t116c)
+
+Questa sezione è il contratto dei sei tetti di `config/limits.json`. Trasporto: op `external` sul
+solito inbox MQTT del daemon, non nuove rotte HTTP. La busta resta `{reqId, op, taskId, ...input}`;
+in caso di errore la risposta è `{ok: false, error, code}`, dove `error` resta il testo leggibile e
+`code` è stabile per MCP/Telegram. Gli strumenti MCP sono soltanto adattatori delle stesse op.
+
+### Stati, attesa e transizioni
+
+I due stati nuovi sono **`task.status`**, non nuovi valori di `step.status`:
+
+- `waiting_decision`: la decisione spetta al manager/CTO (L1) oppure all'orchestratore (L2);
+- `waiting_user`: la decisione spetta all'utente (L3).
+
+| Stato iniziale | Evento | Stato finale |
+| --- | --- | --- |
+| `running` | L0 apre L1/L2 | `waiting_decision` |
+| `waiting_decision` | L2 chiede la scelta utente | `waiting_user` |
+| `waiting_decision` / `waiting_user` | grant o resume, senza altre attese limits | `running` |
+| `waiting_decision` / `waiting_user` | split, postpone o cancel | `cancelled` |
+| una delle due attese | errore di validazione/consegna | stato e pending invariati |
+
+Il passo che ha superato il tetto ha `step.status = "blocked"`, `blockReason` leggibile e
+`step.blockedBy.kind = "limits"`. Questo blocco è una attesa esplicita. `limits` entra in
+`HOLD_KINDS`, ma `stuckTick` ha per esso un ramo dedicato che non lo mette in `waiting` e non chiama
+`decideStuck`; anche `decideHeld` e `decideStuck` lo escludono esplicitamente. Per esso niente retry
+automatici, `notifyOrch`, `notifier.raise` owner, timeout dei 120 minuti o logica `extraTokens`:
+notifiche ed escalation appartengono solo alla scala L0→L3, senza doppie Telegram. Gli altri passi
+restano nello stato in cui si trovano; non vengono lanciati mentre il task è in attesa.
+
+La ripresa usa un nuovo helper engine mirato, non `retry()` globale: verifica che `task.pending` sia
+`kind = "limits"` e che id/step coincidano, cancella soltanto quel pending e il `blockedBy` corrispondente,
+rimette in coda solo quello step dalla `blockedPhase` e dal ruolo `escalateTo` corretti, senza azzerare
+round/escalations degli altri passi. `task.status = "running"` solo se non restano altri pending limits;
+gli altri blocchi restano invariati. `limitsGrant` e `limitsAnswer` non possono invocare `retry()`.
+
+La macchina a stati, per il `field` che ha superato il tetto, è:
+
+1. **L0 worker**: `running` → `waiting_decision` con `pending.level = 1`. Il daemon usa il normale
+   `escalateTo` del passo per assegnare il lavoro al manager/CTO e applica il margine di
+   `rounds["1"]`; la concessione è nel ledger con `level = 1`, `round = 1`. Se non esiste un
+   manager/CTO a cui escalare, oppure il margine L1 è assente/già consumato, lo stesso evento apre
+   direttamente `pending.level = 2`: non resta un task fermo senza destinatario.
+2. **L1 manager/CTO**: la funzione engine interna di grant/resume riporta `waiting_decision` →
+   `running`, cancella il `pending` e riporta il passo in coda con il ruolo scelto da `escalateTo`. Un nuovo superamento del
+   tetto L1 apre `waiting_decision` con `pending.level = 2`; non si torna a L0 né si concede L1 due volte.
+3. **L2 orchestrator**: la transizione L1 → L2 crea domanda e proposte e invia `task_limits` all'inbox
+   dell'orchestratore. `limitsGrant` è consentito solo con `closeTask = true` o con `why` che dichiara
+   in modo esplicito perché quel margine **chiude/consegna** il task. Il grant riporta `running`;
+   altrimenti l'orchestratore usa `limitsAnswer` con `split` o `postpone`, che annulla l'origine. Un
+   nuovo superamento del tetto L2 apre `waiting_user` con `pending.level = 3`.
+4. **L3 utente**: la transizione L2 → L3 invia la stessa domanda e le stesse proposte a `yano_status`
+   e al proprietario tramite `notifier.raise`, quindi anche Telegram quando configurato. Un grant L3
+   riporta `running` se non restano altre attese. Superato anche L3 il task torna `waiting_user` con proposte non vuote
+   (`split`, `postpone`, `cancel`, oltre a `resume`): nessun tetto termina in modo muto e nessun grant
+   automatico supera il livello configurato.
+
+`split` e `postpone` sono disponibili a ogni livello; `cancel` è disponibile a L1/L3, mentre L2 deve
+dividere o posticipare. Queste azioni portano `task.status = "cancelled"` e tolgono il `pending`. `resume`
+è ammesso sia da `waiting_decision` sia da `waiting_user`, ma solo se il consumo osservato è rientrato
+nel tetto effettivo. Se è ancora oltre risponde `LIMIT_STILL_EXCEEDED`, lascia pending/stato invariati e
+non rinvia notifiche: niente loop di domande. Un superamento successivo, con nuovo consumo osservato,
+apre invece una nuova attesa con chiave di deduplica diversa. `resume` non è una concessione e non
+modifica `task.grants`.
+
+### `pending.kind = "limits"` e proposte
+
+All'apertura dell'attesa il daemon salva questo oggetto e lo espone in `status` e nella notifica:
+
+<!-- limits-pending-example -->
+```json
+{
+  "id": "lim-t1-backend-stepTokens-1",
+  "kind": "limits",
+  "field": "stepTokens",
+  "role": "backend",
+  "step": "backend",
+  "level": 3,
+  "round": 2,
+  "observed": 16500000,
+  "from": 16000000,
+  "ceiling": 20000000,
+  "question": "Il passo backend ha superato 16000000 token stepTokens: quale margine o alternativa scelgi?",
+  "proposals": [
+    {"id": "grant-l3", "action": "grant", "level": 3, "field": "stepTokens", "to": 20000000, "amount": 4000000, "why": "Margine L3 configurato", "closeTask": false},
+    {"id": "split", "action": "split", "tasks": [{"title": "Titolo — parte 1"}, {"title": "Titolo — parte 2"}]},
+    {"id": "postpone", "action": "postpone", "task": {"title": "Titolo"}},
+    {"id": "cancel", "action": "cancel"}
+  ],
+  "createdAt": "2026-01-01T00:00:00.000Z"
+}
+```
+
+`pending.id` è obbligatorio e univoco dentro il task; `pending.role` e `pending.step` identificano il
+lavoro fermo. `pending.level` identifica **chi deve decidere adesso**, mentre `pending.round` è il giro già concesso (0=L0, 1=L1, 2=L2, 3=L3). `from` è
+il tetto effettivo prima della risposta, `observed` il consumo che ha causato l'attesa e `ceiling` il
+massimo assoluto del livello che si può concedere. La domanda e le proposte sono costruite dal motore
+con titolo del task, consumo e `limits.json`; non serve una risposta libera del worker.
+
+Ogni `proposals[]` ha sempre `id` univoco dentro il pending, `action` e i parametri necessari. Ne
+esistono **almeno due** anche quando il grant non è più possibile. Per `grant`, `to` è il tetto assoluto
+e `amount = to - from`; per `split`, `tasks` contiene già almeno due successori; per `postpone`, `task`
+è il successore differito. La proposta `resume` può essere aggiunta ma non sostituisce le alternative.
+
+`task.pending` è la domanda attiva, una alla volta. Ogni attesa resta anche nel proprio
+`steps[stepId].blockedBy = {kind:"limits", level, role, field, pending}`. Con più passi fermi, la risposta vale
+solo per `task.pending.id` e `task.pending.step`: gli altri `blockedBy` restano intatti. Il daemon promuove poi
+il prossimo pending e mantiene `waiting_decision` se resta L1/L2, altrimenti `waiting_user`. Solo quando non
+resta alcun `blockedBy.kind = "limits"` cancella `task.pending` e riporta `running`. La vista completa con
+`question`/`proposals` è quella dell'op `status` del daemon e della notifica; `engine.summarize` continua
+a esporre soltanto `{kind, label}`, quindi frontend e Telegram non devono leggerle dal summary.
+
+### `limitsGrant`
+
+Input:
+
+<!-- limits-grant-request-example -->
+```json
+{"taskId":"t1","role":"backend","level":2,"field":"stepTokens","to":16000000,"why":"Il margine completa e verifica l'ultimo test, chiudendo il task","closeTask":true}
+```
+
+Forma completa: `{taskId, role?, level, field, to?, amount?, why, closeTask?}`.
+
+- L'op pubblica ammette soltanto `level = 2`, con `pending.level = 2`: è il gesto dell'orchestratore.
+  L1 usa la funzione engine interna e L3 usa `limitsAnswer`. `role`, se presente, deve essere identico
+  a `pending.role`; se omesso viene copiato da lì. Non è possibile scegliere un ruolo arbitrario.
+  **`by` non è un input**: il daemon scrive sempre `by = "orchestrator"`; `role` è il ruolo di
+  destinazione. Il grant interno L1 registra invece il nome del manager/CTO in `playbook.escalateTo`.
+- `field` è uno di `contextTokens`, `compactions`, `stepInferences`, `stepTokens`, `taskTokens`,
+  `planInferences` e deve coincidere con `pending.field`. Il tetto del livello si calcola con
+  `effectiveLimits({level: "L" + level, role: pending.role, team: task.team})[field]`, cioè sul valore
+  **assoluto** di `levels.L<level>` con override team/ruolo. `rounds["1"]` seleziona il livello L1;
+  non si somma il valore L1 al tetto L0.
+- Senza `to`/`amount`, `to` è quel tetto assoluto. `to` è invece il tetto richiesto e `amount` è
+  l'incremento rispetto a `from`: sono mutuamente esclusivi e interi positivi. Il `to` risultante deve
+  essere maggiore di `from`, non inferiore a `observed` e non superiore al tetto assoluto del livello.
+  `amount` nella risposta e nel ledger è sempre ricalcolato come `to - from`.
+- A L2 `closeTask === true` oppure una `why` esplicita sul completamento/consegna è obbligatoria.
+  Dopo trim e lowercase, almeno le frasi esatte `serve continuare`, `continuare`, `serve più margine`,
+  `più margine`, `aumenta il limite`, `per continuare` e `ancora token` sono generiche: senza
+  `closeTask === true` l'op risponde `LIMIT_CLOSE_JUSTIFICATION_REQUIRED` e lascia il pending aperto.
+  Il filtro lessicale può essere più severo, non più permissivo; con `closeTask === true` basta `why`
+  non vuota. Se L2 non chiude sceglie split/postpone e annulla l'origine senza scrivere alcun grant.
+  A L1/L3 `closeTask` è facoltativo e non cambia il tetto.
+
+Se accettato, l'operazione è una sola transazione nel task: aggiunge a `task.grants`
+`{id, at, level, by, role, field, from, to, amount, why, round}`, memorizza il giro/tetto effettivo per
+quel campo e riporta il passo schedulabile. Cancella `task.pending` e riporta `running` solo se non
+restano altre attese limits; altrimenti promuove il prossimo pending e conserva lo stato di attesa. I
+vecchi `extraTokens` e `stepExtra` restano letti per i task esistenti; i nuovi grant non cancellano né
+riscrivono la loro storia. Ripetere lo stesso `reqId` ha la normale deduplica MQTT; un secondo grant
+senza pending non crea una seconda voce.
+
+Il tetto persistito deve arrivare ai controlli duri. `effectiveLimits` in `src/limits.mjs` resta una
+funzione pura di configurazione e **non** accetta `task`/`grants`. L'adapter `consumption.limits`
+riceve anche `{task}`, toglie `task` dalle opzioni prima di chiamare `effectiveLimits` e applica poi
+l'ultimo grant valido per `field`. Il grant per-campo ha precedenza su `round/stepExtra`, ruolo/team,
+livello e env: l'ultimo grant valido per campo sostituisce il valore effettivo base, anche quando l'env
+è più alto: nella scelta del grant vale quindi `grant > env`. Per i cinque campi non-task
+l'adapter assegna `eff[field] = grant.to`; per `taskTokens`, poiché `taskCap` aggiunge ancora il legacy
+`extraTokens`, assegna `eff.taskTokens = grant.to - legacyExtra` (sei campi, senza contare due volte la
+proroga). I campi di passo si applicano solo se `grant.role` coincide con il role del selector;
+`taskTokens` è task-wide e si applica anche con un role diverso o assente. `selectorFor` continua a
+fornire il round da `stepExtra`, senza ricalcolarlo dal grant, e `taskSelector` passa il task. Senza
+grant la precedenza legacy interna a `effectiveLimits` resta invariata e i vecchi task restano
+invariati; la validazione rifiuta comunque un nuovo `to <= from`. Un `lim` esplicito passato a
+`hardStops`, `taskCapReason`, `checkLive` o `checkTasks` riceve comunque i grant del task (tramite
+`limFor`, e in `taskCapReason` direttamente), così il tick non riapre un pending già concesso.
+
+Errori: `TASK_NOT_FOUND`, `LIMIT_PENDING_MISSING`, `LIMIT_LEVEL_EXHAUSTED`, `LIMIT_CAP_EXCEEDED`,
+`LIMIT_CLOSE_JUSTIFICATION_REQUIRED`, `LIMIT_ROLE_MISMATCH`, `LIMIT_INPUT_INVALID`. Nessun errore
+modifica stato, pending, ledger o tetti effettivi.
+
+Output (tutte le chiavi; `grant` è la voce completa del ledger e `pending` è oggetto oppure `null`):
+
+<!-- limits-grant-response-example -->
+```json
+{"taskId":"t1","status":"running","role":"backend","level":2,"field":"stepTokens","from":12000000,"to":16000000,"amount":4000000,"round":2,"grant":{"id":"g1","at":"2026-01-01T00:01:00.000Z","level":2,"by":"orchestrator","role":"backend","field":"stepTokens","from":12000000,"to":16000000,"amount":4000000,"why":"Il margine completa e verifica l'ultimo test, chiudendo il task","round":2},"pending":null}
+```
+
+### `extend`
+
+Forma completa: `{taskId, role?, field?, to?, amount?, why?, tokens?, reason?}`. `field` omesso vale
+**`taskTokens`**; gli altri valori ammessi sono `contextTokens`, `compactions`, `stepInferences`,
+`stepTokens`, `planInferences`. I vecchi `tokens`/`reason` sono alias di `amount`/`why`; `to` e
+`amount` sono mutuamente esclusivi, come pure `amount` e `tokens`. Senza `to`/`amount` si concede il
+tetto L3. `role`, se omesso, viene copiato dal pending e deve coincidere con esso. L'op è la risposta
+**utente L3**: richiede `pending.level = 3`, fissa `level = 3`, `round = 3` e `by = env.owner()`.
+Una richiesta legacy `taskTokens` con `tokens` conserva l'aritmetica additiva di `extraTokens` e i
+vecchi limiti di sicurezza (massimo 10M per volta, mai oltre il doppio del tetto base). CLI e MCP
+riusano la stessa op; non esiste un secondo algoritmo.
+
+Esito JSON, tutte le chiavi: `{taskId, status, role, level:3, field, from, to, amount, round:3,
+grant:{id, at, level:3, by, role, field, from, to, amount, why, round:3}, pending}`. `status` è
+`running` oppure `waiting_user`/`waiting_decision` se resta un'altra attesa; `pending` è oggetto o
+`null`. `amount` è sempre ricalcolato come `to - from`.
+Errori: `TASK_NOT_FOUND`, `LIMIT_PENDING_MISSING`, `LIMIT_LEVEL_EXHAUSTED`, `LIMIT_CAP_EXCEEDED`,
+`LIMIT_ROLE_MISMATCH`, `LIMIT_INPUT_INVALID`.
+
+### `orchExtend`
+
+Forma completa: `{taskId, role?, level?, field?, to?, amount?, why?, closeTask?, tokens?, reason?}`;
+se `level` è presente deve essere `2`. Campi, alias e default sono quelli di `extend`, ma l'op richiede
+`pending.level = 2`, fissa `level = 2`,
+`round = 2`, `by = "orchestrator"` e applica la stessa regola di chiusura di `limitsGrant`. È il corpo
+dell'attuale MCP `yano_extend`; una richiesta legacy `taskTokens` con `tokens` conserva l'aritmetica
+additiva e i vecchi limiti di sicurezza (massimo 10M per volta, mai oltre il doppio del tetto base).
+
+Esito JSON, tutte le chiavi: `{taskId, status, role, level:2, field, from, to, amount, round:2,
+grant:{id, at, level:2, by:"orchestrator", role, field, from, to, amount, why, round:2}, pending}`.
+`status` e `pending` seguono la regola delle attese multiple; `amount = to - from`.
+Errori: `TASK_NOT_FOUND`, `LIMIT_PENDING_MISSING`, `LIMIT_LEVEL_EXHAUSTED`, `LIMIT_CAP_EXCEEDED`,
+`LIMIT_CLOSE_JUSTIFICATION_REQUIRED`, `LIMIT_ROLE_MISMATCH`, `LIMIT_INPUT_INVALID`.
+
+### Attori, canali e campi ledger
+
+| Operazione | Livello | Chiamante/canale | `by` scritto dal daemon |
+| --- | --- | --- | --- |
+| decisione engine interna | L1 | manager/CTO del passo | nome in `playbook.escalateTo` |
+| `limitsGrant` | L2 | orchestrator, op daemon/MCP | `orchestrator` |
+| `orchExtend` / `yano_extend` | L2 | orchestrator, op daemon/MCP | `orchestrator` |
+| `extend` | L3 | utente, CLI/MCP | `env.owner()` |
+| `limitsAnswer`, azione `grant` | L3 | utente CLI | `env.owner()` |
+| `limitsAnswer`, azione `grant` | L3 | utente Telegram | `${env.owner()} da Telegram` |
+| `limitsAnswer`, azione `resume` | L2 o L3 | orchestrator a L2; utente a L3 | `orchestrator` a L2; identità del canale a L3 |
+| `limitsAnswer`, azioni `split`/`postpone` | L2 o L3 | orchestrator a L2; utente a L3 | `orchestrator` a L2; identità del canale a L3 |
+| `limitsAnswer`, azione `cancel` | L3 | utente CLI/Telegram | identità del canale |
+
+`limitsGrant`, `limitsAnswer` e `orchExtend` restano assenti da `TEAM_OPS` e host-only come `extend`:
+il gate team restituisce errore di permesso senza mutazioni. Al boundary host `payload.by` viene sempre
+ignorato/eliminato e `by` viene sovrascritto con l'identità canonica del canale prima di chiamare
+engine/op; un `by` falsificato nel JSON, in una proposta o in Telegram non raggiunge mai il ledger. La
+difesa addizionale dell'adapter può rispondere `LIMIT_INPUT_INVALID`, ma non sostituisce ignoramento e
+sovrascrittura host. In tutte le op `by` è quindi soltanto output. `role` identifica sempre il lavoro di
+destinazione e deve essere quello del pending; non identifica il chiamante. A L2 `limitsAnswer` con
+`grant` è rifiutato con `LIMIT_ROLE_MISMATCH`: serve `limitsGrant`/`orchExtend`, così la motivazione di
+chiusura non è aggirabile.
+
+### `limitsAnswer`
+
+Input: `{taskId, action, proposalId?, role?, field?, to?, amount?, why?, closeTask?, tasks?}`.
+`action` accetta **esattamente** `resume`, `grant`, `split`, `postpone`, `cancel`. `proposalId`, se
+presente, deve esistere in `pending.proposals` e avere la stessa `action`; i suoi parametri sono il
+default e un parametro esplicito non può alzare il tetto oltre quanto consentito dal livello. Senza
+`proposalId`, `split` richiede `tasks` e `postpone` riusa titolo/richiesta dell'origine.
+
+- `resume`: se il consumo è ancora oltre il tetto risponde `LIMIT_STILL_EXCEEDED` senza mutazioni o
+  notifiche. Se è rientrato, usa l'helper mirato per cancellare soltanto l'attesa attiva e non scrive
+  grant. Se ne restano altre promuove il prossimo pending e mantiene lo stato di attesa; altrimenti
+  riporta `running`.
+- `grant`: è consentito soltanto a L3, fissa `level = 3`, `round = 3` e il `by` del canale; riprende
+  secondo la stessa regola delle attese multiple. Non può invocare il percorso L2 senza motivazione.
+- `split`: richiede almeno due voci `{title, description?}` con titoli non vuoti; crea i successori con
+  la normale `create`, registra `followupIds` sull'origine e annulla l'origine.
+- `postpone`: crea un successore con lo stesso obiettivo, registra `followupIds` e annulla l'origine;
+  non cancella file/worktree e non introduce uno scheduler nuovo.
+
+Per entrambe, ogni `create` riceve `project` assoluto, `team` e identificatore `playbook` dell'origine,
+che `create` valida di nuovo; titolo e descrizione vengono dalla proposta, con l'obiettivo originale come
+default di `postpone`. Non copia `port` né `worktree`: la normale `create` riserva una porta e un worktree
+nuovi per ciascun successore, senza condividerli con l'origine. L'ordine è create-prima/cancel-dopo: solo
+dopo la creazione riuscita di tutti i successori una sola transazione salva `followupIds`, toglie il
+pending e annulla l'origine. Se una creazione o la transazione fallisce, l'origine resta in attesa e i
+successori già creati vengono annullati come compensazione: niente origine annullata senza successori e
+niente doppia esecuzione parziale.
+- `cancel`: annulla soltanto l'origine.
+
+`split`, `postpone` e `cancel` non scrivono `task.grants`, non cambiano i tetti effettivi, impostano
+`task.pending = null` e impediscono qualunque nuovo dispatch dell'origine. I successori partono dai
+tetti configurati, senza ereditare il grant rifiutato.
+
+Output di `resume`, tutte le chiavi: `{taskId, status, action:"resume", grant:null, pending}`;
+`status` è `running`, `waiting_decision` o `waiting_user`, e `pending` è oggetto o `null`.
+Output di `grant`, tutte le chiavi: `{taskId, status, action:"grant", role, level:3, field, from, to,
+amount, round:3, grant:{id, at, level:3, by, role, field, from, to, amount, why, round:3}, pending}`.
+Output di chiusura, tutte le chiavi: `{taskId, status:"cancelled", action, grant:null, pending:null,
+followupIds}`; per `cancel`, `followupIds = []`.
+Errori: `TASK_NOT_FOUND`, `LIMIT_PENDING_MISSING`, `LIMIT_LEVEL_EXHAUSTED`, `LIMIT_CAP_EXCEEDED`,
+`LIMIT_ROLE_MISMATCH`, `LIMIT_INPUT_INVALID`, `LIMIT_PROPOSAL_INVALID`, `LIMIT_SPLIT_INVALID`,
+`LIMIT_STILL_EXCEEDED`.
+
+### Errori stabili
+
+| `code` | Condizione |
+| --- | --- |
+| `TASK_NOT_FOUND` | `taskId` inesistente |
+| `LIMIT_PENDING_MISSING` | nessun `pending.kind = "limits"` aperto |
+| `LIMIT_LEVEL_EXHAUSTED` | si chiede un livello oltre L3, oppure un ulteriore margine quando il giro L3 è già consumato |
+| `LIMIT_CAP_EXCEEDED` | `to`/`amount` produce un tetto oltre il livello, non maggiore di `from`, o inferiore a `observed` |
+| `LIMIT_CLOSE_JUSTIFICATION_REQUIRED` | grant L2 senza chiusura dichiarata e motivata |
+| `LIMIT_ROLE_MISMATCH` | `role`/`field` diversi da quelli del pending, o livello non coerente con chi deve decidere |
+| `LIMIT_INPUT_INVALID` | campo sconosciuto, numero/livello/azione non valido, `to` e `amount` insieme, `why` mancante |
+| `LIMIT_PROPOSAL_INVALID` | `proposalId` assente dal pending o in conflitto con `action` |
+| `LIMIT_SPLIT_INVALID` | `split` con meno di due successori validi |
+| `LIMIT_STILL_EXCEEDED` | `resume` mentre il consumo è ancora oltre il tetto effettivo |
+
+Gli errori non cancellano il pending, non scrivono grant e non cambiano stato o tetti. In particolare UI e Telegram possono
+mostrare rispettivamente «nessuna domanda da rispondere», «livello esaurito: dividi/posticipa» e
+«margine troppo alto» senza interpretare il testo libero.
