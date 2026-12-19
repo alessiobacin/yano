@@ -343,3 +343,16 @@ test("parallelo: limitsShow copre soglie e campi paralleli con descrizioni", () 
   setParallelLimit("maxParallelOverlapping", 3);
   assert.equal(limitsShow().parallel.maxParallelOverlapping.value, 3);
 });
+
+test("file utente precedente a parallel: i campi mancanti vengono dal template, il file non si riscrive", () => {
+  freshHome();
+  const old = structuredClone(template);
+  delete old.parallel;
+  for (const n of ["maxParallelGlobal", "maxParallelSameProject", "maxParallelOverlapping"]) delete old.fields[n];
+  writeActive(old);
+  const before = fs.readFileSync(activeFile(), "utf8");
+  const cfg = limitsConfig();
+  assert.deepEqual(cfg.parallel, template.parallel);
+  assert.equal(cfg.fields.maxParallelGlobal.default, template.fields.maxParallelGlobal.default);
+  assert.equal(fs.readFileSync(activeFile(), "utf8"), before);
+});

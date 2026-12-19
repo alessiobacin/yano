@@ -256,7 +256,26 @@ function readActiveUnlocked(file) {
   } catch (err) {
     fail(`limits.json non valido (JSON): ${err.message}`);
   }
-  return validateConfig(raw);
+  return validateConfig(migrateMissing(raw));
+}
+
+// File dell'utente scritto prima di un campo nuovo del template (es. parallel): i campi mancanti si
+// riempiono dal template, senza toccare quelli presenti e senza riscrivere il file.
+function migrateMissing(raw) {
+  if (!isPlain(raw)) return raw;
+  let tpl = null;
+  try {
+    tpl = readTemplate();
+  } catch {
+    return raw;
+  }
+  if (raw.parallel === undefined && tpl.parallel !== undefined) raw.parallel = structuredClone(tpl.parallel);
+  if (isPlain(raw.fields)) {
+    for (const name of ["maxParallelGlobal", "maxParallelSameProject", "maxParallelOverlapping"]) {
+      if (raw.fields[name] === undefined && tpl.fields[name] !== undefined) raw.fields[name] = structuredClone(tpl.fields[name]);
+    }
+  }
+  return raw;
 }
 
 function writeAtomic(target, textBody) {
