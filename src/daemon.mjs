@@ -2188,6 +2188,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
   // Un cambio per convenienza aspetta che nessun task giri: a metà lavoro si perderebbe la cache.
   let pendingUpgrade = false;
+  let pendingUpgradeSince = 0;
   // Anche senza nuovi eventi (il passo che falliva può essere fermo in attesa del watchdog): ogni minuto
   // i modelli congelati nei task in corso si provano, e uno che non risponde entra nel failover.
   let lastTaskProbe = 0;
@@ -2442,7 +2443,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       const current = valid?.levels ?? declared;
       const broken = [current.orchestrator, current.manager, current.advisor, ...current.workers].filter(Boolean).some((m) => !up(m));
-      if (stateKey(desired) !== was && !broken && [...tasks.values()].some((t) => t.status === "running")) {
+      // Si aspetta solo per un miglioramento di comodo. Uscire da un ripiego (modelli sostituiti, un solo
+      // modello per tutti, niente advisor) non aspetta: con la coda sempre piena "la fine dei task" non arriva
+      // mai (19/12: 5 ore su un solo modello). Anche un'attesa oltre 30 minuti si chiude.
+      const degraded = !!(valid && (valid.mode || (valid.swaps ?? []).length));
+      const waitedTooLong = pendingUpgrade && Date.now() - pendingUpgradeSince > 30 * 60_000;
+      if (stateKey(desired) !== was && !broken && !degraded && !waitedTooLong && [...tasks.values()].some((t) => t.status === "running")) {
+        if (!pendingUpgrade) pendingUpgradeSince = Date.now();
         if (!pendingUpgrade) log(`fallback modelli: cambio pronto (${swapText(desired.swaps) || "ritorno ai dichiarati"}), aspetto la fine dei task`);
         pendingUpgrade = true;
         return r;
