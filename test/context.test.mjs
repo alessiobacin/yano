@@ -151,6 +151,20 @@ test("modelli senza finestra nota non hanno override; soglia più bassa sposta t
   assert.equal(compactionFor([{ id: "grande", contextWindow: 1_000_000 }], 1_500_000).modelOverrides, undefined);
 });
 
+test("file attivo con soglia oltre la finestra: ricade sul template, compattazione accesa", () => {
+  withConfig((f) => { f.contextTokens.levels.L0 = 2000000; f.contextTokens.default = 2000000; });
+  withEnv(undefined, () => {
+    const d = template.fields.contextTokens.default;
+    assert.equal(compactTokens(), d, "soglia oltre la finestra degrada sul template, mai oltre il tetto");
+    assert.ok(compactTokens() <= 1000000);
+    assert.equal(compactionFor([{ id: "grande", contextWindow: 1000000 }]).reserveTokens, 1000000 - d);
+    assert.equal(mustForceCompaction({ tokens: 900000, threshold: compactTokens(), last: 0, now: 120000 }), true, "rete di sicurezza accesa");
+    // Esplicito valido o env valida non interrogano il selettore: soglia restituita senza lancio.
+    assert.equal(compactTokens(45000, { role: "../x" }), 45000);
+    withEnv("91000", () => assert.equal(compactTokens(undefined, { role: "../x" }), 91000));
+  });
+});
+
 test("file attivo corrotto o illeggibile: la soglia degrada sul template, la compattazione resta accesa", () => {
   withEnv(undefined, () => {
     fs.writeFileSync(activeFile(), "NON-JSON{", { mode: 0o600 });
