@@ -103,6 +103,7 @@ export function boxEnv(team, secrets) {
     YANO_MQTT_PASSWORD: secrets.mqtt[team],
     YANO_TOPICS: `yano/teams/${team}`,
     YANO_HOME: "/home/node/.yano",
+    YANO_TEAM: team,
     YANO_MEMORY_URL: `http://host.docker.internal:${PORT}/memory`,
     YANO_TEAM_TOKEN: secrets.gateway[team],
     YANO_CODE_URL: `http://host.docker.internal:${PORT}/code`,

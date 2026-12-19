@@ -168,14 +168,29 @@ export default async function (pi: ExtensionAPI) {
   // Se il contesto supera di un quarto la soglia, compatta l'estensione; l'esito va in ~/.yano/compaction.log.
   let lastForced = 0;
   const forceCompaction = (_event: any, context: any) => {
+    const note = (m: string) => { try { fs.appendFileSync(path.join(process.env.YANO_HOME ?? path.join(os.homedir(), ".yano"), "compaction.log"), `${new Date().toISOString()} ${me} ${m}\n`); } catch {} };
     try {
       const tokens = context?.getContextUsage?.()?.tokens;
-      if (!mustForceCompaction({ tokens, threshold: compactTokens(), last: lastForced })) return;
+      // Soglia dal file attivo: ruolo e team arrivano dall'ambiente, il giro dal passo in corso.
+      const selector: any = {};
+      if (process.env.YANO_ROLE) selector.role = process.env.YANO_ROLE;
+      if (process.env.YANO_TEAM) selector.team = process.env.YANO_TEAM;
+      if (Number.isInteger(stepContext?.round)) selector.round = stepContext.round;
+      let threshold: number;
+      try {
+        threshold = compactTokens(undefined, selector);
+      } catch (err: any) {
+        // Ruolo/team malformati nell'ambiente non devono spegnere la rete di sicurezza in silenzio.
+        note(`soglia non calcolata (${err?.message ?? err}): uso la configurazione senza selettore`);
+        threshold = compactTokens(undefined, {});
+      }
+      if (!mustForceCompaction({ tokens, threshold, last: lastForced })) return;
       lastForced = Date.now();
-      const note = (m: string) => { try { fs.appendFileSync(path.join(process.env.YANO_HOME ?? path.join(os.homedir(), ".yano"), "compaction.log"), `${new Date().toISOString()} ${me} ${m}\n`); } catch {} };
       note(`contesto a ${tokens} token: compattazione forzata`);
       context.compact({ onComplete: () => note("compattazione riuscita"), onError: (e: any) => note(`compattazione fallita: ${e?.message ?? e}`) });
-    } catch {}
+    } catch (err: any) {
+      note(`errore rete di sicurezza: ${err?.message ?? err}`);
+    }
   };
   pi.on("turn_end", async (event: any, context: any) => forceCompaction(event, context));
   pi.on("agent_settled", async (event: any, context: any) => forceCompaction(event, context));
