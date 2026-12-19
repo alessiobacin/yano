@@ -131,6 +131,25 @@ export function parseMemory(argv) {
   };
 }
 
+const CHAT = { flags: { "--after": true, "--wait": true, "--json": false } };
+
+export function parseChat(argv) {
+  const [action, ...rest] = argv;
+  if (action !== "send" && action !== "read") throw uso('yano chat send "testo" | yano chat read [--after N] [--wait S] [--json]');
+  const { values, positional } = splitArgs(rest, CHAT);
+  if (action === "send") {
+    if (positional.length !== 1 || !positional[0].trim() || Object.keys(values).length) throw uso('yano chat send "testo"');
+    return { action, text: positional[0] };
+  }
+  if (positional.length) throw uso("yano chat read [--after N] [--wait S] [--json]");
+  const num = (v) => (v === undefined ? undefined : v.trim() === "" ? NaN : Number(v));
+  const after = num(values["--after"]) ?? 0;
+  if (!Number.isInteger(after) || after < 0) throw uso("--after N (intero >= 0)");
+  const wait = num(values["--wait"]) ?? 0;
+  if (!Number.isFinite(wait) || wait < 0) throw uso("--wait S (numero >= 0)");
+  return { action, after, wait: Math.min(wait, 60), json: values["--json"] === true };
+}
+
 // `yano model task <task>` (v38): rapporto, oppure il cambio dei controlli di quel task.
 const MODEL_TASK = { flags: { "--control": true } };
 
@@ -227,6 +246,7 @@ export const SPECS = {
   shots: { flags: {} },
   status: { flags: {} },
   queue: { flags: { "--all": false, "--after": true, "--design": true, "--needs-user": false, "--parallel": false, "--dev": true, "--replaces": true } },
+  chat: CHAT,
   analyst: { flags: { "--date": true } },
   update: { flags: {} },
   celeris: CELERIS,
