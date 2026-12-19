@@ -81,14 +81,6 @@
     },
     {
       "by": "security",
-      "file": "src/scan.mjs",
-      "line": 162,
-      "reason": "falso positivo dimostrato: la regola scatta sul suo stesso codice (la riga contiene solo la regex del controllo), non su un header reale in produzione",
-      "rule": "cors-aperto",
-      "tool": "yano"
-    },
-    {
-      "by": "security",
       "file": "test/scan.test.mjs",
       "line": 137,
       "reason": "falso positivo dimostrato: fixture di test per la regola del controllo proprio, non header di produzione (gateway e mcp non impostano quell'header)",
@@ -97,8 +89,40 @@
     },
     {
       "by": "security",
+      "file": "broker/test/mfa-login.test.mjs",
+      "line": 70,
+      "reason": "falso positivo dimostrato: fixture di test che elenca indirizzi rifiutati da isTailnetAddress, nessun servizio in ascolto",
+      "rule": "ascolto-0.0.0.0",
+      "tool": "yano"
+    },
+    {
+      "by": "security",
+      "file": "broker/test/release.test.mjs",
+      "line": 51,
+      "reason": "falso positivo dimostrato: fixture di test che simula output di ss, nessun servizio in ascolto",
+      "rule": "ascolto-0.0.0.0",
+      "tool": "yano"
+    },
+    {
+      "by": "security",
+      "file": "test/statuspage.test.mjs",
+      "line": 98,
+      "reason": "falso positivo dimostrato: test che avvia il server demo su 0.0.0.0 per errore atteso di validazione, non servizio di produzione",
+      "rule": "ascolto-0.0.0.0",
+      "tool": "yano"
+    },
+    {
+      "by": "security",
+      "file": "test/suite-isolation.test.mjs",
+      "line": 90,
+      "reason": "falso positivo dimostrato: la riga è un commento con una stringa fixture, non apre nulla",
+      "rule": "ascolto-0.0.0.0",
+      "tool": "yano"
+    },
+    {
+      "by": "security",
       "file": "src/scan.mjs",
-      "line": 182,
+      "line": 184,
       "reason": "falso positivo dimostrato: la riga è il codice del controllo stesso (la regex letterale /access-control-allow-origin/i), non un header inviato in produzione; nessun servizio yano imposta Access-Control-Allow-Origin con credenziali e il gateway ascolta solo su 127.0.0.1 con auth per team e rotte memory whitelistate",
       "rule": "cors-aperto",
       "tool": "yano"
