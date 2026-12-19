@@ -1,16 +1,36 @@
-// Soglia di compattazione (50k) e impostazioni pi che la applicano, dentro e fuori i container.
-import test from "node:test";
+// Soglia di compattazione dalle soglie configurate (config/limits.json) e impostazioni pi che la applicano.
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
+// HOME, YANO_HOME e TMPDIR finti, decisi prima dell'import: mai toccare ~/.yano o ~/.ssh veri.
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-ctx-"));
-process.env.YANO_HOME = path.join(tmp, "home");
-// Anche la home dell'utente è finta: sul Mac ~/.pi/agent/models.json cambierebbe le impostazioni attese.
+process.env.TMPDIR = path.join(tmp, "tmp");
 process.env.HOME = path.join(tmp, "utente");
+process.env.YANO_HOME = path.join(tmp, "home");
+for (const dir of [process.env.TMPDIR, process.env.HOME, process.env.YANO_HOME]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 
-const { DEFAULT_TOKENS, compactTokens, compactionFor, agentSettings, readModels, effectiveThreshold } = await import("../src/context.mjs");
+const templateFile = fileURLToPath(new URL("../config/limits.json", import.meta.url));
+const template = JSON.parse(fs.readFileSync(templateFile, "utf8"));
+const activeFile = () => path.join(process.env.YANO_HOME, "limits.json");
+const writeActive = (cfg, home = process.env.YANO_HOME) => {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "limits.json"), JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+};
+// Copia del template nel file attivo temporaneo; `mutate(fields)` la modifica per il singolo test.
+const withConfig = (mutate = () => {}) => {
+  const cfg = structuredClone(template);
+  mutate(cfg.fields);
+  writeActive(cfg);
+  return cfg;
+};
+
+const { compactTokens, compactionFor, agentSettings, readModels, effectiveThreshold } = await import("../src/context.mjs");
+
+beforeEach(() => withConfig());
 
 const withEnv = (value, run) => {
   const old = process.env.YANO_CONTEXT_TOKENS;
@@ -22,14 +42,71 @@ const withEnv = (value, run) => {
   }
 };
 
-test("soglia: default 50000, si cambia da YANO_CONTEXT_TOKENS, valori senza senso tornano al default", () => {
-  assert.equal(DEFAULT_TOKENS, 50000);
-  withEnv(undefined, () => assert.equal(compactTokens(), 50000));
+test("nessun DEFAULT_TOKENS: la soglia arriva dal file attivo, non da un numero nel codice", async () => {
+  const context = await import("../src/context.mjs");
+  assert.equal("DEFAULT_TOKENS" in context, false, "DEFAULT_TOKENS non deve esistere più");
+  const src = fs.readFileSync(fileURLToPath(new URL("../src/context.mjs", import.meta.url)), "utf8");
+  assert.doesNotMatch(src, /DEFAULT_TOKENS/);
+  assert.doesNotMatch(src, /50000|80000/, "nessuna soglia di fallback scritta nel codice");
+  withEnv(undefined, () => assert.equal(compactTokens(), template.fields.contextTokens.default));
+  // Il valore del file attivo si vede subito.
+  withConfig((f) => { f.contextTokens.levels.L0 = 42000; f.contextTokens.default = 42000; });
+  withEnv(undefined, () => assert.equal(compactTokens(), 42000));
+  // Il default segue il livello segnato come default, non solo L0.
+  withConfig((f) => { f.contextTokens.levels.L2 = 62000; f.contextTokens.default = 62000; });
+  withEnv(undefined, () => assert.equal(compactTokens(), 62000));
+});
+
+test("soglia: esplicito valido vince; env validi vincono sul configurato; valori senza senso tornano al configurato", () => {
+  withConfig((f) => { f.contextTokens.levels.L0 = 42000; f.contextTokens.default = 42000; });
+  // Esplicito valido: vince su env e config e non legge né crea il file attivo.
+  const missingHome = path.join(tmp, "home-senza-file");
+  const oldHome = process.env.YANO_HOME;
+  process.env.YANO_HOME = missingHome;
+  try {
+    withEnv("90000", () => {
+      assert.equal(compactTokens("45000"), 45000);
+      assert.equal(compactTokens(45000), 45000);
+    });
+    assert.equal(fs.existsSync(path.join(missingHome, "limits.json")), false, "nessun file creato per un valore esplicito");
+  } finally { process.env.YANO_HOME = oldHome; }
+  // Env validi: vincono sul configurato.
   withEnv("90000", () => assert.equal(compactTokens(), 90000));
   withEnv("120000", () => assert.equal(compactTokens(), 120000));
-  for (const bad of ["0", "-1", "abc", "", "12000.5", "1e3", " "]) withEnv(bad, () => assert.equal(compactTokens(), 50000, bad));
-  // Un valore passato a mano vale più dell'ambiente: così i test non dipendono dal Mac.
-  withEnv("90000", () => assert.equal(compactTokens("45000"), 45000));
+  // Espliciti non validi: tornano al configurato (non a un numero nel codice).
+  withEnv(undefined, () => {
+    for (const bad of ["0", "-1", "abc", "", "12000.5", "1e3", " ", 0, -5, 1.5, null]) assert.equal(compactTokens(bad), 42000, String(bad));
+  });
+  // Env non validi: tornano al configurato.
+  for (const bad of ["0", "-1", "abc", "", "12000.5", "1e3", " "]) withEnv(bad, () => assert.equal(compactTokens(), 42000, bad));
+});
+
+test("selettore {role, team, round}: round sceglie il livello, team > ruolo > livello, env batte il selettore", () => {
+  withConfig((f) => {
+    f.contextTokens.roles = { backend: { L0: 33000, L1: 34000, L2: 35000, L3: 36000 } };
+    f.contextTokens.teams = { dev: { L0: 41000, L1: 42000, L2: 43000, L3: 44000 } };
+  });
+  withEnv(undefined, () => {
+    assert.equal(compactTokens(undefined, { round: 0 }), 50000);
+    assert.equal(compactTokens(undefined, { round: 1 }), 75000);
+    assert.equal(compactTokens(undefined, { role: "backend" }), 33000);
+    assert.equal(compactTokens(undefined, { role: "backend", round: 2 }), 35000);
+    assert.equal(compactTokens(undefined, { team: "dev", role: "backend", round: 1 }), 42000, "il team vince sul ruolo");
+    assert.equal(compactTokens(undefined, { team: "ignoto", role: "backend", round: 3 }), 36000, "team senza override torna al ruolo");
+    assert.equal(compactTokens(undefined, {}), 50000);
+    assert.equal(compactTokens(), 50000);
+    // Il giro reale cresce oltre i livelli configurati (maxRounds, escalation, merge): si ferma all'ultimo
+    // livello, non lancia. Un throw qui spegnerebbe in silenzio la rete di sicurezza dell'estensione.
+    assert.equal(compactTokens(undefined, { round: 4 }), 150000, "round oltre i livelli: resta al livello L3");
+    assert.equal(compactTokens(undefined, { round: 7 }), 150000);
+    assert.equal(compactTokens(undefined, { role: "backend", round: 9 }), 36000, "clamp del round dentro il ruolo");
+    assert.equal(compactTokens(undefined, { round: -1 }), 50000, "round negativo: livello L0");
+  });
+  withEnv("91000", () => assert.equal(compactTokens(undefined, { team: "dev", role: "backend", round: 2 }), 91000));
+  withEnv(undefined, () => {
+    const bad = [{ role: "../x" }, { team: "a b" }, { role: "__proto__" }, { round: 1.5 }, { round: "x" }, { sconosciuto: 1 }, "x", [], 42];
+    for (const sel of bad) assert.throws(() => compactTokens(undefined, sel), `selettore non valido accettato: ${JSON.stringify(sel)}`);
+  });
 });
 
 test("pi compatta sopra la soglia anche con finestre enormi; le finestre piccole restano sotto", () => {
@@ -55,20 +132,55 @@ test("modelli senza finestra nota non hanno override; soglia più bassa sposta t
   assert.equal(compactionFor([{ id: "grande", contextWindow: 1_000_000 }], 1_500_000).modelOverrides, undefined);
 });
 
+test("compactionFor e agentSettings seguono il valore attivo; reserve, finestre e riassunto invariati", () => {
+  const base = { defaultProvider: "llmproxy", defaultModel: "llmproxy", quietStartup: true };
+  const models = [{ id: "grande", contextWindow: 1_000_000 }, { id: "piccolo", contextWindow: 128_000 }];
+  withEnv(undefined, () => {
+    const before = compactionFor(models);
+    assert.equal(before.reserveTokens, 1_000_000 - template.fields.contextTokens.default);
+    assert.deepEqual(before.modelOverrides, {
+      "llmproxy/grande": { reserveTokens: 1_000_000 - template.fields.contextTokens.default },
+      "llmproxy/piccolo": { reserveTokens: 128_000 - template.fields.contextTokens.default },
+    });
+    // Modifica del file attivo: reserveTokens segue, il resto del blocco resta com'era.
+    withConfig((f) => { f.contextTokens.levels.L0 = 42000; f.contextTokens.default = 42000; });
+    const after = compactionFor(models);
+    assert.equal(after.reserveTokens, 1_000_000 - 42000);
+    assert.deepEqual(after.modelOverrides, {
+      "llmproxy/grande": { reserveTokens: 1_000_000 - 42000 },
+      "llmproxy/piccolo": { reserveTokens: 128_000 - 42000 },
+    });
+    assert.equal(after.enabled, true);
+    assert.equal(after.keepRecentTokens, 20000);
+    assert.equal(after.summaryMaxTokens, 8000);
+    const s = agentSettings(base, models);
+    assert.deepEqual({ ...s, compaction: undefined }, { ...base, compaction: undefined });
+    assert.equal(s.compaction.reserveTokens, 1_000_000 - 42000);
+    assert.equal(s.compaction.modelOverrides["llmproxy/grande"].reserveTokens, 1_000_000 - 42000);
+    // La soglia esplicita continua a vincere sul file attivo.
+    assert.deepEqual(compactionFor(models, 300000).modelOverrides, { "llmproxy/grande": { reserveTokens: 700000 } });
+    assert.equal(agentSettings(base, models, 300000).compaction.reserveTokens, 700000);
+    // Finestra piccola: nessun override quando la soglia non lascia spazio alla risposta.
+    assert.equal(compactionFor([{ id: "piccolo", contextWindow: 128_000 }], 120000).modelOverrides, undefined);
+  });
+});
+
 test("le impostazioni dell'agente conservano il resto del file e si riscrivono uguali", () => {
   const base = { defaultProvider: "llmproxy", defaultModel: "llmproxy", quietStartup: true };
   const models = [{ id: "grande", contextWindow: 1_000_000 }];
-  const once = agentSettings(base, models);
-  const twice = agentSettings(once, models);
-  assert.deepEqual(twice, once);
-  assert.deepEqual(JSON.parse(JSON.stringify(twice)), once);
-  assert.deepEqual({ ...once, compaction: undefined }, { ...base, compaction: undefined });
-  assert.equal(once.compaction.modelOverrides["llmproxy/grande"].reserveTokens, 950000);
-  // Un blocco compaction vecchio (soglia diversa) viene sostituito, non duplicato.
-  const stale = agentSettings({ ...base, compaction: { modelOverrides: { "llmproxy/vecchio": { reserveTokens: 1 } } } }, models);
-  assert.deepEqual(Object.keys(stale.compaction.modelOverrides), ["llmproxy/grande"]);
-  // Senza modelli si scrive comunque il blocco: la soglia vale anche per i modelli aggiunti dopo.
-  assert.equal(agentSettings(base, []).compaction.enabled, true);
+  withEnv(undefined, () => {
+    const once = agentSettings(base, models);
+    const twice = agentSettings(once, models);
+    assert.deepEqual(twice, once);
+    assert.deepEqual(JSON.parse(JSON.stringify(twice)), once);
+    assert.deepEqual({ ...once, compaction: undefined }, { ...base, compaction: undefined });
+    assert.equal(once.compaction.modelOverrides["llmproxy/grande"].reserveTokens, 950000);
+    // Un blocco compaction vecchio (soglia diversa) viene sostituito, non duplicato.
+    const stale = agentSettings({ ...base, compaction: { modelOverrides: { "llmproxy/vecchio": { reserveTokens: 1 } } } }, models);
+    assert.deepEqual(Object.keys(stale.compaction.modelOverrides), ["llmproxy/grande"]);
+    // Senza modelli si scrive comunque il blocco: la soglia vale anche per i modelli aggiunti dopo.
+    assert.equal(agentSettings(base, []).compaction.enabled, true);
+  });
 });
 
 test("i modelli si leggono da models.json, anche quando il file non c'è", () => {
@@ -110,14 +222,16 @@ test("la soglia finisce nelle impostazioni degli agenti sull'host, una volta sol
 test("la soglia finisce nelle impostazioni degli agenti nel container", async () => {
   const box = await import("../src/box.mjs");
   const models = [{ id: "grande", contextWindow: 1_000_000 }];
-  const host = JSON.parse(box.piSettings(models));
-  assert.deepEqual(host.providers, undefined);
-  assert.equal(host.defaultProvider, "llmproxy");
-  assert.equal(host.quietStartup, true);
-  assert.equal(host.compaction.modelOverrides["llmproxy/grande"].reserveTokens, 950000);
-  // Senza modelli non si inventa nessun override per modello, ma la soglia globale c'è lo stesso.
-  assert.equal(JSON.parse(box.piSettings([])).compaction.modelOverrides, undefined);
-  assert.equal(JSON.parse(box.piSettings([])).compaction.reserveTokens, 950000);
+  withEnv(undefined, () => {
+    const host = JSON.parse(box.piSettings(models));
+    assert.deepEqual(host.providers, undefined);
+    assert.equal(host.defaultProvider, "llmproxy");
+    assert.equal(host.quietStartup, true);
+    assert.equal(host.compaction.modelOverrides["llmproxy/grande"].reserveTokens, 950000);
+    // Senza modelli non si inventa nessun override per modello, ma la soglia globale c'è lo stesso.
+    assert.equal(JSON.parse(box.piSettings([])).compaction.modelOverrides, undefined);
+    assert.equal(JSON.parse(box.piSettings([])).compaction.reserveTokens, 950000);
+  });
 });
 
 test("l'id di sessione verso la cache: solo caratteri ammessi, lunghezza limitata, altrimenti niente", async () => {
@@ -135,14 +249,37 @@ test("REGRESSIONE: gli agenti partono col nome vero del modello, la soglia vale 
   // pi non conosce "z-ai/glm-5.3-flash-free": ne costruisce uno con la finestra del provider (1M) e,
   // senza reserveTokens globale, compatta solo a ~984k. I dati reali: contesti fino a 900k, 3 compattazioni.
   const models = [{ id: "llmproxy", contextWindow: 1_000_000 }];
-  const c = compactionFor(models);
-  assert.equal(c.reserveTokens, 950000);
-  // Senza il globale pi userebbe il suo default (finestra - 16384 ≈ 984k): il bug osservato.
-  assert.equal(effectiveThreshold(1_000_000), 900000);
-  assert.equal(1_000_000 - c.reserveTokens, DEFAULT_TOKENS);
-  // Senza models.json si assume la finestra di llmproxy: il globale c'è comunque.
-  assert.equal(compactionFor([]).reserveTokens, 1_000_000 - DEFAULT_TOKENS);
-  // Soglia impossibile (non lascia spazio alla risposta): nessun globale, vale il default di pi.
-  assert.equal(compactionFor([], 990_000).reserveTokens, undefined);
-  assert.equal(agentSettings({}, []).compaction.reserveTokens, 950000);
+  const configured = template.fields.contextTokens.default;
+  withEnv(undefined, () => {
+    const c = compactionFor(models);
+    assert.equal(c.reserveTokens, 1_000_000 - configured);
+    // Senza il globale pi userebbe il suo default (finestra - 16384 ≈ 984k): il bug osservato.
+    assert.equal(effectiveThreshold(1_000_000), 900000);
+    assert.equal(1_000_000 - c.reserveTokens, configured);
+    // Senza models.json si assume la finestra di llmproxy: il globale c'è comunque.
+    assert.equal(compactionFor([]).reserveTokens, 1_000_000 - configured);
+    // Soglia impossibile (non lascia spazio alla risposta): nessun globale, vale il default di pi.
+    assert.equal(compactionFor([], 990_000).reserveTokens, undefined);
+    assert.equal(agentSettings({}, []).compaction.reserveTokens, 1_000_000 - configured);
+  });
+});
+
+test("extension/yano.ts: la rete di sicurezza usa ruolo/team dall'ambiente e giro, senza file di task o segreti", () => {
+  const src = fs.readFileSync(fileURLToPath(new URL("../extension/yano.ts", import.meta.url)), "utf8");
+  const start = src.indexOf("const forceCompaction");
+  const end = src.indexOf('pi.on("turn_end"', start);
+  assert.ok(start > 0 && end > start, "forceCompaction presente");
+  const block = src.slice(start, end);
+  assert.match(block, /process\.env\.YANO_ROLE/);
+  assert.match(block, /process\.env\.YANO_TEAM/);
+  assert.match(block, /stepContext\?\.round/);
+  assert.match(block, /compactTokens\(undefined,\s*selector\)/);
+  assert.doesNotMatch(block, /readFileSync|readdirSync|readFile\(|import\(|require\(|openSync/, "nessuna lettura di file dalla HOME reale");
+  assert.doesNotMatch(block, /YANO_TEAM_TOKEN|YANO_VAULT_TOKEN|YANO_MQTT_PASSWORD|SECRET/, "nessun segreto letto");
+  // Nessuna nuova dipendenza: import statici noti e solo moduli del progetto per quelli dinamici.
+  const staticImports = [...src.matchAll(/^import\s+(?:type\s+)?[^;]*?from\s+"([^"]+)"/gm)].map((m) => m[1]).sort();
+  assert.deepEqual(staticImports, ["@earendil-works/pi-coding-agent", "node:fs", "node:os", "node:path", "node:url", "typebox"]);
+  const dynamic = [...src.matchAll(/path\.join\(process\.env\.YANO_ROOT!, "([^"]+)", "([^"]+)"\)/g)].map((m) => `${m[1]}/${m[2]}`);
+  assert.ok(dynamic.includes("src/context.mjs"));
+  assert.ok(dynamic.every((p) => /^src\/[a-z0-9-]+\.mjs$/.test(p)), dynamic.join(","));
 });

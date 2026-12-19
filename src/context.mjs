@@ -1,18 +1,23 @@
 // Contesto delle inferenze: quando pi deve compattare, e le impostazioni che lo dicono.
 // Solo calcolo: nessun LLM, nessun effetto fuori dai file che riceve.
 import fs from "node:fs";
+import { effectiveLimits } from "./limits.mjs";
 
-// 80k: ogni inferenza rilegge tutto il contesto; i dati reali (2,7 miliardi di token letti dalla cache) lo pagano.
-export const DEFAULT_TOKENS = 50000;
 // La finestra che pi attribuisce a un modello che non conosce: quella del provider llmproxy.
 export const DEFAULT_WINDOW = 1000000;
 // Il minimo che pi tiene da parte per la risposta: sotto, la soglia scenderebbe troppo.
 export const RESERVE = 16384;
 
-// La soglia configurabile: YANO_CONTEXT_TOKENS se è un intero positivo scritto in cifre, altrimenti 80000.
-export function compactTokens(value = process.env.YANO_CONTEXT_TOKENS) {
+// La soglia configurabile: un intero positivo esplicito (numero o cifre) vince; altrimenti il valore
+// configurato, cioè config/limits.json col file attivo di YANO_HOME e la sua env (vedi src/limits.mjs).
+export function compactTokens(value = process.env.YANO_CONTEXT_TOKENS, selector = {}) {
   const n = typeof value === "number" ? value : /^\s*\d+\s*$/.test(String(value ?? "")) ? Number(value) : NaN;
-  return Number.isInteger(n) && n > 0 ? n : DEFAULT_TOKENS;
+  if (Number.isInteger(n) && n > 0) return n;
+  const opts = selector && typeof selector === "object" && !Array.isArray(selector) ? { ...selector } : selector;
+  // Il giro reale cresce oltre i livelli del template (maxRounds, escalation, merge): si ferma a L0..L3
+  // invece di lanciare, altrimenti la rete di sicurezza dell'estensione resterebbe muta.
+  if (opts && typeof opts === "object" && Number.isInteger(opts.round)) opts.round = Math.max(0, Math.min(3, opts.round));
+  return effectiveLimits(opts ?? {}).contextTokens;
 }
 
 // Blocco "compaction" di pi. La soglia si ottiene con reserveTokens = finestra - soglia:
