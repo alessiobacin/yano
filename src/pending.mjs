@@ -6,7 +6,7 @@ import { HOME, readJson } from "./config.mjs";
 import { redact as diaryRedact } from "./diary.mjs";
 import { addUsage, emptyUsage, managerUse } from "./usage.mjs";
 
-const ORDER = ["review", "approval", "scan", "credentials", "question", "blocked", "queue"];
+const ORDER = ["review", "approval", "overlap", "scan", "credentials", "question", "blocked", "queue"];
 const CLOSED = new Set(["review_pending", "done", "cancelled"]);
 export const KIND_LABEL = {
   approval: "autorizzazione",
@@ -16,6 +16,7 @@ export const KIND_LABEL = {
   blocked: "bloccato",
   review: "verifica",
   queue: "coda",
+  overlap: "sovrapposizione",
 };
 
 /** L'ultima voce di history per un passo, di qualunque tipo: un tipo nuovo non fa sparire un'attesa. */
@@ -32,6 +33,7 @@ function pendingOf(task) {
   if (p.kind === "command") return { ...base, kind: "approval", why: p.label ?? null, commands: [`yano approve ${id}`, `yano approve ${id} --no`] };
   if (p.kind === "scan") return { ...base, kind: "scan", why: p.label ?? null, commands: [`yano approve ${id}`, `yano approve ${id} --no`] };
   if (p.kind === "credentials") return { ...base, kind: "credentials", why: p.label ?? null, commands: [...(p.commands ?? [])] };
+  if (p.kind === "overlap") return { ...base, kind: "overlap", why: p.label ?? null, commands: [`yano approve ${id}`, `yano approve ${id} --no`] };
   return null;
 }
 

@@ -201,6 +201,19 @@ export function parseParity(argv) {
   return { taskId, json: values["--json"] === true };
 }
 
+// `yano limits show|set ... [--json]` (t146): stesso parsing di bin/yano.mjs, testabile da solo.
+const LIMITS_FIELDS = ["maxParallelGlobal", "maxParallelSameProject", "maxParallelOverlapping", "overlapPolicy"];
+export function parseLimits(argv) {
+  const { values, positional } = splitArgs(argv, { flags: { "--json": false } });
+  const [action, field, rawValue] = positional;
+  if (action !== "show" && action !== "set") throw uso("yano limits show|set [<campo> <valore>] [--json]");
+  if (action === "show" && (field !== undefined || rawValue !== undefined)) throw uso("yano limits show [--json]");
+  if (action === "set" && (field === undefined || rawValue === undefined || positional.length > 3)) throw uso("yano limits set <campo> <valore>");
+  if (action === "set" && !LIMITS_FIELDS.includes(field)) throw uso(`yano limits set <campo> <valore> — campi validi: ${LIMITS_FIELDS.join(", ")}`);
+  const value = action === "set" ? (field === "overlapPolicy" ? rawValue : Number(rawValue)) : undefined;
+  return { action, ...(action === "set" ? { field, value } : {}), json: values["--json"] === true };
+}
+
 const TEAM = { flags: { "--all": false, "--as": true, "--no-build": false, "--yes": false, "--into": true, "--check": false, "--outside": false } };
 const ENV = { flags: { "--team": true } };
 
@@ -246,6 +259,7 @@ export const SPECS = {
   shots: { flags: {} },
   status: { flags: {} },
   queue: { flags: { "--all": false, "--after": true, "--design": true, "--needs-user": false, "--parallel": false, "--dev": true, "--replaces": true } },
+  limits: { flags: { "--json": false } },
   chat: CHAT,
   analyst: { flags: { "--date": true } },
   update: { flags: {} },

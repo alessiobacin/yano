@@ -11,6 +11,8 @@ import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+// Isolamento dall'ambiente agente: YANO_TEAM/token/topics reali farebbero rifiutare le op.
+for (const k of ["YANO_TEAM", "YANO_TEAM_TOKEN", "YANO_TOPICS", "YANO_MQTT_USER", "YANO_MQTT_PASSWORD"]) delete process.env[k];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-parallel-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 // Scansione finta: nessuno strumento reale (gitleaks/semgrep/osv) sui progetti finti.
@@ -31,6 +33,10 @@ const { connect, request, T } = await import("../src/bus.mjs");
 const real = await import("../src/herdr.mjs");
 const { HOME } = await import("../src/config.mjs");
 const queue = await import("../src/queue.mjs");
+const { setParallelLimit } = await import("../src/limits.mjs");
+// Tetti larghi per la fixture (t146): molti task vivi tra i casi, il default globale fermerebbe tutto.
+setParallelLimit("maxParallelGlobal", 32);
+setParallelLimit("maxParallelSameProject", 4);
 
 const fake = {
   agentCommand: real.agentCommand,
@@ -137,8 +143,50 @@ test("percorsi sovrapposti: il secondo resta fermo, nessuno sviluppo, e la coda 
   const list = await call({ op: "queue", action: "list" });
   const waiting = (id) => list.items.find((i) => i.id === id).waiting;
   assert.deepEqual(waiting(item.id), { by: one.id, paths: ["src/queue.mjs"], reason: "sovrapposizione" }, "chi ferma e quali file");
-  assert.deepEqual(waiting(pending.id), { by: one.id, paths: [], reason: "progetto occupato" });
+  // Con il tetto stesso-progetto a 1 la voce in attesa risulta fermata dal progetto occupato.
+  setParallelLimit("maxParallelSameProject", 1);
+  const list1 = await call({ op: "queue", action: "list" });
+  assert.deepEqual(list1.items.find((i) => i.id === pending.id).waiting, { by: one.id, paths: [], reason: "progetto occupato" });
+  setParallelLimit("maxParallelSameProject", 4);
   assert.equal(list.items.find((i) => i.id === item.id).status, "started", "il fermo non ferma la voce");
+});
+
+test("politica ask (t146): il secondo resta fermo con pending overlap; l'approvazione dell'utente lo sblocca", async () => {
+  setParallelLimit("overlapPolicy", "ask");
+  try {
+    const project = mkProject("chiedi");
+    const one = taskOf(await create(project, "prima"));
+    const two = taskOf(await create(project, "seconda"));
+    await planDone(one, ["src/a.mjs"]);
+    await planDone(two, ["src/a.mjs"]);
+    assert.deepEqual(two.paused, { by: one.id, paths: ["src/a.mjs"], reason: "sovrapposizione" });
+    assert.equal(two.pending?.kind, "overlap", "la domanda all'utente è registrata");
+    assert.equal(two.steps.backend.status, "pending", "nessuno sviluppo prima dell'ok");
+
+    await call({ op: "approve", taskId: two.id, ok: true, by: "ale" });
+    assert.equal(two.overlapApproved?.by, one.id, "l'ok è registrato con chi ferma");
+    assert.equal(two.pending, undefined);
+    await daemon.gate();
+    assert.equal(two.paused ?? null, null, "sbloccato");
+    assert.equal(two.steps.backend.status, "working");
+  } finally { setParallelLimit("overlapPolicy", "wait"); }
+});
+
+test("politica ask (t146): il no dell'utente tiene il secondo fermo", async () => {
+  setParallelLimit("overlapPolicy", "ask");
+  try {
+    const project = mkProject("chiedi-no");
+    const one = taskOf(await create(project, "prima"));
+    const two = taskOf(await create(project, "seconda"));
+    await planDone(one, ["src/a.mjs"]);
+    await planDone(two, ["src/a.mjs"]);
+    assert.equal(two.pending?.kind, "overlap");
+    await call({ op: "approve", taskId: two.id, ok: false, by: "ale" });
+    assert.equal(two.overlapDeniedBy, one.id);
+    await daemon.gate();
+    assert.equal(two.paused?.reason, "sovrapposizione", "resta fermo senza nuova domanda");
+    assert.equal(two.pending, undefined, "il no è definitivo per questa coppia");
+  } finally { setParallelLimit("overlapPolicy", "wait"); }
 });
 
 test("dichiarazione mancante: il successivo aspetta e riparte da solo appena arriva il piano", async () => {

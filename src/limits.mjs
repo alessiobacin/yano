@@ -5,14 +5,26 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-const FIELD_NAMES = ["contextTokens", "compactions", "stepInferences", "stepTokens", "taskTokens", "planInferences"];
+const FIELD_NAMES = ["contextTokens", "compactions", "stepInferences", "stepTokens", "taskTokens", "planInferences", "maxParallelGlobal", "maxParallelSameProject", "maxParallelOverlapping"];
+export const PARALLEL_FIELDS = ["maxParallelGlobal", "maxParallelSameProject", "maxParallelOverlapping"];
+export const OVERLAP_POLICIES = ["wait", "start-and-review", "ask"];
+export const PARALLEL_RANGES = { maxParallelGlobal: [1, 32], maxParallelSameProject: [1, 32], maxParallelOverlapping: [1, 8] };
+export const DEFAULT_PARALLEL = { maxParallelGlobal: 8, maxParallelSameProject: 4, maxParallelOverlapping: 1, overlapPolicy: "wait" };
+const PARALLEL_POLICY_DESCRIPTIONS = {
+  wait: "il secondo task che tocca gli stessi file resta fermo finché gli anteriori non finiscono",
+  "start-and-review": "i task che toccano gli stessi file partono insieme; al merge il secondo ribasa sul primo e il revisore vede il conflitto",
+  ask: "il secondo task si ferma e chiede il tuo ok (yano approve <task>) prima di partire",
+};
 const FIELD_KEYS = ["description", "unit", "effect", "env", "default", "levels", "roles", "rounds", "teams"];
 const LEVELS = ["L0", "L1", "L2", "L3"];
 const ROUND_KEYS = ["0", "1", "2", "3"];
 const DANGEROUS = new Set(["__proto__", "prototype", "constructor"]);
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
-const LIMITS_KEYS = ["version", "fields"];
+const LIMITS_KEYS = ["version", "fields", "parallel"];
+const PARALLEL_KEYS = ["maxParallelGlobal", "maxParallelSameProject", "maxParallelOverlapping", "overlapPolicy"];
+const PARALLEL_NUMERIC_KEYS = ["description"];
+const PARALLEL_POLICY_KEYS = ["description", "default", "values"];
 const SET_KEYS = ["level", "round", "role", "team"];
 const READ_KEYS = ["level", "round", "role", "team", "env", "config"];
 const ENV_KEYS = ["env", "config"];
@@ -82,6 +94,18 @@ function validateField(name, field) {
   text(field.effect, `${where}.effect`);
   if (typeof field.env !== "string" || !ENV_NAME.test(field.env)) fail(`${where}.env: nome variabile non valido`);
   validateLevelMap(field.levels, `${where}.levels`);
+  if (PARALLEL_FIELDS.includes(name)) {
+    const [lo, hi] = PARALLEL_RANGES[name];
+    const inRange = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= lo && value <= hi;
+    for (const value of [field.default, ...Object.values(field.levels)]) {
+      if (!inRange(value)) fail(`${where}: intero tra ${lo} e ${hi} richiesto per i limiti di parallelismo`);
+    }
+    for (const map of [field.roles, field.teams]) {
+      for (const entry of Object.values(map)) for (const value of Object.values(entry)) {
+        if (!inRange(value)) fail(`${where}: intero tra ${lo} e ${hi} richiesto per i limiti di parallelismo`);
+      }
+    }
+  }
   positiveInt(field.default, `${where}.default`);
   if (!LEVELS.some((lvl) => field.levels[lvl] === field.default)) {
     fail(`${where}.default: deve corrispondere a un livello`);
@@ -95,12 +119,29 @@ function validateField(name, field) {
   }
 }
 
+function validateParallel(config) {
+  const where = "limits.json: parallel";
+  exactKeys(config.parallel ?? {}, PARALLEL_KEYS, where);
+  for (const name of PARALLEL_FIELDS) {
+    exactKeys(config.parallel[name], PARALLEL_NUMERIC_KEYS, `${where}.${name}`);
+    text(config.parallel[name].description, `${where}.${name}.description`);
+  }
+  const policy = config.parallel.overlapPolicy;
+  exactKeys(policy, PARALLEL_POLICY_KEYS, `${where}.overlapPolicy`);
+  text(policy.description, `${where}.overlapPolicy.description`);
+  if (!Array.isArray(policy.values) || policy.values.length === 0 || policy.values.some((v) => typeof v !== "string" || !OVERLAP_POLICIES.includes(v))) {
+    fail(`${where}.overlapPolicy.values: valori ammessi ${OVERLAP_POLICIES.join(", ")}`);
+  }
+  if (!OVERLAP_POLICIES.includes(policy.default)) fail(`${where}.overlapPolicy.default: valore non ammesso (${String(policy.default)})`);
+}
+
 function validateConfig(config) {
   if (!isPlain(config)) fail("limits.json: oggetto atteso");
   exactKeys(config, LIMITS_KEYS, "limits.json");
   if (config.version !== 1) fail(`limits.json: version non supportata (${String(config.version)})`);
   exactKeys(config.fields, FIELD_NAMES, "limits.json: fields");
   for (const name of FIELD_NAMES) validateField(name, config.fields[name]);
+  validateParallel(config);
   return config;
 }
 
@@ -380,6 +421,84 @@ export function setLimit(fieldName, value, opts = {}) {
     }
     validateConfig(cfg);
     writeAtomic(file, JSON.stringify(cfg, null, 2) + "\n");
+    return cfg;
+  });
+}
+
+// Parallelismo dei task (t146): tre limiti numerici nelle soglie + politica di sovrapposizione.
+// Lettura senza cache come le soglie: il demone rilegge a ogni giro e vede i cambi subito.
+export function parallelLimits(opts = {}) {
+  const eff = effectiveLimits(opts);
+  const cfg = opts.config === undefined ? limitsConfig() : validateConfig(opts.config);
+  return {
+    maxParallelGlobal: eff.maxParallelGlobal,
+    maxParallelSameProject: eff.maxParallelSameProject,
+    maxParallelOverlapping: eff.maxParallelOverlapping,
+    overlapPolicy: cfg.parallel.overlapPolicy.default,
+  };
+}
+
+export function parallelSchema(config) {
+  const cfg = config === undefined ? limitsConfig() : validateConfig(config);
+  const out = {};
+  for (const name of PARALLEL_FIELDS) {
+    out[name] = { description: cfg.parallel[name].description, field: structuredClone(cfg.fields[name]) };
+  }
+  out.overlapPolicy = {
+    description: cfg.parallel.overlapPolicy.description,
+    default: cfg.parallel.overlapPolicy.default,
+    values: cfg.parallel.overlapPolicy.values.map((id) => ({ id, description: PARALLEL_POLICY_DESCRIPTIONS[id] ?? id })),
+  };
+  return out;
+}
+
+export function limitsShow(opts = {}) {
+  const cfg = opts.config === undefined ? limitsConfig() : validateConfig(opts.config);
+  const eff = effectiveLimits({ ...(opts.env !== undefined ? { env: opts.env } : {}), ...(opts.level !== undefined ? { level: opts.level } : {}), config: cfg });
+  const par = parallelLimits({ config: cfg, ...(opts.env !== undefined ? { env: opts.env } : {}) });
+  const parallel = {};
+  for (const name of PARALLEL_FIELDS) {
+    parallel[name] = {
+      description: cfg.parallel[name].description,
+      value: par[name],
+      min: PARALLEL_RANGES[name][0],
+      max: PARALLEL_RANGES[name][1],
+      field: structuredClone(cfg.fields[name]),
+    };
+  }
+  parallel.overlapPolicy = {
+    description: cfg.parallel.overlapPolicy.description,
+    value: par.overlapPolicy,
+    values: cfg.parallel.overlapPolicy.values.map((id) => ({ id, description: PARALLEL_POLICY_DESCRIPTIONS[id] ?? id })),
+  };
+  return { fields: structuredClone(cfg.fields), effective: eff, parallel };
+}
+
+export function setParallelLimit(fieldName, value, opts = {}) {
+  if (fieldName === "overlapPolicy") {
+    if (!OVERLAP_POLICIES.includes(value)) fail(`politica di sovrapposizione non valida: ${String(value)} (ammesse: ${OVERLAP_POLICIES.join(", ")})`);
+    const file = activeFile();
+    return withLock(path.dirname(file), () => {
+      const cfg = opts.config === undefined ? readActiveUnlocked(file) : validateConfig(opts.config);
+      cfg.parallel.overlapPolicy.default = value;
+      validateConfig(cfg);
+      if (opts.config === undefined) writeAtomic(file, JSON.stringify(cfg, null, 2) + "\n");
+      return cfg;
+    });
+  }
+  if (!PARALLEL_FIELDS.includes(fieldName)) fail(`campo di parallelismo sconosciuto: ${String(fieldName)} (ammessi: ${PARALLEL_FIELDS.join(", ")}, overlapPolicy)`);
+  const [lo, hi] = PARALLEL_RANGES[fieldName];
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < lo || value > hi) fail(`valore: intero tra ${lo} e ${hi} richiesto per ${fieldName}`);
+  optsObject(opts, ["config"], "setParallelLimit");
+  const file = activeFile();
+  return withLock(path.dirname(file), () => {
+    const cfg = opts.config === undefined ? readActiveUnlocked(file) : validateConfig(opts.config);
+    const field = cfg.fields[fieldName];
+    const lvl = defaultLevelName(field);
+    field.levels[lvl] = value;
+    field.default = value;
+    validateConfig(cfg);
+    if (opts.config === undefined) writeAtomic(file, JSON.stringify(cfg, null, 2) + "\n");
     return cfg;
   });
 }

@@ -43,6 +43,7 @@ import { reindexCode, engineCodeConfig } from "./omcode.mjs";
 import { run as childRun } from "./child.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
+import { parallelLimits, setParallelLimit, DEFAULT_PARALLEL } from "./limits.mjs";
 import * as analystApi from "./analyst.mjs";
 import * as analystRun from "./analystrun.mjs";
 import * as healthApi from "./health.mjs";
@@ -1016,6 +1017,23 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   // Gate dei percorsi (contratto v17, C): aggiorna i file davvero toccati, confronta gli insiemi e
   // ferma o ammette. Fermare non tocca il lavoro: niente cancel, niente reset, si riprende dal passo.
+  // Limiti di parallelismo con rete di sicurezza (t146): file assente/rotto = default in memoria, un log solo;
+  // i task in volo non si fermano mai per un limits.json guasto. Rilette senza cache a mtime cambiata.
+  let parCache = { key: null, value: { ...DEFAULT_PARALLEL } };
+  let parLog = null;
+  function safeParallel() {
+    let key = null;
+    try { const st = fs.statSync(path.join(HOME, "limits.json")); key = `${st.mtimeMs}:${st.size}`; } catch { key = "assente"; }
+    if (key === parCache.key) return parCache.value;
+    try {
+      parCache = { key, value: parallelLimits() };
+      return parCache.value;
+    } catch (err) {
+      if (parLog !== String(err.message)) { parLog = String(err.message); log(`[limits] ${parLog} — uso i default di parallelismo (${DEFAULT_PARALLEL.maxParallelGlobal}/${DEFAULT_PARALLEL.maxParallelSameProject}/${DEFAULT_PARALLEL.maxParallelOverlapping}/${DEFAULT_PARALLEL.overlapPolicy}); i task in volo non si fermano`); }
+      parCache = { key, value: { ...DEFAULT_PARALLEL } };
+      return parCache.value;
+    }
+  }
   let gating = false;
   async function gate() {
     if (gating) return;
@@ -1023,7 +1041,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     try {
       const live = [...tasks.values()].filter((t) => engine.occupying(t) || (t.status === "running" && t.paused));
       for (const task of live) refreshTouched(task);
-      const verdicts = engine.conflicts(live);
+      const parLimits = safeParallel();
+      const verdicts = engine.conflicts(live, parLimits);
       for (const task of live) {
         const want = verdicts[task.id] ?? null;
         const had = task.paused ?? null;
@@ -1033,6 +1052,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           const text = `fermo: ${want.reason} con ${want.by}${want.paths.length ? ` (${want.paths.join(", ")})` : ""}`;
           log(`[${task.id}] ${text}`);
           engine.record(task, { type: "paused", text });
+          // Politica chiedi (t146): sovrapposizione vera (dopo il piano) → domanda all'utente, niente partenza silenziosa.
+          if (parLimits.overlapPolicy === "ask" && want.reason === "sovrapposizione" && !task.pending && task.overlapDeniedBy !== want.by) {
+            task.pending = { kind: "overlap", by: want.by, paths: want.paths, label: `sovrapposizione con ${want.by} sui file ${want.paths.join(", ")}: parte insieme a ${want.by}? (il merge ribasa e il revisore vede il conflitto)` };
+            const at = new Date().toISOString();
+            try { await client.send(inbox(ORCH), { type: "notify", event: "question", taskId: task.id, reason: task.pending.label, at }); } catch { /* il pending resta: la queue list lo dice */ }
+          }
           save(task);
         } else if (had || (task.paths && task.admitted !== true)) {
           // Il fermo è sparito (o il piano è appena stato approvato): si riparte dallo stesso passo.
@@ -2439,7 +2464,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Coda automatica: riconciliazione, poi partono le voci che ci stanno (contratto v12, C e D).
-  const occupants = () => [...tasks.values()].filter(engine.occupying).map((t) => ({ taskId: t.id, root: t.root, paused: !!t.paused }));
+  const occupants = () => [...tasks.values()].filter(engine.occupying).map((t) => ({ taskId: t.id, root: t.root, paused: !!t.paused, paths: t.paths ?? null, touched: t.touched ?? [] }));
   // Coda ferma per un guasto d'ambiente (v27): `retryAt` è in memoria, l'episodio si annuncia una volta.
   let envRetryAt = 0;
   let blockedAnnounced = false;
@@ -2547,7 +2572,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         const todayTask = (i) => { const t = tasks.get(i.taskId); return !!t?.createdAt && analystApi.localDay(new Date(t.createdAt)) === today; };
         let experimentsToday = state.items.filter((i) => i.experiment && ["starting", "started", "done"].includes(i.status) && todayTask(i)).length;
         const experimentRunning = state.items.some((i) => i.experiment && ["starting", "started"].includes(i.status));
-        for (const item of queueApi.pick(state, occupants())) {
+        const parLimits = safeParallel();
+        for (const item of queueApi.pick(state, occupants(), parLimits)) {
           // Un esperimento al giorno e uno solo in corso: il resto aspetta, senza occupare il posto.
           if (item.experiment && (experimentRunning || experimentsToday >= capsEx)) continue;
           jobs.push(claimItem(state, item, taken));
@@ -3153,7 +3179,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       // Proposta di rifacimento: ok umano obbligatorio (D4, K16). I kinds staging/production
       // restano gestiti qui se un playbook li usa con pauseBefore; il refactoring usa il broker (I).
-      if (["proposal", "staging", "production"].includes(task.pending.kind)) {
+      if (["proposal", "staging", "production", "overlap"].includes(task.pending.kind)) {
         const kind = task.pending.kind;
         if (kind === "production") {
           if (task.parity?.verdict !== "equal") throw new Error("produzione: la parità non è equal");
@@ -3488,8 +3514,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (action === "start") return { changed: true, value: { item: queueApi.release(state, args.id) } };
         if (action === "after") return { changed: true, value: { item: queueApi.rewire(state, args.id, args.after ?? []) } };
         if (action === "max") {
-          if (args.value === undefined) return { changed: false, value: { max: queueApi.setMax(state) } };
-          return { changed: true, value: { max: queueApi.setMax(state, Number(args.value)) } };
+          // Scorciatoia storica (t146): scrive anche maxParallelGlobal in limits.json, le due verità coincidono.
+          if (args.value === undefined) return { changed: false, value: { max: (safeParallel()).maxParallelGlobal } };
+          const v = Number(args.value);
+          if (!Number.isInteger(v) || v < 1 || v > 8) throw new Error("massimo non valido: serve un intero tra 1 e 8");
+          setParallelLimit("maxParallelGlobal", v);
+          return { changed: true, value: { max: queueApi.setMax(state, v), limits: parallelLimits() } };
         }
         throw new Error(`azione sconosciuta: ${action}`);
       });
@@ -3644,9 +3674,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const waitingOf = (item) => {
     const task = item.taskId ? tasks.get(item.taskId) : undefined;
     if (task?.paused) return task.paused;
-    if (item.status !== "pending" || item.parallel) return null;
-    const other = [...tasks.values()].find((t) => queueApi.samePath(t.root, item.project) && engine.occupying(t));
-    return other ? { by: other.id, paths: [], reason: "progetto occupato" } : null;
+    if (item.status !== "pending") return null;
+    // La voce non parte (t146): il motivo viene dalle stesse regole del lancio (globali / progetto / sovrapposizione).
+    try { return queueApi.whyWaiting(item, occupants(), safeParallel()); } catch { return null; }
   };
   async function apply(task, r) {
     if (!r.ok) throw new Error(r.error);

@@ -16,6 +16,7 @@ import * as box from "../src/box.mjs";
 import * as recurring from "../src/recurring.mjs";
 import * as analyst from "../src/analyst.mjs";
 import * as queueFile from "../src/queue.mjs";
+import { limitsShow, setParallelLimit, PARALLEL_FIELDS, PARALLEL_RANGES } from "../src/limits.mjs";
 import * as notify from "../src/notify.mjs";
 import * as whatsapp from "../src/whatsapp.mjs";
 import * as mcp from "../src/mcp.mjs";
@@ -34,7 +35,7 @@ import { startCodeMcp } from "../src/codemcp.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
 import * as design from "../src/design.mjs";
-import { splitArgs, SPECS, parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask, parseChat, parseApprove, parseInventory, parseParity } from "../src/cliargs.mjs";
+import { splitArgs, SPECS, parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask, parseChat, parseApprove, parseInventory, parseParity, parseLimits } from "../src/cliargs.mjs";
 import { inventory } from "../src/inventory.mjs";
 import readline from "node:readline";
 
@@ -64,7 +65,9 @@ yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [
 yano queue remove <id>       toglie una voce non ancora avviata
 yano queue after <id> <qN,qN|->  ricollega una voce non partita a nuove dipendenze ("-" = nessuna)
 yano queue start <id>        rilascia una voce che aspetta l'utente
-yano queue max [n]           quanti task alla volta (1-8, default 2)
+yano queue max [n]           quanti task alla volta (1-8, default 2; scorciatoia di maxParallelGlobal)
+yano limits show [--json]    soglie e parallelismo configurabile (campi: maxParallelGlobal, maxParallelSameProject, maxParallelOverlapping, overlapPolicy)
+yano limits set <campo> <valore>  imposta una soglia di parallelismo (stessi campi di show)
 yano analyst                analisi giornaliera dei run: prossima, spesa, proposte aperte
 yano analyst run            esegue adesso l'analisi (tetti e una volta al giorno valgono)
 yano analyst stats [--date AAAA-MM-GG]   statistiche del giorno, le stesse che legge l'analista
@@ -701,6 +704,38 @@ async function queueCommand(...rest) {
     return;
   }
   throw new Error("uso: yano queue [list] | add | remove <id> | start <id> | max [n]");
+}
+
+// Limiti e parallelismo (t146): soglie + tre tetti e politica di sovrapposizione, con descrizione per campo.
+function limitsCommand(...rest) {
+  const parsed = parseLimits(rest.length ? rest : ["show"]);
+  const { json, action } = parsed;
+  if (action === "show") {
+    const shown = limitsShow();
+    if (json) return console.log(JSON.stringify(shown, null, 2));
+    for (const name of Object.keys(shown.fields)) {
+      const f = shown.fields[name];
+      console.log(`${name}: ${shown.effective[name]} ${f.unit} — ${f.description}`);
+      console.log(`  effetto: ${f.effect}`);
+    }
+    for (const name of PARALLEL_FIELDS) {
+      const p = shown.parallel[name];
+      console.log(`${name}: ${p.value} — ${p.description}`);
+      console.log(`  effetto: ${p.field.effect}`);
+    }
+    const pol = shown.parallel.overlapPolicy;
+    console.log(`overlapPolicy: ${pol.value} — ${pol.description}`);
+    for (const v of pol.values) console.log(`  ${v.id}: ${v.description}`);
+    return;
+  }
+  if (action === "set") {
+    const { field, value } = parsed;
+    limitsShow();
+    if (field !== "overlapPolicy" && !Number.isSafeInteger(value)) throw new Error(`valore non valido per ${field}: serve un intero tra ${PARALLEL_RANGES[field][0]} e ${PARALLEL_RANGES[field][1]}`);
+    setParallelLimit(field, value);
+    console.log(`${field}: ${limitsShow().parallel[field].value}`);
+    return;
+  }
 }
 
 // L'analista giornaliero (contratto v20, D): status, stats, proposals e report leggono i file e
@@ -1939,6 +1974,7 @@ try {
   else if (cmd === "shots") console.log(shots(...args).join("\n"));
   else if (cmd === "status") await engine({ op: "status", taskId: a });
   else if (cmd === "queue") await queueCommand(...args);
+  else if (cmd === "limits") limitsCommand(...args);
   else if (cmd === "chat") await chatCommand(...args);
   else if (cmd === "analyst") await analystCommand(...args);
   else if (cmd === "update") await updateCommand(...args);

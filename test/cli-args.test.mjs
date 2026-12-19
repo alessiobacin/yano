@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   splitArgs, SPECS, parseTask, parseQueueAdd, parseDesign, parseScan, parseContext,
-  parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask, parseChat,
+  parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask, parseChat, parseLimits,
 } from "../src/cliargs.mjs";
 
 const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "yano.mjs");
@@ -74,6 +74,7 @@ const CASES = {
   shots: { argv: ["https://example.test"], values: {}, positional: ["https://example.test"] },
   status: { argv: ["t1"], values: {}, positional: ["t1"] },
   queue: { argv: ["add", "/tmp/p", "titolo", "brief", "dev", "feature", "--after", "q1,q2", "--needs-user", "--parallel"], values: { "--after": "q1,q2", "--needs-user": true, "--parallel": true }, positional: ["add", "/tmp/p", "titolo", "brief", "dev", "feature"] },
+  limits: { argv: ["show", "--json"], values: { "--json": true }, positional: ["show"] },
   analyst: { argv: ["stats", "--date", "2026-01-02"], values: { "--date": "2026-01-02" }, positional: ["stats"] },
   update: { argv: ["retry"], values: {}, positional: ["retry"] },
   celeris: { argv: ["on", "xss", "--force"], values: { "--force": true }, positional: ["on", "xss"] },
@@ -196,6 +197,17 @@ test("--dev: il tipo di sviluppo su task e coda, con valore obbligatorio e tipo 
   assert.equal(parseQueueAdd(["p", "t", "b", "dev", "feature", "--dev", "approfondito"]).development, "approfondito");
   assert.throws(() => parseQueueAdd(["p", "t", "--dev"]), /uso: --dev vuole un valore/);
   assert.throws(() => parseQueueAdd(["p", "t", "--dev", "Medio"]), /tipo di sviluppo non valido: Medio/);
+});
+
+test("parseLimits (t146): show/set con i quattro campi paralleli, valori sbagliati respinti", () => {
+  assert.deepEqual(parseLimits(["show"]), { action: "show", json: false });
+  assert.deepEqual(parseLimits(["show", "--json"]), { action: "show", json: true });
+  assert.deepEqual(parseLimits(["set", "maxParallelGlobal", "12", "--json"]), { action: "set", field: "maxParallelGlobal", value: 12, json: true });
+  assert.deepEqual(parseLimits(["set", "overlapPolicy", "ask"]), { action: "set", field: "overlapPolicy", value: "ask", json: false });
+  assert.throws(() => parseLimits(["set", "contextTokens", "3"]), /campi validi/);
+  assert.throws(() => parseLimits(["show", "extra"]), /uso: yano limits show/);
+  assert.throws(() => parseLimits(["set", "maxParallelGlobal"]), /yano limits set/);
+  assert.throws(() => parseLimits(["bogus"]), /show\|set/);
 });
 
 test("SPECS, dispatch in bin/yano.mjs e USAGE restano allineati", () => {

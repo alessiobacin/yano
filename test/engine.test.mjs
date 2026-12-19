@@ -568,10 +568,13 @@ test("conflicts: dichiarazione mancante, ordine per createdAt, gruppi per proget
   assert.deepEqual(engine.conflicts([early, third, pausedToo]).t4, { by: "t3", paths: ["src/a.mjs"], reason: "sovrapposizione" });
 });
 
-test("conflicts: parallel non viene fermato e non ferma nessuno; touched entra nell'insieme", () => {
+test("conflicts: parallel non bypassa sovrapposizione né tetti (t146 D2); touched entra nell'insieme", () => {
   const big = alive("t1", { paths: ["src/"], parallel: true });
   const two = alive("t2", { paths: ["src/a.mjs"], createdAt: "2026-01-01T00:00:01.000Z" });
-  assert.deepEqual(engine.conflicts([big, two]), { t1: null, t2: null });
+  assert.deepEqual(engine.conflicts([big, two]).t2, { by: "t1", paths: ["src/a.mjs"], reason: "sovrapposizione" }, "il precedente parallel conta e il secondo parallel si ferma per sovrapposizione");
+  const par2 = alive("t3", { paths: ["docs/b.mjs"], parallel: true, createdAt: "2026-01-01T00:00:02.000Z" });
+  const parLim = { maxParallelGlobal: 8, maxParallelSameProject: 1, maxParallelOverlapping: 1, overlapPolicy: "wait" };
+  assert.deepEqual(engine.conflicts([big, par2], parLim).t3, { by: "t1", paths: [], reason: "limite progetto" }, "il cap progetto ferma anche un task parallel (l'esenzione resta solo in queue.pick)");
 
   // Un file non dichiarato, scoperto dal diff, conta come gli altri.
   const worker = alive("t1", { paths: ["docs/"], touched: ["package.json"] });
@@ -779,4 +782,54 @@ test("il fallback per famiglia non consente al revisore di coincidere con l'advi
   assert.equal(r.ok, true, r.error);
   assert.equal(t.steps.backend.status, "blocked");
   assert.match(r.effects.find((e) => e.type === "notify").reason, /controllo non indipendente/);
+});
+
+test("conflicts t146: politica start-and-review lascia passare i sovrapposti; dichiarazione mancante ferma per ogni politica", () => {
+  const one = alive("t1", { paths: ["src/a.mjs"] });
+  const two = alive("t2", { paths: ["src/a.mjs"], createdAt: "2026-01-01T00:00:01.000Z" });
+  const lim = { maxParallelGlobal: 8, maxParallelSameProject: 4, maxParallelOverlapping: 1, overlapPolicy: "start-and-review" };
+  assert.deepEqual(engine.conflicts([one, two], lim), { t1: null, t2: null });
+  const nodcl = alive("t3", { createdAt: "2026-01-01T00:00:02.000Z" });
+  const after = alive("t4", { paths: ["src/a.mjs"], createdAt: "2026-01-01T00:00:03.000Z" });
+  assert.equal(engine.conflicts([one, nodcl, after], lim).t4.reason, "dichiarazione mancante", "invariata: un precedente senza dichiarazione ferma anche con start-and-review");
+});
+
+test("conflicts t146: limite progetto e limite globale fermano in ordine di precedenza", () => {
+  const lim = { maxParallelGlobal: 2, maxParallelSameProject: 1, maxParallelOverlapping: 1, overlapPolicy: "wait" };
+  const a = alive("t1", { paths: ["src/a.mjs"] });
+  const b = alive("t2", { paths: ["src/b.mjs"], createdAt: "2026-01-01T00:00:01.000Z" });
+  assert.deepEqual(engine.conflicts([a, b], lim).t2, { by: "t1", paths: [], reason: "limite progetto" });
+  const c = alive("t3", { paths: ["src/c.mjs"], root: "/other", createdAt: "2026-01-01T00:00:02.000Z" });
+  const d = alive("t4", { paths: ["src/d.mjs"], root: "/other2", createdAt: "2026-01-01T00:00:03.000Z" });
+  const out = engine.conflicts([a, c, d], lim);
+  assert.equal(out.t3, null, "secondo ammesso globale");
+  assert.equal(out.t4.reason, "limite globale", "terzo task globale oltre il tetto");
+});
+
+test("conflicts t146: cap sovrapposti con politica aspetta; chiedi rispetta l'ok e il no dell'utente", () => {
+  const one = alive("t1", { paths: ["src/a.mjs"] });
+  const two = alive("t2", { paths: ["src/a.mjs"], createdAt: "2026-01-01T00:00:01.000Z" });
+  const three = alive("t3", { paths: ["src/a.mjs"], createdAt: "2026-01-01T00:00:02.000Z" });
+  const cap2 = { maxParallelGlobal: 8, maxParallelSameProject: 4, maxParallelOverlapping: 2, overlapPolicy: "wait" };
+  const out = engine.conflicts([one, two, three], cap2);
+  assert.equal(out.t2, null, "un solo precedente sovrapposto sotto il cap: parte");
+  assert.deepEqual(out.t3, { by: "t1", paths: ["src/a.mjs"], reason: "sovrapposizione" }, "due precedenti al cap: fermo");
+
+  const chiedi = { maxParallelGlobal: 8, maxParallelSameProject: 4, maxParallelOverlapping: 1, overlapPolicy: "ask" };
+  const ok = alive("t4", { paths: ["src/a.mjs"], createdAt: "2026-01-01T00:00:03.000Z", overlapApproved: { by: "t1", at: "2026-01-01T00:00:04.000Z" } });
+  assert.equal(engine.conflicts([one, ok], chiedi).t4, null, "ok utente registrato: parte");
+  const no = alive("t5", { paths: ["src/a.mjs"], createdAt: "2026-01-01T00:00:03.000Z", overlapDeniedBy: "t1" });
+  assert.deepEqual(engine.conflicts([one, no], chiedi).t5, { by: "t1", paths: ["src/a.mjs"], reason: "sovrapposizione" }, "no utente: resta fermo");
+});
+
+test("decisionAwait t146: overlap ok registra l'approvazione, no registra il rifiuto", () => {
+  const t = alive("t9", { paths: ["src/a.mjs"], pending: { kind: "overlap", by: "t1", paths: ["src/a.mjs"], label: "ok?" } });
+  const r = engine.decisionAwait(t, { kind: "overlap", ok: true, by: "ale" });
+  assert.equal(r.ok, true);
+  assert.equal(t.overlapApproved.by, "t1");
+  assert.equal(t.pending, undefined);
+  const t2 = alive("t10", { paths: ["src/a.mjs"], pending: { kind: "overlap", by: "t1", paths: ["src/a.mjs"], label: "ok?" } });
+  engine.decisionAwait(t2, { kind: "overlap", ok: false, by: "ale" });
+  assert.equal(t2.overlapDeniedBy, "t1");
+  assert.equal(t2.pending, undefined);
 });
