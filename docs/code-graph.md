@@ -2,7 +2,7 @@
 
 Il grafo del codice vive in omni-memory, scope progetto `github.com/alessiobacin/yano` (da `.om/config.json`, override: `OMNI_YANO_SCOPE`).
 Se nessuno dei due c'è, gli strumenti `code_*` rispondono con un errore leggibile (`scope del progetto mancante`).
-Yano lo aggiorna a ogni commit del motore e a ogni merge andato a buon fine; nessun server remoto viene toccato senza ok dell'utente.
+Yano lo aggiorna a ogni commit di passo sul Mac e a ogni merge andato a buon fine; nessun server remoto viene toccato senza ok dell'utente.
 
 ## Configurazione
 
@@ -20,7 +20,7 @@ Agenti con MCP `code` (`yano code-mcp`, esposizione `deferred`, sola lettura). N
 `yano` è nel `PATH` grazie al link `/usr/local/bin/yano` creato dai Dockerfile dei team:
 - team `dev`: `cto`, `backend`, `frontend`, `reviewer`, `qa`, `security`
 - team `team-and-agent-builder`: `researcher`, `designer`, `builder`, `tester`, `agent-builder`
-`OMNI_YANO_SCOPE` è facoltativa; nei container arriva dal motore quando è impostata.
+Nei container gli agenti ricevono `YANO_CODE_URL` e `YANO_TEAM_TOKEN` dal motore; lo scope arriva come `OMNI_YANO_SCOPE` dal motore quando è impostato nel `.env`/ambiente del team (`envFor`/`boxEnv`), altrimenti `codeScope()` lo legge da `.om/config.json` del repo. Se manca in entrambi i posti gli strumenti `code_*` rispondono `scope del progetto mancante`. Sul percorso Mac, prima di passare lo scope all'agente, il daemon usa `envFor(...).OMNI_YANO_SCOPE`, poi `process.env.OMNI_YANO_SCOPE`, poi `yanoScope(task.root)` (`src/daemon.mjs:320`).
 
 ## Strumenti MCP
 
@@ -42,10 +42,11 @@ Uno strumento sconosciuto o un errore di om risponde con `result.isError: true` 
 
 `reindexCode(root)` in `src/omcode.mjs` legge `git rev-parse HEAD` e chiama `/v1/code_index` con `{ scopeId, root, commit }` solo se il commit è cambiato rispetto a `$YANO_HOME/code-index.json`, dove lo stato è tenuto per scope (`scopes[scope]`).
 Se om non risponde, l'errore si registra nel log e il commit non viene segnato: al prossimo giro si riprova.
-Richiamato dal motore sul Mac con la chiave del motore: dopo un commit di un passo solo se `commitFiles` ha
-creato davvero un commit (`committed` vero; con working tree pulito non parte) e il task non è in container
-(`task.box` falso: il commit nel container resta là), e dopo un merge andato a buon fine sul repo del Mac
-(`task.root`). Non fa fallire commit o merge.
+Richiamato dal motore sul Mac con la chiave del motore:
+- per un task sul Mac, dopo ogni commit di passo realmente creato (`committed` vero; con working tree pulito non parte) e dopo un merge andato a buon fine sul repo Mac (`task.root`);
+- per un task in container, i commit di passo restano nel container e NON vengono indicizzati sul Mac (`commitStep` salta se `task.box`): l'indice si aggiorna solo al merge andato a buon fine sul repo del Mac (`task.root`) tramite `reindexCode(task.root)`.
+
+Non fa fallire commit o merge.
 
 ## Regola nei prompt
 
