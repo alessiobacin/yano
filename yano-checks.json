@@ -161,6 +161,19 @@
         "test/box.test.mjs"
       ],
       "reason": "boxEnv deve usare OMNI_YANO_SCOPE risolto dal motore da ~/.yano/.env (envFor), non solo da process.env: senza scope i container non leggono il grafo."
+    },
+    {
+      "id": "consumption-sei-soglie-configurabili",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/consumption.test.mjs",
+        "test/consumption-hard.test.mjs"
+      ],
+      "reason": "Regressione t126-3: la prova delle sei soglie esegue direttamente entrambi i file consumption con HOME/TMPDIR ripuliti, senza dipendere da script npm inesistenti."
     }
   ]
 }
