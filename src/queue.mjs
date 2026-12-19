@@ -266,12 +266,33 @@ const halted = (task) => {
 
 // Riavvio del motore: nessuna voce persa, nessuna avviata due volte (contratto v12, D).
 // Il fermo per blocco è temporaneo (v15): la voce segue il task quando lo si riprende o lo si unisce.
+const FINISHED = new Set(["done", "review_pending"]);
+export function followPieces(task, taskOf) {
+  let t = task;
+  const seen = new Set();
+  while (t && t.status === "cancelled" && (t.replacedBy ?? []).length && !seen.has(t.id)) {
+    seen.add(t.id);
+    const pieces = t.replacedBy.map((id) => taskOf(id)).filter(Boolean);
+    const live = pieces.find((p) => !FINISHED.has(p.status) && p.status !== "cancelled");
+    if (live) return live;
+    if (pieces.length && pieces.every((p) => FINISHED.has(p.status))) return { ...pieces.at(-1), status: "done" };
+    const split = pieces.find((p) => p.status === "cancelled" && (p.replacedBy ?? []).length);
+    if (!split) return null;
+    t = split;
+  }
+  return null;
+}
+
 export function reconcile(state, { taskOf, branchOf }) {
   let changed = false;
-  const visit = (item) => item.status === "starting" || item.status === "started" || (item.status === "stopped" && item.recoverable && item.taskId);
+  const visit = (item) => item.status === "starting" || item.status === "started" || (item.status === "stopped" && item.taskId && (item.recoverable || (taskOf(item.taskId)?.status === "cancelled" && (taskOf(item.taskId)?.replacedBy ?? []).length > 0)));
   for (const item of state.items) {
     if (!visit(item)) continue;
-    const task = item.taskId ? taskOf(item.taskId) : undefined;
+    let task = item.taskId ? taskOf(item.taskId) : undefined;
+    // Task annullato perché diviso: la voce segue i pezzi (replacedBy) invece di fermarsi.
+    const followed = followPieces(task, taskOf);
+    if (followed && followed.id && followed.id !== item.taskId) { item.taskId = followed.id; changed = true; }
+    if (followed) task = followed;
     let next = null;
     if (item.status === "starting") {
       if (task) next = ["started", null, false];

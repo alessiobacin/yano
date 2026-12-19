@@ -2819,7 +2819,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   });
 
   const ops = {
-    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false, development }) {
+    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false, development, replaces }) {
       // Tipo di sviluppo e credenziali si controllano PRIMA del worktree: se qualcosa non va il task non nasce.
       const devType = developmentApi.normalizeType(development);
       const creds = normalizeCredentials(declared);
@@ -2945,6 +2945,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       projectsApi.register(project);
       if (!team.onDemand) for (const role of Object.keys(team.agents)) await spawnAgent(task, role);
       save(task);
+      // Divisione: l'originale ricorda i suoi pezzi, così la voce di coda da cui veniva li segue (queue.reconcile).
+      const old = replaces ? tasks.get(replaces) : null;
+      if (old && old.id !== task.id) { old.replacedBy = [...new Set([...(old.replacedBy ?? []), task.id])]; save(old); log(`[${task.id}] pezzo di ${old.id}`); }
       await run(task, effects);
       const warnings = task.preflight.checks.filter((c) => !c.ok).map((c) => `${c.id}: ${c.detail}`);
       return { ...engine.summarize(task), diary: diaryFile(task), ...(warnings.length ? { warnings } : {}) };

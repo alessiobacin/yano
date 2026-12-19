@@ -552,3 +552,29 @@ test("rewire: ricollega una voce ferma; idleStalled la segnala solo con niente i
   assert.throws(() => queue.rewire(state, "q2", ["q77"]), /sconosciuto/);
   assert.throws(() => queue.rewire(state, "q3", []), /già partita/);
 });
+
+test("task diviso (replacedBy): la voce segue i pezzi, finisce quando finiscono tutti", () => {
+  const state = queue.empty();
+  queue.add(state, { ...base, title: "grande" }); // q1
+  queue.add(state, { ...base, title: "dopo", after: ["q1"] }); // q2
+  Object.assign(state.items[0], { status: "started", taskId: "t1" });
+  const tasks = new Map([["t1", { id: "t1", status: "cancelled", replacedBy: ["t2", "t3"] }], ["t2", { id: "t2", status: "done" }], ["t3", { id: "t3", status: "running" }]]);
+  const ctx = { taskOf: (id) => tasks.get(id), branchOf: () => false };
+  queue.reconcile(state, ctx);
+  queue.refresh(state);
+  assert.equal(state.items[0].status, "started");
+  assert.equal(state.items[0].taskId, "t3", "segue il pezzo ancora al lavoro");
+  assert.equal(state.items[1].status, "waiting_after", "chi aspettava non si ferma");
+  tasks.get("t3").status = "review_pending";
+  // Il taskId punta ora al pezzo: finito il pezzo, la voce è fatta.
+  queue.reconcile(state, ctx);
+  queue.refresh(state);
+  assert.equal(state.items[0].status, "done");
+  assert.equal(state.items[1].status, "pending");
+  // Senza pezzi: si ferma come prima.
+  const s2 = queue.empty();
+  queue.add(s2, { ...base, title: "x" });
+  Object.assign(s2.items[0], { status: "started", taskId: "t9" });
+  queue.reconcile(s2, { taskOf: () => ({ id: "t9", status: "cancelled" }), branchOf: () => false });
+  assert.equal(s2.items[0].status, "stopped");
+});
