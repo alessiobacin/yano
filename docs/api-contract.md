@@ -2482,7 +2482,7 @@ yano queue add <progetto> "titolo" ["brief"] [team] [playbook]
 yano queue list
 yano queue remove <id>
 yano queue start <id>                         rilascia una voce che aspetta l'utente
-yano queue max [n]                            mostra o imposta il massimo (1–8, default 2)
+yano queue max [n]                            mostra o imposta il massimo (1–32, default 2)
 ```
 
 Tutte passano da `engine({ op:"queue", … })` → servono il motore attivo, come `yano status`.
@@ -13038,7 +13038,7 @@ partono insieme; al merge il secondo ribasa sul primo (`mergeTask` integra la ba
 l'eventuale conflitto arriva al revisore come `kind: "conflict"`. `ask`: il secondo si ferma con
 `pending.kind = "overlap"` (etichetta con task e file) e parte solo dopo l'ok dell'utente
 (`yano approve <task>`, registrato in `overlapApproved`). `yano queue max <n>` resta scorciatoia:
-validato 1-8, scrive solo `maxParallelGlobal` in limits.json. Lettura/scrittura: `yano limits show
+validato 1-32 (stessa scala di `limits set`), scrive `maxParallelGlobal` in limits.json — la fonte del tetto globale: se toccato, il gate e `queue list` leggono da lì; `state.max` in queue.json è solo uno specchio scritto dalla scorciatoia, e vale come tetto solo finché l'utente non ha toccato `maxParallelGlobal`. I campi parallel si applicano uno a uno: campo mai toccato (uguale al default del template) = regola storica (un task per progetto, sovrapposizione 1 con `wait`, tetto globale da `state.max`); campo toccato = valore da limits.json. Un file coi soli default del template è «non configurato»: valgono le regole storiche. Lettura/scrittura: `yano limits show
 [--json]` e `yano limits set <campo> <valore>` (`--json` copre soglie, campi di parallelismo con
 descrizione/effetto e valori della politica). Il motivo per cui una voce in coda non parte è
 `queue.whyWaiting` (solo tetti: progetto occupato → limite globale; la sovrapposizione non si decide in

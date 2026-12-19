@@ -165,7 +165,7 @@ export function release(state, id) {
 
 export function setMax(state, value) {
   if (value !== undefined) {
-    if (!Number.isInteger(value) || value < 1 || value > 8) throw new Error("massimo non valido: serve un intero tra 1 e 8");
+    if (!Number.isInteger(value) || value < 1 || value > 32) throw new Error("massimo non valido: serve un intero tra 1 e 32");
     state.max = value;
   }
   return state.max ?? DEFAULT_MAX;

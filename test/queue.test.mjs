@@ -130,13 +130,14 @@ test("start rilascia solo una voce che aspetta l'utente", () => {
   assert.equal(queue.release(state, fresh.id).status, "pending");
 });
 
-test("max fra 1 e 8, e si legge senza valore", () => {
+test("max fra 1 e 32 (scala limits), e si legge senza valore", () => {
   const state = queue.empty();
   assert.equal(queue.setMax(state), 2, "default 2");
   assert.equal(queue.setMax(state, 3), 3);
-  assert.equal(queue.setMax(state), 3);
-  for (const v of [0, 9, "abc", 2.5]) assert.throws(() => queue.setMax(state, v), /massimo non valido: serve un intero tra 1 e 8/);
-  assert.equal(state.max, 3);
+  assert.equal(queue.setMax(state, 16), 16, "la scorciatoia copre gli stessi valori di limits set");
+  assert.equal(queue.setMax(state), 16);
+  for (const v of [0, 33, "abc", 2.5]) assert.throws(() => queue.setMax(state, v), /massimo non valido: serve un intero tra 1 e 32/);
+  assert.equal(state.max, 16);
 });
 
 test("refresh: after e needsUser cambiano stato da soli", () => {

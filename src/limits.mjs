@@ -438,6 +438,28 @@ export function parallelLimits(opts = {}) {
   };
 }
 
+// Campi parallel scritti dall'utente (valore diverso dal default del template), letti dal file grezzo.
+// Il daemon li applica uno a uno: campo mai toccato = regola storica, campo toccato = valore da limits.
+export function parallelTouched() {
+  const out = { maxParallelGlobal: false, maxParallelSameProject: false, maxParallelOverlapping: false, overlapPolicy: false };
+  try {
+    const raw = JSON.parse(fs.readFileSync(activeFile(), "utf8"));
+    if (!isPlain(raw) || !isPlain(raw.fields)) return out;
+    out.maxParallelGlobal = raw.fields.maxParallelGlobal?.default !== undefined && raw.fields.maxParallelGlobal.default !== DEFAULT_PARALLEL.maxParallelGlobal;
+    out.maxParallelSameProject = raw.fields.maxParallelSameProject?.default !== undefined && raw.fields.maxParallelSameProject.default !== DEFAULT_PARALLEL.maxParallelSameProject;
+    out.maxParallelOverlapping = raw.fields.maxParallelOverlapping?.default !== undefined && raw.fields.maxParallelOverlapping.default !== DEFAULT_PARALLEL.maxParallelOverlapping;
+    out.overlapPolicy = raw.parallel?.overlapPolicy?.default !== undefined && raw.parallel.overlapPolicy.default !== DEFAULT_PARALLEL.overlapPolicy;
+  } catch { /* file assente o rotto: nessun campo toccato */ }
+  return out;
+}
+
+// True se l'utente ha configurato almeno un campo parallel (globale incluso: `limits set maxParallelGlobal` da solo
+// deve bastare perché il tetto venga applicato). Non semina mai il file.
+export function parallelConfigured() {
+  const t = parallelTouched();
+  return t.maxParallelGlobal || t.maxParallelSameProject || t.maxParallelOverlapping || t.overlapPolicy;
+}
+
 export function parallelSchema(config) {
   const cfg = config === undefined ? limitsConfig() : validateConfig(config);
   const out = {};

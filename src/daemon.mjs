@@ -43,7 +43,7 @@ import { reindexCode, engineCodeConfig } from "./omcode.mjs";
 import { run as childRun } from "./child.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
-import { parallelLimits, setParallelLimit, DEFAULT_PARALLEL } from "./limits.mjs";
+import { parallelLimits, parallelTouched, setParallelLimit, DEFAULT_PARALLEL } from "./limits.mjs";
 import * as analystApi from "./analyst.mjs";
 import * as analystRun from "./analystrun.mjs";
 import * as healthApi from "./health.mjs";
@@ -1026,7 +1026,19 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     try { const st = fs.statSync(path.join(HOME, "limits.json")); key = `${st.mtimeMs}:${st.size}`; } catch { key = "assente"; }
     if (key === parCache.key) return parCache.value;
     try {
-      parCache = { key, value: parallelLimits() };
+      // Per-campo (t146 review): campo toccato dall'utente = valore da limits.json; mai toccato = regola storica
+      // (globale assente → state.max in pick / nessun cap nel gate; stesso progetto e sovrapposizione = 1, politica wait).
+      const touched = parallelTouched();
+      if (!touched.maxParallelGlobal && !touched.maxParallelSameProject && !touched.maxParallelOverlapping && !touched.overlapPolicy) parCache = { key, value: null };
+      else {
+        const eff = parallelLimits();
+        parCache = { key, value: {
+          maxParallelGlobal: touched.maxParallelGlobal ? eff.maxParallelGlobal : undefined,
+          maxParallelSameProject: touched.maxParallelSameProject ? eff.maxParallelSameProject : undefined,
+          maxParallelOverlapping: touched.maxParallelOverlapping ? eff.maxParallelOverlapping : undefined,
+          overlapPolicy: touched.overlapPolicy ? eff.overlapPolicy : undefined,
+        } };
+      }
       return parCache.value;
     } catch (err) {
       if (parLog !== String(err.message)) { parLog = String(err.message); log(`[limits] ${parLog} — uso i default di parallelismo (${DEFAULT_PARALLEL.maxParallelGlobal}/${DEFAULT_PARALLEL.maxParallelSameProject}/${DEFAULT_PARALLEL.maxParallelOverlapping}/${DEFAULT_PARALLEL.overlapPolicy}); i task in volo non si fermano`); }
@@ -1042,7 +1054,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const live = [...tasks.values()].filter((t) => engine.occupying(t) || (t.status === "running" && t.paused));
       for (const task of live) refreshTouched(task);
       const parLimits = safeParallel();
-      const verdicts = engine.conflicts(live, parLimits);
+      // Storico di base, campi toccati dall'utente vincono (valori undefined in safeParallel non sovrascrivono).
+      const gateLimits = { maxParallelGlobal: Infinity, maxParallelSameProject: 1, maxParallelOverlapping: 1, overlapPolicy: "wait" };
+      if (parLimits) for (const [k, v] of Object.entries(parLimits)) if (v !== undefined) gateLimits[k] = v;
+      const verdicts = engine.conflicts(live, gateLimits);
       for (const task of live) {
         const want = verdicts[task.id] ?? null;
         const had = task.paused ?? null;
@@ -1053,7 +1068,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           log(`[${task.id}] ${text}`);
           engine.record(task, { type: "paused", text });
           // Politica chiedi (t146): sovrapposizione vera (dopo il piano) → domanda all'utente, niente partenza silenziosa.
-          if (parLimits.overlapPolicy === "ask" && want.reason === "sovrapposizione" && !task.pending && task.overlapDeniedBy !== want.by) {
+          if (parLimits?.overlapPolicy === "ask" && want.reason === "sovrapposizione" && !task.pending && task.overlapDeniedBy !== want.by) {
             task.pending = { kind: "overlap", by: want.by, paths: want.paths, label: `sovrapposizione con ${want.by} sui file ${want.paths.join(", ")}: parte insieme a ${want.by}? (il merge ribasa e il revisore vede il conflitto)` };
             const at = new Date().toISOString();
             try { await client.send(inbox(ORCH), { type: "notify", event: "question", taskId: task.id, reason: task.pending.label, at }); } catch { /* il pending resta: la queue list lo dice */ }
@@ -3508,16 +3523,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           // Gli stati che dipendono da altri (after, attesa dell'utente) si ricalcolano: la lista dice il vero.
           const changed = queueApi.refresh(state);
           const up = updateState();
-          return { changed, value: { max: queueApi.setMax(state), items: state.items.map((i) => (waitingOf(i) ? { ...i, waiting: waitingOf(i) } : i)), update: up.phase === "idle" ? null : { phase: up.phase, reason: up.reason ?? null }, blocked: state.blocked ?? null } };
+          // Una fonte sola (t146 review): se l'utente ha toccato maxParallelGlobal vale limits.json, altrimenti state.max (quello che pick applica).
+          return { changed, value: { max: safeParallel()?.maxParallelGlobal ?? queueApi.setMax(state), items: state.items.map((i) => (waitingOf(i) ? { ...i, waiting: waitingOf(i) } : i)), update: up.phase === "idle" ? null : { phase: up.phase, reason: up.reason ?? null }, blocked: state.blocked ?? null } };
         }
         if (action === "remove") return { changed: true, value: { removed: queueApi.remove(state, args.id), items: state.items } };
         if (action === "start") return { changed: true, value: { item: queueApi.release(state, args.id) } };
         if (action === "after") return { changed: true, value: { item: queueApi.rewire(state, args.id, args.after ?? []) } };
         if (action === "max") {
-          // Scorciatoia storica (t146): scrive anche maxParallelGlobal in limits.json, le due verità coincidono.
-          if (args.value === undefined) return { changed: false, value: { max: (safeParallel()).maxParallelGlobal } };
+          // Scorciatoia storica (t146): scrive maxParallelGlobal in limits.json (la fonte, se toccato) e state.max come specchio per chi legge queue.json.
+          if (args.value === undefined) return { changed: false, value: { max: safeParallel()?.maxParallelGlobal ?? state.max } };
           const v = Number(args.value);
-          if (!Number.isInteger(v) || v < 1 || v > 8) throw new Error("massimo non valido: serve un intero tra 1 e 8");
+          if (!Number.isInteger(v) || v < 1 || v > 32) throw new Error("massimo non valido: serve un intero tra 1 e 32");
           setParallelLimit("maxParallelGlobal", v);
           return { changed: true, value: { max: queueApi.setMax(state, v), limits: parallelLimits() } };
         }

@@ -34,9 +34,11 @@ const real = await import("../src/herdr.mjs");
 const { HOME } = await import("../src/config.mjs");
 const queue = await import("../src/queue.mjs");
 const { setParallelLimit } = await import("../src/limits.mjs");
+const { mergeTask } = await import("../src/git.mjs");
+const engine = await import("../src/engine.mjs");
 // Tetti larghi per la fixture (t146): molti task vivi tra i casi, il default globale fermerebbe tutto.
 setParallelLimit("maxParallelGlobal", 32);
-setParallelLimit("maxParallelSameProject", 4);
+setParallelLimit("maxParallelSameProject", 2); // 2 != default template (4): marcatore "configurato" per parallelConfigured (t146 D2)
 
 const fake = {
   agentCommand: real.agentCommand,
@@ -147,7 +149,7 @@ test("percorsi sovrapposti: il secondo resta fermo, nessuno sviluppo, e la coda 
   setParallelLimit("maxParallelSameProject", 1);
   const list1 = await call({ op: "queue", action: "list" });
   assert.deepEqual(list1.items.find((i) => i.id === pending.id).waiting, { by: one.id, paths: [], reason: "progetto occupato" });
-  setParallelLimit("maxParallelSameProject", 4);
+  setParallelLimit("maxParallelSameProject", 2); // 2 != default template (4): marcatore "configurato" per parallelConfigured (t146 D2)
   assert.equal(list.items.find((i) => i.id === item.id).status, "started", "il fermo non ferma la voce");
 });
 
@@ -186,6 +188,97 @@ test("politica ask (t146): il no dell'utente tiene il secondo fermo", async () =
     await daemon.gate();
     assert.equal(two.paused?.reason, "sovrapposizione", "resta fermo senza nuova domanda");
     assert.equal(two.pending, undefined, "il no è definitivo per questa coppia");
+  } finally { setParallelLimit("overlapPolicy", "wait"); }
+});
+
+test("tetto stesso-progetto: col cap a 2 due task disgiunti lavorano, il terzo resta fermo (review)", async () => {
+  const project = mkProject("cap-progetto");
+  const one = taskOf(await create(project, "prima"));
+  const two = taskOf(await create(project, "seconda"));
+  const three = taskOf(await create(project, "terza"));
+  await planDone(one, ["src/a/"]);
+  await planDone(two, ["src/b/"]);
+  await planDone(three, ["src/c/"]);
+  assert.equal(one.steps.backend.status, "working");
+  assert.equal(two.steps.backend.status, "working", "il secondo è dentro il tetto stesso-progetto (2)");
+  assert.deepEqual(three.paused, { by: one.id, paths: [], reason: "limite progetto" });
+  assert.notEqual(three.steps.backend.status, "working", "il terzo aspetta fuori dal tetto");
+  finish(one);
+  finish(two);
+  await daemon.gate();
+  assert.equal(three.paused ?? null, null, "liberato appena i primi due finiscono");
+  finish(three);
+  await daemon.gate();
+});
+
+test("politica ask (review): gate ripetuto col pending aperto non fa una seconda domanda", async () => {
+  setParallelLimit("overlapPolicy", "ask");
+  try {
+    const project = mkProject("ask-gate");
+    const one = taskOf(await create(project, "prima"));
+    const two = taskOf(await create(project, "seconda"));
+    await planDone(one, ["src/a.mjs"]);
+    await planDone(two, ["src/a.mjs"]);
+    const domanda = two.pending;
+    assert.equal(domanda?.kind, "overlap");
+    const records = two.history.filter((h) => h.type === "paused").length;
+    await daemon.gate();
+    await daemon.gate();
+    assert.equal(two.pending, domanda, "la stessa domanda resta aperta, nessuna seconda");
+    assert.ok(two.history.filter((h) => h.type === "paused").length <= records + 1, "nessun nuovo fermo registrato a ogni giro");
+    assert.equal(two.steps.backend.status, "pending", "non è partito");
+    finish(one);
+    finish(two);
+    await daemon.gate();
+  } finally { setParallelLimit("overlapPolicy", "wait"); }
+});
+
+test("solo il tetto globale configurato (review): limits set maxParallelGlobal=1 ferma il secondo su un altro progetto", async () => {
+  // Chiudo i task vivi dei casi precedenti: con tetto globale 1 occupererebbero il posto.
+  for (const t of daemon.tasks.values()) finish(t);
+  await daemon.gate();
+  setParallelLimit("maxParallelGlobal", 1);
+  try {
+    const one = taskOf(await create(mkProject("glob-a"), "prima"));
+    const two = taskOf(await create(mkProject("glob-b"), "seconda"));
+    await planDone(one, ["src/a/"]);
+    await planDone(two, ["src/b/"]);
+    assert.equal(one.steps.backend.status, "working");
+    assert.equal(two.paused?.reason, "limite globale", "il tetto globale da limits.json è applicato anche senza queue max");
+  } finally { setParallelLimit("maxParallelGlobal", 32); }
+});
+
+test("rebase end-to-end (review): start-and-review, il primo mergia, il secondo ribasa e trova il conflitto", async () => {
+  setParallelLimit("overlapPolicy", "start-and-review");
+  try {
+    const project = mkProject("rebase");
+    const one = taskOf(await create(project, "prima"));
+    const two = taskOf(await create(project, "seconda"));
+    await planDone(one, ["a.txt"]);
+    await planDone(two, ["a.txt"]);
+    assert.equal(one.steps.backend.status, "working");
+    assert.equal(two.steps.backend.status, "working", "stessi file ma politica start-and-review: partono insieme");
+    // Modifiche conflittuali allo stesso file, in worktree diversi.
+    fs.writeFileSync(path.join(one.worktree, "a.txt"), "da uno\n");
+    fs.writeFileSync(path.join(two.worktree, "a.txt"), "da due\n");
+    await workDone(one, "backend", ["a.txt"]);
+    await workDone(two, "backend", ["a.txt"]);
+    for (const t of [one, two]) await submit(t, "reviewer", { assignmentId: t.assignments.reviewer.id, verdict: "approved", summary: "ok", models: ["b"] });
+    // Merge vero coi worktree dei due task del daemon: il primo entra pulito su main,
+    // il secondo ribasa sul primo, trova il conflitto e lo registra per il revisore, senza perdere il suo lavoro.
+    // mergeTask può prima integrare le novità di main e chiedere un secondo giro: riprovo finché decide.
+    const mergeUntilDecided = async (t) => { let r = await mergeTask(t); for (let i = 0; i < 3 && r.kind === "updated"; i++) r = await mergeTask(t); return r; };
+    const first = await mergeUntilDecided(one);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(fs.readFileSync(path.join(project, "a.txt"), "utf8"), "da uno\n", "main tiene la modifica del primo");
+    const r = await mergeUntilDecided(two);
+    assert.equal(r.ok, false);
+    assert.equal(r.kind, "conflict", "il ribasamento del secondo sul primo fa emergere il conflitto");
+    engine.merged(two, "merge", { ok: false, kind: r.kind, detail: r.detail ?? "conflitto" });
+    assert.equal(two.steps.merge.fix?.kind, "conflict", "il conflitto finisce sul passo merge, dove lo vede il revisore");
+    assert.ok(two.history.some((h) => h.type === "merge_problem"), "il conflitto è registrato nella storia del task");
+    assert.equal(fs.readFileSync(path.join(two.worktree, "a.txt"), "utf8"), "da due\n", "il lavoro del secondo è intatto per chi lo risolve");
+    assert.equal(git(two.worktree, "status", "--porcelain"), "", "nessun merge a metà nel worktree del secondo");
   } finally { setParallelLimit("overlapPolicy", "wait"); }
 });
 

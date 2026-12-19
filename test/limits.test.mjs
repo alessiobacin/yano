@@ -29,7 +29,7 @@ const writeActive = (cfg) => {
 };
 const entries = (dir) => fs.readdirSync(dir, { withFileTypes: true }).map((e) => e.name).sort();
 
-const { limitsConfig, effectiveLimits, fieldSchema, setLimit, envOverride, parallelLimits, parallelSchema, setParallelLimit, limitsShow } = await import("../src/limits.mjs");
+const { limitsConfig, effectiveLimits, fieldSchema, setLimit, envOverride, parallelLimits, parallelConfigured, parallelSchema, setParallelLimit, limitsShow } = await import("../src/limits.mjs");
 
 test("template: versione, nove soglie complete, metadati, livelli, round e override ruoli", () => {
   assert.equal(template.version, 1);
@@ -319,6 +319,16 @@ test("parallelo: setParallelLimit scrive sul file attivo, range per campo (globa
   assert.throws(() => setParallelLimit("overlapPolicy", "forza"), /wait|start-and-review|ask/);
   // env vince sul file per i tre limiti numerici.
   assert.equal(parallelLimits({ env: { YANO_MAX_PARALLEL_GLOBAL: "7" } }).maxParallelGlobal, 7);
+});
+
+test("parallelo D2 regressione: senza configurazione esplicita vale lo storico; il solo globale configurato conta (review t146)", () => {
+  freshHome();
+  assert.equal(parallelConfigured(), false, "nessun file: non configurato");
+  limitsConfig();
+  assert.equal(parallelConfigured(), false, "template seminato coi default: non configurato");
+  setParallelLimit("maxParallelGlobal", 3);
+  assert.equal(parallelConfigured(), true, "solo il globale diverso dal default: configurato, il tetto va applicato");
+  assert.equal(parallelLimits().maxParallelGlobal, 3);
 });
 
 test("parallelo: limitsShow copre soglie e campi paralleli con descrizioni", () => {

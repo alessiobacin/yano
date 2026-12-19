@@ -8,6 +8,8 @@ import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+// Isolamento dall'ambiente agente: YANO_TEAM/token/topics reali farebbero rifiutare le op.
+for (const k of ["YANO_TEAM", "YANO_TEAM_TOKEN", "YANO_TOPICS", "YANO_MQTT_USER", "YANO_MQTT_PASSWORD"]) delete process.env[k];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-pyramid-daemon-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 process.env.YANO_TESTS_CMD = "node -e 0";
@@ -31,6 +33,10 @@ const herdr = { agentCommand: real.agentCommand, launchScript: real.launchScript
 const ok = async () => ({ name: "x", ok: true });
 const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "" };
 const daemon = startDaemon({ tests: { sandbox: false }, boxed: () => false, herdr, health, log: () => {}, graceMs: 0, tickMs: 0, watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 1, maxRestarts: 0 } });
+// Tetti larghi per la fixture: molti task vivi tra i casi, i default fermerebbero il merge.
+const { setParallelLimit } = await import("../src/limits.mjs");
+setParallelLimit("maxParallelGlobal", 32);
+setParallelLimit("maxParallelSameProject", 32);
 
 const git = (dir, ...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" }).trim();
 const writeStatus = (task, status) => {
@@ -227,6 +233,8 @@ test("merge fermo se la suite è in timeout", { timeout: 30_000 }, async () => {
   writeStatus(task, "timeout");
   const answer = await busRequest(bus, { op: "submit", taskId: created.id, role, result: { assignmentId: assignment.id, verdict: "approved", summary: "ok", files: [], models: ["b"] } }, 5000);
   assert.equal(answer.ok, true, JSON.stringify(answer));
+  // Il merge gira come effetto asincrono del submit: attendo che finisca, senza alzare timeout.
+  for (let i = 0; i < 400 && task.steps.merge.status === "pending"; i++) await new Promise((r) => setTimeout(r, 25));
   assert.equal(task.steps.merge.status, "blocked");
   assert.equal(task.history.some((h) => /la suite è in timeout/.test(h.text ?? "")), true);
 });
