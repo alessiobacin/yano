@@ -277,3 +277,11 @@ test("controlli propri: il file delle eccezioni approvate non segnala se stesso 
   const own = report.findings.filter((f) => f.rule === "ascolto-0.0.0.0").map((f) => f.file);
   assert.deepEqual(own, ["server.mjs"]);
 });
+
+test("controlli propri: il codice di src/scan.mjs non segnala se stesso", () => {
+  const dir = project();
+  fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, "src/scan.mjs"), path.join(dir, "src/scan.mjs"));
+  const { report } = scan(dir, { tools: [], outDir: path.join(dir, ".yano", "scan") });
+  assert.deepEqual(report.findings.filter((f) => f.file === "src/scan.mjs"), []);
+});
