@@ -72,7 +72,7 @@ export function save(state) {
 const realOf = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
 export const samePath = (a, b) => a === b || realOf(a) === realOf(b);
 
-export function add(state, { project, title, description, brief, team: teamName = "dev", playbook: wanted, design = null, images = [], after = [], needsUser = false, parallel = false, experiment = false, development = null }) {
+export function add(state, { project, title, description, brief, team: teamName = "dev", playbook: wanted, design = null, images = [], after = [], needsUser = false, parallel = false, experiment = false, development = null, replaces = null }) {
   // Un errore qui non deve lasciare niente su file: si valida tutto prima di toccare lo stato.
   if (!project) throw new Error("serve il percorso assoluto del progetto");
   if (project === "-") throw new Error(`la coda vuole il percorso del progetto (non "-")`);
@@ -92,6 +92,8 @@ export function add(state, { project, title, description, brief, team: teamName 
   const available = team.playbooks ?? [team.playbook];
   if (wanted && !available.includes(wanted)) throw new Error(`il team ${teamName} non ha il playbook ${wanted} (${available.join(", ")})`);
   for (const id of after) if (!state.items.some((i) => i.id === id)) throw new Error(`dopo sconosciuto: ${id}`);
+  const replaced = replaces ? state.items.find((i) => i.id === replaces) : null;
+  if (replaces && !replaced) throw new Error(`sostituisce una voce sconosciuta: ${replaces}`);
   // Tipo di sviluppo: si valida qui, prima di scrivere la voce (contratto v37, A).
   if (development !== null && development !== undefined) normalizeType(development);
   for (const f of images) if (!IMAGE.test(f) || !fs.existsSync(f)) throw new Error(`immagine non trovata o di tipo non supportato: ${f}`);
@@ -121,6 +123,8 @@ export function add(state, { project, title, description, brief, team: teamName 
     recoverable: false,
     notifiedIdle: false,
   };
+  // Divisione: chi aspettava la voce sostituita aspetterà anche questa (niente fermi a cascata).
+  if (replaced) replaced.replacedBy = [...new Set([...(replaced.replacedBy ?? []), id])];
   // Il registro si aggiorna solo a voce creata: un errore dopo non lascia una cartella registrata.
   projectsApi.register(project);
   state.items.push(item);
@@ -158,18 +162,26 @@ export function setMax(state, value) {
 // Più passate perché una voce ferma deve fermare anche chi aspettava lei.
 // Il fermo per dipendenza è recuperabile (v15): vale con `recoverable` e senza task suo.
 const MOVING = new Set(["pending", "waiting_after", "waiting_user"]);
-const movable = (item) => MOVING.has(item.status) || (item.status === "stopped" && item.recoverable && !item.taskId);
+const movable = (item) => MOVING.has(item.status) || (item.status === "stopped" && !item.taskId && (item.recoverable || /^dopo fermato o rimosso/.test(item.reason ?? "")));
 export function refresh(state) {
   let changed = false;
   for (let pass = 0; pass <= state.items.length; pass++) {
     const done = new Set(state.items.filter((i) => i.status === "done").map((i) => i.id));
     const known = new Map(state.items.map((i) => [i.id, i]));
     let moved = false;
+    // Una voce fermata e sostituita (replacedBy) vale come le sue sostitute: chi la aspettava aspetta quelle.
+    const expand = (d, seen = new Set()) => {
+      const x = known.get(d);
+      if (!x || x.status !== "stopped" || !(x.replacedBy ?? []).length || seen.has(d)) return [d];
+      seen.add(d);
+      return x.replacedBy.flatMap((r) => expand(r, seen));
+    };
     for (const item of state.items) {
       if (!movable(item)) continue;
-      const gone = item.after.filter((d) => !known.has(d) || (known.get(d).status === "stopped" && !known.get(d).recoverable));
-      const soft = item.after.filter((d) => known.get(d)?.status === "stopped" && known.get(d).recoverable);
-      const waiting = item.after.filter((d) => !done.has(d));
+      const deps = [...new Set(item.after.flatMap((d) => expand(d)))];
+      const gone = deps.filter((d) => !known.has(d) || (known.get(d).status === "stopped" && !known.get(d).recoverable));
+      const soft = deps.filter((d) => known.get(d)?.status === "stopped" && known.get(d).recoverable);
+      const waiting = deps.filter((d) => !done.has(d));
       const [status, reason, recoverable] = gone.length
         ? ["stopped", `dopo fermato o rimosso: ${gone.join(", ")}`, false]
         : soft.length
@@ -192,6 +204,29 @@ export function refresh(state) {
 }
 
 // Voci che aspettano l'utente mentre non gira niente: il motore è fermo per una sua decisione.
+// Voci ferme solo perché una voce che aspettavano è stata fermata o tolta: con niente in corso il motore è
+// fermo senza che nessuno lo sappia. Si ricollegano con rewire (yano queue after).
+export function idleStalled(state, occupants = []) {
+  if (occupants.some((o) => !o.paused)) return [];
+  if (state.items.some((i) => ["pending", "starting", "started"].includes(i.status))) return [];
+  return state.items.filter((i) => i.status === "stopped" && !i.taskId && /^dopo fermato o rimosso/.test(i.reason ?? ""));
+}
+
+// Ricollega una voce non ancora partita a nuove dipendenze (anche nessuna): riparte da sola se può.
+export function rewire(state, id, after = []) {
+  const item = state.items.find((i) => i.id === id);
+  if (!item) throw new Error(`voce sconosciuta: ${id}`);
+  if (item.taskId || ["starting", "started", "done"].includes(item.status)) throw new Error(`la voce ${id} è già partita`);
+  for (const d of after) {
+    if (d === id) throw new Error("una voce non può aspettare se stessa");
+    if (!state.items.some((i) => i.id === d)) throw new Error(`dopo sconosciuto: ${d}`);
+  }
+  item.after = [...new Set(after)];
+  if (item.status === "stopped") { item.status = "pending"; item.reason = null; item.recoverable = false; }
+  refresh(state);
+  return item;
+}
+
 export function idleWaiting(state, occupants = []) {
   if (occupants.some((o) => !o.paused)) return [];
   if (state.items.some((i) => i.status === "pending" || i.status === "starting")) return [];
@@ -231,12 +266,33 @@ const halted = (task) => {
 
 // Riavvio del motore: nessuna voce persa, nessuna avviata due volte (contratto v12, D).
 // Il fermo per blocco è temporaneo (v15): la voce segue il task quando lo si riprende o lo si unisce.
+const FINISHED = new Set(["done", "review_pending"]);
+export function followPieces(task, taskOf) {
+  let t = task;
+  const seen = new Set();
+  while (t && t.status === "cancelled" && (t.replacedBy ?? []).length && !seen.has(t.id)) {
+    seen.add(t.id);
+    const pieces = t.replacedBy.map((id) => taskOf(id)).filter(Boolean);
+    const live = pieces.find((p) => !FINISHED.has(p.status) && p.status !== "cancelled");
+    if (live) return live;
+    if (pieces.length && pieces.every((p) => FINISHED.has(p.status))) return { ...pieces.at(-1), status: "done" };
+    const split = pieces.find((p) => p.status === "cancelled" && (p.replacedBy ?? []).length);
+    if (!split) return null;
+    t = split;
+  }
+  return null;
+}
+
 export function reconcile(state, { taskOf, branchOf }) {
   let changed = false;
-  const visit = (item) => item.status === "starting" || item.status === "started" || (item.status === "stopped" && item.recoverable && item.taskId);
+  const visit = (item) => item.status === "starting" || item.status === "started" || (item.status === "stopped" && item.taskId && (item.recoverable || (taskOf(item.taskId)?.status === "cancelled" && (taskOf(item.taskId)?.replacedBy ?? []).length > 0)));
   for (const item of state.items) {
     if (!visit(item)) continue;
-    const task = item.taskId ? taskOf(item.taskId) : undefined;
+    let task = item.taskId ? taskOf(item.taskId) : undefined;
+    // Task annullato perché diviso: la voce segue i pezzi (replacedBy) invece di fermarsi.
+    const followed = followPieces(task, taskOf);
+    if (followed && followed.id && followed.id !== item.taskId) { item.taskId = followed.id; changed = true; }
+    if (followed) task = followed;
     let next = null;
     if (item.status === "starting") {
       if (task) next = ["started", null, false];

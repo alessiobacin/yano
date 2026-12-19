@@ -2449,6 +2449,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_resumed", queueId: item.id, taskId: item.taskId, title: item.title, status: item.status });
   };
   // Motore fermo con voci che aspettano l'utente: un avviso solo, con i comandi da lanciare (v22).
+  const announceStalled = async (items) => {
+    const lines = items.map((i) => `${i.id} "${i.title}" (${i.reason})`);
+    const text = `yano: la coda è ferma, nessun task in corso. ${items.length === 1 ? "Una voce aspetta" : `${items.length} voci aspettano`} voci fermate o tolte: ${lines.join("; ")}. Ricollegale con: yano queue after <voce> <nuove dipendenze> (oppure "-" per nessuna).`;
+    log(`coda: ferma per dipendenze cadute (${items.map((i) => i.id).join(", ")})`);
+    notifier.raise("queue:stalled", text);
+    try { herdr.alert("yano: coda ferma", text); } catch {}
+    if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_stalled", queueIds: items.map((i) => i.id), text });
+  };
   const announceIdle = async (items) => {
     const ids = items.map((i) => i.id);
     const command = ids.map((id) => `yano queue start ${id}`).join("; ");
@@ -2623,6 +2631,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       if (fresh) alerts.push({ kind: "idle", items: idle.map((i) => ({ ...i })) });
       else if (!idle.length) alerts.push({ kind: "clearIdle" });
+      // Coda ferma per dipendenze cadute: lo si dice una volta per insieme di voci.
+      const stalled = queueApi.idleStalled(state, occupants());
+      const stallKey = stalled.map((i) => i.id).join(",");
+      if (stallKey !== (state.stallKey ?? "")) {
+        state.stallKey = stallKey;
+        changed = true;
+        if (stalled.length) alerts.push({ kind: "stalled", items: stalled.map((i) => ({ ...i })) });
+        else alerts.push({ kind: "clearStalled" });
+      }
       return { changed, value: alerts };
     });
 
@@ -2636,6 +2653,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       else if (note.kind === "stopped") await announceStopped(note.item);
       else if (note.kind === "idle") await announceIdle(note.items);
       else if (note.kind === "clearIdle") notifier.clear("queue:idle");
+      else if (note.kind === "stalled") await announceStalled(note.items);
+      else if (note.kind === "clearStalled") notifier.clear("queue:stalled");
     }
   }
 
@@ -2795,11 +2814,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // Nel giro del motore l'analisi non blocca i task: il rapporto arriva quando è pronto.
   const analystStep = () => analystRefresh().then(() => {
     const cfg = analystApi.loadConfig();
-    if (analystApi.due(cfg)) runAnalyst({}).catch((err) => log(`analista: ${err.message}`));
+    // Un'analisi già in corso non si riavvia e non si scrive nel diario a ogni giro (99 righe in un'ora).
+    if (!analystBusy && analystApi.due(cfg)) runAnalyst({}).catch((err) => log(`analista: ${err.message}`));
   });
 
   const ops = {
-    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false, development }) {
+    async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false, development, replaces }) {
       // Tipo di sviluppo e credenziali si controllano PRIMA del worktree: se qualcosa non va il task non nasce.
       const devType = developmentApi.normalizeType(development);
       const creds = normalizeCredentials(declared);
@@ -2925,6 +2945,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       projectsApi.register(project);
       if (!team.onDemand) for (const role of Object.keys(team.agents)) await spawnAgent(task, role);
       save(task);
+      // Divisione: l'originale ricorda i suoi pezzi, così la voce di coda da cui veniva li segue (queue.reconcile).
+      const old = replaces ? tasks.get(replaces) : null;
+      if (old && old.id !== task.id) { old.replacedBy = [...new Set([...(old.replacedBy ?? []), task.id])]; save(old); log(`[${task.id}] pezzo di ${old.id}`); }
       await run(task, effects);
       const warnings = task.preflight.checks.filter((c) => !c.ok).map((c) => `${c.id}: ${c.detail}`);
       return { ...engine.summarize(task), diary: diaryFile(task), ...(warnings.length ? { warnings } : {}) };
@@ -3418,6 +3441,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         }
         if (action === "remove") return { changed: true, value: { removed: queueApi.remove(state, args.id), items: state.items } };
         if (action === "start") return { changed: true, value: { item: queueApi.release(state, args.id) } };
+        if (action === "after") return { changed: true, value: { item: queueApi.rewire(state, args.id, args.after ?? []) } };
         if (action === "max") {
           if (args.value === undefined) return { changed: false, value: { max: queueApi.setMax(state) } };
           return { changed: true, value: { max: queueApi.setMax(state, Number(args.value)) } };
