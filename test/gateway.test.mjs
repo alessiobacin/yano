@@ -210,3 +210,27 @@ test("il gateway dice nome, commit e pid su /version, senza password e senza seg
   // /ping resta com'era: i client vecchi non cambiano.
   assert.equal(await (await fetch(`${base}/ping`)).text(), "yano-gateway");
 });
+
+test("gateway celeris: il team chiede decisioni con la sua password, la chiave vera resta sul Mac", { timeout: 10_000 }, async (t) => {
+  const seen = [];
+  const up = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* scarta */ }
+    seen.push({ url: req.url, auth: req.headers.authorization });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ model: "celeris-1.1-decision", answers: {} }));
+  });
+  await new Promise((r) => up.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${up.address().port}`;
+  const gw = await startGateway({ port: 0, celeris: () => ({ base, key: "CELERIS-VERA" }), tokens: () => ({ dev: "pw-dev" }) });
+  t.after(() => { gw.closeAllConnections(); gw.close(); up.closeAllConnections(); up.close(); });
+  const at = (p, init) => fetch(`http://127.0.0.1:${gw.address().port}${p}`, init);
+  const ok = await at("/celeris/v1/systemone", { method: "POST", headers: { "x-api-key": "pw-dev", "content-type": "application/json" }, body: "{}" });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(seen, [{ url: "/v1/systemone", auth: "Bearer CELERIS-VERA" }]);
+  assert.equal((await at("/celeris/v1/systemone", { method: "POST", body: "{}" })).status, 401, "senza password del team niente");
+  assert.equal((await at("/celeris/v1/systemone", { method: "GET", headers: { "x-api-key": "pw-dev" } })).status, 403);
+  assert.equal((await at("/celeris/v1/altro", { method: "POST", headers: { "x-api-key": "pw-dev" }, body: "{}" })).status, 404);
+  const gw2 = await startGateway({ port: 0, celeris: () => null, tokens: () => ({ dev: "pw-dev" }) });
+  t.after(() => { gw2.closeAllConnections(); gw2.close(); });
+  assert.equal((await fetch(`http://127.0.0.1:${gw2.address().port}/celeris/v1/systemone`, { method: "POST", headers: { "x-api-key": "pw-dev" }, body: "{}" })).status, 503);
+});

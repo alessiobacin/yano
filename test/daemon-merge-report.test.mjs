@@ -121,6 +121,8 @@ console.log("# pass 1\\n# fail 0");
     if (red) fs.writeFileSync(mode, "red");
   };
   const verdict = { work: "done", review: "approved", gate: "passed", cleanup: "done", conflict: "done" };
+  const gateCount = t.playbook.steps.filter((d) => d.kind === "gate").length;
+  const heldGates = [];
   for (const name of new Set(roles.get(task.id) ?? [])) {
     const agentId = `${task.id}.${name}`;
     const agent = connect();
@@ -139,6 +141,13 @@ console.log("# pass 1\\n# fail 0");
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, `export const s = "${step}";\n`);
         result.files = [`src/${step}.js`];
+      }
+      if (type === "gate") {
+        heldGates.push({ agent, role: name, result });
+        if (heldGates.length < gateCount) return;
+        injectOld();
+        for (const g of heldGates.splice(0)) await request(g.agent, { op: "submit", taskId: task.id, role: g.role, result: g.result }, 2000).catch(() => {});
+        return;
       }
       await request(agent, { op: "submit", taskId: task.id, role: name, result }, 2000).catch(() => {});
     });
