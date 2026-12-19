@@ -108,7 +108,6 @@ console.log("# pass 1\\n# fail 0");
   t.advisor = null;
   let injected = false;
   const injectOld = () => {
-    if (injected) return;
     injected = true;
     const oldSha = "c".repeat(40);
     const currentSha = git(t.worktree, "rev-parse", "HEAD");
@@ -132,7 +131,7 @@ console.log("# pass 1\\n# fail 0");
       const match = /passo "(\w+)" \((\w+)\)/.exec(m.text);
       if (!match) return;
       const [, step, type] = match;
-      if (step === "qa") injectOld();
+      if (type === "gate") injectOld();
       const result = { assignmentId: m.assignmentId, verdict: verdict[type], summary: `ok ${step}`, models: [type === "review" || type === "gate" ? "b" : "a"] };
       if (step === "plan" && type === "work") Object.assign(result, { ...(t.steps.frontend ? { skip: ["frontend"] } : {}), paths: ["src/"], tests: playbookProofs(t.playbook, result.skip) });
       if (type === "work" && step !== "plan") {
@@ -154,7 +153,7 @@ test("merge: rapporto vecchio + suite verde su HEAD → merge e invalidazione ne
   const { t, counter, injected } = await scenario("merge-green", false);
   await waitFor(() => injected());
   await waitFor(() => t.status === "review_pending");
-  await waitFor(() => fs.existsSync(diary.fileFor(t)) && /rapporto invalido/.test(fs.readFileSync(diary.fileFor(t), "utf8")));
+  await waitFor(() => fs.existsSync(diary.fileFor(t)) && /rapporto invalido.*commit vecchio/.test(fs.readFileSync(diary.fileFor(t), "utf8")));
   const text = fs.readFileSync(diary.fileFor(t), "utf8");
   assert.match(text, /rapporto invalido.*commit vecchio/);
   const current = git(t.worktree, "rev-parse", "HEAD");
