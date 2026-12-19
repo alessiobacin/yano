@@ -186,6 +186,17 @@
         "test/limits-contract.test.mjs"
       ],
       "reason": "Regressione t129-7: il contratto deve bloccare retry/owner fuori scala, op team e by falsificato; grant ha precedenza su round/stepExtra senza doppio conteggio, resume non cicla, split/postpone crea prima di annullare; stati, identita, output/errori ed esempi JSON restano verificati."
+    },
+    {
+      "id": "t116d-cli-limiti-eseguibile",
+      "command": [
+        "node",
+        "--test",
+        "--test-force-exit",
+        "test/limits-cli.test.mjs",
+        "test/limits-contract.test.mjs"
+      ],
+      "reason": "Scheda grants + contratto limits: copre src/scorecard.mjs, docs/api-contract.md e yano-checks.json leggendo i file reali ed eseguendo la CLI yano scheda in subprocess. NON copre la CLI limits ne i task t116c-B/CLI non ancora merged."
     }
   ]
 }

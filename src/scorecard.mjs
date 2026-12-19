@@ -2,6 +2,12 @@
 // La qualità si misura con i difetti che l'utente trova in verifica (`yano ok t5 difetti 2`): senza
 // quel numero la promessa "prodotto più pronto" non si può dimostrare.
 const at = (v) => Date.parse(v ?? "") || 0;
+const GRANT_KEYS = ["id", "at", "level", "by", "role", "field", "from", "to", "amount", "why", "round"];
+// Stessa validità di consumption.applyGrants: solo grant con field stringa e to finito.
+const grantsOf = (task) => (Array.isArray(task?.grants) ? task.grants : [])
+  .filter((g) => typeof g?.field === "string" && Number.isFinite(g.to))
+  .map((g) => Object.fromEntries(GRANT_KEYS.map((k) => [k, g[k] ?? null])))
+  .sort((a, b) => at(a.at) - at(b.at) || String(a.id ?? "").localeCompare(String(b.id ?? "")));
 
 /** Prezzi in dollari per milione: { "<modello>": { input, cacheRead, output } }, opzionali. */
 export function costOf(usage = {}, price) {
@@ -34,15 +40,19 @@ export function card(task, { prices = {}, cacheWeight = 0.1 } = {}) {
     activeH: task.activeMs ? Math.round(task.activeMs / 3.6e5) / 10 : null,
     wallH: wallH === null ? null : Math.round(wallH * 10) / 10,
     defects: Number.isInteger(task.approved?.defects) ? task.approved.defects + resumes : resumes || null,
+    grants: grantsOf(task),
   };
 }
 
 export function table(cards) {
   const m = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1e3)}k`);
   const head = "task   corsia        file  inferenze  token   costo   lavoro  reale  giri  difetti  titolo";
-  return [head, ...cards.map((c) => [
-    c.id.padEnd(6), String(c.lane ?? "-").padEnd(12), String(c.files).padStart(5), String(c.inferences).padStart(10), m(c.weightedTokens).padStart(6),
-    (c.cost === null ? "-" : `$${c.cost}`).padStart(7), (c.activeH === null ? "-" : `${c.activeH}h`).padStart(7), (c.wallH === null ? "-" : `${c.wallH}h`).padStart(6),
-    String(c.rounds).padStart(5), String(c.defects ?? "-").padStart(8), c.title,
-  ].join(" "))].join("\n");
+  return [head, ...cards.flatMap((c) => [
+    [
+      c.id.padEnd(6), String(c.lane ?? "-").padEnd(12), String(c.files).padStart(5), String(c.inferences).padStart(10), m(c.weightedTokens).padStart(6),
+      (c.cost === null ? "-" : `$${c.cost}`).padStart(7), (c.activeH === null ? "-" : `${c.activeH}h`).padStart(7), (c.wallH === null ? "-" : `${c.wallH}h`).padStart(6),
+      String(c.rounds).padStart(5), String(c.defects ?? "-").padStart(8), c.title,
+    ].join(" "),
+    ...(c.grants ?? []).map((g) => `  grant ${GRANT_KEYS.map((k) => `${k}=${g[k] ?? "-"}`).join(" ")}`),
+  ])].join("\n");
 }
