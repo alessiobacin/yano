@@ -226,7 +226,7 @@ export const SPECS = {
   model: { flags: { "--control": true } },
   shots: { flags: {} },
   status: { flags: {} },
-  queue: { flags: { "--all": false, "--after": true, "--design": true, "--needs-user": false, "--parallel": false, "--dev": true } },
+  queue: { flags: { "--all": false, "--after": true, "--design": true, "--needs-user": false, "--parallel": false, "--dev": true, "--replaces": true } },
   analyst: { flags: { "--date": true } },
   update: { flags: {} },
   celeris: CELERIS,
