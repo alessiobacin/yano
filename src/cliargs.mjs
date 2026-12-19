@@ -41,7 +41,7 @@ export function parseTask(argv) {
   return { project, title, description: description ?? "", team, playbook, design, credentials, development };
 }
 
-const QUEUE_ADD = { flags: { "--after": true, "--design": true, "--needs-user": false, "--parallel": false, "--dev": true } };
+const QUEUE_ADD = { flags: { "--after": true, "--design": true, "--needs-user": false, "--parallel": false, "--dev": true, "--replaces": true } };
 
 export function parseQueueAdd(argv) {
   const { values, positional } = splitArgs(argv, QUEUE_ADD);
@@ -54,6 +54,7 @@ export function parseQueueAdd(argv) {
     needsUser: values["--needs-user"] === true,
     parallel: values["--parallel"] === true,
     design: values["--design"] === undefined ? undefined : JSON.parse(values["--design"]),
+    replaces: values["--replaces"] || undefined,
   };
 }
 

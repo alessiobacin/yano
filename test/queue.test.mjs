@@ -510,3 +510,45 @@ test("isBlocked: ferma i lanci finché il ritentativo non è scaduto", () => {
   assert.equal(queue.isBlocked(state, now + 60_000, now + 60_000), false, "finestra scaduta: si ritenta");
   assert.equal(queue.isBlocked(state, now + 90_000, now + 60_000), false);
 });
+
+test("divisione: una voce fermata e sostituita (replaces) non ferma a cascata chi la aspettava", () => {
+  const state = queue.empty();
+  queue.add(state, { ...base, title: "pezzo grande" }); // q1
+  queue.add(state, { ...base, title: "dopo il grande", after: ["q1"] }); // q2
+  queue.add(state, { ...base, title: "dopo ancora", after: ["q2"] }); // q3
+  Object.assign(state.items[0], { status: "stopped", reason: "task t9 annullato", taskId: "t9" });
+  queue.refresh(state);
+  assert.equal(state.items[1].status, "stopped", "senza sostituta: fermo a cascata (comportamento di prima)");
+  queue.add(state, { ...base, title: "pezzo A", replaces: "q1" }); // q4
+  queue.add(state, { ...base, title: "pezzo B", after: ["q4"], replaces: "q1" }); // q5
+  assert.deepEqual(state.items[0].replacedBy, ["q4", "q5"]);
+  queue.refresh(state);
+  const st = (id) => state.items.find((i) => i.id === id);
+  assert.equal(st("q2").status, "waiting_after", "ora aspetta i pezzi");
+  assert.match(st("q2").reason, /q4, q5/);
+  assert.equal(st("q3").status, "waiting_after");
+  Object.assign(st("q4"), { status: "done" });
+  Object.assign(st("q5"), { status: "done" });
+  queue.refresh(state);
+  assert.equal(st("q2").status, "pending", "pezzi finiti: parte");
+  assert.throws(() => queue.add(state, { ...base, replaces: "q99" }), /sconosciuta/);
+});
+
+test("rewire: ricollega una voce ferma; idleStalled la segnala solo con niente in corso", () => {
+  const state = queue.empty();
+  queue.add(state, { ...base, title: "a" }); // q1
+  queue.add(state, { ...base, title: "b", after: ["q1"] }); // q2
+  queue.add(state, { ...base, title: "c" }); // q3
+  Object.assign(state.items[0], { status: "stopped", reason: "task t1 annullato", taskId: "t1" });
+  Object.assign(state.items[2], { status: "done", taskId: "t3" });
+  queue.refresh(state);
+  assert.equal(state.items[1].status, "stopped");
+  assert.deepEqual(queue.idleStalled(state, []).map((i) => i.id), ["q2"]);
+  assert.deepEqual(queue.idleStalled(state, [{ project: app, paused: false }]), [], "con un task in corso non è una coda ferma");
+  const item = queue.rewire(state, "q2", ["q3"]);
+  assert.equal(item.status, "pending");
+  assert.deepEqual(queue.idleStalled(state, []), []);
+  assert.throws(() => queue.rewire(state, "q2", ["q2"]), /se stessa/);
+  assert.throws(() => queue.rewire(state, "q2", ["q77"]), /sconosciuto/);
+  assert.throws(() => queue.rewire(state, "q3", []), /già partita/);
+});
