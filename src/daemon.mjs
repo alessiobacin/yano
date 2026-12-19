@@ -93,7 +93,7 @@ export const TEAM_OPS = new Set(["submit", "consult", "consulted", "guard", "pro
 export async function commitStep(task, step, files, { log = () => {}, onError, boxes = boxApi, commit = commitFiles, reindex = reindexCode } = {}) {
   let committed = false;
   try {
-    committed = commit(task.worktree, files, `yano(${step}): ${task.title}`, task.box ? boxes.worktreeGit(task.team, task.worktree) : undefined);
+    committed = commit(task.worktree, files, `yano(${step}): ${task.title}`, task.box ? boxes.worktreeGit(task.team, task.worktree, task.agentUid ?? null) : undefined);
   } catch (err) {
     if (onError) await onError({ event: "commit_failed", step, reason: err.message });
     else throw err;
@@ -1645,7 +1645,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     let where = { cwd: task.worktree, promptFile };
     if (task.box) {
       await boxes.ensureBox(task.team, { log, build: false, busy: () => teamBusy(task.team) });
-      where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: boxes.AGENT_DIR } };
+      // Un utente di sistema per agente. Il token del broker arriva solo al suo exec.
+      const identity = boxes.agentIdentity?.(task.team, role) ?? { uid: 0, home: boxes.AGENT_DIR, agentDir: boxes.AGENT_DIR, gitConfig: "/home/node/agents/.gitconfig" };
+      if (!identity) throw new Error(`ruolo ${role} non è nel team ${task.team}`);
+      where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: identity.agentDir, home: identity.home, user: identity.uid, gitConfig: identity.gitConfig } };
       await boxes.writeFile(task.team, where.promptFile, prompt);
     } else fs.writeFileSync(promptFile, prompt);
     // I nomi di production non arrivano all'agente nemmeno se concessi (t67, G1).
@@ -3221,13 +3224,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         await run(task, r.effects);
         return { kind, decided: !!ok };
       }
-      const { label, server, command } = task.pending;
+      const { label, server, command, role: pendingRole } = task.pending;
       (task.approvals ??= []).push({ command: label, server, raw: command, ok: !!ok, by, at: new Date().toISOString() });
       try { remember(task, memory.entries.decision(task, { what: ok ? "autorizzato" : "negato", text: label })); } catch { /* la memoria non ferma la decisione */ }
       delete task.pending;
       // La decisione arriva al broker, che è l'unico a eseguire sui server: senza, il comando non parte.
       // Solo per i server veri: 'locale' è un comando sul Mac, il broker non c'entra.
-      if (server && server !== "locale" && command) vault.recordApproval({ secret: server, command, ok: !!ok, by, taskId });
+      if (server && server !== "locale" && command) vault.recordApproval({ secret: server, command, ok: !!ok, by, taskId, agent: pendingRole ? `${task.team}/${pendingRole}` : null });
       const note = ok ? `Autorizzato da ${by}: puoi eseguire esattamente \`${label}\`.` : `${by} NON autorizza \`${label}\`: trova una strada senza perdita di dati, oppure chiudi spiegando cosa resta da fare.`;
       const r = engine.retry(task, note);
       if (r.ok) await run(task, r.effects);
