@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   splitArgs, SPECS, parseTask, parseQueueAdd, parseDesign, parseScan, parseContext,
-  parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask,
+  parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask, parseChat,
 } from "../src/cliargs.mjs";
 
 const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "yano.mjs");
@@ -89,6 +89,7 @@ const CASES = {
   resume: { argv: ["t1", "backend", "nota"], values: {}, positional: ["t1", "backend", "nota"] },
   app: { argv: ["t1", "--remove"], values: { "--remove": true }, positional: ["t1"] },
   close: { argv: ["t1"], values: {}, positional: ["t1"] },
+  chat: { argv: ["read", "--after", "3", "--wait", "5", "--json"], values: { "--after": "3", "--wait": "5", "--json": true }, positional: ["read"] },
 };
 
 for (const [cmd, c] of Object.entries(CASES)) {
@@ -103,6 +104,22 @@ test("model task: rapporto, --control e forma per ruolo", () => {
   assert.deepEqual(parseModelTask(["t59", "reviewer", "group:kimi-k3.1-pro"]), { taskId: "t59", role: "reviewer", model: "group:kimi-k3.1-pro" });
   assert.throws(() => parseModelTask([]), /uso: yano model task/);
   assert.throws(() => parseModelTask(["t59", "--sconosciuto"]), /uso: flag sconosciuto/);
+});
+
+test("chat: send/read, validazione e tetto di --wait", () => {
+  assert.deepEqual(parseChat(["send", "ciao orchestratore"]), { action: "send", text: "ciao orchestratore" });
+  assert.deepEqual(parseChat(["read"]), { action: "read", after: 0, wait: 0, json: false });
+  assert.deepEqual(parseChat(["read", "--after", "3", "--wait", "1.5", "--json"]), { action: "read", after: 3, wait: 1.5, json: true });
+  assert.deepEqual(parseChat(["read", "--wait", "90"]), { action: "read", after: 0, wait: 60, json: false });
+  assert.throws(() => parseChat(["send"]), /uso: yano chat/);
+  assert.throws(() => parseChat(["send", "   "]), /uso: yano chat/);
+  assert.throws(() => parseChat(["send", "x", "--boh"]), /uso: flag sconosciuto/);
+  assert.throws(() => parseChat(["read", "--after", "-1"]), /uso: /);
+  assert.throws(() => parseChat(["read", "--after", "1.5"]), /uso: /);
+  assert.throws(() => parseChat(["read", "--wait", "-1"]), /uso: /);
+  assert.throws(() => parseChat(["read", "--wait", "x"]), /uso: /);
+  assert.throws(() => parseChat(["read", "extra"]), /uso: yano chat/);
+  assert.throws(() => parseChat(["boh"]), /uso: yano chat/);
 });
 
 // Regressione: senza --design il nome del team spariva (dj = -1 rendeva "preso" l'indice 0).

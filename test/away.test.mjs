@@ -9,6 +9,8 @@ import { createServer as createTcp } from "node:net";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-away-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// Stato e broker sono temporanei: l'ambiente del container non deve scegliere il topic del team.
+delete process.env.YANO_TOPICS;
 const mqttServer = createTcp();
 await new Promise((r) => mqttServer.listen(0, "127.0.0.1", r));
 process.env.YANO_BROKER = `mqtt://127.0.0.1:${mqttServer.address().port}`;

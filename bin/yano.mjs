@@ -34,7 +34,7 @@ import { startCodeMcp } from "../src/codemcp.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
 import * as design from "../src/design.mjs";
-import { splitArgs, SPECS, parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask, parseApprove, parseInventory, parseParity } from "../src/cliargs.mjs";
+import { splitArgs, SPECS, parseTask, parseQueueAdd, parseDesign, parseScan, parseContext, parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask, parseChat, parseApprove, parseInventory, parseParity } from "../src/cliargs.mjs";
 import { inventory } from "../src/inventory.mjs";
 import readline from "node:readline";
 
@@ -59,6 +59,7 @@ yano release approve <task>  promuove in production la versione provata in stagi
 yano release reject <task> --note "…"   rimanda indietro il lavoro (la produzione non si tocca)
 yano release rollback <app> [--to <backup>]   riporta production all'ultimo backup (o a quello indicato)
 yano queue [list] [--all]    coda dei task: cosa aspetta di partire (--all: anche le concluse)
+yano chat send "testo" | read [--after N] [--wait S] [--json]   parla con l'orchestratore e legge le sue risposte
 yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--dev veloce|medio|approfondito] [--design '<json>'] [--replaces qN]
 yano queue remove <id>       toglie una voce non ancora avviata
 yano queue after <id> <qN,qN|->  ricollega una voce non partita a nuove dipendenze ("-" = nessuna)
@@ -459,12 +460,12 @@ async function down() {
   console.log("yano fermato. Le tab dei task in corso restano; `yano close <task>` a motore attivo le chiude.");
 }
 
-async function engine(msg, { print = true } = {}) {
+async function engine(msg, { print = true, timeout } = {}) {
   const client = connect({ reconnectPeriod: 0 });
   try {
     await new Promise((res, rej) => { client.once("connect", res); client.once("error", rej); client.once("close", () => rej(new Error(`broker non raggiungibile (${BROKER})`))); });
     // Creare un task può richiedere la build dell'immagine del team.
-    const r = await request(client, msg, msg.op === "create" ? 900_000 : undefined);
+    const r = await request(client, msg, timeout ?? (msg.op === "create" ? 900_000 : undefined));
     if (!r.ok) throw new Error(r.error);
     if (print) console.log(JSON.stringify(r.data, null, 2));
     return r.data;
@@ -638,6 +639,15 @@ async function whatsappCommand(...args) {
     return console.log(whatsapp.off(project).line);
   }
   throw new Error("uso: yano whatsapp setup|status|list|consent|optout|send|approve|cancel|off");
+}
+
+async function chatCommand(...rest) {
+  const p = parseChat(rest);
+  if (p.action === "send") return engine({ op: "request", text: p.text });
+  // Il timeout del bus (60s) non deve anticipare un'attesa vicina al tetto.
+  const messages = await engine({ op: "replies", after: p.after, wait: p.wait }, { print: false, timeout: (p.wait + 5) * 1000 });
+  if (p.json) return console.log(JSON.stringify(messages, null, 2));
+  if (messages.length) console.log(messages.map((m) => `#${m.seq} ${m.at}\n${m.text}`).join("\n\n"));
 }
 
 async function queueCommand(...rest) {
@@ -1929,6 +1939,7 @@ try {
   else if (cmd === "shots") console.log(shots(...args).join("\n"));
   else if (cmd === "status") await engine({ op: "status", taskId: a });
   else if (cmd === "queue") await queueCommand(...args);
+  else if (cmd === "chat") await chatCommand(...args);
   else if (cmd === "analyst") await analystCommand(...args);
   else if (cmd === "update") await updateCommand(...args);
   else if (cmd === "celeris") await celerisCommand(...args);

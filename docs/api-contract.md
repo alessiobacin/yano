@@ -13316,3 +13316,29 @@ Errori: `TASK_NOT_FOUND`, `LIMIT_PENDING_MISSING`, `LIMIT_LEVEL_EXHAUSTED`, `LIM
 Gli errori non cancellano il pending, non scrivono grant e non cambiano stato o tetti. In particolare UI e Telegram possono
 mostrare rispettivamente «nessuna domanda da rispondere», «livello esaurito: dividi/posticipa» e
 «margine troppo alto» senza interpretare il testo libero.
+
+## Contratto v40 — yano chat CLI (task t139)
+
+Nessuna nuova API HTTP e nessuna nuova capacità: si riusano le operazioni del motore e l'outbox
+esistente (`$YANO_HOME/outbox.json`, già scritto da `said`). Comandi:
+
+- `yano chat send "testo"` — chiama l'operazione motore `request` con mittente fisso `studio`,
+  come l'interfaccia esterna. Stampa `{sent, after, hint}` in JSON. Rifiuta testo assente o vuoto
+  (`messaggio vuoto`) e orchestra non collegato (`l'orchestratore non è collegato, riprova tra poco`);
+  il testo viene tagliato a 20.000 caratteri dal motore.
+- `yano chat read [--after N] [--wait S] [--json]` — chiama `replies` e stampa i messaggi
+  dell'orchestratore `{seq, at, text}` (solo queste chiavi). Umano: blocchi `#<seq> <at>\n<text>`
+  separati da una riga vuota; `--json`: array JSON; nessun messaggio: stdout vuoto.
+  `--after` intero `>= 0` (default 0); `--wait` numero `>= 0` secondi (default 0), tetto motore 60.
+
+Timeout CLI per `read`: `wait + 5` secondi, così il default di 60s del bus non anticipa il tetto.
+
+Operazioni motore: `request {text}` e `replies {after, wait}`. Non sono in `TEAM_OPS`: solo host
+(CLI/MCP), mai un team in container (`il team <nome> non può eseguire <op>`). Stessa sicurezza e
+stesse credenziali del canale request/replies esistente. `request` e `replies` non passano dalla catena seriale
+dei task, così l'attesa non impedisce la scrittura di nuovi messaggi nell'outbox. Argomenti non
+validi sono rifiutati al CLI con `yano: uso: …` ed exit 1, senza parlare col motore.
+
+Test: `test/chat-cli.test.mjs` (CLI vero con broker e motore finti, `YANO_HOME` temporaneo),
+`test/chat-engine.test.mjs` (MQTT e motore veri, orchestratore finto, `YANO_HOME` temporaneo),
+`test/cli-args.test.mjs` (parsing e allineamento SPECS/dispatch/USAGE).

@@ -3337,6 +3337,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     async health() {
       return health.report(await health.checkAll({ probe: true }));
     },
+    async request({ text }) {
+      return external.request("studio", text);
+    },
+    // Non è in TEAM_OPS: solo host (CLI/MCP), mai un team.
+    async replies({ after = 0, wait = 0 } = {}) {
+      if (!Number.isInteger(after) || after < 0) throw new Error("after non valido: usa un intero >= 0");
+      if (typeof wait !== "number" || !Number.isFinite(wait) || wait < 0) throw new Error("wait non valido: usa un numero tra 0 e 60 secondi");
+      const found = await external.replies(after, Math.min(wait, 60));
+      return found.map(({ seq, at, text }) => ({ seq, at, text }));
+    },
     async said({ text }) {
       const message = { seq: (outbox.at(-1)?.seq ?? 0) + 1, at: new Date().toISOString(), text: String(text).slice(0, 8000) };
       outbox.push(message);
@@ -3678,7 +3688,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     parity: (args) => queued(() => ops.parity(args)),
     release: (cmd) => queued(() => ops.releaseDecision({ taskId: cmd.taskId, ok: cmd.ok, note: cmd.note, by: `${env.owner()} da Telegram` })),
     async request(from, text) {
-      if (!text.trim()) throw new Error("messaggio vuoto");
+      if (typeof text !== "string" || !text.trim()) throw new Error("messaggio vuoto");
       if (!online.has(ORCH)) throw new Error("l'orchestratore non è collegato, riprova tra poco");
       const after = outbox.at(-1)?.seq ?? 0;
       notifier.clear("question");
@@ -3711,17 +3721,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       show(id, state.busy);
       return;
     }
-    // La coda non passa dalla catena dei task: transazioni brevi su queue.json, risponde sempre,
-    // anche mentre la suite o docker lavorano (contratto t64, B).
+    // Coda, request e replies non passano dalla catena dei task: la coda sono transazioni brevi
+    // su queue.json (contratto t64, B); replies aspetta senza tenere fermo il motore, altrimenti
+    // un messaggio in arrivo non potrebbe essere scritto nell'outbox mentre si aspetta.
     if (kind !== "presence") {
       let early;
       try { early = JSON.parse(payload); } catch { /* lo dice il ramo normale */ }
-      if (early?.op === "queue") {
+      if (early?.op === "queue" || early?.op === "request" || early?.op === "replies") {
         (async () => {
           let reply;
           try {
-            if (team) throw new Error(`il team ${team} non può eseguire queue`);
-            reply = { ok: true, data: await ops.queue(early) };
+            if (team) throw new Error(`il team ${team} non può eseguire ${early.op}`);
+            reply = { ok: true, data: await ops[early.op](early) };
           } catch (err) {
             reply = { ok: false, error: err.message };
           }
