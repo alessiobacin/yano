@@ -13342,3 +13342,29 @@ validi sono rifiutati al CLI con `yano: uso: …` ed exit 1, senza parlare col m
 Test: `test/chat-cli.test.mjs` (CLI vero con broker e motore finti, `YANO_HOME` temporaneo),
 `test/chat-engine.test.mjs` (MQTT e motore veri, orchestratore finto, `YANO_HOME` temporaneo),
 `test/cli-args.test.mjs` (parsing e allineamento SPECS/dispatch/USAGE).
+
+## Scheda `yano scheda` e grants (t116d)
+
+Comando: `yano scheda [--days N] [--json]`. Sola lettura dei task su disco (`$YANO_HOME/tasks/*.json`);
+prezzi opzionali da `$YANO_HOME/models.json` (`prices`). Non esiste una CLI `limits` nuova qui: i comandi
+`limitsGrant`, `limitsAnswer`, `extend`, `orchExtend`, `resume`, `split`, `postpone`, `cancel` sopra sono il
+contratto del engine/daemon, non della CLI.
+
+Input e filtro (invariato): task con `status != "cancelled"` e `createdAt` entro gli ultimi `N` giorni
+(default `14`), ordinati per `createdAt` crescente. Ogni task diventa una card di `src/scorecard.mjs`.
+
+Output della card (JSON): tutte le chiavi esistenti (`id, title, status, lane, files, inferences,
+weightedTokens, compactions, rounds, deliveries, cost, activeH, wallH, defects`) più `grants`, **sempre array**
+(anche vuoto). Ogni voce di `grants` ha esattamente 11 chiavi:
+`id, at, level, by, role, field, from, to, amount, why, round` (campo assente → `null`).
+Le voci con `field` non stringa o `to` non finito sono scartate (come `consumption.applyGrants`).
+L'array è una copia ordinata per `at` crescente (assente = 0), poi `id`: `task.grants` non viene mutato.
+Retrocompatibilità legacy: task senza `grants` o con `grants` non array → `grants: []`, metriche invariate.
+
+Output testo: intestazione storica (`task   corsia        file  inferenze  token   costo   lavoro  reale  giri  difetti  titolo`),
+una riga per card identica a prima, poi una riga `  grant id=… at=… level=… by=… role=… field=… from=… to=… amount=… why=… round=…`
+per ogni grant della card, con tutti i campi e `why` intero (non troncato). Nessuna riga per card senza grant.
+`--json` stampa l'array delle card (`JSON.stringify(cards, null, 2)`).
+
+Lista vuota: testo `nessun task negli ultimi giorni`, JSON `[]`. Exit code `0` in entrambi i casi e per
+ogni esecuzione riuscita; nessun exit code o errore nuovo per la scheda.
