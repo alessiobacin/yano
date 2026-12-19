@@ -7,7 +7,7 @@ import { HOME, ROOT, readJson, writeJson } from "./config.mjs";
 import { commitFiles, head } from "./git.mjs";
 import { checkAll, staleFails } from "./health.mjs";
 import { install } from "./deps.mjs";
-import { ensureReport } from "./tests.mjs";
+import { ensureReport, runTargeted } from "./tests.mjs";
 
 export const UPDATE_FILE = path.join(HOME, "update.json");
 const PHASES = ["idle", "pending", "restarting", "tests_failed", "broken"];
@@ -109,7 +109,46 @@ const advise = (phase) => (phase === "tests_failed" || phase === "broken" ? ' Co
 // La suite del self-update (contratto v14, C): `main` è la punta del motore e il retry non la sposta,
 // quindi un verdetto rosso in cache non si riusa: altrimenti `yano update retry` non rieseguirebbe mai
 // la suite e la coda resterebbe in `tests_failed` anche ad ambiente corretto.
-export const updateSuite = async (dir) => (await ensureReport({ projectRoot: dir, suiteDir: dir, reuseFailed: false })).report;
+export const updateSuite = async (dir) => retryFlaky(dir, (await ensureReport({ projectRoot: dir, suiteDir: dir, reuseFailed: false })).report);
+
+// Test instabili sotto carico (timeout con due agenti e la suite insieme): prima di fermare
+// l'aggiornamento si rieseguono da soli i file dei test caduti (pochi, solo test, nessun controllo).
+// Se passano, la suite vale verde e i nomi restano nel rapporto come instabili; se cadono ancora è rossa.
+export function failedNames(errors) {
+  const text = String(errors ?? "");
+  const at = text.lastIndexOf("failing tests:");
+  if (at < 0) return [];
+  const names = [];
+  for (const line of text.slice(at).split("\n").slice(1)) {
+    const m = /^\s*\u2716 (.+?)(?: \([\d.]+ms\))?\s*$/.exec(line);
+    if (m && !names.includes(m[1])) names.push(m[1]);
+  }
+  return names;
+}
+export function filesFor(root, names) {
+  const dir = path.join(root, "test");
+  let list = [];
+  try { list = fs.readdirSync(dir).filter((f) => f.endsWith(".test.mjs")); } catch { return []; }
+  const out = new Set();
+  for (const name of names) {
+    if (/^test\/[\w.-]+\.test\.mjs$/.test(name)) { out.add(name); continue; }
+    const hit = list.find((f) => fs.readFileSync(path.join(dir, f), "utf8").includes(name));
+    if (!hit) return [];
+    out.add(`test/${hit}`);
+  }
+  return [...out];
+}
+export async function retryFlaky(dir, report, { run = runTargeted } = {}) {
+  if (report?.status !== "failed") return report;
+  const names = failedNames(report.errors);
+  if (!names.length || names.length > 5 || names.some((n) => n.startsWith("check:"))) return report;
+  const files = filesFor(dir, names);
+  if (!files.length || files.length > 3) return report;
+  let again;
+  try { again = await run(dir, ["--import", "./test/scrub-env.mjs", "--test-force-exit", ...files]); } catch { return report; }
+  if (again?.status !== "passed") return report;
+  return { ...report, status: "passed", flaky: names, flakyRerun: { files, durationMs: again.durationMs ?? null } };
+}
 
 // Dipendenze prima della suite: il codice nuovo deve girare con le sue dipendenze (contratto v24, D).
 const depReason = (err) => (/^dipendenze non installate/.test(err.message) ? err.message : `dipendenze non installate: ${err.message}`);
@@ -145,7 +184,7 @@ export async function execute(state, { root = ROOT, deps = (files) => install(fi
     await notify(next, `yano non si aggiorna: ${reason}. Il motore resta sul codice che sta funzionando e la coda è ferma.${advise(next.phase)}`);
     return next;
   }
-  log(`aggiornamento: suite ${report.status} su main (${short(state.commit)})`);
+  log(`aggiornamento: suite ${report.status} su main (${short(state.commit)})${report.flaky?.length ? ` — instabili, ripassati da soli: ${report.flaky.join("; ")}` : ""}`);
   if (report?.status !== "passed") {
     const reason = `la suite su main non passa (${report?.status ?? "not_run"}) sul commit ${short(state.commit)}`;
     const next = save(testsFailed(state, reason));

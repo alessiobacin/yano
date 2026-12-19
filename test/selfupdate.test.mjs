@@ -609,3 +609,26 @@ test("un controllo stale dopo il riavvio vale come guasto: rollback, non idle", 
   assert.match(next.reason, /gateway.*gira 1111111/);
   assert.equal(git(repo, "rev-parse", "HEAD"), from, "tornato al commit sano");
 });
+
+test("suite dell'aggiornamento: i test caduti si rieseguono da soli; se passano è verde con i nomi instabili", async () => {
+  const { failedNames, filesFor, retryFlaky } = await import("../src/selfupdate.mjs");
+  const { default: fs } = await import("node:fs");
+  const { default: os } = await import("node:os");
+  const { default: path } = await import("node:path");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "flaky-"));
+  fs.mkdirSync(path.join(root, "test"));
+  fs.writeFileSync(path.join(root, "test", "a.test.mjs"), 'test("ripresa rifiutata se occupato", () => {});\n');
+  const errors = "✔ altro (1ms)\n✖ failing tests:\n\ntest at test/a.test.mjs:1:1\n✖ ripresa rifiutata se occupato (51855.2ms)\n";
+  assert.deepEqual(failedNames(errors), ["ripresa rifiutata se occupato"]);
+  assert.deepEqual(filesFor(root, ["ripresa rifiutata se occupato"]), ["test/a.test.mjs"]);
+  const red = { status: "failed", errors };
+  let ran = null;
+  const ok = await retryFlaky(root, red, { run: async (dir, files) => { ran = files; return { status: "passed", durationMs: 5 }; } });
+  assert.equal(ok.status, "passed");
+  assert.deepEqual(ok.flaky, ["ripresa rifiutata se occupato"]);
+  assert.ok(ran.includes("test/a.test.mjs"));
+  const still = await retryFlaky(root, red, { run: async () => ({ status: "failed" }) });
+  assert.equal(still.status, "failed");
+  assert.equal((await retryFlaky(root, { status: "failed", errors: "✖ failing tests:\n✖ check:git-senza-segreti\n" }, { run: async () => ({ status: "passed" }) })).status, "failed", "i controlli non si riprovano");
+  assert.equal((await retryFlaky(root, { status: "failed", errors: "✖ failing tests:\n✖ test mai visto (1ms)\n" }, { run: async () => ({ status: "passed" }) })).status, "failed", "nome non trovato: resta rosso");
+});
