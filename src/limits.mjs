@@ -112,10 +112,40 @@ function activeFile() {
   return path.join(homeDir(), "limits.json");
 }
 
+function readRegular(file, { label, enforceMode = false, missingOk = false }) {
+  let st;
+  try {
+    st = fs.lstatSync(file);
+  } catch (err) {
+    if (err.code === "ENOENT" && missingOk) return null;
+    fail(`${label}: lettura impossibile (${err.code || err.message})`);
+  }
+  if (st.isSymbolicLink()) fail(`${label}: symlink rifiutato, serve un file regolare`);
+  if (!st.isFile()) fail(`${label}: file regolare richiesto`);
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = fs.openSync(file, flags);
+  } catch (err) {
+    if (err.code === "ENOENT" && missingOk) return null;
+    if (err.code === "ELOOP") fail(`${label}: symlink rifiutato, serve un file regolare`);
+    fail(`${label}: lettura impossibile (${err.code || err.message})`);
+  }
+  try {
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) fail(`${label}: file regolare richiesto`);
+    if (enforceMode && (fst.mode & 0o777) !== 0o600) fs.fchmodSync(fd, 0o600);
+    return fs.readFileSync(fd, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function readTemplate() {
+  const body = readRegular(templateFile, { label: "template limits.json" });
   let raw;
   try {
-    raw = JSON.parse(fs.readFileSync(templateFile, "utf8"));
+    raw = JSON.parse(body);
   } catch (err) {
     fail(`template limits.json non valido: ${err.message}`);
   }
@@ -123,12 +153,69 @@ function readTemplate() {
 }
 
 function ensureDir(dir) {
-  if (fs.existsSync(dir)) {
-    if (!fs.statSync(dir).isDirectory()) fail(`percorso attivo non è una directory: ${dir}`);
+  let st;
+  try {
+    st = fs.lstatSync(dir);
+  } catch (err) {
+    if (err.code !== "ENOENT") fail(`limits.json: cartella attiva non accessibile (${err.code || err.message})`);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
     return;
   }
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (st.isSymbolicLink() || !st.isDirectory()) fail(`percorso attivo non è una directory: ${dir}`);
   fs.chmodSync(dir, 0o700);
+}
+
+const LOCK_WAIT = new Int32Array(new SharedArrayBuffer(4));
+const LOCK_TIMEOUT_MS = 5000;
+const LOCK_STALE_MS = 30000;
+
+function withLock(dir, fn) {
+  ensureDir(dir);
+  const lock = path.join(dir, ".limits.json.lock");
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  let fd = null;
+  let delay = 5;
+  while (fd === null) {
+    try {
+      fd = fs.openSync(lock, "wx", 0o600);
+    } catch (err) {
+      if (err.code !== "EEXIST") fail(`lock limits.json: ${err.message}`);
+      try {
+        const st = fs.lstatSync(lock);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) fs.unlinkSync(lock);
+      } catch {}
+      if (Date.now() >= deadline) fail("limits.json occupato: lock non acquisito, riprova");
+      Atomics.wait(LOCK_WAIT, 0, 0, delay);
+      delay = Math.min(delay * 2, 50);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {}
+    try {
+      fs.unlinkSync(lock);
+    } catch {}
+  }
+}
+
+function readActiveUnlocked(file) {
+  const body = readRegular(file, { label: "limits.json", enforceMode: true, missingOk: true });
+  if (body === null) {
+    const seed = readTemplate();
+    writeAtomic(file, JSON.stringify(seed, null, 2) + "\n");
+    return seed;
+  }
+  let raw;
+  try {
+    raw = JSON.parse(body);
+  } catch (err) {
+    fail(`limits.json non valido (JSON): ${err.message}`);
+  }
+  return validateConfig(raw);
 }
 
 function writeAtomic(target, textBody) {
@@ -217,18 +304,7 @@ function envValue(field, env) {
 export function limitsConfig(opts) {
   if (opts !== undefined) fail("limitsConfig: nessuna opzione ammessa");
   const file = activeFile();
-  if (!fs.existsSync(file)) {
-    const seed = readTemplate();
-    writeAtomic(file, JSON.stringify(seed, null, 2) + "\n");
-    return seed;
-  }
-  let raw;
-  try {
-    raw = JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch (err) {
-    fail(`limits.json non valido (JSON): ${err.message}`);
-  }
-  return validateConfig(raw);
+  return withLock(path.dirname(file), () => readActiveUnlocked(file));
 }
 
 export function fieldSchema(config) {
@@ -287,20 +363,23 @@ export function setLimit(fieldName, value, opts = {}) {
     if (typeof key !== "string" || !ROUND_KEYS.includes(key)) fail(`round non valido: ${String(opts.round)}`);
   }
   // Tutto l'input è validato prima dell'I/O: nessun file creato per richieste rifiutate.
-  const cfg = limitsConfig();
-  const field = cfg.fields[fieldName];
-  const lvl = levelFor(field, opts);
-  if (opts.role !== undefined) {
-    if (!own(field.roles, opts.role)) field.roles[opts.role] = { ...field.levels };
-    field.roles[opts.role][lvl] = value;
-  } else if (opts.team !== undefined) {
-    if (!own(field.teams, opts.team)) field.teams[opts.team] = { ...field.levels };
-    field.teams[opts.team][lvl] = value;
-  } else {
-    if (lvl === defaultLevelName(field)) field.default = value;
-    field.levels[lvl] = value;
-  }
-  validateConfig(cfg);
-  writeAtomic(activeFile(), JSON.stringify(cfg, null, 2) + "\n");
-  return cfg;
+  const file = activeFile();
+  return withLock(path.dirname(file), () => {
+    const cfg = readActiveUnlocked(file);
+    const field = cfg.fields[fieldName];
+    const lvl = levelFor(field, opts);
+    if (opts.role !== undefined) {
+      if (!own(field.roles, opts.role)) field.roles[opts.role] = { ...field.levels };
+      field.roles[opts.role][lvl] = value;
+    } else if (opts.team !== undefined) {
+      if (!own(field.teams, opts.team)) field.teams[opts.team] = { ...field.levels };
+      field.teams[opts.team][lvl] = value;
+    } else {
+      if (lvl === defaultLevelName(field)) field.default = value;
+      field.levels[lvl] = value;
+    }
+    validateConfig(cfg);
+    writeAtomic(file, JSON.stringify(cfg, null, 2) + "\n");
+    return cfg;
+  });
 }

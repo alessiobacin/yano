@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-limits-sec-"));
@@ -14,6 +15,7 @@ fs.mkdirSync(process.env.TMPDIR, { recursive: true });
 fs.mkdirSync(process.env.HOME, { recursive: true });
 
 const templateFile = fileURLToPath(new URL("../config/limits.json", import.meta.url));
+const moduleFile = fileURLToPath(new URL("../src/limits.mjs", import.meta.url));
 const template = JSON.parse(fs.readFileSync(templateFile, "utf8"));
 let homeSeq = 0;
 const freshHome = () => {
@@ -28,6 +30,29 @@ const writeActive = (cfg) => {
   fs.writeFileSync(activeFile(), JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
 };
 const entries = (dir) => fs.readdirSync(dir).sort();
+const runNode = (code, { timeoutMs = 0, env = {} } = {}) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
+      env: { ...process.env, ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    let err = "";
+    let timedOut = false;
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err += d));
+    child.on("error", reject);
+    const timer = timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          child.kill("SIGKILL");
+        }, timeoutMs)
+      : null;
+    child.on("close", (code, signal) => {
+      if (timer) clearTimeout(timer);
+      resolve({ code, signal, out, err, timedOut });
+    });
+  });
 const isInside = (parent, child) => {
   const rel = path.relative(parent, child);
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
@@ -150,6 +175,74 @@ test("errore simulato a metà scrittura: tmp rimosso, vecchio file intatto e 060
     assert.deepEqual(entries(home), ["limits.json"], `nessun tmp residuo dopo ${method}`);
     assert.equal(readActive().fields.stepInferences.levels.L2, template.fields.stepInferences.levels.L2);
   }
+});
+
+test("scritture concorrenti: sei processi su campi diversi non perdono aggiornamenti", async () => {
+  const home = freshHome();
+  limitsConfig();
+  const updates = [
+    ["compactions", 101],
+    ["stepInferences", 102],
+    ["taskTokens", 103],
+    ["planInferences", 104],
+    ["contextTokens", 105],
+    ["stepTokens", 106],
+  ];
+  const results = await Promise.all(
+    updates.map(([field, value]) =>
+      runNode(
+        `process.env.YANO_HOME = ${JSON.stringify(home)};\n` +
+          `const { setLimit } = await import(${JSON.stringify(moduleFile)});\n` +
+          `setLimit(${JSON.stringify(field)}, ${value}, { level: "L1" });\n`,
+        { env: { YANO_HOME: home } },
+      ),
+    ),
+  );
+  for (const [i, r] of results.entries()) {
+    assert.equal(r.timedOut, false, `processo ${i} non deve restare appeso`);
+    assert.equal(r.code, 0, `processo ${i} fallito: ${r.err}`);
+  }
+  assert.equal(fs.statSync(activeFile()).mode & 0o777, 0o600);
+  const active = readActive();
+  for (const [field, value] of updates) {
+    assert.equal(active.fields[field].levels.L1, value, `aggiornamento perso su ${field}`);
+  }
+  assert.deepEqual(entries(home), ["limits.json"], "nessun lock o tmp residuo");
+});
+
+test("FIFO al posto di limits.json: errore chiaro e nessun blocco", async () => {
+  const home = freshHome();
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  fs.chmodSync(home, 0o700);
+  const fifo = spawnSync("mkfifo", [activeFile()], { encoding: "utf8" });
+  assert.equal(fifo.status, 0, `mkfifo fallito: ${fifo.stderr}`);
+  const r = await runNode(
+    `process.env.YANO_HOME = ${JSON.stringify(home)};\n` +
+      `const { limitsConfig } = await import(${JSON.stringify(moduleFile)});\n` +
+      `const t0 = Date.now();\n` +
+      `try { limitsConfig(); process.exit(0); } catch (err) { console.log(JSON.stringify({ ms: Date.now() - t0, msg: err.message })); process.exit(1); }\n`,
+    { timeoutMs: 3000, env: { YANO_HOME: home } },
+  );
+  assert.equal(r.timedOut, false, "limitsConfig bloccato sulla FIFO");
+  assert.equal(r.code, 1, `uscita inattesa: ${r.out} ${r.err}`);
+  const info = JSON.parse(r.out.trim());
+  assert.match(info.msg, /file regolare/i);
+  assert.ok(info.ms < 1000, `errore troppo lento: ${info.ms}ms`);
+  assert.deepEqual(entries(home), ["limits.json"]);
+});
+
+test("lettura riafferma i permessi: cartella 0700 e copia attiva 0600", () => {
+  const home = freshHome();
+  fs.mkdirSync(home, { recursive: true, mode: 0o755 });
+  fs.chmodSync(home, 0o755);
+  writeActive(structuredClone(template));
+  fs.chmodSync(home, 0o755);
+  fs.chmodSync(activeFile(), 0o644);
+  const cfg = limitsConfig();
+  assert.equal(cfg.version, 1);
+  assert.equal(fs.statSync(activeFile()).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(home).mode & 0o777, 0o700);
+  assert.deepEqual(entries(home), ["limits.json"]);
 });
 
 test("errore su fchmod: tmp rimosso e file precedente intatto", () => {
