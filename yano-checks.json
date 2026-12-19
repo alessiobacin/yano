@@ -231,6 +231,18 @@
         "test/merge.test.mjs"
       ],
       "reason": "Regressione t146-24: con env agente reale (YANO_TEAM presente) daemon-pyramid rifiutava submit e i tetti parallel di default fermavano il merge dei fixture; isolamento env in testa ai file di test daemon + tetti larghi nel fixture pyramid. Se torna, daemon-pyramid o daemon-parallel diventano rossi con il comando nudo."
+    },
+    {
+      "id": "t149-vault-isolation-regressione",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "test/vault-isolation.test.mjs",
+        "test/suite-sandbox.test.mjs"
+      ],
+      "reason": "Regressione t149-7: repo/worktree creati dopo il provisioning devono essere scrivibili dal gruppo (logs/objects/refs, config/hooks chiusi), grant paperclip solo per coppia team/ruolo, e2e box-real ripetibile con cleanup. Include la suite sandbox di main (ex test/sandbox.test.mjs)."
     }
   ]
 }

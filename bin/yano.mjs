@@ -1627,7 +1627,7 @@ async function vaultCommand(sub, ...rest) {
     }
     const f = { rotate: flags.includes("--rotate") };
     const who = rest.find((a) => !a.startsWith("--"));
-    // Token del singolo ruolo: identità diversa da quella del team.
+    // Token della coppia <team>/<agente>: è l'identità che il broker usa per i permessi.
     const [maybeTeam, role] = String(who ?? "").split("/");
     if (role) {
       const agent = roleOrThrow(maybeTeam, role);

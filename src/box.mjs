@@ -257,8 +257,27 @@ const repoDir = (root) => `/work/repos/${createHash("sha256").update(root).diges
 // `objects`, `refs` e `logs` restano del gruppo: servono a chi committa.
 // shortcut: `git gc --auto` lanciato da un agente può solo avvisare (root non scrivibile dal gruppo),
 //          la manutenzione la fa il motore come `node` (proprietario).
-const LOCK_REPO = 'chmod 2755 "$1" && chmod 644 "$1/config" && rm -rf "$1/hooks" && mkdir -p "$1/hooks" && chmod 755 "$1/hooks"';
-export const lockRepoArgs = (repo) => ["sh", "-c", LOCK_REPO, "sh", repo];
+// Preparazione idempotente da eseguire DOPO ogni creazione di repo/worktree (anche su volumi già
+// esistenti): crea logs/ (senza, il primo commit fallisce: "unable to create directory for .../logs/")
+// e rende objects/refs/worktree scrivibili dal gruppo con setgid, così i file creati da un agente
+// nascono del gruppo e gli altri agenti possono continuare. config e hooks restano chiusi.
+// Il gruppo è lasciato com'è (node:agents alla creazione in container): qui si toccano solo i modi.
+export const repoLockScript = (repo, worktree = null) => [
+  `mkdir -p "${repo}/logs/refs/heads" "${repo}/objects/pack" "${repo}/objects/info" "${repo}/refs/heads" "${repo}/refs/tags" "${repo}/info"`,
+  worktree ? `mkdir -p "${worktree}"` : null,
+  `chmod 2755 "${repo}" && chmod 2775 "${repo}/logs" "${repo}/logs/refs"`,
+  `chmod 2775 "${repo}/objects" "${repo}/objects/pack" "${repo}/objects/info" "${repo}/refs" "${repo}/refs/heads" "${repo}/refs/tags" "${repo}/info"`,
+  // shortcut: sottocartelle del checkout aperte al gruppo; i file esistenti restano del proprietario
+  // (gli editor che rinominano funzionano, quelli che scrivono in-place su file di `node` no).
+  worktree ? `chmod 2775 "${worktree}" && find "${worktree}" -type d -exec chmod 2775 {} + 2>/dev/null || true` : null,
+  `chmod 2775 "${repo}/logs/refs/heads"`,
+  `chmod 644 "${repo}/config"`,
+  `rm -rf "${repo}/hooks" && mkdir -p "${repo}/hooks" && chmod 755 "${repo}/hooks"`,
+].filter(Boolean).join(" && ");
+const LOCK_REPO = repoLockScript("$1");
+export const lockRepoArgs = (repo) => ["sh", "-c", repoLockScript(repo), "sh", repo];
+export const prepareRepoArgs = (repo, worktree) => ["sh", "-c", repoLockScript(repo, worktree), "sh", repo, worktree];
+const prepareRepo = (team, repo, worktree) => exec(team, prepareRepoArgs(repo, worktree));
 const lockRepo = (team, repo) => exec(team, lockRepoArgs(repo));
 
 // Sincrono per contratto: git dentro il container, un comando da ~100 ms, usato da mergeTask.
@@ -309,12 +328,15 @@ export async function createBoxWorktree(team, project, id) {
   await exec(team, ["git", "-C", repo, "config", "user.email", setting("user.email", "yano@localhost")]);
   await exec(team, ["git", "-C", repo, "config", "core.hooksPath", "/dev/null"]);
   await writeFile(team, `${repo}/info/exclude`, ".yano/\n.playwright-cli/\n*.tsbuildinfo\n");
-  // il repo è appena nato (dopo la preparazione): si chiude subito, non al prossimo avvio
-  await lockRepo(team, repo);
+  // il repo è appena nato (dopo la preparazione): si chiude subito, non al prossimo avvio.
+  // Idempotente e rieseguibile dopo il worktree add: crea logs/ e apre objects/refs al gruppo.
+  await prepareRepo(team, repo, `/work/tasks`);
   await syncBase(task);
   // Un task precedente con lo stesso numero lascia spazio a quello nuovo.
   await tryDocker(["exec", boxName(team), "git", "-C", repo, "worktree", "remove", "--force", task.worktree]);
   await exec(team, ["git", "-C", repo, "worktree", "add", "-q", "-B", task.branch, task.worktree, base]);
+  // worktree nato adesso come node (umask 022): va aperto al gruppo, o l'agente non ci scrive.
+  await prepareRepo(team, repo, task.worktree);
   return { root, base, worktree: task.worktree, branch: task.branch };
 }
 
@@ -329,6 +351,7 @@ export async function resumeBoxWorktree(task) {
   await syncBranch(task, task.base);
   await syncBranch(task, task.branch);
   await exec(task.team, ["git", "-C", repo, "worktree", "add", "-q", task.worktree, task.branch]);
+  await prepareRepo(task.team, repo, task.worktree);
   try {
     await exec(task.team, ["git", "-C", task.worktree, "merge", "--no-ff", "-m", `yano: ${task.title}`, task.base]);
   } catch (err) {

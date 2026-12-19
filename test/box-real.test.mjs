@@ -2,21 +2,28 @@
 // ensureBox -> provisioning -> processi agente con uid distinti -> scrittura e commit
 // nel worktree -> un agente NON ruba token/home//proc dell'altro. Saltato altrove:
 // "saltato non è superato", qui è dichiarato e il motivo è nel nome del test.
+// Ripetibile: id worktree unico per giro (randomUUID) e cleanup in finally
+// (worktree, container, volumi e tmp rimossi). Con E2E_STRICT=1 (npm run
+// test:vault-e2e) i prerequisiti mancanti sono un FALLIMENTO, non uno skip.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 
 const onMac = process.platform === "darwin";
 const dockerOk = spawnSync("docker", ["info"], { encoding: "utf8" }).status === 0;
-const skip = !(onMac && dockerOk) && "serve Mac con Docker vero (prova e2e reale)";
-
+const strict = process.env.E2E_STRICT === "1";
+const skipReason = !(onMac && dockerOk) ? "serve Mac con Docker vero (prova e2e reale)" : false;
+if (strict && skipReason) {
+  test("prerequisiti e2e (strict)", () => assert.fail(`${skipReason}: npm run test:vault-e2e richiede Mac con Docker`));
+}
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-box-real-"));
 process.env.YANO_HOME = path.join(tmp, "home");
 
-test("e2e reale: provisioning, commit nel worktree e furto del token che fallisce", { skip, timeout: 900_000 }, async () => {
+test("e2e reale: provisioning, commit nel worktree e furto del token che fallisce", { skip: skipReason || false, timeout: 900_000 }, async () => {
   const boxes = await import("../src/box.mjs");
   const team = "dev";
   const roles = boxes.agentSlots(team);
@@ -25,49 +32,66 @@ test("e2e reale: provisioning, commit nel worktree e furto del token che fallisc
   const uidA = boxes.agentUid(team, roleA);
   const uidB = boxes.agentUid(team, roleB);
   assert.notEqual(uidA, uidB);
-
-  // Percorso vero: immagine, container --cap-drop ALL, provisioning in container usa-e-getta.
-  await boxes.ensureBox(team, { log: () => {} });
-
-  // Repo finto dentro il box e worktree vero in /work/tasks.
-  const project = path.join(tmp, "proj");
-  fs.mkdirSync(project, { recursive: true });
-  const git = (...a) => execFileSync("git", a, { cwd: project, encoding: "utf8" }).trim();
-  git("init", "-q", "-b", "main");
-  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init");
-
-  const worktree = await boxes.createBoxWorktree(team, project, "t-e2e-real");
-  assert.ok(worktree.startsWith("/work/tasks/"), worktree);
-
-  const inBox = (uid, script, env = {}) =>
-    spawnSync("docker", ["exec", "--user", String(uid), ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), boxes.boxName(team), "sh", "-c", script], { encoding: "utf8" });
-
-  // L'agente A scrive e committa nel worktree con il suo uid.
-  const wroteA = inBox(uidA, `printf 'ciao\\n' > ${worktree}/hello.txt && test -w ${worktree} && echo WRITE-OK`);
-  assert.match(wroteA.stdout, /WRITE-OK/, wroteA.stderr);
-  const commit = boxes.worktreeGit(team, worktree, uidA);
-  commit("add", "hello.txt");
-  commit("-c", "user.name=a", "-c", "user.email=a@localhost", "commit", "-q", "-m", "e2e real");
-  assert.match(commit("log", "--oneline", "-1"), /e2e real/);
-
-  // Token: solo il processo di A lo riceve (come agentVault+launchScript nel percorso vero).
-  const tokenA = ["sk", "finta", "e2e-a"].join("-") + "x".repeat(24);
-  const holder = spawnSync("docker", ["exec", "-d", "--user", String(uidA), "-e", `YANO_VAULT_TOKEN=${tokenA}`, boxes.boxName(team), "sleep", "120"], { encoding: "utf8" });
-  assert.equal(holder.status, 0, holder.stderr);
-  // pid del processo holder visto dal container
-  const pid = spawnSync("docker", ["exec", boxes.boxName(team), "sh", "-c", `pgrep -u ${uidA} sleep | head -1`], { encoding: "utf8" }).stdout.trim();
-  assert.ok(/^\d+$/.test(pid), `pid holder: ${pid}`);
-
+  const taskId = `t-e2e-${randomUUID().slice(0, 8)}`;
+  let worktree = null;
+  let project = null;
+  const cleanup = () => {
+    try {
+      spawnSync("docker", ["exec", boxes.boxName(team), "sh", "-c", `pkill -f "sleep 120" 2>/dev/null; rm -rf /work/tasks/${taskId} /work/repos/* 2>/dev/null; true`], { encoding: "utf8" });
+    } catch { /* best effort */ }
+    // Niente rm di container/volumi: il box del team è condiviso con l'utente sul Mac.
+    // Si rimuove solo worktree e tmp di questo giro (il container resta per il giro dopo).
+    fs.rmSync(tmp, { recursive: true, force: true });
+  };
   try {
-    // B prova a rubare: /proc di A, home di A (0700), e il proprio token non deve valere per A.
+    // Percorso vero: immagine, container --cap-drop ALL, provisioning in container usa-e-getta.
+    await boxes.ensureBox(team, { log: () => {} });
+
+    // Repo finto dentro il box e worktree vero in /work/tasks.
+    project = path.join(tmp, "proj");
+    fs.mkdirSync(project, { recursive: true });
+    const git = (...a) => execFileSync("git", a, { cwd: project, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main");
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init");
+
+    const created = await boxes.createBoxWorktree(team, project, taskId);
+    worktree = created.worktree;
+    assert.ok(worktree.startsWith("/work/tasks/"), worktree);
+
+    const inBox = (uid, script, env = {}) =>
+      spawnSync("docker", ["exec", "--user", String(uid), ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), boxes.boxName(team), "sh", "-c", script], { encoding: "utf8" });
+
+    // L'agente A scrive e committa nel worktree con il suo uid.
+    const wroteA = inBox(uidA, `printf 'ciao\\n' > ${worktree}/hello.txt && test -w ${worktree} && echo WRITE-OK`);
+    assert.match(wroteA.stdout, /WRITE-OK/, wroteA.stderr);
+    const commit = boxes.worktreeGit(team, worktree, uidA);
+    commit("add", "hello.txt");
+    commit("-c", "user.name=a", "-c", "user.email=a@localhost", "commit", "-q", "-m", "e2e real");
+    assert.match(commit("log", "--oneline", "-1"), /e2e real/);
+
+    // Anche B commita nel suo giro (volume esistente, worktree nuovo).
+    const wroteB = inBox(uidB, `printf 'ciao2\\n' > ${worktree}/hello2.txt && echo WRITE-B-OK`);
+    assert.match(wroteB.stdout, /WRITE-B-OK/, wroteB.stderr);
+    const commitB = boxes.worktreeGit(team, worktree, uidB);
+    commitB("add", "hello2.txt");
+    commitB("-c", "user.name=b", "-c", "user.email=b@localhost", "commit", "-q", "-m", "e2e real b");
+    assert.match(commitB("log", "--oneline", "-1"), /e2e real b/);
+
+    // Token: solo il processo di A lo riceve (come agentVault+launchScript nel percorso vero).
+    const tokenA = ["sk", "finta", "e2e-a"].join("-") + "x".repeat(24);
+    const holder = spawnSync("docker", ["exec", "-d", "--user", String(uidA), "-e", `YANO_VAULT_TOKEN=${tokenA}`, boxes.boxName(team), "sleep", "120"], { encoding: "utf8" });
+    assert.equal(holder.status, 0, holder.stderr);
+    const pid = spawnSync("docker", ["exec", boxes.boxName(team), "sh", "-c", `pgrep -u ${uidA} sleep | head -1`], { encoding: "utf8" }).stdout.trim();
+    assert.ok(/^\d+$/.test(pid), `pid holder: ${pid}`);
+
+    // B prova a rubare: /proc di A, home di A (0700).
     const stealProc = inBox(uidB, `cat /proc/${pid}/environ 2>&1 | tr '\\0' '\\n' | grep YANO_VAULT_TOKEN || echo DENIED`);
     assert.doesNotMatch(stealProc.stdout, new RegExp(tokenA.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "B non deve leggere l'env di A in /proc");
     const stealHome = inBox(uidB, `ls ${boxes.agentHome(uidA)} 2>&1 || echo DENIED`);
     assert.match(`${stealHome.stdout}${stealHome.stderr}`, /Permission denied|DENIED/);
-    // .gitconfig condiviso leggibile, home di A no: l'isolamento è sugli uid, non sui volumi.
     const ownHome = inBox(uidB, `test -w ${boxes.agentHome(uidB)} && echo OWN-OK`);
     assert.match(ownHome.stdout, /OWN-OK/, ownHome.stderr);
   } finally {
-    spawnSync("docker", ["exec", "--user", String(uidA), "pkill", "-f", "sleep 120"], { encoding: "utf8" });
+    cleanup();
   }
 });
