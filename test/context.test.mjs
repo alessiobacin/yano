@@ -28,7 +28,7 @@ const withConfig = (mutate = () => {}) => {
   return cfg;
 };
 
-const { compactTokens, compactionFor, agentSettings, readModels, effectiveThreshold } = await import("../src/context.mjs");
+const { compactTokens, compactionFor, agentSettings, readModels, effectiveThreshold, mustForceCompaction } = await import("../src/context.mjs");
 
 beforeEach(() => withConfig());
 
@@ -78,7 +78,23 @@ test("soglia: esplicito valido vince; env validi vincono sul configurato; valori
     for (const bad of ["0", "-1", "abc", "", "12000.5", "1e3", " ", 0, -5, 1.5, null]) assert.equal(compactTokens(bad), 42000, String(bad));
   });
   // Env non validi: tornano al configurato.
-  for (const bad of ["0", "-1", "abc", "", "12000.5", "1e3", " "]) withEnv(bad, () => assert.equal(compactTokens(), 42000, bad));
+  for (const bad of ["0", "-1", "abc", "", "12000.5", "1e3", " ", "1000001", "999999999999999999999999"]) withEnv(bad, () => assert.equal(compactTokens(), 42000, bad));
+  // Espliciti o env enormi (oltre la finestra o non interi sicuri): configurato, mai un numero senza senso.
+  withEnv(undefined, () => {
+    for (const huge of ["1000001", "999999999999999999999999", 1000001, 1e24, Number.MAX_SAFE_INTEGER + 1]) assert.equal(compactTokens(huge), 42000, String(huge));
+    assert.equal(compactTokens("1000000"), 1_000_000, "il bordo della finestra resta valido");
+  });
+  // Env valida ma oltre il tetto: si degrada al configurato; la compattazione resta accesa.
+  withEnv("1000001", () => {
+    assert.equal(compactTokens(), 42000);
+    assert.equal(compactionFor([{ id: "grande", contextWindow: 1_000_000 }]).reserveTokens, 1_000_000 - 42000);
+    assert.equal(mustForceCompaction({ tokens: 900_000, threshold: compactTokens(), last: 0, now: 120_000 }), true);
+  });
+  // Esplicito invalido con env valida: vince l'env, non il configurato né il codice.
+  withEnv("91000", () => {
+    assert.equal(compactTokens("abc"), 91000);
+    assert.equal(compactTokens("abc", { role: "backend", round: 2 }), 91000, "env batte anche il selettore");
+  });
 });
 
 test("selettore {role, team, round}: round sceglie il livello, team > ruolo > livello, env batte il selettore", () => {
@@ -106,6 +122,9 @@ test("selettore {role, team, round}: round sceglie il livello, team > ruolo > li
   withEnv(undefined, () => {
     const bad = [{ role: "../x" }, { team: "a b" }, { role: "__proto__" }, { round: 1.5 }, { round: "x" }, { sconosciuto: 1 }, "x", [], 42];
     for (const sel of bad) assert.throws(() => compactTokens(undefined, sel), `selettore non valido accettato: ${JSON.stringify(sel)}`);
+    // Nessuna chiave di potere dal selettore: env, level e config iniettati non cambiano la soglia.
+    const injections = [{ env: { YANO_CONTEXT_TOKENS: "777000" } }, { level: "L3" }, { config: structuredClone(template) }, JSON.parse('{"__proto__":{"role":"backend"}}'), new Date()];
+    for (const sel of injections) assert.throws(() => compactTokens(undefined, sel), `chiave iniettata accettata: ${JSON.stringify(sel)}`);
   });
 });
 
@@ -130,6 +149,37 @@ test("modelli senza finestra nota non hanno override; soglia più bassa sposta t
   assert.deepEqual(compactionFor(models, 300000).modelOverrides, { "llmproxy/grande": { reserveTokens: 700000 } });
   // Soglia più alta della finestra: nessun override, ci pensa pi col suo default.
   assert.equal(compactionFor([{ id: "grande", contextWindow: 1_000_000 }], 1_500_000).modelOverrides, undefined);
+});
+
+test("file attivo corrotto o illeggibile: la soglia degrada sul template, la compattazione resta accesa", () => {
+  withEnv(undefined, () => {
+    fs.writeFileSync(activeFile(), "NON-JSON{", { mode: 0o600 });
+    const d = template.fields.contextTokens.default;
+    assert.equal(compactTokens(), d);
+    assert.equal(compactTokens(undefined, { round: 3 }), template.fields.contextTokens.levels.L3);
+    assert.equal(compactionFor([{ id: "grande", contextWindow: 1_000_000 }]).reserveTokens, 1_000_000 - d);
+    assert.equal(agentSettings({}, []).compaction.reserveTokens, 1_000_000 - d);
+    assert.equal(mustForceCompaction({ tokens: 900_000, threshold: compactTokens(), last: 0, now: 120_000 }), true);
+    withEnv("91000", () => assert.equal(compactTokens(), 91000, "env valida vince anche col file corrotto"));
+    // Il selettore malformato resta un errore anche col template, non una soglia inventata.
+    assert.throws(() => compactTokens(undefined, { role: "../x" }));
+  });
+});
+
+test("il team arriva agli agenti: YANO_TEAM in agentCommand, script del container e boxEnv", async () => {
+  const herdr = await import("../src/herdr.mjs");
+  const box = await import("../src/box.mjs");
+  const base = { id: "t128.backend", role: "backend", step: "back", cwd: "/work", team: "dev", promptFile: "/work/p.md", spec: { model: "glm-test" } };
+  const host = herdr.agentCommand(base);
+  assert.equal(host.env.YANO_TEAM, "dev");
+  const container = herdr.agentCommand({ ...base, box: { name: "yano-dev", agentDir: "/home/node/.pi", root: "/work" } });
+  assert.equal(container.env.YANO_TEAM, "dev");
+  const script = fs.readFileSync(herdr.launchScript({ id: "t128.team", env: container.env, cwd: "/work", args: [], container: "yano-dev", secrets: {}, runDir: path.join(tmp, "run-team") }), "utf8");
+  assert.match(script, /YANO_TEAM=dev/);
+  assert.equal(box.boxEnv("dev", { mqtt: { dev: "x" }, gateway: { dev: "y" } }).YANO_TEAM, "dev");
+  // La soglia team si applica col selettore costruito come nell'estensione (ruolo/team dall'ambiente, giro dal passo).
+  withConfig((f) => { f.contextTokens.teams = { dev: { L0: 41000, L1: 42000, L2: 43000, L3: 44000 } }; });
+  withEnv(undefined, () => assert.equal(compactTokens(undefined, { team: host.env.YANO_TEAM, role: host.env.YANO_ROLE, round: 0 }), 41000));
 });
 
 test("compactionFor e agentSettings seguono il valore attivo; reserve, finestre e riassunto invariati", () => {
@@ -274,6 +324,11 @@ test("extension/yano.ts: la rete di sicurezza usa ruolo/team dall'ambiente e gir
   assert.match(block, /process\.env\.YANO_TEAM/);
   assert.match(block, /stepContext\?\.round/);
   assert.match(block, /compactTokens\(undefined,\s*selector\)/);
+  // Selettore malformato: errore loggato e fallback senza selettore, mai muta.
+  assert.match(block, /catch \(err: any\)/);
+  assert.match(block, /soglia non calcolata/);
+  assert.match(block, /compactTokens\(undefined,\s*\{\}\)/);
+  assert.match(block, /errore rete di sicurezza/);
   assert.doesNotMatch(block, /readFileSync|readdirSync|readFile\(|import\(|require\(|openSync/, "nessuna lettura di file dalla HOME reale");
   assert.doesNotMatch(block, /YANO_TEAM_TOKEN|YANO_VAULT_TOKEN|YANO_MQTT_PASSWORD|SECRET/, "nessun segreto letto");
   // Nessuna nuova dipendenza: import statici noti e solo moduli del progetto per quelli dinamici.

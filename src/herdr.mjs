@@ -122,7 +122,7 @@ export function agentCommand({ id, role, cwd, team, spec, promptFile, step, sess
   for (const s of spec.skills ?? []) args.push("--skill", inside(path.join(teamDir(team), "skills", s)));
   if (spec.excludeTools?.length) args.push("--exclude-tools", spec.excludeTools.join(","));
   args.push("--provider", "llmproxy", "--model", spec.model);
-  const env = { PI_CODING_AGENT_DIR: box?.agentDir ?? agentDir, PONYTAIL_DEFAULT_MODE: "full", YANO_AGENT: id, YANO_ROLE: role, YANO_ROOT: root, YANO_MCP: JSON.stringify(spec.mcp ?? {}), YANO_BASH_TIMEOUT_MS: String(toolTimeoutMs()), YANO_TEST_TIMEOUT_MS: String(testTimeoutMs()) };
+  const env = { PI_CODING_AGENT_DIR: box?.agentDir ?? agentDir, PONYTAIL_DEFAULT_MODE: "full", YANO_AGENT: id, YANO_ROLE: role, ...(team ? { YANO_TEAM: team } : {}), YANO_ROOT: root, YANO_MCP: JSON.stringify(spec.mcp ?? {}), YANO_BASH_TIMEOUT_MS: String(toolTimeoutMs()), YANO_TEST_TIMEOUT_MS: String(testTimeoutMs()) };
   // Nel container broker e password sono già impostati all'avvio.
   if (!box) Object.assign(env, { YANO_BROKER: BROKER, YANO_HOME: HOME });
   return { id, env, cwd, args, container: box?.name };
