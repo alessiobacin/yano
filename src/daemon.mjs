@@ -461,7 +461,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (!Object.keys(task.pendingModels).length) delete task.pendingModels;
       try { await relaunch(agentId(task, role)); save(task); return; }
       catch (err) {
-        task.pendingModels[role] = parked;
+        // Il marker è stato tolto sopra (e l'oggetto con lui se era l'ultimo): va ricreato, altrimenti TypeError e failover perso.
+        (task.pendingModels ??= {})[role] = parked;
         save(task);
         log(`[${task.id}] ${role} non riavviato col modello nuovo: ${err.message}`);
         return;
