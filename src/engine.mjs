@@ -10,6 +10,7 @@ import { fileFor as diaryFile } from "./diary.mjs";
 import * as celeris from "./celeris.mjs";
 import { proofIssue, validProof } from "./tests.mjs";
 import { modelFamily } from "./review.mjs";
+import { effectiveLimits as limitsEffective } from "./limits.mjs";
 // Motore del playbook: funzioni pure, nessun LLM e nessun I/O.
 // Ogni operazione muta il task e restituisce gli effetti da eseguire.
 // Stati di un passo: pending, queued, working, review_queued, reviewing,
@@ -1917,7 +1918,7 @@ export function parseReviewAnswer(text) {
 // Riprende i passi bloccati; note porta la decisione o l'indicazione a chi lavora.
 // Un passo fermato dal controllo non indipendente riparte dal controllo, non dal lavoro (v38, §D).
 // Blocchi che aspettano una decisione, non il tempo: la ripresa automatica non li tocca.
-export const HOLD_KINDS = new Set(["cap", "split", "rounds", "deliveries"]);
+export const HOLD_KINDS = new Set(["cap", "split", "rounds", "deliveries", "limits"]);
 
 // Un passo bloccato passa al capo: decide se chiudere, dividere o proseguire (con proroga motivata).
 export function escalateBlocked(task, id, why) {
@@ -1969,6 +1970,170 @@ export function retry(task, note, { auto = false } = {}) {
     record(task, { type: "retry", step: id, text: `Ripreso${note ? ` con indicazioni: ${note}` : ""}` });
   }
   return { ok: true, effects: schedule(task) };
+}
+
+// --- Limiti L0-L3: grant e risposta (contratto t116c). Validazione atomica, ripresa mirata.
+const LIMIT_FIELDS = new Set(["contextTokens", "compactions", "stepInferences", "stepTokens", "taskTokens", "planInferences"]);
+const GENERIC_WHY = ["serve continuare", "continuare", "serve più margine", "più margine", "aumenta il limite", "per continuare", "ancora token"];
+const limitErr = (code, error) => ({ ok: false, code, error, effects: [] });
+const posInt = (v) => Number.isInteger(v) && v > 0;
+
+function limitsPendingOf(task) {
+  if (task.pending?.kind === "limits") return task.pending;
+  return (task.limitsPending ?? []).find((p) => p.kind === "limits") ?? null;
+}
+function otherLimitsPending(task) {
+  return (task.limitsPending ?? []).filter((p) => p.kind === "limits" && p !== task.pending);
+}
+function limitsCeiling(task, pending, level, config) {
+  const eff = limitsEffective({ level: "L" + level, role: pending.role, team: task.team, config, env: {} });
+  return eff[pending.field];
+}
+// shortcut: promuove il prossimo pending limits registrato in task.limitsPending (A1 li popola); senza, running.
+function promoteLimits(task) {
+  const rest = (task.limitsPending ?? []).filter((p) => p.kind === "limits" && p !== task.pending);
+  if (rest.length) {
+    task.limitsPending = rest;
+    task.pending = rest[0];
+    task.status = rest[0].level >= 3 ? "waiting_user" : "waiting_decision";
+  } else {
+    task.limitsPending = [];
+    task.pending = null;
+    task.status = "running";
+  }
+}
+// Ripresa mirata di un solo passo blockedBy limits: mai retry() globale.
+function resumeLimitsStep(task, pending) {
+  const active = [pending];
+  task.limitsPending = (task.limitsPending ?? []).filter((p) => p !== pending);
+  if (task.pending === pending) task.pending = null;
+  const step = task.steps[pending.step];
+  if (step?.status === "blocked" && step.blockedBy?.kind === "limits") {
+    const phase = step.blockedPhase;
+    const resumed = phase === "review" ? "review_queued" : phase === "escalation" ? "escalate_queued" : phase === "judgment" ? "judgment_queued" : "queued";
+    const d = def(task, pending.step);
+    step.status = d?.type === "merge" || ENGINE_TYPES.has(d?.type) ? "pending" : resumed;
+    delete step.blockedBy; delete step.blockedPhase; delete step.blockReason;
+    log(task, `ripreso: ${pending.step}`);
+    record(task, { type: "limits-resume", step: pending.step, text: "ripresa mirata" });
+  }
+  promoteLimits(task);
+  return active.length ? schedule(task) : [];
+}
+
+function validateGrant(task, input, { config, taskWide = false } = {}) {
+  const pending = limitsPendingOf(task);
+  if (!pending) return { err: limitErr("LIMIT_PENDING_MISSING", "nessuna attesa limits aperta") };
+  if (!input || typeof input !== "object") return { err: limitErr("LIMIT_INPUT_INVALID", "input non valido") };
+  const { level, field, to, amount, why, by, role, pendingId, step, closeTask } = input;
+  if (pendingId !== undefined && pendingId !== pending.id) return { err: limitErr("LIMIT_INPUT_INVALID", "pendingId non coerente") };
+  if (step !== undefined && step !== pending.step) return { err: limitErr("LIMIT_INPUT_INVALID", "step non coerente") };
+  if (!Number.isInteger(level) || level < 1) return { err: limitErr("LIMIT_INPUT_INVALID", "level non valido") };
+  if (level > 3) return { err: limitErr("LIMIT_LEVEL_EXHAUSTED", "livello esaurito: dividi o posticipa") };
+  if (level !== pending.level) return { err: limitErr("LIMIT_ROLE_MISMATCH", "level non coerente con chi deve decidere") };
+  if (!LIMIT_FIELDS.has(field)) return { err: limitErr("LIMIT_INPUT_INVALID", "field sconosciuto") };
+  if (field !== pending.field) return { err: limitErr("LIMIT_ROLE_MISMATCH", "field diverso dal pending") };
+  if (role !== undefined && role !== pending.role) return { err: limitErr("LIMIT_ROLE_MISMATCH", "role diverso dal pending") };
+  if (to !== undefined && amount !== undefined) return { err: limitErr("LIMIT_INPUT_INVALID", "to e amount insieme") };
+  if (to !== undefined && !posInt(to)) return { err: limitErr("LIMIT_INPUT_INVALID", "to non valido") };
+  if (amount !== undefined && !posInt(amount)) return { err: limitErr("LIMIT_INPUT_INVALID", "amount non valido") };
+  if (typeof why !== "string" || !why.trim()) return { err: limitErr("LIMIT_INPUT_INVALID", "why mancante") };
+  if (typeof by !== "string" || !by.trim()) return { err: limitErr("LIMIT_INPUT_INVALID", "by mancante") };
+  if (level === 2 && taskWide === false && closeTask !== true) {
+    const w = why.trim().toLowerCase();
+    if (GENERIC_WHY.some((g) => w.includes(g))) return { err: limitErr("LIMIT_CLOSE_JUSTIFICATION_REQUIRED", "grant L2: serve closeTask o why di chiusura") };
+  }
+  let ceiling;
+  try { ceiling = limitsCeiling(task, pending, level, config); } catch { return { err: limitErr("LIMIT_INPUT_INVALID", "config limiti non valida") }; }
+  const from = pending.from;
+  const resolvedTo = to !== undefined ? to : amount !== undefined ? from + amount : ceiling;
+  if (!Number.isFinite(ceiling) || resolvedTo > ceiling || resolvedTo <= from || resolvedTo < pending.observed) return { err: limitErr("LIMIT_CAP_EXCEEDED", "tetto richiesto fuori scala") };
+  return { pending, ceiling, from, to: resolvedTo };
+}
+
+function applyGrant(task, v, input) {
+  const { pending, from, to } = v;
+  const grant = { id: `g-${crypto.randomUUID()}`, at: new Date().toISOString(), level: pending.level, by: input.by, role: pending.role, field: pending.field, from, to, amount: to - from, why: input.why.trim(), round: pending.level };
+  (task.grants ??= []).push(grant);
+  log(task, `grant limiti ${pending.field}: ${from} -> ${to}`);
+  record(task, { type: "limits-grant", step: pending.step, text: `grant ${grant.id}: ${pending.field} ${from}->${to}` });
+  const effects = resumeLimitsStep(task, pending);
+  return { ok: true, taskId: task.id, status: task.status, role: pending.role, level: pending.level, field: pending.field, from, to, amount: grant.amount, round: pending.level, grant, pending: task.pending ?? null, effects };
+}
+
+export function grantLimits(task, input, { config } = {}) {
+  const v = validateGrant(task, input, { config });
+  if (v.err) return v.err;
+  return applyGrant(task, v, input);
+}
+
+export function answerLimits(task, input, { config, createTask: make = createTask } = {}) {
+  const pending = limitsPendingOf(task);
+  if (!pending) return limitErr("LIMIT_PENDING_MISSING", "nessuna attesa limits aperta");
+  if (!input || typeof input !== "object") return limitErr("LIMIT_INPUT_INVALID", "input non valido");
+  const { action, proposalId, by } = input;
+  const ACTIONS = ["resume", "grant", "split", "postpone", "cancel"];
+  if (!ACTIONS.includes(action)) return limitErr("LIMIT_INPUT_INVALID", "action non valida");
+  let proposal = null;
+  if (proposalId !== undefined) {
+    proposal = (pending.proposals ?? []).find((p) => p.id === proposalId) ?? null;
+    if (!proposal || proposal.action !== action) return limitErr("LIMIT_PROPOSAL_INVALID", "proposalId assente o in conflitto con action");
+  }
+  if (typeof by !== "string" || !by.trim()) return limitErr("LIMIT_INPUT_INVALID", "by mancante");
+  if (action === "resume") {
+    const ceilingNow = (() => { try { return limitsCeiling(task, pending, pending.level, config); } catch { return pending.from; } })();
+    const observed = pending.observed ?? 0;
+    if (observed > (pending.from ?? ceilingNow)) return limitErr("LIMIT_STILL_EXCEEDED", "consumo ancora oltre il tetto");
+    const effects = resumeLimitsStep(task, pending);
+    return { ok: true, taskId: task.id, status: task.status, action: "resume", grant: null, pending: task.pending ?? null, effects };
+  }
+  if (action === "grant") {
+    if (pending.level !== 3) return limitErr("LIMIT_ROLE_MISMATCH", "grant via answer solo a L3");
+    const effTo = input.to ?? proposal?.to;
+    const merged = { level: 3, field: input.field ?? proposal?.field ?? pending.field, to: effTo, amount: effTo === undefined ? (input.amount ?? proposal?.amount) : undefined, why: input.why ?? proposal?.why ?? "", by, role: input.role ?? proposal?.role, pendingId: input.pendingId ?? pending.id, step: input.step ?? pending.step, closeTask: input.closeTask ?? proposal?.closeTask };
+    const v = validateGrant(task, merged, { config, taskWide: true });
+    if (v.err) return { ...v.err };
+    // proposal.to puo' dare amount incoerente: validateGrant ha gia' escluso to+amount solo se entrambi presenti nell'input esplicito;
+    // qui merged puo' averli da proposal+input: ricontrolla esclusivita' prima di applicare.
+    if (input.to !== undefined && input.amount !== undefined) return limitErr("LIMIT_INPUT_INVALID", "to e amount insieme");
+    const r = applyGrant(task, v, { ...merged });
+    return { ...r, action: "grant" };
+  }
+  if (action === "cancel") {
+    if (pending.level === 2) return limitErr("LIMIT_ROLE_MISMATCH", "cancel non disponibile a L2: dividi o posticipa");
+    task.limitsPending = (task.limitsPending ?? []).filter((p) => p !== pending);
+    task.pending = null; task.status = "cancelled"; task.followupIds = [];
+    log(task, "annullato su attesa limits"); record(task, { type: "limits-cancel", step: pending.step, text: "cancel" });
+    return { ok: true, taskId: task.id, status: "cancelled", action: "cancel", grant: null, pending: null, followupIds: [], effects: [] };
+  }
+  // split / postpone: create-prima, cancel-dopo, compensazione best-effort.
+  const titles = action === "split"
+    ? (input.tasks ?? proposal?.tasks ?? [])
+    : [input.task ?? proposal?.task ?? { title: task.title }];
+  const valid = Array.isArray(titles) && titles.every((t) => t && typeof t.title === "string" && t.title.trim());
+  if (action === "split" && (!valid || titles.length < 2)) return limitErr("LIMIT_SPLIT_INVALID", "split richiede almeno due titoli validi");
+  if (action === "postpone" && (!valid || titles.length < 1)) return limitErr("LIMIT_SPLIT_INVALID", "postpone richiede un titolo valido");
+  const created = [];
+  try {
+    for (const [i, t] of titles.entries()) {
+      const pb = structuredClone(task.playbook);
+      const meta = { project: task.project, team: task.team, title: t.title.trim(), description: t.description ?? task.description ?? pending.question ?? "", playbook: task.playbook?.id, id: `${task.id ?? "task"}-followup-${i + 1}` };
+      const c = make(pb, meta);
+      const succ = c.task ?? c;
+      created.push(succ);
+      if (!succ.id) succ.id = meta.id;
+    }
+  } catch (e) {
+    for (const s of created) { s.status = "cancelled"; }
+    return limitErr("LIMIT_INPUT_INVALID", `creazione successori fallita: ${e.message}`);
+  }
+  const followupIds = created.map((c) => c.id);
+  task.followupIds = followupIds;
+  task.limitsPending = (task.limitsPending ?? []).filter((p) => p !== pending);
+  task.pending = null; task.status = "cancelled";
+  log(task, `${action} su attesa limits: ${followupIds.join(", ")}`);
+  record(task, { type: `limits-${action}`, step: pending.step, text: `${action}: ${followupIds.join(",")}` });
+  return { ok: true, taskId: task.id, status: "cancelled", action, grant: null, pending: null, followupIds, effects: [] };
 }
 
 // Comando di avvio della QA visuale quando l'app non ha script npm dev/start. Arriva solo da

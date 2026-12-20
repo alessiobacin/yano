@@ -1,0 +1,211 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const config = JSON.parse(fs.readFileSync(path.join(root, "config", "limits.json"), "utf8"));
+
+const engine = await import("../src/engine.mjs");
+const { createTask, grantLimits, answerLimits } = engine;
+
+const playbook = {
+  id: "t159", title: "Prova limiti",
+  steps: [
+    { id: "backend", role: "backend", needs: [] },
+    { id: "frontend", role: "frontend", needs: ["backend"] },
+  ],
+};
+
+function makeTask({ level = 2, field = "stepTokens", observed = 13000000, from = 12000000, extraPending = false } = {}) {
+  const { task } = createTask(structuredClone(playbook), { project: root, team: "dev" });
+  const pending = {
+    id: "lim-t1-backend-stepTokens-1", kind: "limits", field, role: "backend", step: "backend",
+    level, round: level - 1, observed, from, ceiling: config.fields[field].levels["L" + level],
+    question: "qualer margine?", createdAt: "2026-01-01T00:00:00.000Z",
+    proposals: [
+      { id: "grant", action: "grant", level: 3, field, to: config.fields[field].levels.L3, amount: config.fields[field].levels.L3 - from, why: "Margine L3 configurato", closeTask: false },
+      { id: "split", action: "split", tasks: [{ title: "Parte uno" }, { title: "Parte due" }] },
+      { id: "postpone", action: "postpone", task: { title: "Rimandato" } },
+      { id: "cancel", action: "cancel" },
+    ],
+  };
+  task.pending = pending;
+  task.status = level <= 2 ? "waiting_decision" : "waiting_user";
+  const st = task.steps.backend;
+  st.status = "blocked"; st.blockedPhase = "working"; st.blockReason = "tetto superato";
+  st.blockedBy = { kind: "limits", level, role: "backend", field, pending: pending.id };
+  if (extraPending) {
+    const p2 = { ...pending, id: "lim-t1-frontend-stepTokens-2", step: "frontend", role: "frontend", level: 3 };
+    const s2 = task.steps.frontend;
+    s2.status = "blocked"; s2.blockedPhase = "working"; s2.blockReason = "tetto";
+    s2.blockedBy = { kind: "limits", level: 3, role: "frontend", field, pending: p2.id };
+    task.limitsPending = [pending, p2];
+  } else task.limitsPending = [pending];
+  return task;
+}
+
+const clone = (t) => structuredClone(t);
+function expectError(task, fn, code) {
+  const before = clone(task);
+  const r = fn();
+  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.equal(r.code, code, JSON.stringify(r));
+  assert.ok(r.error);
+  assert.deepEqual(r.effects, []);
+  assert.deepEqual(task, before, "errore deve essere atomico");
+  return r;
+}
+
+test("grantLimits OK L2: ledger 11 chiavi, ripresa mirata, running", () => {
+  const task = makeTask({ level: 2 });
+  const r = grantLimits(task, { level: 2, field: "stepTokens", why: "il margine chiude e consegna il task", by: "orchestrator", closeTask: true }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r)); assert.equal(r.code, undefined);
+  assert.equal(task.grants.length, 1);
+  const g = task.grants[0];
+  assert.deepEqual(Object.keys(g).sort(), ["amount", "at", "by", "field", "from", "id", "level", "role", "to", "why", "round"].sort());
+  assert.equal(g.level, 2); assert.equal(g.round, 2); assert.equal(g.by, "orchestrator"); assert.equal(g.role, "backend");
+  assert.equal(g.from, 12000000); assert.equal(g.to, 16000000); assert.equal(g.amount, 4000000);
+  assert.equal(task.pending, null); assert.equal(task.status, "running");
+  assert.notEqual(task.steps.backend.status, "blocked");
+  assert.equal(task.steps.backend.blockedBy, undefined);
+});
+
+test("grantLimits OK con amount esplicito", () => {
+  const task = makeTask({ level: 1, from: 8000000, observed: 9000000 });
+  const r = grantLimits(task, { level: 1, field: "stepTokens", amount: 2000000, why: "serve per finire", by: "cto" }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.grants[0].to, 10000000); assert.equal(task.grants[0].amount, 2000000);
+  assert.equal(task.grants[0].round, 1);
+});
+
+test("grantLimits errori atomici: nessun pending", () => {
+  const { task } = createTask(structuredClone(playbook), { project: root, team: "dev" });
+  expectError(task, () => grantLimits(task, { level: 2, field: "stepTokens", why: "chiude", by: "x" }, { config }), "LIMIT_PENDING_MISSING");
+});
+
+test("grantLimits errori atomici: level mismatch / esaurito, role-field mismatch, input", () => {
+  let task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 1, field: "stepTokens", why: "chiude", by: "x", closeTask: true }, { config }), "LIMIT_ROLE_MISMATCH");
+  task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 4, field: "stepTokens", why: "chiude", by: "x", closeTask: true }, { config }), "LIMIT_LEVEL_EXHAUSTED");
+  task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 2, field: "stepTokens", role: "frontend", why: "chiude", by: "x", closeTask: true }, { config }), "LIMIT_ROLE_MISMATCH");
+  task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 2, field: "taskTokens", why: "chiude", by: "x", closeTask: true }, { config }), "LIMIT_ROLE_MISMATCH");
+  task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 2, field: "stepTokens", to: 1, amount: 1, why: "chiude", by: "x", closeTask: true }, { config }), "LIMIT_INPUT_INVALID");
+  task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 2, field: "stepTokens", why: "  ", by: "x", closeTask: true }, { config }), "LIMIT_INPUT_INVALID");
+  task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 2, field: "stepTokens", why: "chiude", by: "x", closeTask: true, pendingId: "altra" }, { config }), "LIMIT_INPUT_INVALID");
+  task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 2, field: "bogus", why: "chiude", by: "x", closeTask: true }, { config }), "LIMIT_INPUT_INVALID");
+});
+
+test("grantLimits errori atomici: to<=from, to<observed, to>ceiling", () => {
+  let task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 2, field: "stepTokens", to: 12000000, why: "chiude", by: "x", closeTask: true }, { config }), "LIMIT_CAP_EXCEEDED");
+  task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 2, field: "stepTokens", to: 12500000, why: "chiude", by: "x", closeTask: true }, { config }), "LIMIT_CAP_EXCEEDED");
+  task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 2, field: "stepTokens", to: 17000000, why: "chiude", by: "x", closeTask: true }, { config }), "LIMIT_CAP_EXCEEDED");
+});
+
+test("grantLimits L2: why generica senza closeTask -> LIMITED_CLOSE", () => {
+  const task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 2, field: "stepTokens", why: "serve più margine per continuare", by: "orchestrator" }, { config }), "LIMIT_CLOSE_JUSTIFICATION_REQUIRED");
+});
+
+test("grantLimits: secondo pending promosso, stato resta waiting_user", () => {
+  const task = makeTask({ level: 2, extraPending: true });
+  const r = grantLimits(task, { level: 2, field: "stepTokens", why: "chiude il task", by: "orchestrator", closeTask: true }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.pending.id, "lim-t1-frontend-stepTokens-2");
+  assert.equal(task.status, "waiting_user");
+  assert.equal(task.steps.frontend.status, "blocked");
+});
+
+test("answerLimits resume: oltre tetto -> LIMIT_STILL_EXCEEDED; rientrato -> running senza grant", () => {
+  let task = makeTask({ level: 3 });
+  expectError(task, () => answerLimits(task, { action: "resume", by: "owner" }, { config }), "LIMIT_STILL_EXCEEDED");
+  task = makeTask({ level: 3, observed: 11000000 });
+  const r = answerLimits(task, { action: "resume", by: "owner" }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.status, "running"); assert.equal(task.pending, null);
+  assert.equal(task.grants?.length ?? 0, 0);
+});
+
+test("answerLimits grant solo L3; L2 -> LIMIT_ROLE_MISMATCH", () => {
+  let task = makeTask({ level: 2 });
+  expectError(task, () => answerLimits(task, { action: "grant", proposalId: "grant", by: "orchestrator" }, { config }), "LIMIT_ROLE_MISMATCH");
+  task = makeTask({ level: 3 });
+  const r = answerLimits(task, { action: "grant", proposalId: "grant", by: "owner" }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.grants[0].level, 3); assert.equal(task.grants[0].round, 3); assert.equal(task.grants[0].by, "owner");
+  assert.equal(task.status, "running");
+});
+
+test("answerLimits: proposalId inesistente/conflitto, action non valida", () => {
+  let task = makeTask({ level: 3 });
+  expectError(task, () => answerLimits(task, { action: "cancel", proposalId: "nope", by: "x" }, { config }), "LIMIT_PROPOSAL_INVALID");
+  task = makeTask({ level: 3 });
+  expectError(task, () => answerLimits(task, { action: "cancel", proposalId: "split", by: "x" }, { config }), "LIMIT_PROPOSAL_INVALID");
+  task = makeTask({ level: 3 });
+  expectError(task, () => answerLimits(task, { action: "bogus", by: "x" }, { config }), "LIMIT_INPUT_INVALID");
+});
+
+test("answerLimits cancel: cancelled, followupIds=[]", () => {
+  const task = makeTask({ level: 3 });
+  const r = answerLimits(task, { action: "cancel", proposalId: "cancel", by: "owner" }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.status, "cancelled"); assert.equal(task.pending, null);
+  assert.deepEqual(task.followupIds, []); assert.deepEqual(r.followupIds, []);
+});
+
+test("answerLimits split: <2 titoli -> LIMIT_SPLIT_INVALID atomico; >=2 -> successori creati, origine cancelled", () => {
+  let task = makeTask({ level: 3 });
+  expectError(task, () => answerLimits(task, { action: "split", tasks: [{ title: "uno" }], by: "x" }, { config }), "LIMIT_SPLIT_INVALID");
+  const created = [];
+  const fn = (pb, meta) => { const c = createTask(pb, meta); created.push(c); return c; };
+  task = makeTask({ level: 3 });
+  const r = answerLimits(task, { action: "split", tasks: [{ title: "Uno", description: "d1" }, { title: "Due" }], by: "owner" }, { config, createTask: fn });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(created.length, 2);
+  assert.equal(task.status, "cancelled"); assert.equal(task.followupIds.length, 2);
+  for (const c of created) { assert.equal(c.task.project, root); assert.equal(c.task.team, "dev"); assert.equal(c.task.port, task.port ?? c.task.port); }
+});
+
+test("answerLimits split: followupIds reali da createTask di default, atomicita' su creazione fallita", () => {
+  let task = makeTask({ level: 3 }); task.id = "t1"; task.title = "Origine";
+  const r = answerLimits(task, { action: "split", tasks: [{ title: "Uno" }, { title: "Due" }], by: "owner" }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.followupIds.length, 2); assert.ok(r.followupIds.every((id) => typeof id === "string" && id));
+  assert.deepEqual(task.followupIds, r.followupIds);
+  task = makeTask({ level: 3 });
+  expectError(task, () => answerLimits(task, { action: "split", tasks: [{ title: "Uno" }, { title: "Due" }], by: "owner" }, { config, createTask: (pb, meta) => { if (meta.title === "Due") throw new Error("boom"); return createTask(pb, { ...meta, id: "ok-1" }); } }), "LIMIT_INPUT_INVALID");
+});
+
+test("grantLimits: config/team non validi -> errore atomico, niente throw", () => {
+  let task = makeTask({ level: 2 });
+  expectError(task, () => grantLimits(task, { level: 2, field: "stepTokens", why: "chiude", by: "x", closeTask: true }, { config: { bogus: 1 } }), "LIMIT_INPUT_INVALID");
+  task = makeTask({ level: 2 }); task.team = "BAD TEAM!";
+  expectError(task, () => grantLimits(task, { level: 2, field: "stepTokens", why: "chiude", by: "x", closeTask: true }, { config }), "LIMIT_INPUT_INVALID");
+});
+
+test("grantLimits: pending solo su task.pending (fuori limitsPending) -> ripresa reale", () => {
+  const task = makeTask({ level: 2 }); task.limitsPending = [];
+  const r = grantLimits(task, { level: 2, field: "stepTokens", why: "chiude e consegna", by: "orchestrator", closeTask: true }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r)); assert.equal(task.status, "running"); assert.ok(r.effects.length >= 1);
+});
+
+test("answerLimits postpone: un successore con titolo proposta o origine", () => {
+  const created = [];
+  const fn = (pb, meta) => { const c = createTask(pb, meta); created.push(c); return c; };
+  const task = makeTask({ level: 2 });
+  const r = answerLimits(task, { action: "postpone", proposalId: "postpone", by: "orchestrator" }, { config, createTask: fn });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(created.length, 1); assert.equal(created[0].task.title, "Rimandato");
+  assert.equal(task.status, "cancelled"); assert.equal(task.followupIds.length, 1);
+});
