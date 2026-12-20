@@ -580,7 +580,7 @@ Poi installa: <code>team import &lt;file|sorgente&gt; [nome…] [--all] [--as &l
 
 <section class="slide" data-mod="16 · Risoluzione problemi">
 <p class="kick">Modulo 16 · Risoluzione problemi</p><h2>Diagnosi: health, logs, status, pending</h2>
-<p>Quando qualcosa non va, l'ordine giusto è: <code>health</code> (servizi ok/GUASTO con motivo), <code>logs</code> (ultime righe del motore), <code>status</code> (stato task), <code>pending</code> (cosa aspetta te, con il comando da lanciare), <code>log &lt;task|progetto&gt;</code> (diario). Il comando senza argomenti stampa <b>tutta la lista comandi</b> (134 righe verificate).</p>
+<p>Quando qualcosa non va, l'ordine giusto è: <code>health</code> (servizi ok/GUASTO con motivo), <code>logs</code> (ultime righe del motore), <code>status</code> (stato task), <code>pending</code> (cosa aspetta te, con il comando da lanciare), <code>log &lt;task|progetto&gt;</code> (diario). Il comando senza argomenti stampa <b>tutta la lista comandi</b> (137 righe verificate).</p>
 <pre class="cmd"><code>node bin/yano.mjs logs</code></pre>
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
 <div class="box out"><b>Risultato atteso (verificato).</b> Con motore mai avviato nella home finta:
@@ -634,9 +634,127 @@ E <code>update status</code> con motore spento risponde <code>yano: il motore no
 <div class="box ex"><b>Esercizio.</b> Esegui <code>analyst</code>, <code>update status</code> e <code>celeris status</code>: per ciascuno, lo stato è «spento/non configurato» o «attivo»? Se l'analista è acceso, a che ora gira domani?</div>
 </section>
 
-<section class="slide" data-mod="17 · Riferimento comandi">
-<p class="kick">Modulo 17 · Riferimento comandi</p><h2>Riferimento rapido (1/2): servizi, task, modelli</h2>
-<p>Il comando senza argomenti stampa questa lista in forma completa (134 righe verificate). Qui le firme essenziali, gruppo per gruppo.</p>
+<section class="slide" data-mod="17 · Token e strumenti (MCP e API)">
+<p class="kick">Modulo 17 · Token e strumenti (MCP e API)</p><h2>Il problema: gli schemi degli strumenti pesano sul prompt</h2>
+<p>Un agente con molti strumenti (server MCP, API) si porta dietro, a ogni richiesta, la descrizione di <b>tutti</b>. Con 500 strumenti sono ~93.000 token prima ancora di cominciare. Yano toglie questo peso con un'idea sola: <b>l'agente non vede il catalogo, lo cerca quando gli serve</b>.</p>
+<table>
+<tr><th>Pezzo</th><th>Chi lo fornisce</th></tr>
+<tr><td>Client MCP, ricerca degli strumenti (<code>tool_search</code>), script in sandbox (<code>codemode</code>), tetto ai risultati</td><td>pi-bolt, già presenti: yano non ne rifà una copia.</td></tr>
+<tr><td>Modalità per agente, permessi per strumento, approvazioni, tetto ai risultati, misure, benchmark, <code>yano mcptools</code></td><td>yano (<code>src/mcptools.mjs</code> e l'estensione).</td></tr>
+<tr><td>API come catalogo (<code>yano api</code>, <code>yano_api_search/describe/call</code>)</td><td>yano (<code>src/apitools.mjs</code>), con il broker della cassaforte per le chiamate.</td></tr>
+</table>
+<div class="box out"><b>Cosa non fa.</b> Non è un proxy esterno (niente Bifrost, niente Cloudflare), non modifica pi-bolt e non promette risparmi che non ha misurato: i numeri di questo modulo sono <i>stime locali</i> (caratteri/4), non token fatturati.</div>
+<div class="box exp"><b>Per ricordare.</b> Meno schemi nel prompt = meno token a ogni giro. Lo strumento si scopre, si descrive, si usa.</div>
+</section>
+
+<section class="slide" data-mod="17 · Token e strumenti (MCP e API)">
+<p class="kick">Modulo 17 · Token e strumenti (MCP e API)</p><h2>Le tre modalità MCP, scelte per agente</h2>
+<table>
+<tr><th>Modalità</th><th>Cosa vede il modello all'inizio</th><th>Quando</th></tr>
+<tr><td><code>classic</code></td><td>Tutti gli schemi, come strumenti normali.</td><td>Server piccolo e usatissimo; massima compatibilità.</td></tr>
+<tr><td><code>progressive</code> (default)</td><td>Nessuno schema: <code>tool_search</code> trova gli strumenti e ne dichiara lo schema solo se scelti.</td><td>Quasi sempre.</td></tr>
+<tr><td><code>code</code></td><td>Nessuno schema: lo strumento <code>codemode</code> esegue uno script che chiama gli strumenti; al modello torna solo il risultato dello script.</td><td>Molti passaggi, risultati grandi da filtrare.</td></tr>
+</table>
+<p>Si sceglie in <code>team.json</code>, per agente, oppure per tutti con la variabile del motore <code>YANO_MCP_MODE</code>.</p>
+<pre class="cmd"><code>"backend": { "mcpMode": "progressive", "mcp": { "github": { "url": "https://…" } } }</code></pre>
+<h3>Code mode: un esempio</h3>
+<pre class="cmd"><code>const list = await tools.mcp__docker__list_containers({});
+const failed = list.filter((c) =&gt; c.status === "exited");
+return Promise.all(failed.map(async (c) =&gt; ({ id: c.id, logs: await tools.mcp__docker__get_logs({ containerId: c.id, tail: 50 }) })));</code></pre>
+<p class="mut small">Lo script gira in QuickJS: niente Node, file, rete, timer o credenziali. Raggiunge solo gli strumenti attivi, e ogni chiamata passa dai permessi.</p>
+<div class="box ex"><b>Esercizio.</b> Per un agente con molti server, quale modalità sceglieresti, e perché non <code>classic</code>?</div>
+</section>
+
+<section class="slide" data-mod="17 · Token e strumenti (MCP e API)">
+<p class="kick">Modulo 17 · Token e strumenti (MCP e API)</p><h2>Permessi, approvazioni, risultati e misure</h2>
+<p>Il profilo <code>mcpPolicy</code> dice cosa un agente può usare. Gli identificatori sono <code>server.strumento</code>, con <code>*</code> come jolly.</p>
+<pre class="cmd"><code>"mcpPolicy": {
+  "allow":   ["docker.get_logs", "docker.list_*", "docker.restart_container"],
+  "deny":    ["github.delete_*"],
+  "approve": ["docker.restart_container"]
+}</code></pre>
+<ol>
+<li>Vietato → negato.</li>
+<li>Se c'è un elenco di consentiti e lo strumento non c'è → negato.</li>
+<li>Con approvazione → serve l'autorizzazione di chi ha chiesto il lavoro (lo stesso meccanismo dei comandi rischiosi).</li>
+<li>Altrimenti consentito.</li>
+</ol>
+<p>Il profilo vale in due punti: <b>alla partenza</b> gli strumenti vietati non esistono nemmeno per il modello; <b>a ogni chiamata</b> il gate dell'estensione blocca o chiede l'approvazione, anche per le chiamate fatte dentro uno script <code>codemode</code> (verificato dal vivo). Il modello non può cambiare né l'identità dell'agente né il profilo.</p>
+<p><b>Risultati:</b> un risultato diretto oltre 12.000 byte (<code>YANO_MCP_MAX_OUTPUT</code>) è ridotto a inizio e fine, con un indicatore e il percorso dell'integrale. <b>Misure:</b> ogni chiamata lascia una riga in <code>~/.yano/mcp-usage.jsonl</code> (agente, server, strumento, durata, byte, token stimati, errore, via, decisione; mai argomenti né contenuti).</p>
+<pre class="cmd"><code>node bin/yano.mjs mcptools --since 24</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Una riga per ogni agente con MCP (modalità, server, profilo) e poi «Uso nelle ultime 24 ore: N chiamate, ~M token restituiti al modello (stima locale)». Nel team <code>dev</code> gli agenti hanno solo i server <code>code</code> e <code>context7</code>, già <code>deferred</code>: il vantaggio cresce quando i server aumentano.</div>
+</section>
+
+<section class="slide" data-mod="17 · Token e strumenti (MCP e API)">
+<p class="kick">Modulo 17 · Token e strumenti (MCP e API)</p><h2>Le API come catalogo: cerca, descrivi, chiama</h2>
+<p>Stessa idea degli MCP, per le API REST. Per ogni segreto <code>api</code> della cassaforte si dà a yano la specifica <b>OpenAPI 3.x in JSON</b>. Gli agenti del team ricevono tre strumenti, e nessuno schema nel prompt.</p>
+<table>
+<tr><th>Strumento</th><th>Cosa fa</th></tr>
+<tr><td><code>yano_api_search</code></td><td>Cerca per parole: una riga per operazione (<code>segreto.operazione METODO /percorso — riassunto</code>).</td></tr>
+<tr><td><code>yano_api_describe</code></td><td>Argomenti, corpo e risposte in forma compatta (i <code>$ref</code> locali sono risolti).</td></tr>
+<tr><td><code>yano_api_call</code></td><td>Chiama l'operazione con <code>id</code> e <code>args</code> (il corpo in <code>args.body</code>).</td></tr>
+</table>
+<pre class="cmd"><code>node bin/yano.mjs api add shop ./shop-openapi.json --team dev
+node bin/yano.mjs api list
+node bin/yano.mjs api search "rimborsa un pagamento"</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> <code>api add</code> controlla la specifica e dice quante operazioni ha (con un'impronta che cambia se la specifica cambia); <code>api list</code> elenca una riga per API; <code>api search</code> mostra le operazioni come le vedrebbe l'agente. Senza API: «Nessuna API nel team dev. Aggiungi: yano api add &lt;segreto&gt; &lt;openapi.json&gt;».</div>
+<h3>Sicurezza: la chiamata non passa dall'agente</h3>
+<ul>
+<li>La richiesta la costruisce yano (percorso codificato, query, corpo JSON); argomenti sconosciuti o di tipo sbagliato sono rifiutati <i>prima</i> della rete.</li>
+<li>La fa il broker della cassaforte: origine fissa, <b>chiave inserita dal broker</b> (l'agente non la vede), segreti oscurati nella risposta, indirizzi interni bloccati.</li>
+<li>Le operazioni che possono pagare o cancellare chiedono l'autorizzazione di chi ha chiesto il lavoro, come per <code>yano_http</code>.</li>
+<li>Lo stesso <code>mcpPolicy</code> governa le API: <code>"deny": ["shop.delete_*"]</code>, <code>"approve": ["shop.refund_*"]</code>. Un'operazione vietata non compare nelle ricerche; un segreto non concesso al team non si vede.</li>
+</ul>
+<div class="box ex"><b>Esercizio.</b> Scrivi un profilo per un agente che può leggere gli ordini di <code>shop</code> ma deve chiedere il permesso per i rimborsi e non può mai cancellare.</div>
+</section>
+
+<section class="slide" data-mod="17 · Token e strumenti (MCP e API)">
+<p class="kick">Modulo 17 · Token e strumenti (MCP e API)</p><h2>Quanto si risparmia davvero, limiti, skill e problemi</h2>
+<h3>Misure (stime locali, caratteri/4, schemi sintetici)</h3>
+<table>
+<tr><th>Strumenti MCP</th><th>classic</th><th>progressive</th><th>code</th></tr>
+<tr><td>50</td><td>~10.900</td><td>~2.100</td><td>~2.400</td></tr>
+<tr><td>500</td><td>~93.000</td><td>~2.100</td><td>~2.400</td></tr>
+<tr><td>2.500 · 5.000</td><td>non misurato</td><td>~2.100</td><td>~2.400</td></tr>
+</table>
+<table>
+<tr><th>Operazioni API</th><th>specifica intera nel prompt</th><th>una ricerca + una descrizione</th></tr>
+<tr><td>100</td><td>~19.000</td><td>~220</td></tr>
+<tr><td>1.000</td><td>~194.000</td><td>~220</td></tr>
+<tr><td>5.000</td><td>~977.000</td><td>~230</td></tr>
+</table>
+<p class="small">«classic» a 2.500 e 5.000 non è misurabile: pi-bolt aspetta il server 10 secondi al primo prompt. Il costo di <code>progressive</code> e <code>code</code> include i sette strumenti di base e non dipende dal numero di strumenti.</p>
+<div class="box ex"><b>Onestà.</b> Non è misurato: token fatturati, numero di giri col modello, latenza, riuscita di compiti veri, costo di una ricerca che sbaglia strumento. Il banco confronta il costo <i>iniziale</i> del catalogo, non il costo totale di un compito.</div>
+<h3>Limiti</h3>
+<ul>
+<li>I permessi sono per agente e per strumento, non per tenant (l'isolamento è quello dei container e della cassaforte).</li>
+<li>La ricerca è per parole (BM25), non semantica: descrizioni chiare nelle specifiche e nei server.</li>
+<li>Yano non impone un tetto al numero di chiamate o alla memoria di uno script <code>codemode</code>.</li>
+<li>API: solo OpenAPI 3.x JSON; i parametri <code>header</code> o <code>cookie</code> obbligatori non vengono inviati (la descrizione avvisa); corpi solo JSON; la cartella <code>apis/</code> del team deve stare sotto la radice di yano.</li>
+</ul>
+<h3>E le skill?</h3>
+<p>Nessun proxy: pi-bolt carica già le skill a richiesta (nel prompt c'è solo nome e descrizione, il testo si legge quando serve). Il guadagno sarebbe minimo e il costo una seconda copia da mantenere.</p>
+<h3>Problemi comuni</h3>
+<ul>
+<li><i>Lo strumento non si trova</i>: il profilo lo nasconde, o il server non è connesso, o mancano le sue variabili.</li>
+<li><i>«modalità MCP sconosciuta»</i>: <code>mcpMode</code> / <code>YANO_MCP_MODE</code> non è classic, progressive o code.</li>
+<li><i>Un agente non vede un server</i>: aggiungilo a <code>allowedServers</code>.</li>
+<li><i>Risultato ridotto</i>: leggi il percorso dell'integrale nell'indicatore, o alza <code>YANO_MCP_MAX_OUTPUT</code>.</li>
+<li><i>Le API non compaiono</i>: la cartella <code>teams/&lt;team&gt;/apis/</code> manca o è vuota (<code>yano api list</code>); il segreto non è concesso al team (<code>yano_servers</code>).</li>
+</ul>
+<h3>Provare tutto</h3>
+<pre class="cmd"><code>node --test test/mcptools.test.mjs test/apitools.test.mjs
+node bench/mcp-tokens/run.mjs --sizes 50,500
+node bench/mcp-tokens/api.mjs</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<p class="mut small">Documentazione completa: <code>docs/mcp-tools.md</code>.</p>
+</section>
+
+<section class="slide" data-mod="18 · Riferimento comandi">
+<p class="kick">Modulo 18 · Riferimento comandi</p><h2>Riferimento rapido (1/2): servizi, task, modelli</h2>
+<p>Il comando senza argomenti stampa questa lista in forma completa (137 righe verificate). Qui le firme essenziali, gruppo per gruppo.</p>
 <table>
 <tr><th>Gruppo</th><th>Comandi</th></tr>
 <tr><td>Servizi</td><td><code>up</code> · <code>down</code> · <code>autostart on|off|status</code> · <code>health</code> · <code>logs</code> · <code>status [task]</code> · <code>pending [--json] [--telegram]</code> · <code>update [status|retry]</code> · <code>requirements [--json]</code> · <code>install [--check]</code></td></tr>
@@ -647,19 +765,19 @@ E <code>update status</code> con motore spento risponde <code>yano: il motore no
 </table>
 <pre class="cmd"><code>node bin/yano.mjs</code></pre>
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
-<div class="box out"><b>Risultato atteso.</b> La lista completa (134 righe) con la descrizione di ogni comando: è la fonte esatta delle firme. Nota: <code>--help</code> non esiste (risponde «comando sconosciuto»): la lista si ottiene senza argomenti.</div>
+<div class="box out"><b>Risultato atteso.</b> La lista completa (137 righe) con la descrizione di ogni comando: è la fonte esatta delle firme. Nota: <code>--help</code> non esiste (risponde «comando sconosciuto»): la lista si ottiene senza argomenti.</div>
 <div class="box ex"><b>Esercizio.</b> Trova nella lista la firma esatta di <code>limits set</code> e di <code>model set workers</code>. Quali campi soglia accetta <code>limits set</code>?</div>
 </section>
 
-<section class="slide" data-mod="17 · Riferimento comandi">
-<p class="kick">Modulo 17 · Riferimento comandi</p><h2>Riferimento rapido (2/2): segreti, team, ambienti</h2>
+<section class="slide" data-mod="18 · Riferimento comandi">
+<p class="kick">Modulo 18 · Riferimento comandi</p><h2>Riferimento rapido (2/2): segreti, team, ambienti</h2>
 <table>
 <tr><th>Gruppo</th><th>Comandi</th></tr>
 <tr><td>Configurazione</td><td><code>setup</code> · <code>env</code> · <code>env init|set|rm|apply</code> · <code>design list|brand|ref</code> · <code>projects</code> (+<code>add|rm</code>) · <code>page …</code></td></tr>
 <tr><td>Segreti e server</td><td><code>vault</code> · <code>vault init|add|edit|rm|list|allow|deny|web|token|mfa|use|import-env|hostkey add|audit</code> · <code>server add|check</code> · <code>import paperclip …</code></td></tr>
 <tr><td>Team</td><td><code>team</code> · <code>team list|import|pack|diff|update|enable|rm</code> · <code>agent pack</code> · <code>build [team]</code> · <code>cli add|list</code> · <code>mcp</code> · <code>mcp key add|rm</code> · <code>code-mcp</code></td></tr>
 <tr><td>Ambienti</td><td><code>app list|add|env</code> · <code>release</code> · <code>release approve|reject|rollback</code> · <code>inventory &lt;progetto|task&gt; [--json]</code> · <code>parity &lt;task&gt; [--json]</code></td></tr>
-<tr><td>Utile</td><td><code>scan &lt;cartella&gt; [--json] [--tools]</code> · <code>demo &lt;cartella&gt;</code> · <code>shots &lt;url&gt; [cartella]</code> · <code>cron add|edit|rm|run</code> · <code>telegram setup|status|test|off|after</code> · <code>whatsapp setup|status|list|consent|optout|send|approve|cancel|off</code> · <code>memory …</code></td></tr>
+<tr><td>Utile</td><td><code>mcptools [--json] [--since ore]</code> · <code>api add|list|search</code> · <code>scan &lt;cartella&gt; [--json] [--tools]</code> · <code>demo &lt;cartella&gt;</code> · <code>shots &lt;url&gt; [cartella]</code> · <code>cron add|edit|rm|run</code> · <code>telegram setup|status|test|off|after</code> · <code>whatsapp setup|status|list|consent|optout|send|approve|cancel|off</code> · <code>memory …</code></td></tr>
 </table>
 <pre class="cmd"><code>node bin/yano.mjs pending --json</code></pre>
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
@@ -667,8 +785,8 @@ E <code>update status</code> con motore spento risponde <code>yano: il motore no
 <div class="box ex"><b>Esercizio.</b> Per ciascun gruppo, trova un comando che non hai mai usato e leggi la sua firma nella lista completa. Poi esegui <code>pending --json</code> e <code>pending</code>: stesso contenuto, formato diverso.</div>
 </section>
 
-<section class="slide" data-mod="18 · Esercizi finali">
-<p class="kick">Modulo 18 · Esercizi finali</p><h2>Prova completa in sicurezza (home finta)</h2>
+<section class="slide" data-mod="19 · Esercizi finali">
+<p class="kick">Modulo 19 · Esercizi finali</p><h2>Prova completa in sicurezza (home finta)</h2>
 <p>Sequenza finale consigliata, tutta in una home e una cartella di prova — nessun segreto vero, nessun host reale:</p>
 <ol>
 <li><code>requirements</code> e <code>install --check</code> — cosa manca.</li>
@@ -686,8 +804,8 @@ E <code>update status</code> con motore spento risponde <code>yano: il motore no
 <div class="box ex"><b>Esercizio.</b> Esegui l'intera sequenza in una home di prova nuova e annota, per ogni comando, una parola di esito («ok», «rifiuto atteso», «stato iniziale»). Se la colonna è tutta coerente con le slide, il corso è completo.</div>
 </section>
 
-<section class="slide" data-mod="18 · Esercizi finali">
-<p class="kick">Modulo 18 · Esercizi finali</p><h2>Chiusura: cosa sai fare adesso</h2>
+<section class="slide" data-mod="19 · Esercizi finali">
+<p class="kick">Modulo 19 · Esercizi finali</p><h2>Chiusura: cosa sai fare adesso</h2>
 <ul>
 <li>Spiegare motore, team, task e playbook; leggere <code>team</code>, <code>model</code> e <code>limits show</code>.</li>
 <li>Verificare requisiti e installare pacchetti con conferma (<code>requirements</code>, <code>install --check</code>).</li>
@@ -701,7 +819,7 @@ E <code>update status</code> con motore spento risponde <code>yano: il motore no
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
 <div class="box out"><b>Risultato atteso.</b>
 <pre class="cmd">niente in attesa: tutto va avanti da solo</pre>
-o l'elenco delle attese con i comandi da lanciare. Da qui in poi, il riferimento quotidiano è il comando senza argomenti (<code>node bin/yano.mjs</code>): 134 righe di firme esatte.</div>
+o l'elenco delle attese con i comandi da lanciare. Da qui in poi, il riferimento quotidiano è il comando senza argomenti (<code>node bin/yano.mjs</code>): 137 righe di firme esatte.</div>
 <div class="box ex"><b>Esercizio finale.</b> Senza guardare le slide: crea in una home di prova un segreto <code>generic</code> finto, dichiarane l'uso con <code>vault use</code>, concedilo a un team e poi negalo. Se sai farlo a memoria, hai finito il corso.</div>
 </section>
 

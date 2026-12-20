@@ -118,6 +118,36 @@ Risultati del 20/12/2026 (stima locale, schema sintetico con 5 proprietà per st
 
 Stato attuale di yano: gli agenti del team `dev` hanno solo i server `code` e `context7`, tutti `deferred`; il costo MCP iniziale è già quello di `progressive`. Il vantaggio cresce quando i server e gli strumenti aumentano.
 
+## API come fonte del catalogo
+
+Le API seguono la stessa idea degli MCP: l'agente non ha nel prompt l'elenco delle operazioni, le cerca quando servono. La fonte è una specifica **OpenAPI 3.x in JSON** (non YAML, non Swagger 2) per ogni segreto `api` della cassaforte.
+
+```
+yano api add <segreto> <openapi.json> [--team t]    controlla la specifica e la copia in teams/<team>/apis/<segreto>.json
+yano api list [--team t] [--json]                    API del team, numero di operazioni, impronta
+yano api search <testo> [--team t] [--limit n]       prova la ricerca come la farebbe l'agente
+```
+
+Il nome del file è il nome del segreto: la chiave e l'origine restano nella cassaforte, la specifica descrive soltanto le operazioni. Se il team ha una cartella `apis/`, gli agenti ricevono tre strumenti (e nessun altro):
+
+| Strumento | Cosa fa |
+|---|---|
+| `yano_api_search` | Cerca per parole (`query`, `secret`, `limit`): una riga per operazione, `segreto.operazione METODO /percorso — riassunto`. |
+| `yano_api_describe` | Argomenti (con tipo e obbligatorietà), corpo, risposte, in forma compatta; i `$ref` locali sono risolti, i cicli no. |
+| `yano_api_call` | `id` e `args` (i nomi degli argomenti descritti, il corpo in `args.body`). |
+
+La chiamata non esce mai dall'agente: la costruisce `src/apitools.mjs` (percorso con valori codificati, query, corpo JSON, argomenti sconosciuti o di tipo sbagliato rifiutati prima di toccare la rete) e la fa il broker della cassaforte (`/v1/http`), che fissa l'origine, inserisce la chiave, oscura i segreti nella risposta, blocca gli indirizzi interni e può chiedere l'autorizzazione (428), gestita come per `yano_http`.
+
+Permessi: lo stesso `mcpPolicy` vale per le API, con identificatori `segreto.operazione` (per esempio `"deny": ["shop.delete_*"]`, `"approve": ["shop.refund_*"]`). Un'operazione vietata non compare nelle ricerche, non si descrive, non si chiama. Un segreto non concesso al team non si vede. I risultati più grandi di 12.000 byte sono ridotti come per gli MCP, con il percorso dell'integrale. Le metriche finiscono in `yano mcptools` con via `api`: mai argomenti né contenuti.
+
+Costo (`node bench/mcp-tokens/api.mjs`, stima locale caratteri/4, specifica sintetica): una ricerca più una descrizione costano ~220 token con 100, 1.000 o 5.000 operazioni; la specifica intera nel prompt sarebbe ~19.000, ~194.000, ~977.000. Non misurato: token fatturati e riuscita di compiti veri.
+
+Limiti:
+- Solo OpenAPI 3.x JSON. Le operazioni con parametri `header` o `cookie` obbligatori si descrivono con l'avviso «parametri non supportati»: yano non li invia, quindi la chiamata può fallire.
+- Ricerca per parole, senza semantica: usa descrizioni chiare nella specifica.
+- Le specifiche stanno nella cartella del team sotto la radice di yano; un team fuori radice non le vede nel container.
+- Corpi solo JSON; niente upload di file.
+
 ## Esempi
 
 Un agente che usa solo la lettura dei log e può riavviare con approvazione:
@@ -146,4 +176,4 @@ return Promise.all(failed.map(async (c) => ({ id: c.id, logs: await tools.mcp__d
 
 ## Dove sta il codice
 
-`src/mcptools.mjs` (logica pura), `src/herdr.mjs` (applicazione al lancio), `extension/yano.ts` (gate, metriche, tetto), `src/daemon.mjs` (operazione `mcpUsage`), `bin/yano.mjs` (`yano mcptools`), `bench/mcp-tokens/` (benchmark e harness), `test/mcptools.test.mjs`.
+`src/mcptools.mjs` (logica pura), `src/apitools.mjs` (API: catalogo, ricerca, richieste), `bench/mcp-tokens/api.mjs`, `src/herdr.mjs` (applicazione al lancio), `extension/yano.ts` (gate, metriche, tetto), `src/daemon.mjs` (operazione `mcpUsage`), `bin/yano.mjs` (`yano mcptools`), `bench/mcp-tokens/` (benchmark e harness), `test/mcptools.test.mjs`.
