@@ -106,3 +106,9 @@ test("revisore: i modelli gratuiti (:free) non si scelgono, hanno tetti giornali
   assert.notEqual(r.model, "group:nvidia/nemotron-3.5-super-vl:free");
   assert.equal(r.reason, "no-healthy-different-family");
 });
+
+test("revisore: l'instradamento automatico llmproxy non è un modello da scegliere", async () => {
+  const { selectReviewer } = await import("../src/review.mjs");
+  const r = await selectReviewer({ configured: "group:muse-ember-1.1", authorModels: ["group:muse-ember-1.1"], served: ["llmproxy"], isHealthy: async () => true });
+  assert.notEqual(r.model, "llmproxy");
+});
