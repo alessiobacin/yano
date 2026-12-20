@@ -234,8 +234,8 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
       target,
       yanoRoles: [role],
       secrets: [secretName],
-      // senza team il comando non esiste: la proposta resta non applicabile, niente segnaposto
-      grant: teamName ? `yano vault allow ${teamName} ${secretName}` : null,
+      // il permesso è dell'agente: il comando è per coppia <team>/<ruolo>; senza team non esiste
+      grant: teamName ? `yano vault allow ${teamName}/${role} ${secretName}` : null,
       applicable,
       reason,
       applied: false,
@@ -281,7 +281,7 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
     }
     if (flags.applyPermissions) {
       for (const proposal of permissions.filter((p) => p.applicable)) {
-        vault.grant(proposal.team, proposal.secrets);
+        vault.grant(`${proposal.team}/${proposal.yanoRoles[0]}`, proposal.secrets);
         proposal.applied = true;
       }
     }

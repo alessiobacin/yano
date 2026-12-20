@@ -1,145 +1,156 @@
 {
- "features": [
-  {
-   "id": "status-page",
-   "title": "Pagina di stato in sola lettura",
-   "steps": [
+  "features": [
     {
-     "goto": "/"
+      "id": "status-page",
+      "title": "Pagina di stato in sola lettura",
+      "steps": [
+        {
+          "goto": "/"
+        },
+        {
+          "wait": 200
+        }
+      ],
+      "expect": [
+        {
+          "text": "In attesa di te"
+        },
+        {
+          "text": "Coda"
+        },
+        {
+          "text": "Task"
+        },
+        {
+          "text": "yano approve t7"
+        },
+        {
+          "text": "yano retry t8"
+        },
+        {
+          "text": "yano queue start q3"
+        },
+        {
+          "text": "184 000 in / 21 000 out"
+        }
+      ]
     },
     {
-     "wait": 200
+      "id": "status-page-no-script",
+      "title": "Nessuna approvazione dalla pagina",
+      "steps": [
+        {
+          "goto": "/"
+        }
+      ],
+      "expect": [
+        {
+          "noText": "Approva"
+        },
+        {
+          "noText": "Rifiuta"
+        },
+        {
+          "text": "si ricarica ogni 30 s"
+        }
+      ]
+    },
+    {
+      "id": "limits-parallel-cli",
+      "title": "Limiti di parallelismo configurabili da CLI",
+      "goal": "l'utente vuole alzare il numero di task in parallelo o decidere cosa succede quando due task toccano gli stessi file, usando yano limits show/set o yano queue max",
+      "start": "/",
+      "expect": [
+        {
+          "text": "Coda"
+        },
+        {
+          "text": "Task"
+        }
+      ]
+    },
+    {
+      "id": "status-page-state-labels",
+      "title": "Stati, attese e consumo leggibili in chiaro e scuro",
+      "steps": [
+        {
+          "goto": "/"
+        },
+        {
+          "wait": 100
+        }
+      ],
+      "expect": [
+        {
+          "text": "SMTP_KEY"
+        },
+        {
+          "text": "yano ok t6"
+        },
+        {
+          "text": "42 chiamate · manager cto: 3 interventi"
+        },
+        {
+          "text": "920 000 in / 74 000 out"
+        }
+      ]
+    },
+    {
+      "id": "vault-permessi-per-agente",
+      "title": "Permessi cassaforte per singolo agente (team/agente)",
+      "goal": "Come utente voglio concedere un segreto a un singolo agente (es. dev/backend) e non a tutto il team, e vedere in list quali agenti lo usano",
+      "start": "/cassaforte",
+      "expect": [
+        {
+          "text": "agenti"
+        }
+      ]
+    },
+    {
+      "id": "corso-yano",
+      "title": "Corso yano in slide HTML — indice moduli collassabile e copia per blocco anche su telefono",
+      "steps": [
+        {
+          "goto": "/"
+        },
+        {
+          "click": "Avanti →"
+        },
+        {
+          "click": "Moduli"
+        },
+        {
+          "click": "2 · Installazione"
+        },
+        {
+          "click": "Copia comando"
+        }
+      ],
+      "expect": [
+        {
+          "text": "Imparare"
+        },
+        {
+          "text": "Installazione"
+        },
+        {
+          "text": "Copiato"
+        }
+      ]
+    },
+    {
+      "id": "corso-mobile-copia",
+      "title": "Su telefono: aprire i moduli e copiare un comando",
+      "goal": "l'utente su telefono vuole aprire il modulo Installazione e copiare il suo comando senza che la barra in alto copra lo schermo",
+      "start": "/",
+      "expect": [
+        {
+          "text": "Corso yano"
+        },
+        {
+          "text": "Copia comando"
+        }
+      ]
     }
-   ],
-   "expect": [
-    {
-     "text": "In attesa di te"
-    },
-    {
-     "text": "Coda"
-    },
-    {
-     "text": "Task"
-    },
-    {
-     "text": "yano approve t7"
-    },
-    {
-     "text": "yano retry t8"
-    },
-    {
-     "text": "yano queue start q3"
-    },
-    {
-     "text": "184 000 in / 21 000 out"
-    }
-   ]
-  },
-  {
-   "id": "status-page-no-script",
-   "title": "Nessuna approvazione dalla pagina",
-   "steps": [
-    {
-     "goto": "/"
-    }
-   ],
-   "expect": [
-    {
-     "noText": "Approva"
-    },
-    {
-     "noText": "Rifiuta"
-    },
-    {
-     "text": "si ricarica ogni 30 s"
-    }
-   ]
-  },
-  {
-   "id": "limits-parallel-cli",
-   "title": "Limiti di parallelismo configurabili da CLI",
-   "goal": "l'utente vuole alzare il numero di task in parallelo o decidere cosa succede quando due task toccano gli stessi file, usando yano limits show/set o yano queue max",
-   "start": "/",
-   "expect": [
-    {
-     "text": "Coda"
-    },
-    {
-     "text": "Task"
-    }
-   ]
-  },
-  {
-   "id": "status-page-state-labels",
-   "title": "Stati, attese e consumo leggibili in chiaro e scuro",
-   "steps": [
-    {
-     "goto": "/"
-    },
-    {
-     "wait": 100
-    }
-   ],
-   "expect": [
-    {
-     "text": "SMTP_KEY"
-    },
-    {
-     "text": "yano ok t6"
-    },
-    {
-     "text": "42 chiamate · manager cto: 3 interventi"
-    },
-    {
-     "text": "920 000 in / 74 000 out"
-    }
-   ]
-  },
-  {
-   "id": "corso-yano",
-   "title": "Corso yano in slide HTML — indice moduli collassabile e copia per blocco anche su telefono",
-   "steps": [
-    {
-     "goto": "/"
-    },
-    {
-     "click": "Avanti →"
-    },
-    {
-     "click": "Moduli"
-    },
-    {
-     "click": "2 · Installazione"
-    },
-    {
-     "click": "Copia comando"
-    }
-   ],
-   "expect": [
-    {
-     "text": "Imparare"
-    },
-    {
-     "text": "Installazione"
-    },
-    {
-     "text": "Copiato"
-    }
-   ]
-  },
-  {
-   "id": "corso-mobile-copia",
-   "title": "Su telefono: aprire i moduli e copiare un comando",
-   "goal": "l'utente su telefono vuole aprire il modulo Installazione e copiare il suo comando senza che la barra in alto copra lo schermo",
-   "start": "/",
-   "expect": [
-    {
-     "text": "Corso yano"
-    },
-    {
-     "text": "Copia comando"
-    }
-   ]
-  }
- ]
+  ]
 }

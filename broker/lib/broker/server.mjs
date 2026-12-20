@@ -8,7 +8,7 @@ import { makeRedactor, redactDeep } from '../redact.mjs';
 import { secretValues } from '../model.mjs';
 import { loadVault, vaultStamp, home as defaultHome } from '../vault.mjs';
 import { bearer, json, readJson, readRaw, sendError } from '../proto.mjs';
-import { requireClient, canUse, scopedSecret } from './auth.mjs';
+import { canUse, scopedSecret } from './auth.mjs';
 import { authenticate } from './policy.mjs';
 import { classify, classifyHttp, dbReadOnly, digest, httpCommand } from '../../../src/classify.mjs';
 import { REV } from '../../../src/rev.mjs';
@@ -169,6 +169,7 @@ export async function startBroker({
     const redact = makeRedactor(Object.entries(vaultNow.secrets).flatMap(([n, s]) => secretValues(n, s)));
     let client = 'unknown';
     let team;
+    let agent;
     let secretName;
     let task;
     let action;
@@ -177,7 +178,7 @@ export async function startBroker({
     const audit = (fields) => {
       if (audited) return;
       audited = true;
-      const entry = { ts: new Date().toISOString(), client, team, task, ...fields };
+      const entry = { ts: new Date().toISOString(), client, team, agent, task, ...fields };
       for (const [k, v] of Object.entries(entry)) if (typeof v === 'string') entry[k] = redact(v);
       appendAudit(
         Object.fromEntries(Object.entries(entry).filter(([, v]) => v !== undefined)),
@@ -190,7 +191,7 @@ export async function startBroker({
       const { level, why } = risk;
       if (level === 'safe') return;
       const key = digest(secretName, command);
-      const verdict = consumeApproval({ home: controlDir, secret: secretName, command });
+      const verdict = consumeApproval({ home: controlDir, secret: secretName, command, agent: agent ?? null });
       if (verdict === 'ok') {
         approved = key;
         return;
@@ -262,11 +263,13 @@ export async function startBroker({
       if (/^\/v1\/hooks\/sms\/[^/]+$/.test(path) && !opts.hooks) throw new YError('NOT_FOUND', `rotta non disponibile: ${req.method} ${path}`);
 
       const token = bearer(req);
-      // Identità: token del team (policy) oppure token della cassaforte creato dall'amministrazione locale.
-      const policyId = authenticate({ home: controlDir, token });
-      const id = policyId ?? { ...requireClient(vaultNow, token), web: true };
+      // Identità solo dalla policy: la coppia team/agente è attestata dal token. I token v1 della
+      // cassaforte (per team) non autenticano più: nessun permesso ereditato dal team.
+      const id = authenticate({ home: controlDir, token });
+      if (!id) throw new YError('UNAUTHORIZED', 'token assente o non valido');
       client = id.client;
       team = id.team ?? undefined;
+      agent = id.agent ?? undefined;
 
       if (req.method === 'GET' && path === '/v1/health') {
         return json(res, 200, { ok: true, version: VERSION, rev: REV, engine, uptimeSec: Math.round((Date.now() - startedAt) / 1000), policy: true, vault: true });

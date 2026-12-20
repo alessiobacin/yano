@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { writeVault, emptyVault } from '../lib/vault.mjs';
 import { normalizeSecret } from '../lib/model.mjs';
 import { hashToken } from '../lib/broker/auth.mjs';
+import { setupAgents } from './helpers/agenttoken.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
 import { startFakeSsh } from './helpers/fakessh.mjs';
 import { startSite } from './helpers/fakesite.mjs';
@@ -68,10 +69,10 @@ test('ssh dalla CLI: esegue tramite broker, valore oscurato, exit code propagato
     secrets: {
       prod: normalizeSecret('prod', { kind: 'ssh', host: '127.0.0.1', port: sshd.port, user: 'deploy', auth: { type: 'password', password: SSH_PW } }),
     },
-    tokens: { 'agent-cli': { hash: hashToken(TOKEN), allow: ['*'], createdAt: new Date().toISOString() } },
   });
   const { writeFileSync } = await import('node:fs');
   writeFileSync(join(home, 'known_hosts'), sshd.knownHostsLine() + '\n');
+  setupAgents(home, { 'dev/cli': { token: TOKEN, secrets: ['*'], web: true } });
   const broker = await startBroker({ home, passphrase: PASS, port: 0 });
   try {
     const ok = await run(['ssh', 'prod', '--', 'echo', 'ciao'], { home, env: { YSECRET_TOKEN: TOKEN } });
@@ -121,8 +122,8 @@ test('login dalla CLI: --out con sessione 0600 e senza password', { skip: !obscu
         password: WEB_PW,
       }),
     },
-    tokens: { 'agent-cli': { hash: hashToken(TOKEN), allow: ['*'], createdAt: new Date().toISOString() } },
   });
+  setupAgents(home, { 'dev/cli': { token: TOKEN, secrets: ['*'], web: true } });
   const broker = await startBroker({ home, passphrase: PASS, port: 0 });
   const out = join(home, 'sessione.json');
   try {
@@ -140,7 +141,7 @@ test('login dalla CLI: --out con sessione 0600 e senza password', { skip: !obscu
   }
 });
 
-test('token add stampa il token una volta; rm lo revoca; audit leggibile', async () => {
+test('token add scrive policy e hash, stampa il token una volta; rm revoca token e permessi', async () => {
   const home = freshHome();
   const addSecret = await run(
     ['add', 'prod', '--kind', 'ssh', '--host', '127.0.0.1', '--port', '22', '--user', 'deploy', '--auth', 'password', '--password-stdin'],
@@ -148,16 +149,31 @@ test('token add stampa il token una volta; rm lo revoca; audit leggibile', async
   );
   assert.equal(addSecret.code, 0, addSecret.all);
 
-  const addToken = await run(['token', 'add', 'agent-ci', '--allow', 'prod'], { home });
+  // l'identità è una coppia: un client senza "/" non esiste più
+  const oldStyle = await run(['token', 'add', 'agent-ci', '--allow', 'prod'], { home });
+  assert.notEqual(oldStyle.code, 0);
+  assert.match(oldStyle.all, /il permesso è dell'agente: usa <team>\/<agente>/);
+
+  const addToken = await run(['token', 'add', 'dev/ci', '--allow', 'prod'], { home });
   assert.equal(addToken.code, 0, addToken.all);
   const token = addToken.out.trim().split('\n')[1];
   assert.ok(token && token.length > 20);
+  // il permesso vive nella policy, l'hash nei token: niente più token dentro la cassaforte
+  const policy = JSON.parse(readFileSync(join(home, 'policy.json'), 'utf8'));
+  assert.deepEqual(policy.agents['dev/ci'], { secrets: ['prod'], web: false });
+  const tokens = JSON.parse(readFileSync(join(home, 'tokens.json'), 'utf8'));
+  assert.equal(tokens.agents['dev/ci'].hash.length, 64);
+  assert.ok(!JSON.stringify(tokens).includes(token), 'il token in chiaro non sta nel file');
+  const vaultData = readFileSync(join(home, 'vault.enc'), 'utf8');
+  assert.ok(!vaultData.includes('agent-ci'), 'nessun token cliente dentro la cassaforte');
 
   const audit = await run(['audit', '5'], { home });
   assert.equal(audit.code, 0, audit.all);
 
-  const rmToken = await run(['token', 'rm', 'agent-ci'], { home });
+  const rmToken = await run(['token', 'rm', 'dev/ci'], { home });
   assert.equal(rmToken.code, 0, rmToken.all);
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'policy.json'), 'utf8')).agents['dev/ci'].secrets, []);
+  assert.equal(JSON.parse(readFileSync(join(home, 'tokens.json'), 'utf8')).agents['dev/ci'], undefined);
 
   const rmSecret = await run(['rm', 'prod'], { home });
   assert.equal(rmSecret.code, 0, rmSecret.all);
@@ -186,8 +202,8 @@ test('host key ignota: la CLI esce con errore chiaro e senza valori', async () =
     secrets: {
       prod: normalizeSecret('prod', { kind: 'ssh', host: '127.0.0.1', port: sshd.port, user: 'deploy', auth: { type: 'password', password: SSH_PW } }),
     },
-    tokens: { 'agent-cli': { hash: hashToken(TOKEN), allow: ['*'], createdAt: new Date().toISOString() } },
   });
+  setupAgents(home, { 'dev/cli': { token: TOKEN, secrets: ['*'], web: true } });
   const broker = await startBroker({ home, passphrase: PASS, port: 0 });
   try {
     const r = await run(['ssh', 'prod', '--', 'id'], { home, env: { YSECRET_TOKEN: TOKEN } });
