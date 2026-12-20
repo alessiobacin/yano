@@ -11,6 +11,7 @@ import * as parityApi from "./parity.mjs";
 import { connect, T, teamTopics } from "./bus.mjs";
 import * as boxApi from "./box.mjs";
 import * as supervision from "./supervision.mjs";
+import * as mcptools from "./mcptools.mjs";
 import * as designApi from "./design.mjs";
 import { ensureSecrets, secretsFile } from "./secrets.mjs";
 import * as recurring from "./recurring.mjs";
@@ -3313,6 +3314,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     },
     // Un comando rischioso passa solo se chi ha chiesto il lavoro lo ha autorizzato, identico.
     // La richiesta si valida prima di toccare il task (t57): senza comando non c'è niente da autorizzare.
+    // Metrica di una chiamata MCP: solo misure, mai argomenti o contenuti. L'agente lo stabilisce il topic.
+    async mcpUsage({ record, agent }) {
+      mcptools.appendUsage(mcptools.cleanRecord(record, agent), path.join(HOME, "mcp-usage.jsonl"));
+      return { ok: true };
+    },
     async guard({ taskId, role, server, command, why, missing }) {
       const task = need(taskId);
       if (typeof role !== "string" || !role.trim()) throw new Error("richiesta non valida: role deve essere una stringa non vuota");
@@ -4136,6 +4142,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Anche lo stato (sola lettura) dall'host risponde subito: dietro un merge o una QA lunga
       // la CLI andava in timeout ("il motore non risponde") pur con il motore vivo.
       const readOnly = !team && (early?.op === "status" || (early?.op === "selfUpdate" && (early.action ?? "status") === "status"));
+      if (early?.op === "mcpUsage" && team && id) {
+        (async () => {
+          try { await ops.mcpUsage({ record: early.record, agent: id }); } catch (err) { log(`mcp metrica: ${err.message}`); }
+          if (early.reqId) await client.send(T.reply(early.reqId, teamTopics(team)), { ok: true });
+        })().catch((err) => log(`errore: ${err.stack}`));
+        return;
+      }
       if (early?.op === "queue" || early?.op === "request" || early?.op === "replies" || readOnly) {
         (async () => {
           let reply;

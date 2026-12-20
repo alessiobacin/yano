@@ -380,6 +380,7 @@ export const SPECS = {
   mcp: { flags: { "--team": true } },
   pending: { flags: { "--json": false, "--telegram": false } },
   supervisione: { flags: { "--json": false } },
+  mcptools: { flags: { "--json": false, "--since": true } },
   page: { flags: { "--port": true, "--host": true } },
   memory: MEMORY,
   whatsapp: WHATSAPP,

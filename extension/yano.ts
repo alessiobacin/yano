@@ -20,6 +20,10 @@ export default async function (pi: ExtensionAPI) {
   const { createReadGuard, shortenGrep } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "readguard.mjs")).href);
   const readGuard = createReadGuard();
   const readNotes = new Map<string, string>();
+  const mcptools = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "mcptools.mjs")).href);
+  const mcpPolicy = (() => { try { return process.env.YANO_MCP_POLICY ? JSON.parse(process.env.YANO_MCP_POLICY) : null; } catch { return null; } })();
+  const mcpStarted = new Map<string, number>();
+  const mcpDenied = new Set<string>();
   const memoryApi = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "memory.mjs")).href);
   // llmProxy ritrova la cache dei prompt solo con una sessione stabile: quella del passo pi.
   // Una volta per richiesta; i tentativi successivi riusano gli stessi header.
@@ -121,6 +125,22 @@ export default async function (pi: ExtensionAPI) {
 
   // Le immagini dentro il risultato di uno strumento non arrivano al modello: si allegano in un messaggio.
   pi.on("tool_result", async (event: any) => {
+    if (String(event.toolName).startsWith("mcp__")) {
+      // Metrica (solo misure) e tetto sul risultato. Le chiamate fatte da uno script codemode ricevono il risultato intero.
+      const started = mcpStarted.get(event.toolCallId);
+      mcpStarted.delete(event.toolCallId);
+      const denied = mcpDenied.delete(event.toolCallId);
+      const via = event.parentToolCallId ? "code" : "direct";
+      if (!denied && client?.connected) {
+        const record = mcptools.usageRecord({ agent: me, toolName: event.toolName, ms: started ? Date.now() - started : 0, content: event.content, isError: event.isError, via });
+        call({ op: "mcpUsage", record }).catch(() => {});
+      }
+      if (!event.parentToolCallId) {
+        const out = (event.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
+        const capped = mcptools.capResult(out, { max: mcptools.maxOutput(), save: (full: string) => saveFull(full, { toolCallId: event.toolCallId })?.file ?? null });
+        if (capped !== null) return { content: [...(event.content ?? []).filter((c: any) => c.type !== "text"), { type: "text" as const, text: capped }] };
+      }
+    }
     if (toolguard.shouldTell(event.toolCallId)) {
       // Il comando è stato chiuso da noi: l'agente deve sapere perché e cosa fare.
       const d = toolguard.detail(event.toolCallId) ?? { limitMs: toolguard.limitMs, command: "" };
@@ -491,6 +511,22 @@ export default async function (pi: ExtensionAPI) {
         ? `Negato: chi ha chiesto il lavoro non autorizza questo comando (${why}). Trova un'altra strada.`
         : `Fermato: ${why}. Serve l'autorizzazione di chi ha chiesto il lavoro. Consegna con verdict "needs_user" spiegando il comando, cosa si perderebbe e l'alternativa.`;
     };
+    // Permessi MCP del profilo dell'agente (anche per le chiamate dentro uno script codemode: passano di qui).
+    // L'identità è quella dell'agente avviato dal motore (YANO_AGENT), non un campo del modello.
+    pi.on("tool_call", async (event: any) => {
+      if (!String(event.toolName).startsWith("mcp__")) return;
+      mcpStarted.set(event.toolCallId, Date.now());
+      const g = mcptools.gate(mcpPolicy, event);
+      if (!g) return;
+      if (g.block) {
+        mcpDenied.add(event.toolCallId);
+        if (client?.connected) call({ op: "mcpUsage", record: mcptools.usageRecord({ agent: me, toolName: event.toolName, content: [], isError: true, via: event.parentToolCallId ? "code" : "direct", decision: "deny" }) }).catch(() => {});
+        return { block: true, reason: g.reason };
+      }
+      const server = g.approve.id.split(".")[0];
+      const reason = await refuse(server, `MCP ${g.approve.id} ${g.approve.args}`, g.approve.reason);
+      if (reason) { mcpDenied.add(event.toolCallId); return { block: true, reason }; }
+    });
     // Il bash locale non deve diventare una scorciatoia: niente ssh diretto, niente gestore segreti.
     pi.on("tool_call", async (event: any) => {
       // Le eccezioni alla scansione le approva l'utente: nessuno strumento le scrive, a nessun percorso.
