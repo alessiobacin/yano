@@ -100,7 +100,7 @@
    "title": "Corso yano in slide HTML",
    "steps": [
     {
-     "goto": "/consegne/corso-yano.html"
+     "goto": "/"
     },
     {
      "click": "Avanti →"
