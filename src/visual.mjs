@@ -153,9 +153,9 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
     for (const t of taps) add({ measure: m.id, kind: "dom", check: "tapTargets", text: `area toccabile ${t.w}×${t.h} sotto ${tapsMin} px (${m.size}): ${t.selector}` });
     if (axeResult.status !== "ok") {
       e.status = "not_run";
-      e.reason = `axe-core non trovato: controllo non eseguito (${m.size})`;
+      e.reason = axeResult.status === "failed" ? `axe non eseguibile sulla pagina (${m.size}): ${axeResult.error ?? "errore"}` : `axe-core non trovato: controllo non eseguito (${m.size})`;
       notTried(m.id, e.reason);
-      errors.push("axe: axe-core non trovato");
+      errors.push(axeResult.status === "failed" ? "axe: non eseguibile sulla pagina (es. CSP)" : "axe: axe-core non trovato");
     } else {
       e.status = report.findings.length > before ? "failed" : "passed";
     }

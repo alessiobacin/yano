@@ -48,7 +48,10 @@ export function createPage(pw, { mobile = false } = {}) {
       const axePath = wanted ?? axeFile();
       if (!fs.existsSync(axePath)) return { status: "missing", violations: [] };
       at(measure);
-      const violations = runCode(pw, code.axe(path.resolve(axePath)));
+      // Una pagina con CSP rigida rifiuta lo script di axe: è un controllo non eseguito, non un crash di tutta la QA.
+      let violations;
+      try { violations = runCode(pw, code.axe(path.resolve(axePath))); }
+      catch (err) { return { status: "failed", violations: [], error: String(err?.message ?? err).split("\n")[0].slice(0, 200) }; }
       return { status: "ok", violations: violations.map((v) => ({ rule: v.rule, impact: v.impact, selector: v.target })) };
     },
     async labelRect(label) {
