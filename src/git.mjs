@@ -27,7 +27,12 @@ export const neutralGitEnv = () => Object.assign({ GIT_CONFIG_COUNT: String(NEUT
   Object.fromEntries(NEUTRAL_GIT_CONFIG.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])));
 
 // Anche i figli di git ricevono le sedi standard quando il launcher ha un PATH limitato.
-const gitEnv = () => ({ ...process.env, ...neutralGitEnv(), PATH: [process.env.PATH, "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(path.delimiter) });
+// git() gira sull'host fidato (repo del motore): NON neutralizzare qui (hooksPath/sshCommand
+// spenti romperebbero hook e push legittimi) e ripulire le GIT_CONFIG_* ereditate dall'env
+// dell'agente (altrimenti la neutralizzazione rientra dalla finestra). La neutralizzazione
+// piena (neutralGitEnv) sta dove gira git con le credenziali dell'agente: agentCommand e
+// worktreeGit in container.
+const gitEnv = () => { const env = { ...process.env, PATH: [process.env.PATH, "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(path.delimiter) }; for (const k of Object.keys(env)) if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(k)) delete env[k]; return env; };
 
 export const git = (cwd, ...args) => execFileSync(GIT, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: gitEnv() }).trim();
 

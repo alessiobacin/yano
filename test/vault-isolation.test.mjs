@@ -185,6 +185,24 @@ test("followup t171-33: NEUTRAL copre gitProxy/askPass/diff.external per-chiave"
   assert.equal(pairs["diff.external"], "");
 });
 
+test("followup t171-35: whitelist gd in release/repoLock e sanitize nel pattern", () => {
+  const src = read("src/box.mjs");
+  for (const fn of ["repoLockScript", "releaseWorktree", "chownBoxWorktree"]) {
+    const i = src.indexOf(fn);
+    const slice = src.slice(i, i + 1600);
+    assert.match(slice, /case "\$gd" in \/work\/repos\/\*\/worktrees\/\*\)/, `${fn} deve validare gd prima del chown -R`);
+  }
+  assert.match(src, /credential/, "il pattern sanitize deve coprire credential.helper");
+});
+
+test("followup t171-35: resume sanifica prima del merge e gira con env neutralizzato", () => {
+  const src = read("src/box.mjs");
+  const i = src.indexOf("export async function resumeBoxWorktree");
+  const slice = src.slice(i, i + 2800);
+  assert.ok(slice.indexOf("chownBoxWorktree(task.team") !== -1 && slice.indexOf("chownBoxWorktree(task.team") < slice.indexOf('"merge"'), "sanitize (chownBoxWorktree) prima del merge");
+  assert.match(slice, /neutralGitEnv/, "il merge a resume deve girare con l'env neutralizzato");
+});
+
 test("daemon ritrasferisce ownership a ogni spawn (handoff)", () => {
   const src = read("src/daemon.mjs");
   assert.match(src, /chownBoxWorktree/, "daemon deve chiamare chownBoxWorktree al cambio agente");
