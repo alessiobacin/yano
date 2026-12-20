@@ -1742,6 +1742,28 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return h.digest("hex").slice(0, 16);
   }
   let orchIdleSince = 0;
+  // Sentinella della catena del motore: se un'operazione la tiene ferma (docker, git, una QA) oltre la
+  // soglia, lo si dice subito con cosa sta aspettando, invece di scoprirlo ore dopo.
+  let chainAt = Date.now();
+  let stallAlerted = false;
+  const STALL_MS = Number(process.env.YANO_STALL_MS || 20 * 60_000);
+  function chainStallCheck(now = Date.now()) {
+    const idleMs = now - chainAt;
+    if (idleMs < STALL_MS) {
+      if (stallAlerted) { stallAlerted = false; log("motore di nuovo in movimento"); notifier.clear("engine:stall"); }
+      return;
+    }
+    if (stallAlerted) return;
+    stallAlerted = true;
+    let waiting = "";
+    try {
+      const out = execFileSync("ps", ["-o", "etime=,command=", "-g", String(process.pid)], { encoding: "utf8", timeout: 5000 });
+      waiting = out.split("\n").map((l) => l.trim()).filter((l) => l && !l.includes("daemon.mjs") && !l.includes("gateway.mjs") && !l.startsWith("ps ")).slice(0, 3).map((l) => l.slice(0, 160)).join(" | ");
+    } catch { /* nessun dettaglio */ }
+    const text = `yano: il motore è fermo da ${Math.round(idleMs / 60_000)} minuti (la catena dei task non avanza)${waiting ? `; sta aspettando: ${waiting}` : ""}.`;
+    log(text);
+    notifier.raise("engine:stall", text);
+  }
   async function refreshStaleOrchestrator(now = Date.now()) {
     if (!online.has(ORCH) || fs.existsSync(path.join(HOME, "orchestrator-off"))) { orchIdleSince = 0; return; }
     let saved = {};
@@ -2300,6 +2322,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   const liveTick = async () => {
     retryMemory();
+    try { chainStallCheck(); } catch (err) { log(`motore fermo: ${err.message}`); }
     await refreshStaleOrchestrator().catch((err) => log(`orchestratore: ${err.message}`));
     await liveFailures();
     await probeTaskModels();
@@ -4102,7 +4125,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(() => unfreezeTick()).then(() => stuckTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(() => { chainAt = Date.now(); }).then(() => unfreezeTick()).then(() => stuckTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
   return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, failoverTasks, consumptionTick, analystTick, whatsappTick, pyramid, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }

@@ -223,7 +223,15 @@ chmod 644 /home/node/.gitconfig
 export const provisionArgs = (team) => ["run", "--rm", "--user", "0",
   "-v", `${boxName(team)}-work:/work`, "-v", `${boxName(team)}-home:/home/node`,
   imageTag(team), "sh", "-c", PROVISION];
-export const provisionAgents = (team) => docker(provisionArgs(team));
+// Con un tetto di tempo e un nome: un container usa-e-getta senza nome sopravvive al timeout del client
+// docker e il motore resterebbe ad aspettarlo (20/12: oltre un'ora di motore fermo).
+export const provisionAgents = async (team, { timeoutMs = Number(process.env.YANO_PROVISION_TIMEOUT_MS || 15 * 60_000) } = {}) => {
+  const name = `${boxName(team)}-provision`;
+  await tryDocker(["rm", "-f", name]);
+  const [, , ...rest] = provisionArgs(team);
+  try { return await docker(["run", "--rm", "--name", name, ...rest], { timeout: timeoutMs }); }
+  catch (err) { await tryDocker(["rm", "-f", name]); throw err; }
+};
 
 // Container acceso e aggiornato. Se ci sono agenti al lavoro l'aggiornamento aspetta.
 export async function ensureBox(team, { log = console.log, build = true, busy } = {}) {
