@@ -398,4 +398,15 @@ for sig in TERM KILL; do
 done
 `;
 // match: "t3\\.qa$" un agente, "t3\\." tutti quelli del task.
-export const killAgents = (team, match) => tryDocker(["exec", boxName(team), "sh", "-c", KILL, "sh", match]);
+// Ogni agente ha il suo uid e gruppo 2000: un exec come node (1000) non può né leggere l'ambiente né fermare i loro
+// processi, quindi la pulizia non faceva nulla e ogni rilancio lasciava una copia viva nel container (11 reviewer di
+// t173 che si rubavano il collegamento MQTT, 20/12). Si esegue una volta per ogni uid del team, con gid 2000 (altrimenti
+// /proc/<pid>/environ resta illeggibile anche allo stesso uid), più una come node per i processi senza utente proprio.
+export const killArgs = (team, match, uid = null) => ["exec", ...(uid ? ["--user", `${uid}:2000`] : []), boxName(team), "sh", "-c", KILL, "sh", match];
+export const killAgents = async (team, match) => {
+  let uids = [];
+  try { uids = agentUids(team); } catch { uids = []; }
+  const results = [];
+  for (const uid of [null, ...uids]) results.push(await tryDocker(killArgs(team, match, uid)));
+  return results[0];
+};

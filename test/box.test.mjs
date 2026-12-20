@@ -108,3 +108,12 @@ test("un team in container consegna solo i propri task e non comanda il motore",
   await new Promise((r) => aedes.close(r));
   server.close();
 });
+
+test("killArgs: la pulizia gira anche come uid dell'agente, con gruppo 2000 (come node non vede i loro processi)", async () => {
+  const { killArgs } = await import("../src/box.mjs");
+  const comeNode = killArgs("dev", "t1\\.qa$");
+  assert.ok(!comeNode.includes("--user"));
+  const comeAgente = killArgs("dev", "t1\\.qa$", 2005);
+  assert.deepEqual(comeAgente.slice(0, 3), ["exec", "--user", "2005:2000"]);
+  assert.ok(comeAgente.includes("yano-dev"));
+});
