@@ -199,15 +199,105 @@ test("--dev: il tipo di sviluppo su task e coda, con valore obbligatorio e tipo 
   assert.throws(() => parseQueueAdd(["p", "t", "--dev", "Medio"]), /tipo di sviluppo non valido: Medio/);
 });
 
-test("parseLimits (t146): show/set con i quattro campi paralleli, valori sbagliati respinti", () => {
+test("parseLimits set (t151): campi estesi, XOR level/round e role/team", () => {
   assert.deepEqual(parseLimits(["show"]), { action: "show", json: false });
   assert.deepEqual(parseLimits(["show", "--json"]), { action: "show", json: true });
+  assert.deepEqual(parseLimits(["set", "taskTokens", "2000000"]), { action: "set", field: "taskTokens", value: 2000000, level: "L0", json: false });
+  assert.deepEqual(parseLimits(["set", "stepTokens", "12000", "--level=L2", "--team", "dev", "--json"]), { action: "set", field: "stepTokens", value: 12000, level: "L2", team: "dev", json: true });
+  assert.deepEqual(parseLimits(["set", "compactions", "3", "--round", "2", "--role=backend"]), { action: "set", field: "compactions", value: 3, round: 2, role: "backend", json: false });
   assert.deepEqual(parseLimits(["set", "maxParallelGlobal", "12", "--json"]), { action: "set", field: "maxParallelGlobal", value: 12, json: true });
   assert.deepEqual(parseLimits(["set", "overlapPolicy", "ask"]), { action: "set", field: "overlapPolicy", value: "ask", json: false });
-  assert.throws(() => parseLimits(["set", "contextTokens", "3"]), /campi validi/);
+  for (const field of ["contextTokens", "stepInferences", "planInferences"]) assert.equal(parseLimits(["set", field, "1"]).field, field);
+  for (const [field, value] of [["maxParallelSameProject", "32"], ["maxParallelOverlapping", "8"], ["overlapPolicy", "wait"], ["overlapPolicy", "start-and-review"]]) assert.equal(parseLimits(["set", field, value]).field, field);
+
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level", "L0", "--round", "0"]), /alternativi/);
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--role", "backend", "--team", "dev"]), /alternativi/);
+  for (const level of ["L4", "l0", "0"]) assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level", level]), /livello non valido/);
+  for (const round of ["-1", "4", "1.5", "x"]) assert.throws(() => parseLimits(["set", "taskTokens", "1", "--round", round]), /round non valido/);
+  for (const role of ["../backend", "constructor", "a".repeat(65)]) assert.throws(() => parseLimits(["set", "taskTokens", "1", "--role", role]), /ruolo non valido/);
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--team", "../dev"]), /team non valido/);
+  for (const flag of ["--level", "--round", "--role", "--team"]) assert.throws(() => parseLimits(["set", "maxParallelGlobal", "8", flag, "L0"]), /non si applicano/);
+  assert.throws(() => parseLimits(["set", "maxParallelGlobal", "33"]), /tra 1 e 32/);
+  assert.throws(() => parseLimits(["set", "maxParallelOverlapping", "0"]), /intero positivo/);
+  for (const value of ["9", "12", "16", "17"]) assert.throws(() => parseLimits(["set", "maxParallelOverlapping", value]), /tra 1 e 8/, `overlapping ${value}: range motore [1,8], parser deve rifiutare (t151 review)`);
+  assert.equal(parseLimits(["set", "maxParallelOverlapping", "8"]).value, 8);
+  assert.throws(() => parseLimits(["set", "overlapPolicy", "always"]), /overlapPolicy non valida/);
+  for (const value of ["0", "-1", "1.5", "1e3", "0x10", "x"]) assert.throws(() => parseLimits(["set", "taskTokens", value]), /intero positivo/);
+  assert.throws(() => parseLimits(["set", "campoSconosciuto", "3"]), /campo non valido/);
   assert.throws(() => parseLimits(["show", "extra"]), /uso: yano limits show/);
   assert.throws(() => parseLimits(["set", "maxParallelGlobal"]), /yano limits set/);
-  assert.throws(() => parseLimits(["bogus"]), /show\|set/);
+  assert.throws(() => parseLimits(["bogus"]), /show\|set\|grant\|answer/);
+});
+
+test("parseLimits grant: un solo margine, why obbligatorio e close-task booleano", () => {
+  assert.deepEqual(parseLimits(["grant", "t1", "stepTokens", "--to=16000000", "--why", "chiude il task", "--role", "backend", "--close-task", "--json"]), {
+    action: "grant", taskId: "t1", field: "stepTokens", level: 2, role: "backend", to: 16000000, why: "chiude il task", closeTask: true, json: true,
+  });
+  assert.deepEqual(parseLimits(["grant", "t1", "taskTokens", "--amount", "1000", "--why=chiude"]), {
+    action: "grant", taskId: "t1", field: "taskTokens", level: 2, amount: 1000, why: "chiude", closeTask: false, json: false,
+  });
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--why", "chiude"]), /esattamente uno/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--amount", "2", "--why", "chiude"]), /esattamente uno/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10"]), /--why/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "  "]), /--why/);
+  assert.equal(parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "  ok  "]).why, "ok", "why grant trimmata (t151 review)");
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--close-task=true"]), /non vuole un valore/);
+  assert.throws(() => parseLimits(["grant", "t1", "maxParallelGlobal", "--to", "10", "--why", "ok"]), /campo non valido/);
+  for (const value of ["0", "-1", "1.5", "x"]) assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", value, "--why", "ok"]), /intero positivo/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--role", "__proto__"]), /ruolo non valido/);
+  assert.throws(() => parseLimits(["grant", "../t1", "stepTokens", "--to", "10", "--why", "ok"]), /task non valido/);
+});
+
+test("parseLimits answer: sole azioni previste, proposal e payload grant", () => {
+  assert.deepEqual(parseLimits(["answer", "t1", "resume", "--json"]), { action: "answer", taskId: "t1", answerAction: "resume", json: true });
+  for (const answerAction of ["split", "postpone", "cancel"]) {
+    assert.deepEqual(parseLimits(["answer", "t1", answerAction, "--proposal", "p1"]), { action: "answer", taskId: "t1", answerAction, proposalId: "p1", json: false });
+  }
+  assert.deepEqual(parseLimits(["answer", "t1", "grant", "stepTokens", "--proposal=p1", "--amount", "1000", "--role", "backend", "--close-task"]), {
+    action: "answer", taskId: "t1", answerAction: "grant", field: "stepTokens", proposalId: "p1", role: "backend", amount: 1000, closeTask: true, json: false,
+  });
+  assert.equal(parseLimits(["answer", "t1", "grant", "--to", "10", "--why", "chiude"]).why, "chiude");
+  assert.deepEqual(parseLimits(["answer", "t1", "grant"]), { action: "answer", taskId: "t1", answerAction: "grant", closeTask: false, json: false }, "il daemon conserva i default e le regole del grant diretto L3");
+  for (const answerAction of ["retry", "approve", "GRANT", "extend"]) assert.throws(() => parseLimits(["answer", "t1", answerAction]), /resume\|grant\|split\|postpone\|cancel/);
+  assert.throws(() => parseLimits(["answer", "t1", "grant", "--proposal", "p1", "--to", "10", "--amount", "2"]), /alternativi/);
+  assert.throws(() => parseLimits(["answer", "t1", "grant", "maxParallelGlobal", "--proposal", "p1"]), /campo non valido/);
+  assert.throws(() => parseLimits(["answer", "../t1", "resume"]), /task non valido/);
+  assert.throws(() => parseLimits(["answer", "t1", "resume", "--proposal", "../p1"]), /proposal non valido/);
+  for (const answerAction of ["resume", "split", "postpone", "cancel"]) {
+    assert.throws(() => parseLimits(["answer", "t1", answerAction, "stepTokens"]), answerAction === "resume" ? /campo non valido|parametri di grant/ : /parametri di grant/);
+    assert.throws(() => parseLimits(["answer", "t1", answerAction, "--why", "non pertinente"]), /parametri di grant/);
+  }
+  assert.throws(() => parseLimits(["answer", "t1", "grant", "stepTokens", "extra", "--proposal", "p1"]), /yano limits answer/);
+});
+
+test("parseLimits strict: flag non pertinenti, duplicati, valori mancanti e coda dopo --", () => {
+  assert.throws(() => parseLimits(["show", "--level", "L0"]), /non pertinente/);
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--why", "x"]), /non pertinente/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--level", "L2"]), /non pertinente/);
+  assert.throws(() => parseLimits(["answer", "t1", "resume", "--team", "dev"]), /non pertinente/);
+  assert.throws(() => parseLimits(["show", "--sconosciuto"]), /flag sconosciuto/);
+  for (const flag of ["--path", "--config", "--home", "--file"]) assert.throws(() => parseLimits(["show", flag, "/tmp/vietato"]), /flag sconosciuto/);
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level=L0", "--level", "L1"]), /flag ripetuto/);
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level", "L0", "--level=L1"]), /flag ripetuto/);
+  assert.throws(() => parseLimits(["show", "--json", "--json"]), /flag ripetuto/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--close-task", "--close-task"]), /flag ripetuto/);
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level="]), /vuole un valore/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why"]), /vuole un valore|motivazione/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "--close-task"]), /vuole un valore/);
+  assert.throws(() => parseLimits(["show", "--", "extra"]), /yano limits show/);
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--", "extra"]), /yano limits set/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--", "extra"]), /yano limits grant/);
+  assert.throws(() => parseLimits(["answer", "t1", "resume", "--", "extra"]), /yano limits answer|parametri di grant/);
+});
+
+test("dispatch limits: atteso prima di status e operazioni daemon esplicite", () => {
+  const source = fs.readFileSync(bin, "utf8");
+  const dispatched = [...new Set([...source.matchAll(/cmd === "([a-z]+)"/g)].map((m) => m[1]))].sort();
+  assert.ok(!dispatched.includes("limitsgrant") && !dispatched.includes("limitsanswer"));
+  assert.match(source, /else if \(cmd === "limits"\) await limitsCommand\(\.\.\.args\)/);
+  assert.ok(source.indexOf('else if (cmd === "limits")') < source.indexOf('else if (cmd === "status")'));
+  assert.match(source, /daemonCall\("limitsGrant"/);
+  assert.match(source, /daemonCall\("limitsAnswer"/);
 });
 
 test("SPECS, dispatch in bin/yano.mjs e USAGE restano allineati", () => {
