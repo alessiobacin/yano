@@ -271,6 +271,9 @@ test("limitsAnswer: proposalId inesistente → LIMIT_PROPOSAL_INVALID senza save
   assert.equal(good.ok, true, JSON.stringify(good));
   assert.equal(good.data.grant.by, envOwner());
   assert.equal(readDisk("t9013").grants.length, 1);
+  // (t162 c) grant L3 via primitiva unica: attesa consumata e ripresa reale.
+  assert.equal(task.pending, null);
+  assert.equal(task.status, "running");
 });
 
 test("limitsAnswer split L3: successori in mappa e su disco, origine cancelled\n", async () => {
@@ -317,6 +320,21 @@ test("extend su pending L3: by owner, una voce; secondo extend senza pending rif
   assert.match(again.error, /LIMIT_PENDING_MISSING/);
   assert.equal(task.grants.length, 1, "nessun doppio grant");
   assert.deepEqual(readDisk("t9022"), before);
+});
+
+// t162 (d): il suffisso Telegram NON esiste per limitsAnswer: nessun
+// percorso Telegram->limitsAnswer nel daemon, quindi by/channel dal
+// payload sono sempre ignorati e il ledger porta owner() pulito.
+test("limitsAnswer L3: by/channel Telegram dal payload ignorati, by = owner() pulito", async () => {
+  const task = seedTask("t9028");
+  blockedWithUsage(task, 17_000_000);
+  daemon.consumptionTick();
+  assert.equal(task.pending?.level, 3);
+  const r = await call({ op: "limitsAnswer", taskId: "t9028", action: "grant", level: 3, amount: 4_000_000, why: "chiude il task", by: "falso-attore", channel: "Telegram.123" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const g = task.grants.at(-1);
+  assert.equal(g.by, "l'utente");
+  assert.ok(!JSON.stringify(task.grants).includes("falso-attore"));
 });
 
 test("limitsAnswer split: la seconda create fallisce -> origine intatta, nessun successore", async () => {
@@ -373,4 +391,54 @@ test("limitsAnswer postpone L3: un successore in mappa e su disco", async () => 
   assert.deepEqual(task.followupIds, ["t9015-followup-1"]);
   assert.ok(daemon.tasks.get("t9015-followup-1"), "successore in mappa");
   assert.equal(fs.existsSync(path.join(process.env.YANO_HOME, "tasks", "t9015-followup-1.json")), true);
+});
+
+// t162 (c2): split reale via daemon: create->cancel, successori registrati e su
+// disco con worktree, origine cancelled con followupIds. Niente fake.
+test("limitsAnswer split reale: successori su disco, origine cancelled", async () => {
+  const task = seedLead("t9027");
+  task.pending = { kind: "limits", id: "p-l3-split", field: "taskTokens", level: 3, step: "backend", from: 30_000_000, observed: 31_000_000, question: "tetto pieno: dividi?" };
+  task.limitsPending = [];
+  task.status = "waiting_user";
+  const r = await call({ op: "limitsAnswer", taskId: "t9027", action: "split", level: 3, channel: "cli", tasks: [{ title: "Parte uno" }, { title: "Parte due" }] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.status, "cancelled");
+  assert.deepEqual(task.followupIds, ["t9027-followup-1", "t9027-followup-2"]);
+  for (const id of task.followupIds) {
+    assert.ok(daemon.tasks.has(id), `successore ${id} in mappa`);
+    assert.equal(readDisk(id).id, id, `successore ${id} su disco`);
+    assert.ok(daemon.tasks.get(id).root, `successore ${id} con worktree`);
+  }
+  assert.equal(readDisk("t9027").status, "cancelled");
+  // Pulizia: worktree e branch dei successori fuori dal repo di prova.
+  const { execFileSync } = await import("node:child_process");
+  for (const id of task.followupIds) {
+    daemon.tasks.delete(id);
+    try { execFileSync("git", ["worktree", "remove", "--force", path.join(root, ".yano", "worktrees", id)], { cwd: process.cwd(), stdio: "ignore" }); } catch { /* gia' via */ }
+    try { execFileSync("git", ["branch", "-D", `yano/${id}`], { cwd: process.cwd(), stdio: "ignore" }); } catch { /* gia' via */ }
+  }
+});
+
+// t162 (b): la proroga dell'escalation (PROSEGUI PROROGA) passa per la primitiva unica:
+// una voce ledger, mai extraTokens. Giri esauriti -> decide il capo (kind escalation).
+test("submit escalation PROSEGUI PROROGA: una voce ledger, extraTokens intatto", async () => {
+  const pb = { id: "limits-prova", title: "Prova daemon limits", escalateTo: "cto", steps: [{ id: "backend", role: "backend", needs: [], review: "reviewer" }] };
+  const { task } = engine.createTask(structuredClone(pb), { id: "t9026", project: root, team: "dev", title: "Prova" });
+  daemon.tasks.set("t9026", task);
+  engine.reschedule(task);
+  const sendE = (role, verdict, extra = {}) => {
+    const a = task.assignments[role]; assert.ok(a, `incarico ${role}`);
+    const r = engine.submit(task, role, { assignmentId: a.id, verdict, summary: "s", models: [role === "reviewer" ? "controllore" : "autore"], ...extra });
+    assert.equal(r.ok, true, JSON.stringify(r)); engine.reschedule(task); return r;
+  };
+  for (let i = 0; i < 4; i++) { sendE("backend", "done"); sendE("reviewer", "changes_requested", {}); assert.equal(task.steps.backend.round, i + 1, `round dopo review ${i}: ${JSON.stringify(task.steps.backend)}`); }
+  const a = task.assignments.cto;
+  assert.ok(a?.kind === "escalation", `atteso incarico escalation cto: ${JSON.stringify(task.assignments)}`);
+  const r = await call({ op: "submit", taskId: "t9026", role: "cto", result: { assignmentId: a.id, verdict: "done", summary: "PROSEGUI: ultimo giro. PROROGA +2M per chiudere il task" } });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const grants = task.grants ?? [];
+  assert.equal(grants.length, 1, `atteso un grant ledger: extra=${task.extraTokens} grants=${JSON.stringify(grants)}`);
+  assert.equal(grants[0].by, "cto"); assert.equal(grants[0].amount, 2_000_000);
+  assert.ok(!task.extraTokens, "extraTokens mai toccato: canale rimosso");
+  assert.equal(readDisk("t9026").grants.length, 1);
 });

@@ -2029,8 +2029,8 @@ function normalizeGrantInput(input) {
   if (!input || typeof input !== "object") return { err: limitErr("LIMIT_INPUT_INVALID", "input non valido") };
   if (input.to !== undefined && input.amount !== undefined) return { err: limitErr("LIMIT_INPUT_INVALID", "to e amount insieme") };
   if (input.amount !== undefined && input.tokens !== undefined) return { err: limitErr("LIMIT_INPUT_INVALID", "amount e tokens insieme") };
-  const legacyTokens = input.amount === undefined && input.tokens !== undefined;
-  return { input: { ...input, amount: legacyTokens ? input.tokens : input.amount, why: input.why ?? input.reason, legacyTokens } };
+  const legacyTokens = input.legacyTokens === true || (input.amount === undefined && input.tokens !== undefined);
+  return { input: { ...input, amount: legacyTokens ? (input.tokens ?? input.amount) : input.amount, why: input.why ?? input.reason, legacyTokens } };
 }
 
 function validateGrant(task, rawInput, { config, taskWide = false } = {}) {
@@ -2078,8 +2078,7 @@ function applyGrant(task, v, input) {
   const { pending, from, to } = v;
   const grant = { id: `g-${crypto.randomUUID()}`, at: new Date().toISOString(), level: pending.level, by: input.by, role: pending.role, field: pending.field, from, to, amount: to - from, why: input.why.trim(), round: pending.level };
   (task.grants ??= []).push(grant);
-  // Solo legacy taskTokens scrive extraTokens (una volta); consumption sottrae legacyExtra dal to del grant.
-  if (v.legacy) task.extraTokens = (task.extraTokens ?? 0) + grant.amount;
+  // Ledger unico (t162): mai extraTokens; il tetto effettivo si legge dai grant.
   log(task, `grant limiti ${pending.field}: ${from} -> ${to}`);
   record(task, { type: "limits-grant", step: pending.step, text: `grant ${grant.id}: ${pending.field} ${from}->${to}` });
   const effects = resumeLimitsStep(task, pending);
@@ -2090,6 +2089,38 @@ export function grantLimits(task, input, { config } = {}) {
   const v = validateGrant(task, input, { config });
   if (v.err) return v.err;
   return applyGrant(task, v, input);
+}
+
+// Primitiva unica di proroga taskTokens (t162): con pending aperto è un grant
+// limits vero; senza, sintetizza un pending L1 effimero (from = tetto effettivo
+// corrente, ceiling = doppio base) e lo risolve subito. Mai extraTokens: il
+// ledger `grants` è l'unico canale, la ripresa è quella mirata di grantLimits.
+export function grantTaskTokens(task, { tokens, by, why, step, role, observed, config, level } = {}) {
+  const n = Math.round(Number(tokens));
+  if (!Number.isFinite(n) || n <= 0) return limitErr("LIMIT_INPUT_INVALID", "tokens non valido");
+  if (typeof by !== "string" || !by.trim()) return limitErr("LIMIT_INPUT_INVALID", "by mancante");
+  if (typeof why !== "string" || !why.trim()) return limitErr("LIMIT_INPUT_INVALID", "why mancante");
+  const open = limitsPendingOf(task);
+  if (open?.field === "taskTokens") {
+    return grantLimits(task, { level: level ?? open.level, field: "taskTokens", amount: n, why, by, role: role ?? open.role }, { config });
+  }
+  let base;
+  try { base = limitsEffective({ level: "L0", role: undefined, team: task.team, config, env: {} }).taskTokens; } catch { return limitErr("LIMIT_INPUT_INVALID", "config limiti non valida"); }
+  if (!Number.isFinite(base) || base <= 0) return limitErr("LIMIT_INPUT_INVALID", "config limiti non valida");
+  const from = Math.max((task.grants ?? []).filter((g) => g.field === "taskTokens").reduce((m, g) => Math.max(m, g.to ?? 0), base), base + Math.max(0, Number(task.extraTokens) || 0));
+  const obs = Number.isFinite(observed) ? observed : Object.values(task.steps ?? {}).reduce((s, st) => s + (st.usage?.input ?? 0) + (st.usage?.output ?? 0) + (st.usage?.cacheWrite ?? 0), 0);
+  const synthetic = { kind: "limits", field: "taskTokens", level: level ?? 1, role, step, id: `grant-${task.id}`, from, observed: obs, ceiling: 2 * base };
+  // Atteso un altro pending attivo: lo accodo e sintetizzo in testa, così
+  // grantLimits/promoteLimits risolvono il sintetico e ripromuovono l'atteso.
+  const stash = { pending: task.pending ?? null, limitsPending: task.limitsPending ?? [] };
+  const active = limitsPendingOf(task);
+  if (active) {
+    task.limitsPending = [...(task.limitsPending ?? []).filter((p) => p !== active), active];
+    task.pending = synthetic;
+  } else task.pending = synthetic;
+  const r = grantLimits(task, { level: synthetic.level, field: "taskTokens", amount: n, why, by, role, legacyTokens: true }, { config });
+  if (!r.ok && task.pending === synthetic) { task.pending = stash.pending; task.limitsPending = stash.limitsPending; }
+  return r;
 }
 
 export function answerLimits(task, input, { config, createTask: make = createTask } = {}) {

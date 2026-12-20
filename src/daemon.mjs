@@ -31,6 +31,8 @@ import { runVisual, writeVisual, summaryLines, readLearned, saveLearned } from "
 import { loadModels } from "./visual/ask.mjs";
 import { spawn } from "node:child_process";
 import { formatTokens } from "./usage.mjs";
+// Proroghe concesse: ledger taskTokens (t162) + extraTokens storico dei task vecchi.
+const prorogheConcesse = (task) => Math.max(0, Number(task?.extraTokens) || 0) + (task?.grants ?? []).filter((g) => g.field === "taskTokens").reduce((s, g) => s + (Number(g.amount) || 0), 0);
 import * as oversight from "./oversight.mjs";
 import { askAdvisor } from "./advisor.mjs";
 import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
@@ -647,7 +649,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (client.connected) await notifyOrch(task, { step: id, event: "task_stuck", reason: `passo ${id} fermo (${kind}): ${String(why).slice(0, 300)}. Il capo ha già deciso o non c'è. Decidi tu ora.` });
     }
     const base = consumption.limits().taskTokens;
-    if (st.orch && !st.owner && (now - st.orch > 120 * 60_000 || (task.extraTokens ?? 0) >= base)) {
+    if (st.orch && !st.owner && (now - st.orch > 120 * 60_000 || prorogheConcesse(task) >= base)) {
       st.owner = now;
       save(task);
       await notifier.raise(`stuck:${task.id}`, `yano: ${task.id} (${task.title}) è fermo sul passo ${id} (${kind}) e l'orchestratore non l'ha sbloccato: serve una tua decisione.`);
@@ -932,13 +934,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (task.onDemand && !task.tabs?.[e.role]) await spawnAgent(task, e.role);
         await dispatch(task, e.role);
       } else if (e.type === "extend") {
-        // CTO L1 (decisione di escalation): primitiva unica con attesa limits se aperta;
-        // senza attesa resta proroga legacy limitata (grantExtension), nessuna mutazione extraTokens diretta.
-        const pending = engine.findOpenLimits?.(task) ?? (task.pending?.kind === "limits" ? task.pending : null);
-        if (pending && pending.level === 1) {
-          try { await applyLimitsGrant(task, { level: 1, field: pending.field, tokens: e.tokens, reason: e.reason, why: e.reason, by: e.by }); }
-          catch (err) { log(`[${task.id}] proroga non concessa: ${err.message}`); }
-        } else { const g = grantExtension(task, e.tokens, `decisione di ${e.by}: ${e.reason}`); if (!g.ok) log(`[${task.id}] proroga non concessa: ${g.error}`); }
+        // Primitiva unica (t162): pending limits aperto -> grant su quello;
+        // senza -> grant taskTokens sintetico L1. Mai extraTokens.
+        const observed = Object.values(task.steps ?? {}).reduce((s, st) => s + consumption.weightedTokens(st.usage ?? {}), 0);
+        const r = engine.grantTaskTokens(task, { tokens: e.tokens, by: e.by, why: e.reason, step: e.step, observed, config: limitsConfigSafe() });
+        if (!r.ok) log(`[${task.id}] proroga non concessa: ${r.error}`);
+        else if (r.effects?.length) await run(task, r.effects);
+        save(task);
       } else if (e.type === "cancel") {
         const id = agentId(task, e.role);
         await client.send(inbox(id), { type: "cancel", assignmentId: e.assignmentId });
@@ -2456,21 +2458,6 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return r;
   };
 
-  // Proroga motivata chiesta dal capo o dall'orchestratore: al massimo 10M alla volta e mai oltre il doppio del tetto.
-  function grantExtension(task, tokens, reason) {
-    const base = consumption.limits().taskTokens;
-    const n = Math.round(Number(tokens));
-    if (!Number.isFinite(n) || n <= 0) return { ok: false, error: "tokens non valido" };
-    if (!String(reason ?? "").trim()) return { ok: false, error: "serve il motivo" };
-    const give = Math.min(n, 10_000_000);
-    if ((task.extraTokens ?? 0) + give > base) return { ok: false, error: `oltre il doppio del tetto (${formatTokens(base * 2)}): decide il proprietario` };
-    task.extraTokens = (task.extraTokens ?? 0) + give;
-    save(task);
-    log(`[${task.id}] proroga motivata ${formatTokens(give)}: ${reason}`);
-    try { remember(task, memory.entries.decision(task, { what: "proroga motivata", text: `${formatTokens(give)}: ${reason}` })); } catch { /* idem */ }
-    return { ok: true, tokens: give };
-  }
-
   // Proroghe automatiche del tetto del task, ciascuna una sola volta: +30% e, quando restano solo controlli e merge, +15%.
   // Oltre, non si prolunga da soli: decide il capo (CTO) e, dopo di lui, l'orchestratore.
   function capGrant(task, id, why) {
@@ -2480,7 +2467,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (!task.autoExtended) { extra = Math.round(base * 0.3); task.autoExtended = Date.now(); label = "proroga automatica (una sola)"; }
     else if (!task.finishGrace && closingOnly(task)) { extra = Math.round(base * 0.15); task.finishGrace = Date.now(); label = "proroga di chiusura (restano solo controlli e merge, una sola)"; }
     else return false;
-    task.extraTokens = (task.extraTokens ?? 0) + extra;
+    const g = engine.grantTaskTokens(task, { tokens: extra, by: "system", why: label, level: 1, config: limitsConfigSafe(), observed: Object.values(task.steps ?? {}).reduce((s, st) => s + consumption.weightedTokens(st.usage ?? {}), 0) });
+    if (!g.ok) return false;
     save(task);
     log(`[${task.id}] tetto del task: ${label} ${formatTokens(extra)}; ${why}`);
     notifier?.raise(`cap:${id}`, `yano: ${task.id} prorogato di ${formatTokens(extra)} — ${why}.`);
@@ -2507,7 +2495,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     let text = "advisor non disponibile: proroga senza parere";
     try {
       const done = Object.entries(task.steps ?? {}).map(([id, st]) => `${id}:${st?.status}`).join(" ");
-      const r = await capAdvisor({ model, agentDir: path.join(orchestratorRuntime(), "agent"), timeoutMs: 180_000, attempts: 1, text: `# Il task ${task.id} ha raggiunto il tetto di consumo\n${task.title}\n\nMotivo: ${why}\nProroghe già concesse: ${formatTokens(task.extraTokens ?? 0)}\nPassi: ${done}\n\nDomanda: conviene prorogare il tetto o il lavoro va diviso/chiuso? Comincia la risposta con una sola parola: PROROGA oppure DIVIDI, poi spiega in poche righe.` });
+      const r = await capAdvisor({ model, agentDir: path.join(orchestratorRuntime(), "agent"), timeoutMs: 180_000, attempts: 1, text: `# Il task ${task.id} ha raggiunto il tetto di consumo\n${task.title}\n\nMotivo: ${why}\nProroghe già concesse: ${formatTokens(prorogheConcesse(task))}\nPassi: ${done}\n\nDomanda: conviene prorogare il tetto o il lavoro va diviso/chiuso? Comincia la risposta con una sola parola: PROROGA oppure DIVIDI, poi spiega in poche righe.` });
       text = String(r.advice ?? "").slice(0, 600);
       verdict = /^\W*DIVIDI/i.test(text) ? "dividi" : "proroga";
     } catch (err) { text = `advisor non ha risposto (${String(err.message).slice(0, 120)}): proroga senza parere`; }
@@ -3454,8 +3442,34 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (!task) throw limitError("TASK_NOT_FOUND", `task sconosciuto: ${taskId}`);
       const open = engine.findOpenLimits?.(task) ?? task.pending;
       const effLevel = level ?? open?.level;
-      const byChan = byIn ?? channel;
-      const by = effLevel === 3 ? (byChan && String(byChan).includes("Telegram") ? `${env.owner()} da Telegram` : env.owner()) : "orchestrator";
+      // Attore mai dal payload a L3 (t162 d): nessun percorso Telegram
+      // verso questa op (external.telegram consegna solo all'orchestratore),
+      // quindi payload by/channel ignorati sempre: by = owner() pulito.
+      void byIn;
+      const by = effLevel === 3 ? env.owner() : "orchestrator";
+      // (t162 c): grant L3 via primitiva unica applyLimitsGrant, stessa di
+      // limitsGrant/extend — proposalId risolto qui sul pending aperto.
+      if (action === "grant" && effLevel === 3) {
+        const pending = open;
+        let proposal = null;
+        if (proposalId !== undefined) {
+          proposal = (pending?.proposals ?? []).find((p) => p.id === proposalId) ?? null;
+          if (!proposal || proposal.action !== "grant") throw limitError("LIMIT_PROPOSAL_INVALID", "proposalId assente o in conflitto con action");
+        }
+        const effTo = to ?? proposal?.to;
+        return this.applyLimitsGrant(task, {
+          level: 3,
+          field: field ?? proposal?.field ?? pending?.field,
+          to: effTo,
+          amount: effTo === undefined ? (amount ?? proposal?.amount) : undefined,
+          why: why ?? proposal?.why ?? "",
+          by,
+          role: pending?.role,
+          pendingId: pendingId ?? pending?.id,
+          step: pending?.step,
+          closeTask: closeTask ?? proposal?.closeTask,
+        });
+      }
       const draft = structuredClone(task);
       // proposalId: risolto da engine sul pending (LIMIT_PROPOSAL_INVALID se assente/in conflitto).
       // Inoltriamo come opzione engine, non come campo libero: il daemon non perde la traccia.
@@ -3515,13 +3529,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Task già nel perimetro limits (ledger presente) senza pending: niente
       // fallback legacy mutante, il grant è già stato dato una volta sola.
       if ((task.grants ?? []).length) throw limitError("LIMIT_PENDING_MISSING", "nessuna attesa limits aperta");
-      // Primitiva legacy taskTokens (cap 10M/doppio base in engine): una voce ledger + extraTokens.
-      const legacyPending = { kind: "limits", field: "taskTokens", level: 3, role: undefined, step: undefined, id: "legacy", from: consumption.limits().taskTokens, observed: 0, ceiling: 2 * consumption.limits().taskTokens };
+      // Primitiva unica (t162): una voce ledger, mai extraTokens.
       const n = Math.round(Number(tokens));
       if (!Number.isFinite(n) || n <= 0 || n > 10_000_000) throw new Error("tokens: da 1 a 10000000");
       if (!String(reason ?? "").trim()) throw new Error("serve il motivo");
-      const draft = structuredClone(task); draft.pending = legacyPending;
-      try { const r = engine.grantLimits(draft, { level: 3, field: "taskTokens", tokens: n, reason, by: env.owner() }, { config: limitsConfigSafe() }); if (!r.ok) throw limitError(r.code ?? "LIMIT_INPUT_INVALID", r.error ?? r.code); commitDraft(task, draft); } catch (err) { if (err.code) throw err; throw limitError("LIMIT_INPUT_INVALID", err.message); }
+      const draft = structuredClone(task);
+      const obs = Object.values(draft.steps ?? {}).reduce((s, st) => s + consumption.weightedTokens(st.usage ?? {}), 0);
+      const r = engine.grantTaskTokens(draft, { tokens: n, by: env.owner(), why: reason, level: 3, observed: obs, config: limitsConfigSafe() });
+      if (!r.ok) throw limitError(r.code ?? "LIMIT_INPUT_INVALID", r.error ?? r.code);
+      commitDraft(task, draft);
       log(`[${task.id}] proroga di ${formatTokens(n)}: ${reason}`);
       try { remember(task, memory.entries.decision(task, { what: "proroga", text: `${formatTokens(n)}: ${reason}` })); } catch { /* idem */ }
       return apply(task, engine.retry(task, `proroga ${formatTokens(n)}: ${reason}`));
@@ -3534,10 +3550,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (pending) {
         return this.applyLimitsGrant(task, { level: pending.level, tokens, reason, why: reason, by: "orchestrator", role: pending.role, field: pending.field });
       }
-      // Senza attesa: proroga legacy tramite primitiva (cap 10M/doppio base), mai grantExtension diretta.
-      const legacyPending = { kind: "limits", field: "taskTokens", level: 2, role: undefined, step: undefined, id: "legacy", from: consumption.limits().taskTokens, observed: 0, ceiling: 2 * consumption.limits().taskTokens };
-      const draft = structuredClone(task); draft.pending = legacyPending;
-      const r = engine.grantLimits(draft, { level: 2, field: "taskTokens", tokens, reason, why: reason, by: "orchestrator", closeTask: true }, { config: limitsConfigSafe() });
+      // Senza attesa: primitiva unica (t162), mai grantExtension diretta.
+      const draft = structuredClone(task);
+      const obs = Object.values(draft.steps ?? {}).reduce((s, st) => s + consumption.weightedTokens(st.usage ?? {}), 0);
+      const r = engine.grantTaskTokens(draft, { tokens, by: "orchestrator", why: reason, level: 2, observed: obs, config: limitsConfigSafe() });
       if (!r.ok) throw new Error(r.error);
       commitDraft(task, draft);
       return apply(task, engine.retry(task, `proroga ${formatTokens(tokens)}: ${reason}`));

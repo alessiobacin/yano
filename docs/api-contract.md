@@ -13089,9 +13089,9 @@ La macchina a stati, per il `field` che ha superato il tetto, è:
    del passo (`stepExtra`, fino a `stepGrantRounds`): **non crea una voce ledger** — il ledger
    `task.grants` copre solo i grant L2/L3 espliciti (vedi tabella sotto).
 2. **L1 manager/CTO**: la decisione del capo riporta il passo in coda (`queued`/`review_queued`)
-   e il suo eventuale margine «attend» è la proroga legacy sul tetto task (`extraTokens`,
-   effetto engine `extend`): anche questo **non è una voce ledger** e non usa la primitiva
-   dei grant. Un nuovo superamento del tetto L1 apre `waiting_decision` con `pending.level = 2`; non si torna a L0 né si concedono giro-giri oltre quelli configurati.
+   e il suo eventuale margine «attend» passa per la primitiva unica di proroga (`grantTaskTokens`,
+   effetto engine `extend`): una voce ledger su pending aperto o sintetico L1, mai `extraTokens`.
+   Un nuovo superamento del tetto L1 apre `waiting_decision` con `pending.level = 2`; non si torna a L0 né si concedono giro-giri oltre quelli configurati.
 3. **L2 orchestrator**: la transizione L1 → L2 crea domanda e proposte e invia `task_limits` all'inbox
    dell'orchestratore. `limitsGrant` è consentito solo con `closeTask = true` o con `why` che dichiara
    in modo esplicito perché quel margine **chiude/consegna** il task. Il grant riporta `running`;
@@ -13196,6 +13196,7 @@ Se accettato, l'operazione è una sola transazione nel task: aggiunge a `task.gr
 `{id, at, level, by, role, field, from, to, amount, why, round}`, memorizza il giro/tetto effettivo per
 quel campo e riporta il passo schedulabile. Cancella `task.pending` e riporta `running` solo se non
 restano altre attese limits; altrimenti promuove il prossimo pending e conserva lo stato di attesa. I
+Eccezione automatica dichiarata: le proroghe automatiche del tetto task (`capGrant`, +30% una sola volta, +15% in chiusura) scrivono una voce ledger con `by = "system"`, livello 1, senza decisione utente — non sono grant utente e non passano per `limitsGrant`/`limitsAnswer`.
 vecchi `extraTokens` e `stepExtra` restano letti per i task esistenti; i nuovi grant non cancellano né
 riscrivono la loro storia. Ripetere lo stesso `reqId` ha la normale deduplica MQTT; un secondo grant
 senza pending non crea una seconda voce.
@@ -13235,8 +13236,9 @@ Forma completa: `{taskId, role?, field?, to?, amount?, why?, tokens?, reason?}`.
 `amount` sono mutuamente esclusivi, come pure `amount` e `tokens`. Senza `to`/`amount` si concede il
 tetto L3. `role`, se omesso, viene copiato dal pending e deve coincidere con esso. L'op è la risposta
 **utente L3**: richiede `pending.level = 3`, fissa `level = 3`, `round = 3` e `by = env.owner()`.
-Una richiesta legacy `taskTokens` con `tokens` conserva l'aritmetica additiva di `extraTokens` e i
-vecchi limiti di sicurezza (massimo 10M per volta, mai oltre il doppio del tetto base). CLI e MCP
+Una richiesta legacy `taskTokens` con `tokens` passa per la primitiva unica ledger con i
+vecchi limiti di sicurezza (massimo 10M per volta, mai oltre il doppio del tetto base):
+nessuna aritmetica `extraTokens` per i nuovi grant. CLI e MCP
 riusano la stessa op; non esiste un secondo algoritmo.
 
 Esito JSON, tutte le chiavi: `{taskId, status, role, level:3, field, from, to, amount, round:3,
@@ -13244,11 +13246,10 @@ grant:{id, at, level:3, by, role, field, from, to, amount, why, round:3}, pendin
 `running` oppure `waiting_user`/`waiting_decision` se resta un'altra attesa; `pending` è oggetto o
 `null`. `amount` è sempre ricalcolato come `to - from`.
 
-Allineamento t140-C: con un pending `limits` aperto, `extend` è un grant sulla primitiva condivisa
-(validazione completa prima di ogni mutazione, una voce `grants`, nessun `extraTokens`); senza
-pending limits resta la proroga legacy `taskTokens`. Su un task con ledger già presente e nessun
-pending, `extend`/`orchExtend` rispondono `LIMIT_PENDING_MISSING` senza mutazioni: niente fallback
-legacy silenzioso, niente doppio grant.
+Allineamento t140-C/t162: con un pending `limits` aperto, `extend` è un grant sulla primitiva condivisa
+(validazione completa prima di ogni mutazione, una voce `grants`, nessun `extraTokens`). Senza pending,
+una richiesta `taskTokens` concede un grant sintetico L3 sulla stessa primitiva (mai oltre il doppio
+base); gli altri campi senza pending rispondono `LIMIT_PENDING_MISSING` senza mutazioni. Niente doppio canale.
 Errori: `TASK_NOT_FOUND`, `LIMIT_PENDING_MISSING`, `LIMIT_LEVEL_EXHAUSTED`, `LIMIT_CAP_EXCEEDED`,
 `LIMIT_ROLE_MISMATCH`, `LIMIT_INPUT_INVALID`.
 
@@ -13258,8 +13259,8 @@ Forma completa: `{taskId, role?, level?, field?, to?, amount?, why?, closeTask?,
 se `level` è presente deve essere `2`. Campi, alias e default sono quelli di `extend`, ma l'op richiede
 `pending.level = 2`, fissa `level = 2`,
 `round = 2`, `by = "orchestrator"` e applica la stessa regola di chiusura di `limitsGrant`. È il corpo
-dell'attuale MCP `yano_extend`; una richiesta legacy `taskTokens` con `tokens` conserva l'aritmetica
-additiva e i vecchi limiti di sicurezza (massimo 10M per volta, mai oltre il doppio del tetto base).
+dell'attuale MCP `yano_extend`; una richiesta legacy `taskTokens` con `tokens` passa per la primitiva
+unica ledger (grant sintetico L2 senza pending) con i vecchi limiti di sicurezza (massimo 10M per volta, mai oltre il doppio del tetto base).
 
 Esito JSON, tutte le chiavi: `{taskId, status, role, level:2, field, from, to, amount, round:2,
 grant:{id, at, level:2, by:"orchestrator", role, field, from, to, amount, why, round:2}, pending}`.
@@ -13276,15 +13277,17 @@ Errori: `TASK_NOT_FOUND`, `LIMIT_PENDING_MISSING`, `LIMIT_LEVEL_EXHAUSTED`, `LIM
 | `orchExtend` / `yano_extend` | L2 | orchestrator, op daemon/MCP | `orchestrator` |
 | `extend` | L3 | utente, CLI/MCP | `env.owner()` |
 | `limitsAnswer`, azione `grant` | L3 | utente CLI | `env.owner()` |
-| `limitsAnswer`, azione `grant` | L3 | utente Telegram | `${env.owner()} da Telegram` |
-| `limitsAnswer`, azione `resume` | L2 o L3 | orchestrator a L2; utente a L3 | `orchestrator` a L2; identità del canale a L3 |
-| `limitsAnswer`, azioni `split`/`postpone` | L2 o L3 | orchestrator a L2; utente a L3 | `orchestrator` a L2; identità del canale a L3 |
-| `limitsAnswer`, azione `cancel` | L3 | utente CLI/Telegram | identità del canale |
+| `limitsAnswer`, azione `grant` | L3 | utente CLI | `env.owner()` |
+| `limitsAnswer`, azione `resume` | L2 o L3 | orchestrator a L2; utente a L3 | `orchestrator` a L2; `env.owner()` a L3 |
+| `limitsAnswer`, azioni `split`/`postpone` | L2 o L3 | orchestrator a L2; utente a L3 | `orchestrator` a L2; `env.owner()` a L3 |
+| `limitsAnswer`, azione `cancel` | L3 | utente CLI | `env.owner()` |
 
 `limitsGrant`, `limitsAnswer` e `orchExtend` restano assenti da `TEAM_OPS` e host-only come `extend`:
 il gate team restituisce errore di permesso senza mutazioni. Al boundary host `payload.by` viene sempre
 ignorato/eliminato e `by` viene sovrascritto con l'identità canonica del canale prima di chiamare
-engine/op; un `by` falsificato nel JSON, in una proposta o in Telegram non raggiunge mai il ledger. La
+engine/op; un `by` falsificato nel JSON o in una proposta non raggiunge mai il ledger. Nessun percorso
+Telegram chiama `limitsAnswer` (i messaggi Telegram vanno all'orchestratore, non a questa op): il
+suffisso "da Telegram" NON si scrive mai in `grants[].by` e un `channel` Telegram nel payload è ignorato. La
 difesa addizionale dell'adapter può rispondere `LIMIT_INPUT_INVALID`, ma non sostituisce ignoramento e
 sovrascrittura host. In tutte le op `by` è quindi soltanto output. `role` identifica sempre il lavoro di
 destinazione e deve essere quello del pending; non identifica il chiamante. A L2 `limitsAnswer` con
