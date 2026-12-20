@@ -295,6 +295,14 @@
         "test/toolguard.test.mjs"
       ],
       "reason": "Regressione t170-4: lo script test:vault-e2e (box-real, Docker vero) dichiara --test-timeout=900000; il controllo script nei package.json deve accettarlo solo per box-real e tenere 60000 per gli altri script test, con --test-force-exit ovunque. Se timeout strozzato o force-exit rimosso, toolguard.test.mjs diventa rosso."
+    },
+    {
+      "id": "t166-corso-mobile-header-e-contenuti",
+      "command": [
+        "node",
+        "consegne/t166-verifica.mjs"
+      ],
+      "reason": "Regressione t166-12: su telefono l'header sticky con nav.dots sempre visibile occupava il 78% (360x740) e intercettava i tap su indice e «Copia comando» (Playwright: timeout tap, nav#dots/header subtree intercepts pointer events); inoltre schedule inesistente al posto di cron, id/data fissi in cron e analyst, «13 messaggi» app add (reali 14 righe), replies op interna non spiegata, printf|vault add senza bottone Copia, PROVA_GEN in vault list senza provenienza. Se uno torna, node consegne/t166-verifica.mjs stampa FAIL. Misura live: header <=170px a 360x740 e tap indice/copia OK via server-corso (vedi summary t166-12)."
     }
   ]
 }
