@@ -1,12 +1,14 @@
-import { randomBytes } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { YError } from '../errors.mjs';
 import { emptyVault, home, loadVault, vaultFile, writeVault } from '../vault.mjs';
 import { normalizeSecret } from '../model.mjs';
-import { hashToken } from '../broker/auth.mjs';
+import { AGENT_KEY_HINT, addAgentToken, grant, isAgentKey, loadPolicy, removeAgentToken, revoke } from '../broker/policy.mjs';
 import { readAudit } from '../audit.mjs';
 import { ask, hidden, passphrase } from './prompt.mjs';
+
+// Policy e token stanno nella cartella di controllo (in yano: `~/.yano/broker`).
+const controlDir = () => process.env.YSECRET_CONTROL || home();
 
 function openAdmin(pass) {
   const h = home();
@@ -85,34 +87,35 @@ export async function cmdRm(name) {
   const { vault, save } = openAdmin(pass);
   if (!vault.secrets[name]) throw new YError('NOT_FOUND', `segreto "${name}" non registrato`);
   delete vault.secrets[name];
-  for (const rec of Object.values(vault.tokens)) {
-    if (Array.isArray(rec.allow)) rec.allow = rec.allow.filter((a) => a !== name);
-  }
   save();
+  // un permesso su un segreto che non esiste più è rumore: si toglie a ogni agente
+  for (const key of Object.keys(loadPolicy(controlDir()).agents)) revoke(controlDir(), key, [name]);
   process.stdout.write(`segreto "${name}" eliminato\n`);
   return 0;
 }
 
-export async function cmdToken(action, client, flags) {
-  if (!action || !client) throw new YError('BAD_REQUEST', 'uso: ysecret token add|rm <client>');
-  const pass = await passphrase();
-  const { vault, save } = openAdmin(pass);
+export async function cmdToken(action, key, flags) {
+  if (!action || !key) throw new YError('BAD_REQUEST', 'uso: ysecret token add|rm <team>/<agente> [--allow a,b]');
+  // L'identità è una coppia team/agente: un token senza permessi in policy non varrebbe niente.
+  if (!isAgentKey(key)) throw new YError('BAD_REQUEST', AGENT_KEY_HINT);
+  const dir = controlDir();
   if (action === 'add') {
+    const pass = await passphrase();
+    const { vault } = openAdmin(pass);
     const allow = (flags.allow ?? '*').split(',').map((s) => s.trim()).filter(Boolean);
     for (const name of allow) {
       if (name !== '*' && !vault.secrets[name]) throw new YError('BAD_REQUEST', `segreto sconosciuto in --allow: ${name}`);
     }
-    const token = randomBytes(24).toString('base64url');
-    vault.tokens[client] = { hash: hashToken(token), allow, createdAt: new Date().toISOString() };
-    save();
-    process.stdout.write(`token per "${client}" (mostrato una sola volta, conservalo):\n${token}\n`);
+    const { token } = addAgentToken(dir, key); // ruota: il token precedente smette di valere
+    const policy = grant(dir, key, allow);
+    process.stdout.write(`token per "${key}" (mostrato una sola volta, conservalo):\n${token}\n`);
+    process.stdout.write(`permessi: ${policy.agents[key].secrets.join(', ') || '-'}\n`);
     return 0;
   }
   if (action === 'rm') {
-    if (!vault.tokens[client]) throw new YError('NOT_FOUND', `client "${client}" senza token`);
-    delete vault.tokens[client];
-    save();
-    process.stdout.write(`token di "${client}" revocato\n`);
+    revoke(dir, key, ['*']);
+    removeAgentToken(dir, key);
+    process.stdout.write(`token di "${key}" revocato (permessi tolti)\n`);
     return 0;
   }
   throw new YError('BAD_REQUEST', 'azione token: add o rm');
@@ -165,8 +168,8 @@ export async function cmdListLocal() {
   for (const name of names) {
     const s = vault.secrets[name];
     const where = s.kind === 'ssh' ? `${s.user}@${s.host}:${s.port}` : s.origin;
-    const clients = Object.entries(vault.tokens)
-      .filter(([, t]) => !Array.isArray(t.allow) || t.allow.includes('*') || t.allow.includes(name))
+    const clients = Object.entries(loadPolicy(controlDir()).agents)
+      .filter(([, r]) => r.secrets.includes('*') || r.secrets.includes(name))
       .map(([c]) => c);
     process.stdout.write(`${name}\t${s.kind}\t${where}\tclient: ${clients.join(',') || '-'}\n`);
   }

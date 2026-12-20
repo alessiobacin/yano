@@ -271,6 +271,18 @@
         "test/queue-list.test.mjs"
       ],
       "reason": "Regressione t165: env parallelo fuori scala deve clampare entro PARALLEL_RANGES (global/same 1-32, overlapping 1-8) e queue.pick deve bloccare overlap atteso con policy wait/ask, anche con parallel:true e vs occupanti/voci prese nello stesso giro, con whyWaiting/listing che dicono sovrapposizione. Se bypass env o pick senza overlap tornano, limits.test.mjs o queue.test.mjs diventano rossi."
+    },
+    {
+      "id": "t149-vault-isolation-regressione",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "test/vault-isolation.test.mjs",
+        "test/suite-sandbox.test.mjs"
+      ],
+      "reason": "Regressione t149-7: repo/worktree creati dopo il provisioning devono essere scrivibili dal gruppo (logs/objects/refs, config/hooks chiusi), grant paperclip solo per coppia team/ruolo, e2e box-real ripetibile con cleanup. Include la suite sandbox di main (ex test/sandbox.test.mjs)."
     }
   ]
 }
