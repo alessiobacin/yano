@@ -58,6 +58,86 @@ const isInside = (parent, child) => {
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 };
 
+// --- Processo reale bin/yano.mjs limits (t141-CLI-3): HOME/YANO_HOME/TMPDIR solo nel tmp del file.
+const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const binFile = path.join(rootDir, "bin", "yano.mjs");
+let cliSeq = 0;
+const listRecursive = (base) => {
+  if (!fs.existsSync(base)) return [];
+  const out = [];
+  const walk = (dir) => {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const full = path.join(dir, name);
+      out.push(path.relative(base, full));
+      if (fs.statSync(full).isDirectory()) walk(full);
+    }
+  };
+  walk(base);
+  return out;
+};
+const freshCliHome = () => {
+  const base = fs.mkdtempSync(path.join(tmp, `cli-${++cliSeq}-`));
+  const home = path.join(base, "home");
+  const tmpDir = path.join(base, "tmp");
+  const yanoHome = path.join(base, "yano-home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(tmpDir, { recursive: true });
+  fs.mkdirSync(yanoHome, { recursive: true, mode: 0o700 });
+  fs.chmodSync(yanoHome, 0o700);
+  fs.writeFileSync(path.join(yanoHome, "limits.json"), JSON.stringify(structuredClone(template), null, 2) + "\n", { mode: 0o600 });
+  fs.chmodSync(path.join(yanoHome, "limits.json"), 0o600);
+  const victim = path.join(base, "vittima.json");
+  const victimBody = '{"intatto":true}\n';
+  fs.writeFileSync(victim, victimBody, { mode: 0o600 });
+  return { base, home, tmpDir, yanoHome, victim, victimBody };
+};
+const runCli = (ctx, args) => {
+  const r = spawnSync(process.execPath, [binFile, "limits", ...args], {
+    cwd: rootDir,
+    encoding: "utf8",
+    timeout: 30000,
+    env: {
+      ...process.env,
+      HOME: ctx.home,
+      TMPDIR: ctx.tmpDir,
+      TMP: ctx.tmpDir,
+      TEMP: ctx.tmpDir,
+      YANO_HOME: ctx.yanoHome,
+      YANO_WORK: path.join(ctx.base, "work"),
+    },
+  });
+  assert.equal(r.error, undefined, `spawn CLI fallito per ${args.join(" ")}: ${r.error}`);
+  const out = r.stdout ?? "";
+  const err = r.stderr ?? "";
+  // Dipendenze bin/yano.mjs (broker/ ssh2 via src/vault.mjs) installate dal runner suite
+  // (src/tests.mjs): se mancano, import muore prima del parsing — fallimento forte, mai skip.
+  assert.doesNotMatch(err, /ERR_MODULE_NOT_FOUND/, `dipendenze CLI non installate per ${args.join(" ")}: ${err.split("\n")[0]}`);
+  return { code: r.status, out, err };
+};
+const fileState = (file) => (fs.existsSync(file) ? { bytes: fs.readFileSync(file), mode: fs.statSync(file).mode & 0o777 } : null);
+const snapshot = (ctx) => ({
+  ctx,
+  victim: fileState(ctx.victim),
+  templateFile: fileState(templateFile),
+  active: fileState(path.join(ctx.yanoHome, "limits.json")),
+  outside: listRecursive(ctx.base).filter((rel) => !rel.startsWith("yano-home") && rel !== "yano-home"),
+});
+const assertUnchangedExceptLimits = (snap) => {
+  const { ctx } = snap;
+  assert.deepEqual(fileState(ctx.victim), snap.victim, "file esterno vittima modificato da CLI");
+  assert.deepEqual(fileState(templateFile), snap.templateFile, "template config/limits.json modificato da CLI");
+  assert.deepEqual(listRecursive(ctx.base).filter((rel) => !rel.startsWith("yano-home") && rel !== "yano-home"), snap.outside, "file creati fuori da YANO_HOME");
+  if (fs.existsSync(ctx.yanoHome)) assert.deepEqual(entries(ctx.yanoHome), fs.existsSync(path.join(ctx.yanoHome, "limits.json")) ? ["limits.json"] : [], "residui in YANO_HOME");
+};
+const assertLimitUnchanged = (snap) => assert.deepEqual(fileState(path.join(snap.ctx.yanoHome, "limits.json")), snap.active, "limits.json scritto dopo errore di parsing");
+const assertParseError = (r, args) => {
+  assert.equal(r.code, 1, `atteso exit 1 per ${args.join(" ")}: out=${r.out} err=${r.err}`);
+  assert.equal(r.out, "", `stdout non vuoto su errore per ${args.join(" ")}`);
+  assert.notEqual(r.err.trim(), "", `stderr vuoto su errore per ${args.join(" ")}`);
+  assert.doesNotMatch(r.out, /taskTokens:/);
+};
+const FAKE_WHY = ["why-", "finto", "-motivo"];
+
 const { limitsConfig, effectiveLimits, setLimit } = await import("../src/limits.mjs");
 
 test("HOME/TMPDIR isolati: nessun test tocca la home vera", () => {
@@ -263,4 +343,169 @@ test("errore su fchmod: tmp rimosso e file precedente intatto", () => {
   assert.deepEqual(fs.readFileSync(activeFile()), oldBytes);
   assert.equal(fs.statSync(activeFile()).mode & 0o777, 0o600);
   assert.deepEqual(entries(home), ["limits.json"]);
+});
+
+test("CLI: flag path-like --path/--config/--home/--file e alias rifiutati su show/set/grant/answer", () => {
+    const ctx = freshCliHome();
+    const flags = ["--path", "--config", "--home", "--file", "--out", "--dir", "--target"];
+    const builds = [
+      (f, v) => ["show", f, v],
+      (f, v) => ["show", `${f}=${v}`],
+      (f, v) => ["set", "taskTokens", "2000000", f, v],
+      (f, v) => ["set", "taskTokens", "2000000", `${f}=${v}`],
+      (f, v) => ["grant", "t1", "taskTokens", "--amount", "100", "--why", FAKE_WHY.join(""), f, v],
+      (f, v) => ["answer", "t1", "cancel", f, v],
+    ];
+    for (const build of builds) {
+      for (const flag of flags) {
+        const snap = snapshot(ctx);
+        const args = build(flag, ctx.victim);
+        const r = runCli(ctx, args);
+        assertParseError(r, args);
+        assert.match(r.err, /flag sconosciut|non pertinente/i, `${args.join(" ")}: ${r.err}`);
+        assertUnchangedExceptLimits(snap);
+        assertLimitUnchanged(snap);
+      }
+    }
+});
+
+test("CLI: posizionali path-like rifiutati senza scritture", () => {
+    const ctx = freshCliHome();
+    const cases = [
+      ["set", "../x", "100"],
+      ["set", "/abs/path", "100"],
+      ["set", "a/b", "100"],
+      ["set", "taskTokens", "a/b"],
+      ["grant", "../t1", "taskTokens", "--amount", "100", "--why", "x"],
+      ["grant", "/abs/path", "taskTokens", "--amount", "100", "--why", "x"],
+      ["answer", "/abs/path", "cancel"],
+      ["answer", "t1", "grant", "../x"],
+      ["show", ctx.victim],
+    ];
+    for (const args of cases) {
+      const snap = snapshot(ctx);
+      const r = runCli(ctx, args);
+      assertParseError(r, args);
+      assertUnchangedExceptLimits(snap);
+      assertLimitUnchanged(snap);
+    }
+});
+
+test("CLI: errori di parsing non scrivono nulla e nessuna conferma falsa", () => {
+    const ctx = freshCliHome();
+    const cases = [
+      ["set", "maxParallelGlobal", "999"],
+      ["set", "taskTokens", "0"],
+      ["set", "taskTokens", "3000000", "--level", "L1", "--round", "1"],
+      ["set", "taskTokens", "3000000", "--level=L9"],
+      ["set", "taskTokens", "3000000", "--strano", ctx.victim],
+    ];
+    for (const args of cases) {
+      const snap = snapshot(ctx);
+      const r = runCli(ctx, args);
+      assertParseError(r, args);
+      assert.doesNotMatch(r.out, /"field"/);
+      assertUnchangedExceptLimits(snap);
+      assertLimitUnchanged(snap);
+    }
+});
+
+test("CLI set valido: YANO_HOME 0700, limits.json 0600, nessun residuo", () => {
+    const ctx = freshCliHome();
+    const snap = snapshot(ctx);
+    let r = runCli(ctx, ["set", "taskTokens", "2000000"]);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /taskTokens:\s*2000000/);
+    assert.equal(fs.statSync(ctx.yanoHome).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.join(ctx.yanoHome, "limits.json")).mode & 0o777, 0o600);
+    assert.deepEqual(entries(ctx.yanoHome), ["limits.json"]);
+    const active = JSON.parse(fs.readFileSync(path.join(ctx.yanoHome, "limits.json"), "utf8"));
+    assert.equal(active.fields.taskTokens.levels.L0, 2000000);
+    r = runCli(ctx, ["set", "maxParallelGlobal", "2"]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(fs.statSync(ctx.yanoHome).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.join(ctx.yanoHome, "limits.json")).mode & 0o777, 0o600);
+    assert.deepEqual(entries(ctx.yanoHome), ["limits.json"]);
+    assertUnchangedExceptLimits(snap);
+});
+
+test("CLI show: nessun effetto collaterale fuori limits.json, permessi riaffermati", () => {
+    const ctx = freshCliHome();
+    let snap = snapshot(ctx);
+    let r = runCli(ctx, ["show"]);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /contextTokens:/);
+    assertUnchangedExceptLimits(snap);
+    assert.equal(fs.statSync(ctx.yanoHome).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.join(ctx.yanoHome, "limits.json")).mode & 0o777, 0o600);
+    snap = snapshot(ctx);
+    r = runCli(ctx, ["show", "--json"]);
+    assert.equal(r.code, 0, r.err);
+    assert.ok(JSON.parse(r.out).fields);
+    assertUnchangedExceptLimits(snap);
+    const bare = fs.mkdtempSync(path.join(tmp, `cli-show-${++cliSeq}-`));
+    const bareCtx = { base: bare, home: path.join(bare, "home"), tmpDir: path.join(bare, "tmp"), yanoHome: path.join(bare, "yano-home"), victim: path.join(bare, "vittima.json"), victimBody: '{"intatto":true}\n' };
+    fs.mkdirSync(bareCtx.home, { recursive: true });
+    fs.mkdirSync(bareCtx.tmpDir, { recursive: true });
+    fs.writeFileSync(bareCtx.victim, bareCtx.victimBody, { mode: 0o600 });
+    const bareSnap = snapshot(bareCtx);
+    r = runCli(bareCtx, ["show"]);
+    assert.equal(r.code, 0, r.err);
+    assertUnchangedExceptLimits(bareSnap);
+    if (fs.existsSync(path.join(bareCtx.yanoHome, "limits.json"))) {
+      assert.equal(fs.statSync(bareCtx.yanoHome).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(path.join(bareCtx.yanoHome, "limits.json")).mode & 0o777, 0o600);
+    }
+});
+
+test("CLI grant/answer con input estranei o payload valido: nessuna scrittura fuori limits.json", () => {
+    const ctx = freshCliHome();
+    const parseCases = [
+      ["grant", "t1", "taskTokens", "--amount", "100"],
+      ["grant", "t1", "taskTokens", "--to", "100", "--amount", "50", "--why", "x"],
+      ["grant", "t1", "maxParallelGlobal", "--amount", "100", "--why", "x"],
+      ["answer", "t1", "bogus"],
+      ["answer", "t1", "resume", "--why", "x"],
+      ["answer", "t1", "resume", "taskTokens"],
+    ];
+    for (const args of parseCases) {
+      const snap = snapshot(ctx);
+      const r = runCli(ctx, args);
+      assertParseError(r, args);
+      assertUnchangedExceptLimits(snap);
+      assertLimitUnchanged(snap);
+    }
+    // Payload sintatticamente valido: in env isolato il motore non c'e (operazione sconosciuta);
+    // si asseriscono solo invarianti di sicurezza, mai un successo inventato.
+    for (const args of [
+      ["grant", "t1", "taskTokens", "--amount", "100", "--why", FAKE_WHY.join("")],
+      ["answer", "t1", "grant", "taskTokens", "--amount", "100", "--why", FAKE_WHY.join("")],
+      ["answer", "t1", "cancel"],
+    ]) {
+      const snap = snapshot(ctx);
+      const r = runCli(ctx, args);
+      assert.notEqual(r.code, 0, `payload valido senza motore non deve confermare: ${args.join(" ")} out=${r.out}`);
+      assert.equal(r.out, "", `stdout non vuoto senza motore: ${args.join(" ")}`);
+      assertUnchangedExceptLimits(snap);
+      assertLimitUnchanged(snap);
+      assert.deepEqual(entries(ctx.yanoHome), ["limits.json"]);
+    }
+});
+
+test("CLI: diagnostica solo su stderr, stdout vuoto su ogni errore di parsing", () => {
+    const ctx = freshCliHome();
+    const cases = [
+      ["show", "--path", ctx.victim],
+      ["set", "taskTokens", "2000000", "--config", ctx.victim],
+      ["set", "../x", "100"],
+      ["grant", "t1", "taskTokens", "--amount", "100"],
+      ["answer", "t1", "bogus"],
+    ];
+    for (const args of cases) {
+      const r = runCli(ctx, args);
+      assert.equal(r.code, 1, `${args.join(" ")}: ${r.err}`);
+      assert.equal(r.out, "", `${args.join(" ")} ha stampato su stdout`);
+      assert.notEqual(r.err.trim(), "");
+      assert.match(r.err, /^yano: /);
+    }
 });
