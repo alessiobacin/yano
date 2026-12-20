@@ -210,7 +210,11 @@ test("script test dei package.json: il runner chiude da solo", () => {
     assert.ok(scripts.length, `${file}: nessuno script test`);
     for (const [name, cmd] of scripts) {
       assert.match(cmd, /--test-force-exit/, `${file} ${name}`);
-      assert.match(cmd, /--test-timeout=60000/, `${file} ${name}`);
+      const timeout = Number(cmd.match(/--test-timeout=(\d+)/)?.[1]);
+      assert.ok(timeout, `${file} ${name}: manca --test-timeout`);
+      // Suite unit: 60000. E2E reale (box-real, Docker vero) dichiara 900000 nel test: lo script non deve strozzarlo.
+      if (cmd.includes("box-real.test.mjs")) assert.ok(timeout >= 900000, `${file} ${name}: timeout ${timeout} < 900000 per box-real`);
+      else assert.equal(timeout, 60000, `${file} ${name}: timeout ${timeout} != 60000`);
     }
   }
 });

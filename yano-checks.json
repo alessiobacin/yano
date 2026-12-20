@@ -283,6 +283,18 @@
         "test/suite-sandbox.test.mjs"
       ],
       "reason": "Regressione t149-7: repo/worktree creati dopo il provisioning devono essere scrivibili dal gruppo (logs/objects/refs, config/hooks chiusi), grant paperclip solo per coppia team/ruolo, e2e box-real ripetibile con cleanup. Include la suite sandbox di main (ex test/sandbox.test.mjs)."
+    },
+    {
+      "id": "t170-vault-e2e-script",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/toolguard.test.mjs"
+      ],
+      "reason": "Regressione t170-4: lo script test:vault-e2e (box-real, Docker vero) dichiara --test-timeout=900000; il controllo script nei package.json deve accettarlo solo per box-real e tenere 60000 per gli altri script test, con --test-force-exit ovunque. Se timeout strozzato o force-exit rimosso, toolguard.test.mjs diventa rosso."
     }
   ]
 }
