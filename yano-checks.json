@@ -231,6 +231,32 @@
         "test/merge.test.mjs"
       ],
       "reason": "Regressione t146-24: con env agente reale (YANO_TEAM presente) daemon-pyramid rifiutava submit e i tetti parallel di default fermavano il merge dei fixture; isolamento env in testa ai file di test daemon + tetti larghi nel fixture pyramid. Se torna, daemon-pyramid o daemon-parallel diventano rossi con il comando nudo."
+    },
+    {
+      "id": "t140-b-daemon-limits",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/daemon-limits.test.mjs",
+        "test/daemon-tests.test.mjs"
+      ],
+      "reason": "Difetto review piano t160-1/t160-3 (bloccanti): GROUP non definito in src/docs/config (primitiva taskTokens L3 copre il grant di gruppo; grep GROUP assente dai limiti come prova fuori-scope); split/postpone senza save successori ne transazione create-prima/cancel-dopo; grant/answer senza {config: limitsConfig()} ne injection createTask ne draft atomico; errori need()/apply() senza code TASK_NOT_FOUND ne grant/pending completi sul filo. Se uno torna, test/daemon-limits.test.mjs diventa rosso: notifiche per livello deduplicate per pending.id senza doppia Telegram usage:new, by forzato per livello/canale ignorando payload, LIMIT_ROLE_MISMATCH/LIMIT_CAP_EXCEEDED senza save (file byte-identico), TASK_NOT_FOUND sul dispatch MQTT reale, split con origine+successori salvati. Richiede npm ci (aedes) prima: ERR_MODULE_NOT_FOUND e dipendenze, non difetto."
+    },
+    {
+      "id": "t140-limits-engine-daemon-eseguibili",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/daemon-limits.test.mjs",
+        "test/daemon-tests.test.mjs"
+      ],
+      "reason": "Controllo vincolante brief t140-B. GROUP = grant taskTokens a L3 (stessa primitiva grantLimits di extend/orchExtend, ledger task.grants): il tick lo apre quando la somma dei passi supera L0 taskTokens, con una notifica per livello. Split/postpone via limitsAnswer inietta nel daemon un wrapper SINCRONO createTask che crea il successore (engine.createTask), assegna porta libera, crea il worktree git e — solo dopo il successo engine — registra successori in mappa e su disco prima dell'origine cancelled; su eccezione engine compensa (LIMIT_INPUT_INVALID) e nulla viene registrato. limitsGrant nella op pubblica concede SOLO a L2 (by orchestrator; L1 giro interno del capo, L3 solo limitsAnswer utente): altri livelli LIMIT_ROLE_MISMATCH prima di engine, senza save. Errore TASK_NOT_FOUND/{code,error} sul dispatch MQTT reale; draft structuredClone, save solo su ok; proposalId risolto da engine (LIMIT_PROPOSAL_INVALID). Se uno torna, test/daemon-limits.test.mjs diventa rosso. Richiede npm ci prima (aedes): ERR_MODULE_NOT_FOUND=dipendenze non difetto."
     }
   ]
 }
