@@ -687,7 +687,7 @@ export default async function (pi: ExtensionAPI) {
           description: "Chiama un'operazione già descritta. args ha i nomi degli argomenti, il corpo sta in args.body. Le operazioni che possono pagare o cancellare richiedono l'autorizzazione di chi ha chiesto il lavoro",
           parameters: Type.Object({
             id: Type.String({ description: "identificatore segreto.operazione" }),
-            args: Type.Optional(Type.Any({ description: "oggetto con gli argomenti descritti" })),
+            args: Type.Optional(Type.Object({}, { additionalProperties: true, description: "oggetto con gli argomenti descritti" })),
           }),
           execute: wrap(tools.call),
         });
