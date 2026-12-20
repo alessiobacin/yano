@@ -10,6 +10,7 @@ import { inventory } from "./inventory.mjs";
 import * as parityApi from "./parity.mjs";
 import { connect, T, teamTopics } from "./bus.mjs";
 import * as boxApi from "./box.mjs";
+import * as supervision from "./supervision.mjs";
 import * as designApi from "./design.mjs";
 import { ensureSecrets, secretsFile } from "./secrets.mjs";
 import * as recurring from "./recurring.mjs";
@@ -2044,10 +2045,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         const action = watchdog.observeBlocked(key);
         if (action === "renotify") {
           // Dopo il margine di 10 minuti senza che il manager lo abbia sbloccato, l'orchestratore lo sa: una volta sola.
+          const cls = supervision.classify(step.blockReason, step.blockedBy);
+          if (step.cause !== cls.cause) { step.cause = cls.cause; save(task); }
+          if (cls.infra && cls.repair && (repairsTried.get(`${key}.${cls.cause}`) ?? 0) < REPAIRS_MAX) continue; // lo ripara il motore (superviseInfra)
           if (!step.orchNotified) {
             step.orchNotified = true;
             save(task);
-            await notifyOrch(task, { event: "task_blocked", step: stepId, reason: `il passo ${stepId} è bloccato da oltre 10 minuti e il manager non l'ha sbloccato: ${step.blockReason ?? ""}` });
+            const infraNote = cls.infra ? ` [CAUSA DI INFRASTRUTTURA (${cls.label}): riparazione automatica già tentata senza esito. NON creare task per questo: serve un intervento umano]` : "";
+            if (cls.infra) notifier.raise(`infra:${key}`, `yano: ${task.id}.${stepId} bloccato per ${cls.label} e la riparazione automatica non è bastata. ${step.blockReason ?? ""}`.slice(0, 400));
+            await notifyOrch(task, { event: "task_blocked", step: stepId, reason: `il passo ${stepId} è bloccato da oltre 10 minuti e il manager non l'ha sbloccato (${cls.label}): ${step.blockReason ?? ""}${infraNote}` });
           } else await notify(task, { event: "still_blocked", step: stepId, reason: step.blockReason });
         }
         else if (action === "alert") {
@@ -2321,8 +2327,75 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       void memory.flush(task, { save: () => save(task), onError: () => {} });
     }
   };
+  // Supervisione deterministica (20/12): registro a tre livelli, riparazioni di infrastruttura, riga oraria all'orchestratore.
+  // Nessun modello nel giro normale: i modelli si svegliano solo per un'anomalia che dura e che il codice non sa riparare.
+  const repairsTried = new Map();
+  const REPAIRS_MAX = 2;
+  const SUP_FILE = path.join(HOME, "supervision.json");
+  let supBusy = false;
+  let supDupAt = 0;
+  let supLastWrite = 0;
+  let supLastHour = 0;
+  let supPrev = new Set();
+  let supImageBuild = null;
+  async function repairDuplicates() {
+    for (const team of new Set([...tasks.values()].filter((t) => t.box && t.status === "running").map((t) => t.team))) {
+      const procs = await boxes.agentProcs?.(team);
+      if (!procs?.length) continue;
+      const stop = supervision.duplicatePids(procs);
+      for (const uid of new Set(stop.map((p) => p.uid))) {
+        const mine = stop.filter((p) => p.uid === uid);
+        log(`supervisione: ${mine.length} copie duplicate di ${[...new Set(mine.map((p) => p.agent))].join(", ")}: le fermo`);
+        await boxes.stopProcs(team, uid, mine.map((p) => p.pid));
+      }
+    }
+  }
+  async function superviseInfra(now = Date.now()) {
+    if (supBusy) return;
+    supBusy = true;
+    try {
+      if (now - supDupAt >= 5 * 60_000) { supDupAt = now; await repairDuplicates().catch((err) => log(`supervisione: duplicati: ${err.message}`)); }
+      const d = supervision.digest(tasks.values(), { now });
+      if (now - supLastWrite >= 60_000) {
+        supLastWrite = now;
+        try { fs.writeFileSync(SUP_FILE, JSON.stringify(d, null, 1)); } catch { /* sola lettura per la CLI */ }
+      }
+      // Riparazioni di infrastruttura, al massimo REPAIRS_MAX tentativi per passo e causa.
+      for (const a of d.anomalies.filter((x) => x.infra && x.repair && x.step)) {
+        const task = tasks.get(a.task);
+        if (!task || (a.minutes ?? 0) < 2) continue;
+        const k = `${a.task}.${a.step}.${a.cause}`;
+        const tried = repairsTried.get(k) ?? 0;
+        if (tried >= REPAIRS_MAX) continue;
+        repairsTried.set(k, tried + 1);
+        log(`supervisione: ${a.task}.${a.step} bloccato per ${a.cause}: riparo (tentativo ${tried + 1}/${REPAIRS_MAX})`);
+        try {
+          if (a.repair === "permessi" && task.box) await boxes.repairPermissions?.(task.team, task.id);
+          else if (a.repair === "immagine") {
+            if (!supImageBuild) supImageBuild = (async () => { for (const team of boxes.boxTeams()) if (!(await boxes.hasImage(team))) await boxes.buildImage(team, { log }); })().catch((err) => log(`supervisione: immagine: ${err.message}`)).finally(() => { supImageBuild = null; });
+            continue; // al ritorno della costruzione il prossimo giro riprova il passo
+          }
+          await ops.retry({ taskId: task.id, note: `Riparato dal motore (${a.cause}): riprendi dal punto in cui eri.` });
+        } catch (err) { log(`supervisione: riparazione ${a.repair}: ${err.message}`); }
+      }
+      // Riga oraria all'orchestratore: solo se ci sono anomalie che durano da più di un giro e non sono riparabili dal motore.
+      if (now - supLastHour >= 60 * 60_000) {
+        supLastHour = now;
+        const stay = supervision.persistent(d.anomalies, supPrev);
+        supPrev = new Set(d.anomalies.map((x) => x.key));
+        log(`supervisione: ${d.line}`);
+        const up = supervision.forOrchestrator(stay, { repairsLeft: (x) => (x.step ? REPAIRS_MAX - (repairsTried.get(`${x.task}.${x.step}.${x.cause}`) ?? 0) : 0) });
+        if (up.length) {
+          const text = up.map((x) => x.text).join("; ");
+          try { await client.send(inbox(ORCH), { type: "notify", event: "supervision", taskId: null, title: "supervisione", reason: text }); } catch { /* l'orchestratore può non esserci */ }
+        }
+      }
+      for (const k of [...repairsTried.keys()]) { const [t, s] = k.split("."); if (!tasks.get(t) || tasks.get(t).steps?.[s]?.status !== "blocked") repairsTried.delete(k); }
+    } finally { supBusy = false; }
+  }
   const liveTick = async () => {
     retryMemory();
+    await superviseInfra().catch((err) => log(`supervisione: ${err.message}`));
     try { chainStallCheck(); } catch (err) { log(`motore fermo: ${err.message}`); }
     await refreshStaleOrchestrator().catch((err) => log(`orchestratore: ${err.message}`));
     await liveFailures();
@@ -3012,6 +3085,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   const ops = {
     async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false, development, replaces, overflow }) {
+      // Supervisione: l'orchestratore non apre doppioni né task per cause di infrastruttura che il motore ripara da solo.
+      {
+        const blocked = supervision.createGuard({ title, description, requestedBy: queueId || overflow !== "queue" ? "altro" : requestedBy, replaces }, [...tasks.values()], supervision.digest(tasks.values()).anomalies);
+        if (blocked) { log(`create rifiutato: ${blocked}`); throw new Error(blocked); }
+      }
       // Dall'orchestratore (pezzi, seguiti): oltre il massimo di task in parallelo non si parte subito,
       // si va in coda. Senza questo i pezzi partivano tutti insieme (6 task, Mac a carico 36).
       if (overflow === "queue" && !queueId) {

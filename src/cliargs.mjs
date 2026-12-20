@@ -379,6 +379,7 @@ export const SPECS = {
   parity: { flags: { "--json": false } },
   mcp: { flags: { "--team": true } },
   pending: { flags: { "--json": false, "--telegram": false } },
+  supervisione: { flags: { "--json": false } },
   page: { flags: { "--port": true, "--host": true } },
   memory: MEMORY,
   whatsapp: WHATSAPP,

@@ -410,3 +410,38 @@ export const killAgents = async (team, match) => {
   for (const uid of [null, ...uids]) results.push(await tryDocker(killArgs(team, match, uid)));
   return results[0];
 };
+
+// Supervisione (20/12): i processi pi-bolt degli agenti, uno per riga "pid agente avvio", letti come l'uid di ciascun agente
+// (con gruppo 2000: altrimenti /proc/<pid>/environ resta illeggibile). Servono a trovare le copie duplicate.
+const PROCS = `for p in /proc/[0-9]*; do
+  c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null)
+  case "$c" in pi-bolt*) a=$(tr '\\0' '\\n' < $p/environ 2>/dev/null | sed -n 's/^YANO_AGENT=//p'); s=$(awk '{print $22}' $p/stat 2>/dev/null); echo "\${p#/proc/} $a $s";; esac
+done`;
+export async function agentProcs(team) {
+  const out = [];
+  for (const uid of agentUids(team)) {
+    const r = await tryDocker(["exec", "--user", `${uid}:2000`, boxName(team), "sh", "-c", PROCS]);
+    if (r.status !== 0) continue;
+    for (const line of String(r.stdout ?? "").split("\n")) {
+      const [pid, agent, start] = line.trim().split(/\s+/);
+      if (/^\d+$/.test(pid ?? "") && /^t\d+\.\w+/.test(agent ?? "") && /^\d+$/.test(start ?? "")) out.push({ uid, pid: Number(pid), agent: agent || "", start: start ?? "0" });
+    }
+  }
+  return out;
+}
+// Ferma i processi indicati e i loro figli (server MCP, dev server), come l'uid che li possiede.
+const STOP = `kids() { for q in /proc/[0-9]*; do pp=$(awk '{print $4}' $q/stat 2>/dev/null); [ "$pp" = "$1" ] && { kids \${q#/proc/}; echo \${q#/proc/}; }; done; }
+for pid in "$@"; do for k in $(kids $pid) $pid; do kill -TERM $k 2>/dev/null; done; done; sleep 2
+for pid in "$@"; do for k in $(kids $pid) $pid; do kill -KILL $k 2>/dev/null; done; done; true`;
+export const stopProcs = (team, uid, pids) => tryDocker(["exec", "--user", `${uid}:2000`, boxName(team), "sh", "-c", STOP, "sh", ...pids.map(String)]);
+// Permessi: i file creati dagli agenti (uid proprio, gruppo 2000) devono essere scrivibili dal motore (node). Con node nel gruppo agents
+// (immagine dal 20/12) basta g+rwX; finché il container è vecchio serve anche o+rwX. Si lavora come proprietario di ogni file.
+export async function repairPermissions(team, taskId) {
+  const paths = ["/work/repos", ...(taskId ? [`/work/tasks/${taskId}`] : [])].join(" ");
+  let ok = 0;
+  for (const uid of agentUids(team)) {
+    const r = await tryDocker(["exec", "--user", `${uid}:2000`, boxName(team), "sh", "-c", `find ${paths} -user ${uid} ! -type l -exec chmod g+rwX,o+rwX {} + 2>/dev/null; true`]);
+    if (r.status === 0) ok += 1;
+  }
+  return ok;
+}

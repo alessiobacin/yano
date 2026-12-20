@@ -53,6 +53,7 @@ const CASES = {
   release: { argv: ["reject", "t42", "--note", "il totale e' sbagliato"], values: { "--note": "il totale e' sbagliato" }, positional: ["reject", "t42"] },
   mcp: { argv: ["key", "add", "nome", "--team", "dev"], values: { "--team": "dev" }, positional: ["key", "add", "nome"] },
   pending: { argv: ["--json", "--telegram"], values: { "--json": true, "--telegram": true }, positional: [] },
+  supervisione: { argv: ["--json"], values: { "--json": true }, positional: [] },
   page: { argv: ["serve", "--port", "3100", "--host", "127.0.0.1"], values: { "--port": "3100", "--host": "127.0.0.1" }, positional: ["serve"] },
   memory: { argv: ["search", "testo", "--ns", "utente", "--limit", "5", "--json"], values: { "--ns": "utente", "--limit": "5", "--json": true }, positional: ["search", "testo"] },
   // Le chiavi finte si compongono a pezzi: qui è solo un nome di segreto.

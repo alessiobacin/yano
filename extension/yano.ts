@@ -337,6 +337,8 @@ export default async function (pi: ExtensionAPI) {
         say(`[avviso yano] il motore è fermo: aspettano te ${(m.queueIds ?? []).join(", ")}.\nLeggi yano_queue list e riferisci a ${owner} cosa aspetta e perché, con il comando: ${m.command}. Non rilasciare né togliere voci tu: lo decide lui.`);
       } else if (m.type === "notify" && m.event === "queue_stopped") {
         say(`[avviso yano] la voce ${m.queueId} "${m.title}" non parte: ${m.reason}\nLeggi yano_queue list e spiega a ${owner} cosa serve per farla ripartire. Non togliere la voce di tua iniziativa.`);
+      } else if (m.type === "notify" && m.event === "supervision") {
+        say(`[situazione yano, ogni ora] anomalie che durano e che il motore non sa riparare da solo: ${m.reason}\nPer ognuna: yano_status e yano_retry con indicazioni nuove; interpella ${owner} solo se serve una decisione sua. NON creare task per cause di infrastruttura (permessi, container, immagini, copie duplicate): le ripara il motore, e un task in più è un doppione.`);
       } else if (m.type === "notify" && m.event === "queue_resumed") {
         say(`[avviso yano] la voce ${m.queueId} "${m.title}" è ripartita (${m.status}).`);
       } else if (m.type === "notify" && m.event === "whatsapp_limit") {

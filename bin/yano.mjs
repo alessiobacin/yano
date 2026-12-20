@@ -21,6 +21,7 @@ import * as notify from "../src/notify.mjs";
 import * as whatsapp from "../src/whatsapp.mjs";
 import * as mcp from "../src/mcp.mjs";
 import * as pendingApi from "../src/pending.mjs";
+import * as supervisionApi from "../src/supervision.mjs";
 import * as statuspage from "../src/statuspage.mjs";
 import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
@@ -166,6 +167,7 @@ yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
 yano mcp key add <nome> [--team <team>] | yano mcp key rm <nome>
 yano code-mcp                server MCP stdio del grafo del codice (omni-memory, sola lettura)
 yano pending [--json] [--telegram]   cosa aspetta te, con il comando da lanciare
+yano supervisione [--json]           situazione dei team in una riga, con blocchi e cause (senza modello)
 yano page                    pagina di stato: accesa/spenta, indirizzo, chiavi
 yano page key add <nome> | yano page key rm <nome>
 yano page serve [--port N] [--host 127.0.0.1]   primo piano (QA e prove)
@@ -1792,6 +1794,12 @@ function pageArgs(list) {
   return { port, host: values["--host"] };
 }
 
+function supervisioneCommand(...rest) {
+  const { values } = splitArgs(rest, SPECS.supervisione);
+  const d = supervisionApi.digest(supervisionApi.loadTasks(), { now: Date.now() });
+  console.log(values["--json"] ? JSON.stringify(d, null, 2) : supervisionApi.render(d));
+}
+
 function pendingCommand(...rest) {
   const { values } = splitArgs(rest, SPECS.pending);
   const data = pendingApi.collect();
@@ -1982,6 +1990,7 @@ try {
   else if (cmd === "parity") await parityCommand(...args);
   else if (cmd === "mcp") mcpCommand(...args);
   else if (cmd === "pending") await pendingCommand(...args);
+  else if (cmd === "supervisione") supervisioneCommand(...args);
   else if (cmd === "page") await pageCommand(...args);
   else if (cmd === "memory") await memoryCommand(...args);
   else if (cmd === "code-mcp") startCodeMcp();
