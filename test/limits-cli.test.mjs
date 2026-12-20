@@ -330,6 +330,16 @@ test("limits grant/answer: errori mock propagati su stderr exit 1, stdout vuoto,
   const e4 = await limFailsBroker("grant", "t1", "taskTokens", "--amount", "5", "--why", "ok");
   assert.equal(e4.code, 1, "data null = nessuna falsa conferma");
   assert.equal(e4.stdout ?? "", "");
+  for (const falsy of ["", 0, false, {}]) {
+    limSeen = [];
+    limRespond = () => ({ ok: true, data: falsy });
+    const eg = await limFailsBroker("grant", "t1", "taskTokens", "--amount", "5", "--why", "ok");
+    assert.equal(eg.code, 1, `grant data=${JSON.stringify(falsy)} = nessuna falsa conferma`);
+    assert.equal(eg.stdout ?? "", "");
+    const ea = await limFailsBroker("answer", "t1", "cancel");
+    assert.equal(ea.code, 1, `answer data=${JSON.stringify(falsy)} = nessuna falsa conferma`);
+    assert.equal(ea.stdout ?? "", "");
+  }
 });
 
 test("CLI scheda lista vuota: messaggio testo e [] JSON, exit 0", () => {
