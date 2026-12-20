@@ -155,7 +155,8 @@ export function launchScript({ id, env, cwd, args, container, secrets = {}, runD
   if (entries.length) fs.writeFileSync(secretFile, entries.map(([k, v]) => (container ? `${k}=${v}` : `export ${k}=${q(v)}`)).join("\n") + "\n", { mode: 0o600 });
   const fromFile = entries.length ? (container ? `--env-file ${q(secretFile)} ` : "") : "";
   // --user: nel container l'agente ha il suo uid, quindi /proc dei fratelli e le loro home sono chiusi.
-  const asUser = container && user ? `--user ${Number(user)} ` : "";
+  // gruppo primario 2000 (agents) esplicito: nei container nati prima del gruppo, `--user uid` dava gid 0 e il worktree (g+w, setgid agents) risultava non scrivibile
+  const asUser = container && user ? `--user ${Number(user)}:2000 ` : "";
   const lines = container
     ? [`exec docker exec -it ${fromFile}${asUser}${Object.entries({ TERM: "xterm-256color", COLORTERM: "truecolor", ...safe }).map(([k, v]) => `-e ${q(`${k}=${v}`)}`).join(" ")} -w ${q(cwd)} ${q(container)} ${user ? `sh -c ${q('umask 0002; exec pi-bolt "$@"')} pi-bolt` : "pi-bolt"} ${args.map(q).join(" ")}`]
     : ["unset NODE_ENV OMNI_CODE_KEY OMNI_CODE_URL", ...(entries.length ? [`. ${q(secretFile)}`] : []), ...exports, `cd ${q(cwd)} || exit 1`, `exec pi-bolt ${args.map(q).join(" ")}`];
