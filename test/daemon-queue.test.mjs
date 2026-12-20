@@ -229,14 +229,27 @@ test("max 2: due partenze su tre voci, la terza appena si libera un posto", asyn
   assert.equal(taskFiles().length, before + 3);
 
   // Il massimo si alza (stessa scala di limits set: 1..32) e si rifiuta fuori scala.
+  assert.equal((await call({ op: "queue", action: "max", value: 9 })).max, 9, "9 è dentro la scala limits 1-32");
   assert.equal((await call({ op: "queue", action: "max", value: 16 })).max, 16);
   assert.equal((await call({ op: "queue", action: "max" })).max, 16);
   assert.equal((await call({ op: "queue", action: "list" })).max, 16, "la lista mostra il massimo effettivo da limits.json");
-  for (const value of [0, 33, "abc"]) {
+  for (const value of [0, 33, "abc", 2.5]) {
     const r = await op({ op: "queue", action: "max", value });
     assert.equal(r.ok, false);
-    assert.match(r.error, /massimo non valido: serve un intero tra 1 e 32/);
+    assert.match(r.error, /^massimo non valido: serve un intero tra 1 e 32$/);
   }
+  assert.equal((await call({ op: "queue", action: "max" })).max, 16, "i rifiuti non scrivono");
+  // Fonte unica (t146): chi scrive maxParallelGlobal via limits si legge anche con la scorciatoia,
+  // anche se state.max in queue.json dice altro (specchio storico, mai fonte divergente).
+  const { setParallelLimit, limitsShow } = await import("../src/limits.mjs");
+  setParallelLimit("maxParallelGlobal", 16);
+  queue.load(); // ricarica lo stato: lo specchio storico può divergere senza effetto
+  const diverged = JSON.parse(fs.readFileSync(queueFile, "utf8"));
+  diverged.max = 3;
+  fs.writeFileSync(queueFile, JSON.stringify(diverged));
+  assert.equal(limitsShow().parallel.maxParallelGlobal.value, 16, "limits show dice 16");
+  assert.equal((await call({ op: "queue", action: "max" })).max, 16, "op max legge limits.json, non lo specchio divergente");
+  assert.equal((await call({ op: "queue", action: "list" })).max, 16, "queue list.max dice 16");
   await call({ op: "queue", action: "max", value: 2 });
 });
 

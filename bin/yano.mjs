@@ -65,7 +65,7 @@ yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [
 yano queue remove <id>       toglie una voce non ancora avviata
 yano queue after <id> <qN,qN|->  ricollega una voce non partita a nuove dipendenze ("-" = nessuna)
 yano queue start <id>        rilascia una voce che aspetta l'utente
-yano queue max [n]           quanti task alla volta (1-8, default 2; scorciatoia di maxParallelGlobal)
+yano queue max [n]           quanti task alla volta (1-32, default 8; scorciatoia di maxParallelGlobal)
 yano limits show [--json]    soglie e parallelismo configurabile (solo --json; --level/--round/--role/--team valgono per set, --to/--amount/--why/--close-task/--proposal per grant/answer)
 yano limits set <campo> <valore> [--level L0|L1|L2|L3] [--round 0|1|2|3] [--role <ruolo>] [--team <team>]  imposta una soglia (campi soglia: contextTokens, compactions, stepInferences, stepTokens, taskTokens, planInferences; campi paralleli: maxParallelGlobal, maxParallelSameProject, maxParallelOverlapping, overlapPolicy)
 yano limits grant <task> <campo> (--to <n> | --amount <n>) --why "…" [--role <ruolo>] [--close-task] [--json]  concede margine L2 via motore
