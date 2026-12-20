@@ -59,7 +59,12 @@ export function commitFiles(worktree, files, message, wt = (...a) => git(worktre
   const changed = inside.filter((f) => wt("status", "--porcelain", "--", f));
   if (!changed.length) return false;
   wt("add", "-A", "--", ...changed);
-  wt(...identity(worktree), "commit", "-m", message, "--", ...changed);
+  // Merge in corso con i conflitti risolti: git rifiuta il commit parziale ("cannot do a partial
+  // commit during a merge"). Il commit che conclude il merge è senza elenco di file.
+  let merging = false;
+  try { wt("rev-parse", "-q", "--verify", "MERGE_HEAD"); merging = true; } catch { merging = false; }
+  if (merging) wt(...identity(worktree), "commit", "-m", message);
+  else wt(...identity(worktree), "commit", "-m", message, "--", ...changed);
   return true;
 }
 

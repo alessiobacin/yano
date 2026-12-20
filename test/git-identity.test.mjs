@@ -85,3 +85,17 @@ test("mergeTask: il commit di merge è firmato dall'identità della repo del pro
   assert.deepEqual(await mergeTask(task), { ok: true });
   assert.equal(lastAuthor(project), "progetto <p@progetto>");
 });
+
+test("commitFiles: con un merge in corso (conflitti risolti) conclude il merge senza commit parziale", () => {
+  const project = newProject({ identity: { name: "progetto", email: "p@progetto" } });
+  git(project, "checkout", "-b", "ramo");
+  fs.writeFileSync(path.join(project, "a.txt"), "ramo\n");
+  git(project, "commit", "-am", "ramo");
+  git(project, "checkout", "main");
+  fs.writeFileSync(path.join(project, "a.txt"), "main\n");
+  git(project, "commit", "-am", "main");
+  try { git(project, "merge", "ramo"); } catch { /* conflitto atteso */ }
+  fs.writeFileSync(path.join(project, "a.txt"), "risolto\n");
+  assert.equal(commitFiles(project, ["a.txt"], "concludo il merge"), true);
+  assert.equal(git(project, "log", "-1", "--pretty=%P").split(" ").length, 2, "il commit ha due genitori");
+});
