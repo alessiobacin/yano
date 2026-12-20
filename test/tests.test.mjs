@@ -336,3 +336,15 @@ test("withChecks: l'esito dei controlli fallito sopravvive anche se la suite rie
   assert.match(r.errors, /✖ check:rosso/);
   assert.match(r.errors, /perché è rosso: ENV/);
 });
+
+test("scrubbed: i controlli node --test usano il preload del progetto, una sola volta", async () => {
+  const { scrubbed } = await import("../src/tests.mjs");
+  const d = fs.mkdtempSync(path.join(tmp, "scrub-"));
+  const cmd = ["env", "-u", "X", "node", "--test", "test/a.test.mjs"];
+  assert.deepEqual(scrubbed(cmd, d), cmd, "senza preload nel progetto non cambia");
+  fs.mkdirSync(path.join(d, "test"));
+  fs.writeFileSync(path.join(d, "test", "scrub-env.mjs"), "");
+  assert.deepEqual(scrubbed(cmd, d), ["env", "-u", "X", "node", "--import", "./test/scrub-env.mjs", "--test", "test/a.test.mjs"]);
+  assert.deepEqual(scrubbed(scrubbed(cmd, d), d), scrubbed(cmd, d));
+  assert.deepEqual(scrubbed(["npm", "run", "lint"], d), ["npm", "run", "lint"]);
+});

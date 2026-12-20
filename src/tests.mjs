@@ -265,11 +265,22 @@ export function checksForStage(checks, stage = "suite") {
   return (checks ?? []).filter((c) => (c.stage ?? "suite") === stage);
 }
 
+// I controlli `node --test` girano nel container del team con le variabili YANO_* dell'agente: i test
+// parlerebbero col motore vero e falliscono (t171: 5 controlli rossi solo al merge, verdi fuori). Il preload
+// del progetto li isola, come fa `npm test`.
+export function scrubbed(command, dir) {
+  const i = command.indexOf("node");
+  if (i < 0 || !command.includes("--test") || command.includes("--import")) return command;
+  if (!fs.existsSync(path.join(dir, "test", "scrub-env.mjs"))) return command;
+  return [...command.slice(0, i + 1), "--import", "./test/scrub-env.mjs", ...command.slice(i + 1)];
+}
+
 export async function runChecks(dir, { sandbox, projectRoot, env, limit, stage } = {}) {
   const { checks, error } = readChecks(dir, { stage });
   if (error) return [{ id: CHECKS_FILE, ok: false, output: error }];
   const out = [];
-  for (const c of checksForStage(checks, stage)) {
+  for (const c0 of checksForStage(checks, stage)) {
+    const c = { ...c0, command: scrubbed(c0.command, dir) };
     const res = sandbox === false
       ? await runLocal({ command: c.command, cwd: dir, env, timeoutMs: limit })
       : (await runIsolated({ command: c.command, projectRoot, suiteDir: dir, env, timeoutMs: limit })).r;
