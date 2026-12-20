@@ -224,6 +224,19 @@ test("controllo t171-44: git() host senza neutralizzazione e ripulisce l'env age
   assert.match(ua, /safe\.directory/, "toplevel deve aggirare dubious ownership mirato");
 });
 
+test("merge main: checkout worktree senza filter smudge, repair senza .git, hooks senza rm cieco", () => {
+  const box = read("src/box.mjs");
+  assert.match(box, /worktree", "add", "--no-checkout"/, "createBoxWorktree deve creare senza checkout (config bare manomessa)");
+  assert.match(box, /filter\.\*\.smudge=cat/, "il checkout deve azzerare i filtri smudge a nome libero");
+  const rep = box.slice(box.indexOf("export async function repairPermissions"));
+  assert.match(rep, /! -path '\*\/\.git\/\*'.*! -name \.git/, "repairPermissions non deve riaprire i .git dei worktree (furto token)");
+  assert.doesNotMatch(box, /rm -rf \"$\{repo\}\/hooks\" && mkdir/, "repoLockScript non deve fare rm -rf cieco su hooks");
+  assert.match(box, /! -L \"\$\{repo\}\/hooks\"/, "hooks va rimosso solo se directory vera, non symlink");
+  const gitSrc = read("src/git.mjs");
+  assert.match(gitSrc, /worktree", "add", "--no-checkout"/, "createWorktree host deve creare senza checkout");
+  assert.match(gitSrc, /filter\.\*\.smudge=cat/, "createWorktree host deve azzerare i filtri smudge nel checkout");
+});
+
 test("e2e reale ripetibile: nome worktree unico per giro e cleanup in finally", () => {
   const src = read("test/box-real.test.mjs");
   assert.doesNotMatch(src, /"t-e2e-real"/, "niente worktree fisso: al secondo giro collide");

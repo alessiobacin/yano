@@ -56,7 +56,10 @@ export function createWorktree(project, id) {
   const current = fs.existsSync(exclude) ? fs.readFileSync(exclude, "utf8") : "";
   const missing = [".yano/", ".playwright-cli/", "*.tsbuildinfo"].filter((l) => !current.split("\n").includes(l));
   if (missing.length) fs.appendFileSync(exclude, `\n${missing.join("\n")}\n`);
-  git(root, "worktree", "add", "-b", `yano/${id}`, worktree);
+  // --no-checkout + checkout col filtro smudge azzerato: un filter.*.smudge piantato nella config
+  // condivisa non deve eseguire codice al checkout (stesso vettore di box.mjs createBoxWorktree).
+  git(root, "worktree", "add", "--no-checkout", "-b", `yano/${id}`, worktree);
+  git(worktree, "-c", "filter.*.smudge=cat", "checkout", "-q", "-f", "HEAD");
   return { root, base, worktree, branch: `yano/${id}` };
 }
 

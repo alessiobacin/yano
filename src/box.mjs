@@ -169,7 +169,7 @@ async function configure(team, secrets) {
   await writeFile(team, `${AGENT_DIR}/caveman.json`, JSON.stringify({ defaultLevel: "full", showStatus: true }));
 }
 
-// Case, .gitconfig e permessi dei volumi di ogni agente: idempotente, a ogni avvio.
+// Case, .gitconfig e permessi dei volumi di ogni agente: idempotente, a ogni avvio (la passata ricorsiva su /work una volta sola).
 // Gira in un container usa-e-getta con le capability predefinite di Docker: il container degli
 // agenti resta senza capability (--cap-drop ALL), dove un `docker exec --user 0` non potrebbe
 // né fare chown (manca CAP_CHOWN) né toccare i file degli altri utenti (manca CAP_DAC_OVERRIDE).
@@ -223,7 +223,15 @@ chmod 644 /home/node/.gitconfig
 export const provisionArgs = (team) => ["run", "--rm", "--user", "0",
   "-v", `${boxName(team)}-work:/work`, "-v", `${boxName(team)}-home:/home/node`,
   imageTag(team), "sh", "-c", PROVISION];
-export const provisionAgents = (team) => docker(provisionArgs(team));
+// Con un tetto di tempo e un nome: un container usa-e-getta senza nome sopravvive al timeout del client
+// docker e il motore resterebbe ad aspettarlo (20/12: oltre un'ora di motore fermo).
+export const provisionAgents = async (team, { timeoutMs = Number(process.env.YANO_PROVISION_TIMEOUT_MS || 15 * 60_000) } = {}) => {
+  const name = `${boxName(team)}-provision`;
+  await tryDocker(["rm", "-f", name]);
+  const [, , ...rest] = provisionArgs(team);
+  try { return await docker(["run", "--rm", "--name", name, ...rest], { timeout: timeoutMs }); }
+  catch (err) { await tryDocker(["rm", "-f", name]); throw err; }
+};
 
 // Container acceso e aggiornato. Se ci sono agenti al lavoro l'aggiornamento aspetta.
 export async function ensureBox(team, { log = console.log, build = true, busy } = {}) {
@@ -278,7 +286,9 @@ export const repoLockScript = (repo, worktree = null, uid = null) => [
   worktree && uid ? `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); case "$gd" in /work/repos/*/worktrees/*) chown -R ${uid}:agents "${worktree}" "$gd" ;; *) echo "gitdir non valida: $gd" >&2; exit 1;; esac` : null,
   `chmod 2775 "${repo}/logs/refs/heads"`,
   `chmod 644 "${repo}/config"`,
-  `rm -rf "${repo}/hooks" && mkdir -p "${repo}/hooks" && chmod 755 "${repo}/hooks"`,
+  // hooks: mai rm -rf cieco (un entry hooks piantato da un agente potrebbe essere un symlink a entry altrui):
+  // si rimuove solo se è una directory vera; altrimenti si lascia e mkdir -p è no-op/stato esistente.
+  `if [ -d "${repo}/hooks" ] && [ ! -L "${repo}/hooks" ]; then rm -rf "${repo}/hooks"; mkdir -p "${repo}/hooks"; chmod 755 "${repo}/hooks"; fi`,
 ].filter(Boolean).join(" && ");
 const LOCK_REPO = repoLockScript("$1");
 export const lockRepoArgs = (repo) => ["sh", "-c", repoLockScript(repo), "sh", repo];
@@ -358,7 +368,10 @@ export async function createBoxWorktree(team, project, id) {
   // Un task precedente con lo stesso numero lascia spazio a quello nuovo.
   await releaseWorktree(team, task.worktree);
   await tryDocker(["exec", boxName(team), "git", "-C", repo, "worktree", "remove", "--force", task.worktree]);
-  await exec(team, ["git", "-C", repo, "worktree", "add", "-q", "-B", task.branch, task.worktree, base]);
+  // --no-checkout + checkout col filtro smudge azzerato: git() host (bare repo condiviso, config manomessa:
+  // filter.*.smudge piantato) non deve eseguire driver al checkout; la config si sanifica all'handoff.
+  await exec(team, ["git", "-C", repo, "worktree", "add", "--no-checkout", "-q", "-B", task.branch, task.worktree, base]);
+  await exec(team, ["git", "-C", task.worktree, "-c", "filter.*.smudge=cat", "checkout", "-q", "-f", "HEAD"]);
   // worktree nato adesso come node: resta di node finché daemon non lo passa all'agente (spawn).
   await prepareRepo(team, repo, task.worktree);
   return { root, base, worktree: task.worktree, branch: task.branch };
@@ -419,4 +432,51 @@ for sig in TERM KILL; do
 done
 `;
 // match: "t3\\.qa$" un agente, "t3\\." tutti quelli del task.
-export const killAgents = (team, match) => tryDocker(["exec", boxName(team), "sh", "-c", KILL, "sh", match]);
+// Ogni agente ha il suo uid e gruppo 2000: un exec come node (1000) non può né leggere l'ambiente né fermare i loro
+// processi, quindi la pulizia non faceva nulla e ogni rilancio lasciava una copia viva nel container (11 reviewer di
+// t173 che si rubavano il collegamento MQTT, 20/12). Si esegue una volta per ogni uid del team, con gid 2000 (altrimenti
+// /proc/<pid>/environ resta illeggibile anche allo stesso uid), più una come node per i processi senza utente proprio.
+export const killArgs = (team, match, uid = null) => ["exec", ...(uid ? ["--user", `${uid}:2000`] : []), boxName(team), "sh", "-c", KILL, "sh", match];
+export const killAgents = async (team, match) => {
+  let uids = [];
+  try { uids = agentUids(team); } catch { uids = []; }
+  const results = [];
+  for (const uid of [null, ...uids]) results.push(await tryDocker(killArgs(team, match, uid)));
+  return results[0];
+};
+
+// Supervisione (20/12): i processi pi-bolt degli agenti, uno per riga "pid agente avvio", letti come l'uid di ciascun agente
+// (con gruppo 2000: altrimenti /proc/<pid>/environ resta illeggibile). Servono a trovare le copie duplicate.
+const PROCS = `for p in /proc/[0-9]*; do
+  c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null)
+  case "$c" in pi-bolt*) a=$(tr '\\0' '\\n' < $p/environ 2>/dev/null | sed -n 's/^YANO_AGENT=//p'); s=$(awk '{print $22}' $p/stat 2>/dev/null); echo "\${p#/proc/} $a $s";; esac
+done`;
+export async function agentProcs(team) {
+  const out = [];
+  for (const uid of agentUids(team)) {
+    const r = await tryDocker(["exec", "--user", `${uid}:2000`, boxName(team), "sh", "-c", PROCS]);
+    if (r.status !== 0) continue;
+    for (const line of String(r.stdout ?? "").split("\n")) {
+      const [pid, agent, start] = line.trim().split(/\s+/);
+      if (/^\d+$/.test(pid ?? "") && /^t\d+\.\w+/.test(agent ?? "") && /^\d+$/.test(start ?? "")) out.push({ uid, pid: Number(pid), agent: agent || "", start: start ?? "0" });
+    }
+  }
+  return out;
+}
+// Ferma i processi indicati e i loro figli (server MCP, dev server), come l'uid che li possiede.
+const STOP = `kids() { for q in /proc/[0-9]*; do pp=$(awk '{print $4}' $q/stat 2>/dev/null); [ "$pp" = "$1" ] && { kids \${q#/proc/}; echo \${q#/proc/}; }; done; }
+for pid in "$@"; do for k in $(kids $pid) $pid; do kill -TERM $k 2>/dev/null; done; done; sleep 2
+for pid in "$@"; do for k in $(kids $pid) $pid; do kill -KILL $k 2>/dev/null; done; done; true`;
+export const stopProcs = (team, uid, pids) => tryDocker(["exec", "--user", `${uid}:2000`, boxName(team), "sh", "-c", STOP, "sh", ...pids.map(String)]);
+// Permessi: i file creati dagli agenti (uid proprio, gruppo 2000) devono essere scrivibili dal motore (node). Con node nel gruppo agents
+// (immagine dal 20/12) basta g+rwX; finché il container è vecchio serve anche o+rwX. Si lavora come proprietario di ogni file.
+export async function repairPermissions(team, taskId) {
+  const paths = ["/work/repos", ...(taskId ? [`/work/tasks/${taskId}`] : [])].join(" ");
+  let ok = 0;
+  for (const uid of agentUids(team)) {
+    // Escluso il .git dei worktree: g/o+rwX riaprirebbe .git/config dei fratelli (furto token t171).
+    const r = await tryDocker(["exec", "--user", `${uid}:2000`, boxName(team), "sh", "-c", `find ${paths} -user ${uid} ! -type l ! -path '*/.git/*' ! -name .git -exec chmod g+rwX,o+rwX {} + 2>/dev/null; true`]);
+    if (r.status === 0) ok += 1;
+  }
+  return ok;
+}

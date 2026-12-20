@@ -21,6 +21,9 @@ import * as notify from "../src/notify.mjs";
 import * as whatsapp from "../src/whatsapp.mjs";
 import * as mcp from "../src/mcp.mjs";
 import * as pendingApi from "../src/pending.mjs";
+import * as supervisionApi from "../src/supervision.mjs";
+import * as mcptoolsApi from "../src/mcptools.mjs";
+import * as apitoolsApi from "../src/apitools.mjs";
 import * as statuspage from "../src/statuspage.mjs";
 import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
@@ -166,6 +169,9 @@ yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
 yano mcp key add <nome> [--team <team>] | yano mcp key rm <nome>
 yano code-mcp                server MCP stdio del grafo del codice (omni-memory, sola lettura)
 yano pending [--json] [--telegram]   cosa aspetta te, con il comando da lanciare
+yano supervisione [--json]           situazione dei team in una riga, con blocchi e cause (senza modello)
+yano api add <segreto> <openapi.json> [--team t] | list [--team t] [--json] | search <testo> [--team t] [--limit n]   API come catalogo per gli agenti (specifica OpenAPI 3 in JSON)
+yano mcptools [--json] [--since ore] modalità MCP e profili per agente, uso degli strumenti MCP (default ultime 24 ore)
 yano page                    pagina di stato: accesa/spenta, indirizzo, chiavi
 yano page key add <nome> | yano page key rm <nome>
 yano page serve [--port N] [--host 127.0.0.1]   primo piano (QA e prove)
@@ -1792,6 +1798,64 @@ function pageArgs(list) {
   return { port, host: values["--host"] };
 }
 
+function apiCommand(...rest) {
+  const { values, positional } = splitArgs(rest, SPECS.api);
+  const [sub, a, b] = positional;
+  const team = values["--team"] ?? "dev";
+  if (!existsTeam(team)) throw new Error(`team sconosciuto: ${team}`);
+  const dir = path.join(teamDir(team), "apis");
+  if (sub === "add") {
+    if (!a || !b) throw new Error("uso: yano api add <segreto> <openapi.json> [--team t]");
+    if (!/^[A-Za-z0-9_-]+$/.test(a)) throw new Error("il nome del segreto ha solo lettere, cifre, - e _");
+    const spec = JSON.parse(fs.readFileSync(b, "utf8"));
+    const { ops, hash } = apitoolsApi.operationsFrom(spec, a);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${a}.json`), JSON.stringify(spec));
+    console.log(`${a}: ${ops.length} operazioni (impronta ${hash}) in ${path.join(dir, a + ".json")}\nIl segreto "${a}" deve esistere in cassaforte, di tipo api e concesso al team (yano server).`);
+    return;
+  }
+  const cat = apitoolsApi.loadCatalog(dir);
+  if (sub === "list") {
+    if (values["--json"]) return console.log(JSON.stringify({ team, apis: cat.bySecret, problems: cat.problems }, null, 2));
+    for (const [k, v] of Object.entries(cat.bySecret)) console.log(`  ${k.padEnd(20)} ${String(v.operations).padStart(5)} operazioni  ${v.hash}`);
+    for (const p of cat.problems) console.log(`  ! ${p}`);
+    if (!Object.keys(cat.bySecret).length) console.log(`Nessuna API nel team ${team}. Aggiungi: yano api add <segreto> <openapi.json>`);
+    return;
+  }
+  if (sub === "search") {
+    if (!a) throw new Error("uso: yano api search <testo> [--team t] [--limit n]");
+    const hits = apitoolsApi.search(cat.ops, a, { limit: Number(values["--limit"] ?? 5) });
+    return console.log(hits.length ? hits.map(apitoolsApi.line).join("\n") : "Nessuna operazione trovata.");
+  }
+  throw new Error("uso: yano api add|list|search");
+}
+
+function mcptoolsCommand(...rest) {
+  const { values } = splitArgs(rest, SPECS.mcptools);
+  const hours = Number(values["--since"] ?? 24);
+  if (!Number.isFinite(hours) || hours <= 0) throw new Error("--since: un numero di ore maggiore di zero");
+  const agents = [];
+  for (const team of listTeams().map((t) => t.name)) {
+    for (const [role, a] of Object.entries(loadTeam(team).agents ?? {})) {
+      const policy = mcptoolsApi.normalizePolicy(a.mcpPolicy);
+      agents.push({ agent: `${team}/${role}`, mode: mcptoolsApi.normalizeMode(a.mcpMode ?? process.env.YANO_MCP_MODE), servers: Object.keys(a.mcp ?? {}), policy: policy ? { allow: policy.allow.length, deny: policy.deny.length, approve: policy.approve.length } : null });
+    }
+  }
+  const usage = mcptoolsApi.summarize(mcptoolsApi.readUsage(mcptoolsApi.USAGE_FILE(HOME), { since: Date.now() - hours * 3_600_000 }));
+  if (values["--json"]) return console.log(JSON.stringify({ since: `${hours}h`, note: "token = stima locale (caratteri/4), non token fatturati", agents, usage }, null, 2));
+  console.log("Agenti con MCP (modalità: classic = tutti gli schemi nel prompt, progressive = tool_search, code = codemode)");
+  for (const a of agents.filter((x) => x.servers.length)) console.log(`  ${a.agent.padEnd(28)} ${a.mode.padEnd(12)} ${a.servers.join(", ")}${a.policy ? `  profilo: consentiti ${a.policy.allow}, vietati ${a.policy.deny}, con approvazione ${a.policy.approve}` : ""}`);
+  console.log(`\nUso nelle ultime ${hours} ore: ${usage.calls} chiamate, ~${usage.tokensEst} token restituiti al modello (stima locale)`);
+  for (const [k, v] of Object.entries(usage.byServer)) console.log(`  server ${k.padEnd(16)} ${String(v.calls).padStart(5)} chiamate  ${v.errors} errori  ${v.denied} negate  ${v.avgMs} ms medi  ~${v.tokensEst} token`);
+  for (const [k, v] of Object.entries(usage.byAgent)) console.log(`  agente ${k.padEnd(18)} ${String(v.calls).padStart(5)} chiamate  ${v.viaCode} da codemode  ~${v.tokensEst} token`);
+}
+
+function supervisioneCommand(...rest) {
+  const { values } = splitArgs(rest, SPECS.supervisione);
+  const d = supervisionApi.digest(supervisionApi.loadTasks(), { now: Date.now() });
+  console.log(values["--json"] ? JSON.stringify(d, null, 2) : supervisionApi.render(d));
+}
+
 function pendingCommand(...rest) {
   const { values } = splitArgs(rest, SPECS.pending);
   const data = pendingApi.collect();
@@ -1982,6 +2046,9 @@ try {
   else if (cmd === "parity") await parityCommand(...args);
   else if (cmd === "mcp") mcpCommand(...args);
   else if (cmd === "pending") await pendingCommand(...args);
+  else if (cmd === "supervisione") supervisioneCommand(...args);
+  else if (cmd === "mcptools") mcptoolsCommand(...args);
+  else if (cmd === "api") apiCommand(...args);
   else if (cmd === "page") await pageCommand(...args);
   else if (cmd === "memory") await memoryCommand(...args);
   else if (cmd === "code-mcp") startCodeMcp();

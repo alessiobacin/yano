@@ -20,6 +20,10 @@ export default async function (pi: ExtensionAPI) {
   const { createReadGuard, shortenGrep } = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "readguard.mjs")).href);
   const readGuard = createReadGuard();
   const readNotes = new Map<string, string>();
+  const mcptools = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "mcptools.mjs")).href);
+  const mcpPolicy = (() => { try { return process.env.YANO_MCP_POLICY ? JSON.parse(process.env.YANO_MCP_POLICY) : null; } catch { return null; } })();
+  const mcpStarted = new Map<string, number>();
+  const mcpDenied = new Set<string>();
   const memoryApi = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "memory.mjs")).href);
   // llmProxy ritrova la cache dei prompt solo con una sessione stabile: quella del passo pi.
   // Una volta per richiesta; i tentativi successivi riusano gli stessi header.
@@ -121,6 +125,22 @@ export default async function (pi: ExtensionAPI) {
 
   // Le immagini dentro il risultato di uno strumento non arrivano al modello: si allegano in un messaggio.
   pi.on("tool_result", async (event: any) => {
+    if (String(event.toolName).startsWith("mcp__")) {
+      // Metrica (solo misure) e tetto sul risultato. Le chiamate fatte da uno script codemode ricevono il risultato intero.
+      const started = mcpStarted.get(event.toolCallId);
+      mcpStarted.delete(event.toolCallId);
+      const denied = mcpDenied.delete(event.toolCallId);
+      const via = event.parentToolCallId ? "code" : "direct";
+      if (!denied && client?.connected) {
+        const record = mcptools.usageRecord({ agent: me, toolName: event.toolName, ms: started ? Date.now() - started : 0, content: event.content, isError: event.isError, via });
+        call({ op: "mcpUsage", record }).catch(() => {});
+      }
+      if (!event.parentToolCallId) {
+        const out = (event.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
+        const capped = mcptools.capResult(out, { max: mcptools.maxOutput(), save: (full: string) => saveFull(full, { toolCallId: event.toolCallId })?.file ?? null });
+        if (capped !== null) return { content: [...(event.content ?? []).filter((c: any) => c.type !== "text"), { type: "text" as const, text: capped }] };
+      }
+    }
     if (toolguard.shouldTell(event.toolCallId)) {
       // Il comando è stato chiuso da noi: l'agente deve sapere perché e cosa fare.
       const d = toolguard.detail(event.toolCallId) ?? { limitMs: toolguard.limitMs, command: "" };
@@ -337,6 +357,8 @@ export default async function (pi: ExtensionAPI) {
         say(`[avviso yano] il motore è fermo: aspettano te ${(m.queueIds ?? []).join(", ")}.\nLeggi yano_queue list e riferisci a ${owner} cosa aspetta e perché, con il comando: ${m.command}. Non rilasciare né togliere voci tu: lo decide lui.`);
       } else if (m.type === "notify" && m.event === "queue_stopped") {
         say(`[avviso yano] la voce ${m.queueId} "${m.title}" non parte: ${m.reason}\nLeggi yano_queue list e spiega a ${owner} cosa serve per farla ripartire. Non togliere la voce di tua iniziativa.`);
+      } else if (m.type === "notify" && m.event === "supervision") {
+        say(`[situazione yano, ogni ora] anomalie che durano e che il motore non sa riparare da solo: ${m.reason}\nPer ognuna: yano_status e yano_retry con indicazioni nuove; interpella ${owner} solo se serve una decisione sua. NON creare task per cause di infrastruttura (permessi, container, immagini, copie duplicate): le ripara il motore, e un task in più è un doppione.`);
       } else if (m.type === "notify" && m.event === "queue_resumed") {
         say(`[avviso yano] la voce ${m.queueId} "${m.title}" è ripartita (${m.status}).`);
       } else if (m.type === "notify" && m.event === "whatsapp_limit") {
@@ -489,6 +511,22 @@ export default async function (pi: ExtensionAPI) {
         ? `Negato: chi ha chiesto il lavoro non autorizza questo comando (${why}). Trova un'altra strada.`
         : `Fermato: ${why}. Serve l'autorizzazione di chi ha chiesto il lavoro. Consegna con verdict "needs_user" spiegando il comando, cosa si perderebbe e l'alternativa.`;
     };
+    // Permessi MCP del profilo dell'agente (anche per le chiamate dentro uno script codemode: passano di qui).
+    // L'identità è quella dell'agente avviato dal motore (YANO_AGENT), non un campo del modello.
+    pi.on("tool_call", async (event: any) => {
+      if (!String(event.toolName).startsWith("mcp__")) return;
+      mcpStarted.set(event.toolCallId, Date.now());
+      const g = mcptools.gate(mcpPolicy, event);
+      if (!g) return;
+      if (g.block) {
+        mcpDenied.add(event.toolCallId);
+        if (client?.connected) call({ op: "mcpUsage", record: mcptools.usageRecord({ agent: me, toolName: event.toolName, content: [], isError: true, via: event.parentToolCallId ? "code" : "direct", decision: "deny" }) }).catch(() => {});
+        return { block: true, reason: g.reason };
+      }
+      const server = g.approve.id.split(".")[0];
+      const reason = await refuse(server, `MCP ${g.approve.id} ${g.approve.args}`, g.approve.reason);
+      if (reason) { mcpDenied.add(event.toolCallId); return { block: true, reason }; }
+    });
     // Il bash locale non deve diventare una scorciatoia: niente ssh diretto, niente gestore segreti.
     pi.on("tool_call", async (event: any) => {
       // Le eccezioni alla scansione le approva l'utente: nessuno strumento le scrive, a nessun percorso.
@@ -600,6 +638,61 @@ export default async function (pi: ExtensionAPI) {
         return text(show(raw));
       },
     });
+
+    // API come fonte del catalogo: l'agente cerca, descrive e chiama le operazioni di una specifica OpenAPI
+    // senza averne gli schemi nel prompt. La chiamata passa dal broker (chiave, origine fissa, approvazioni).
+    if (process.env.YANO_API_SPECS) {
+      const apitools = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "apitools.mjs")).href);
+      const catalog = apitools.loadCatalog(process.env.YANO_API_SPECS);
+      if (catalog.ops.length) {
+        const tools = apitools.createApiTools({
+          catalog,
+          policy: mcpPolicy,
+          usable: async () => {
+            const { text: t } = await api("/v1/secrets");
+            return new Set(JSON.parse(t).secrets.filter((s: any) => s.usable).map((s: any) => s.name));
+          },
+          broker: async (secret: string, req: any, command: string) => {
+            const { text: raw } = await approved("/v1/http", secret, { secret, taskId, ...req }, command);
+            return JSON.parse(raw);
+          },
+          refuse,
+          command: (req: any) => classify.httpCommand(req),
+          record: (r: any) => { call({ op: "mcpUsage", record: r }).catch(() => {}); },
+          save: (full: string, id: string) => saveFull(full, { toolCallId: id })?.file ?? null,
+          max: mcptools.maxOutput(),
+        });
+        const wrap = (fn: any) => async (id: string, p: any) => text(await fn(p ?? {}, { toolCallId: id }));
+        pi.registerTool({
+          name: "yano_api_search",
+          label: "yano api search",
+          description: `Cerca operazioni nelle API registrate (${Object.keys(catalog.bySecret).join(", ")}) per parole chiave. Non ne conosci gli schemi: cerca, poi descrivi, poi chiama`,
+          parameters: Type.Object({
+            query: Type.String({ description: "cosa vuoi fare, in poche parole (es. rimborsa un pagamento)" }),
+            secret: Type.Optional(Type.String({ description: "limita a una API" })),
+            limit: Type.Optional(Type.Number({ description: "massimo risultati, predefinito 5" })),
+          }),
+          execute: wrap(tools.search),
+        });
+        pi.registerTool({
+          name: "yano_api_describe",
+          label: "yano api describe",
+          description: "Descrive un'operazione trovata con yano_api_search: argomenti, corpo e risposte",
+          parameters: Type.Object({ id: Type.String({ description: "identificatore segreto.operazione" }) }),
+          execute: wrap(tools.describe),
+        });
+        pi.registerTool({
+          name: "yano_api_call",
+          label: "yano api call",
+          description: "Chiama un'operazione già descritta. args ha i nomi degli argomenti, il corpo sta in args.body. Le operazioni che possono pagare o cancellare richiedono l'autorizzazione di chi ha chiesto il lavoro",
+          parameters: Type.Object({
+            id: Type.String({ description: "identificatore segreto.operazione" }),
+            args: Type.Optional(Type.Object({}, { additionalProperties: true, description: "oggetto con gli argomenti descritti" })),
+          }),
+          execute: wrap(tools.call),
+        });
+      }
+    }
 
     pi.registerTool({
       name: "yano_db",
