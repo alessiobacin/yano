@@ -1,0 +1,305 @@
+// Daemon limits (t140-B): tick blocca su tetto e notifica una volta per livello;
+// limitsGrant/limitsAnswer sono host-only (fuori TEAM_OPS), `by` viene sempre
+// sovrascritto dal daemon, e gli errori engine non mutano il task su disco.
+// MQTT e daemon veri; broker, herdr e health finti; HOME temporaneo.
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createServer } from "node:net";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-daemon-limits-"));
+process.env.YANO_HOME = path.join(tmp, "home");
+delete process.env.YANO_TOPICS;
+process.env.YANO_WORK = path.join(tmp, "work");
+fs.mkdirSync(process.env.YANO_HOME, { recursive: true });
+const config = JSON.parse(fs.readFileSync(path.join(root, "config", "limits.json"), "utf8"));
+fs.writeFileSync(path.join(process.env.YANO_HOME, "limits.json"), JSON.stringify(config));
+
+const { Aedes } = await import("aedes");
+const aedes = await Aedes.createBroker();
+const server = createServer(aedes.handle);
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.YANO_BROKER = `mqtt://127.0.0.1:${server.address().port}`;
+
+const { startDaemon } = await import("../src/daemon.mjs");
+const { connect, request, T, teamTopics } = await import("../src/bus.mjs");
+const engine = await import("../src/engine.mjs");
+const real = await import("../src/herdr.mjs");
+const envApi = await import("../src/env.mjs");
+
+const raises = [];
+const notifier = { raise: async (key, text) => { raises.push({ key, text }); }, clear: () => {}, keepOnly: () => {}, flush: () => {} };
+const fakeHerdr = { agentCommand: real.agentCommand, launchScript: real.launchScript, openTab: () => ({ tab: "w:1" }), closeTab: () => {}, alert: () => {}, ensureWorkspaces: () => {}, panes: () => [] };
+const ok = async () => ({ name: "x", ok: true });
+const health = { checkBroker: ok, checkLlm: ok, checkTeam: async () => [], checkAll: async () => [], report: () => "", startBroker: async () => {} };
+const daemon = startDaemon({
+  tests: { sandbox: false }, boxed: () => false, herdr: fakeHerdr, health,
+  deliver: async () => {}, log: () => {}, graceMs: 0, tickMs: 0, notifier,
+  watch: { idleMs: 0, nudgeEveryMs: 0, maxNudges: 0, maxRestarts: 0 },
+});
+
+const clients = [];
+const newClient = async () => {
+  const c = connect({ reconnectPeriod: 0 });
+  clients.push(c);
+  await new Promise((r) => c.once("connect", r));
+  return c;
+};
+const client = await newClient();
+await new Promise((r) => setTimeout(r, 100));
+
+const call = async (msg) => request(client, { ...msg }, 10_000);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Task seedato nella mappa viva del daemon (come lo creerebbe engine al boot).
+const playbook = {
+  id: "limits-prova", title: "Prova daemon limits",
+  steps: [{ id: "backend", role: "backend", needs: [] }],
+};
+function seedTask(id) {
+  const { task } = engine.createTask(structuredClone(playbook), { id, project: root, team: "dev", title: "Prova" });
+  task.title = "Prova daemon limits";
+  daemon.tasks.set(id, task);
+  return task;
+}
+const readDisk = (id) => JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, "tasks", `${id}.json`), "utf8"));
+const blockedWithUsage = (task, input) => {
+  const a = task.assignments.backend;
+  assert.ok(a, "serve un incarico backend attivo");
+  const r = engine.submit(task, "backend", { assignmentId: a.id, verdict: "stalled", summary: "ancora al lavoro", usage: { input }, blockedKind: "cap" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+};
+
+after(async () => {
+  await daemon.stop();
+  for (const c of clients) c.end(true);
+  await new Promise((r) => server.close(r));
+  aedes.close();
+  // I successori split/postpone creano worktree veri nel repo di questo worktree
+  // di progetto: senza pulizia il rerun fallisce per branch già esistente.
+  const { execFileSync } = await import("node:child_process");
+  for (const id of ["t9014-followup-1", "t9014-followup-2", "t9015-followup-1"]) {
+    try { execFileSync("git", ["worktree", "remove", "--force", path.join(root, ".yano", "worktrees", id)], { cwd: root, stdio: "ignore" }); } catch { /* già via */ }
+    try { execFileSync("git", ["branch", "-D", `yano/${id}`], { cwd: root, stdio: "ignore" }); } catch { /* già via */ }
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("consumptionTick oltre il tetto L0: blocco limits L1, una notifica, tick idempotente", async () => {
+  const task = seedTask("t9001");
+  blockedWithUsage(task, 8_500_000); // oltre L0 stepTokens (8M), sotto L1 (12M)
+  raises.length = 0;
+  daemon.consumptionTick();
+  const step = task.steps.backend;
+  assert.equal(step.blockedBy?.kind, "limits");
+  assert.equal(task.pending?.kind, "limits");
+  assert.equal(task.pending?.level, 1);
+  assert.equal(task.status, "waiting_decision");
+  const mine = raises.filter((r) => r.key.includes("limits:"));
+  assert.equal(mine.length, 1, JSON.stringify(raises));
+  assert.match(mine[0].text, /L1|livello 1/i);
+  daemon.consumptionTick();
+  assert.equal(raises.filter((r) => r.key.includes("limits:")).length, 1, "secondo tick: nessuna notifica nuova per lo stesso livello");
+});
+
+test("limitsGrant a L2: by sempre orchestrator, payload ignorato, ledger su disco", async () => {
+  const task = seedTask("t9020");
+  blockedWithUsage(task, 13_000_000); // oltre L1 12M, sotto L2 16M: il tick apre L2
+  daemon.consumptionTick();
+  assert.equal(task.pending?.level, 2);
+  const r = await call({ op: "limitsGrant", taskId: "t9020", level: 2, field: "stepTokens", why: "chiude il task", by: "falso" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.data.grant.by, "orchestrator", "L2: by = orchestrator, payload ignorato");
+  assert.equal(r.data.grant.level, 2);
+  assert.equal(task.grants.length, 1);
+  assert.equal(readDisk("t9020").grants.length, 1, "ledger salvato su disco dopo il successo");
+});
+
+test("limitsAnswer grant a L2 rifiutato con LIMIT_ROLE_MISMATCH, senza save", async () => {
+  const task = seedTask("t9002");
+  blockedWithUsage(task, 13_000_000); // oltre L1 (12M): tick apre L2
+  daemon.consumptionTick();
+  assert.equal(task.pending?.level, 2);
+  const before = readDisk("t9002");
+  const r = await call({ op: "limitsAnswer", taskId: "t9002", action: "grant", field: "stepTokens", why: "chiude", by: "falso" });
+  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.match(r.error, /LIMIT_ROLE_MISMATCH/);
+  assert.equal(task.grants, undefined);
+  assert.deepEqual(readDisk("t9002"), before, "errore: nessuna scrittura su disco");
+});
+
+test("taskId ignoto: TASK_NOT_FOUND per limitsGrant e limitsAnswer", async () => {
+  const g = await call({ op: "limitsGrant", taskId: "tinesistente", level: 2, field: "stepTokens", why: "chiude" });
+  assert.equal(g.ok, false);
+  assert.match(g.error, /TASK_NOT_FOUND/);
+  const a = await call({ op: "limitsAnswer", taskId: "tinesistente", action: "grant", field: "stepTokens", why: "chiude" });
+  assert.equal(a.ok, false);
+  assert.match(a.error, /TASK_NOT_FOUND/);
+});
+
+test("un team in container non può eseguire limitsGrant/limitsAnswer", async () => {
+  const teamClient = await newClient();
+  const ask = async (msg) => {
+    const reqId = `team-limits-${Math.random().toString(36).slice(2)}`;
+    await teamClient.subscribeAsync(`${teamTopics("dev")}/replies/${reqId}`);
+    const answer = new Promise((r) => teamClient.on("message", (t, p) => t.endsWith(`/${reqId}`) && r(JSON.parse(p))));
+    await teamClient.send(`${teamTopics("dev")}/engine/inbox`, { ...msg, reqId });
+    return answer;
+  };
+  for (const msg of [
+    { op: "limitsGrant", taskId: "t9001", level: 2, field: "stepTokens", why: "chiude" },
+    { op: "limitsAnswer", taskId: "t9001", action: "grant", field: "stepTokens", why: "chiude" },
+  ]) {
+    const r = await ask(msg);
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.match(r.error, /non può eseguire/, JSON.stringify(r));
+  }
+  await sleep(50);
+});
+
+test("limitsAnswer risume a L3 solo utente: by = owner, sblocca il passo", async () => {
+  const task = seedTask("t9003");
+  blockedWithUsage(task, 17_000_000); // oltre L2 (16M), sotto L3 (20M): tick apre L3
+  daemon.consumptionTick();
+  assert.equal(task.pending?.level, 3);
+  assert.equal(task.status, "waiting_user");
+  const r = await call({ op: "limitsAnswer", taskId: "t9003", action: "grant", field: "stepTokens", why: "finisci tu", by: "falso" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.data.grant.by, envOwner(), "L3: by = identità del canale host, payload ignorato");
+  assert.equal(r.data.grant.level, 3);
+  assert.notEqual(task.steps.backend.status, "blocked");
+  assert.equal(readDisk("t9003").grants.length, 1);
+});
+
+function envOwner() {
+  return envApi.owner();
+}
+
+// --- Difetti review t160-11: coperture che fallivano prima della correzione ---
+
+const playbookLead = {
+  id: "limits-prova", title: "Prova daemon limits",
+  escalateTo: "cto",
+  steps: [
+    { id: "backend", role: "backend", needs: [] },
+    { id: "arch", role: "architect", needs: ["backend"] },
+  ],
+};
+function seedLead(id) {
+  const { task } = engine.createTask(structuredClone(playbookLead), { id, project: root, team: "dev", title: "Prova" });
+  task.title = "Prova daemon limits";
+  daemon.tasks.set(id, task);
+  return task;
+}
+const blockedStepWithUsage = (task, stepId, role, input) => {
+  const a = task.assignments[role];
+  assert.ok(a, `serve un incarico ${role} attivo`);
+  const r = engine.submit(task, role, { assignmentId: a.id, verdict: "stalled", summary: "ancora al lavoro", usage: { input }, blockedKind: "cap" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.steps[stepId].status, "blocked");
+};
+
+test("tick: passo architect a 13M è sotto il suo tetto 16M (override ruolo) — nessun pending ne' blocco", async () => {
+  const task = seedLead("t9010");
+  // backend finisce: solo allora nasce l'incarico architect
+  {
+    const a = task.assignments.backend;
+    assert.ok(a);
+    const r = engine.submit(task, "backend", { assignmentId: a.id, verdict: "done", summary: "fatto", usage: { input: 100 } });
+    assert.equal(r.ok, true, JSON.stringify(r));
+  }
+  blockedStepWithUsage(task, "arch", "architect", 13_000_000);
+  const before = structuredClone(task);
+  raises.length = 0;
+  daemon.consumptionTick();
+  assert.equal(task.steps.arch.blockedBy?.kind, "cap", "il blocco resta cap: il tick non lo promuove a limits");
+  assert.equal((task.limitsPending ?? []).some((p) => p.field === "stepTokens"), false, "nessun pending stepTokens sotto tetto effettivo");
+  assert.equal((raises ?? []).filter((r) => r.key.startsWith(`limits:${task.id}:`)).length, 0, JSON.stringify(raises));
+  assert.deepEqual(structuredClone(task), before, "tick non deve mutare il task");
+});
+
+test("tick: consumo task oltre L0 taskTokens apre pending taskTokens al livello giusto", async () => {
+  const task = seedLead("t9011");
+  // backend bloccato da cap con 15.5M (sopra L0 step 8M: il tick apre il pending del passo);
+  // poi arch chiuso con 15.5M: la somma task è 31M > L0 taskTokens 30M.
+  {
+    const a = task.assignments.backend;
+    assert.ok(a);
+    const r = engine.submit(task, "backend", { assignmentId: a.id, verdict: "done", summary: "fatto", usage: { input: 100 } });
+    assert.equal(r.ok, true, JSON.stringify(r));
+  }
+  blockedStepWithUsage(task, "arch", "architect", 15_500_000);
+  task.steps.backend.usage = { input: 15_500_000, output: 0, inferences: 1 };
+  raises.length = 0;
+  daemon.consumptionTick();
+  const pending = (task.limitsPending ?? []).find((p) => p.field === "taskTokens") ?? (task.pending?.field === "taskTokens" ? task.pending : null);
+  assert.ok(pending, `atteso pending taskTokens: ${JSON.stringify({ pending: task.pending, limitsPending: task.limitsPending })}`);
+  assert.equal(pending.level, 1, "somma 31M > L0 30M → livello atteso 1");
+  assert.match((raises ?? []).map((r) => r.key + r.text).join(" "), /taskTokens|task tokens|tetto|limiti/i);
+});
+
+test("limitsGrant dall'op pubblica rigetta level 1 e 3 prima di engine; level 2 resta l'unica via", async () => {
+  const task = seedTask("t9012");
+  blockedWithUsage(task, 17_000_000);
+  daemon.consumptionTick();
+  assert.equal(task.pending?.level, 3);
+  const before = readDisk("t9012");
+  for (const level of [1, 3]) {
+    const r = await call({ op: "limitsGrant", taskId: "t9012", level, field: "stepTokens", why: "chiude" });
+    assert.equal(r.ok, false, `level ${level}: ${JSON.stringify(r)}`);
+    assert.match(r.error, /LIMIT_ROLE_MISMATCH/, `level ${level}: ${r.error}`);
+  }
+  assert.deepEqual(readDisk("t9012"), before, "rifiuti a livello fuori contratto: nessuna save");
+  assert.equal(task.grants, undefined);
+});
+
+test("limitsAnswer: proposalId inesistente → LIMIT_PROPOSAL_INVALID senza save; sola proposalId grant ok", async () => {
+  const task = seedTask("t9013");
+  blockedWithUsage(task, 17_000_000);
+  daemon.consumptionTick();
+  assert.equal(task.pending?.level, 3);
+  const before = readDisk("t9013");
+  const bad = await call({ op: "limitsAnswer", taskId: "t9013", action: "grant", proposalId: "inesistente" });
+  assert.equal(bad.ok, false, JSON.stringify(bad));
+  assert.match(bad.error, /LIMIT_PROPOSAL_INVALID/, bad.error);
+  assert.deepEqual(readDisk("t9013"), before, "proposal invalida: nessuna save");
+  const good = await call({ op: "limitsAnswer", taskId: "t9013", action: "grant", proposalId: "grant" });
+  assert.equal(good.ok, true, JSON.stringify(good));
+  assert.equal(good.data.grant.by, envOwner());
+  assert.equal(readDisk("t9013").grants.length, 1);
+});
+
+test("limitsAnswer split L3: successori in mappa e su disco, origine cancelled\n", async () => {
+  const task = seedTask("t9014");
+  blockedWithUsage(task, 17_000_000);
+  daemon.consumptionTick();
+  assert.equal(task.pending?.level, 3);
+  const r = await call({ op: "limitsAnswer", taskId: "t9014", action: "split", tasks: [{ title: "Prima metà" }, { title: "Seconda metà" }] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.status, "cancelled");
+  assert.deepEqual(task.followupIds, ["t9014-followup-1", "t9014-followup-2"]);
+  for (const id of task.followupIds) {
+    const succ = daemon.tasks.get(id);
+    assert.ok(succ, `successore ${id} in mappa`);
+    assert.equal(fs.existsSync(path.join(process.env.YANO_HOME, "tasks", `${id}.json`)), true, `successore ${id} su disco`);
+    assert.notEqual(succ.port, task.port, "porta del successore diversa dall'origine");
+    assert.notEqual(succ.status, "cancelled");
+  }
+});
+
+test("limitsAnswer postpone L3: un successore in mappa e su disco", async () => {
+  const task = seedTask("t9015");
+  blockedWithUsage(task, 17_000_000);
+  daemon.consumptionTick();
+  assert.equal(task.pending?.level, 3);
+  const r = await call({ op: "limitsAnswer", taskId: "t9015", action: "postpone", task: { title: "Lo rimando" } });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.status, "cancelled");
+  assert.deepEqual(task.followupIds, ["t9015-followup-1"]);
+  assert.ok(daemon.tasks.get("t9015-followup-1"), "successore in mappa");
+  assert.equal(fs.existsSync(path.join(process.env.YANO_HOME, "tasks", "t9015-followup-1.json")), true);
+});

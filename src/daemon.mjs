@@ -1,5 +1,6 @@
 // Motore yano: unico proprietario dello stato dei task. Nessun LLM.
 import * as consumption from "./consumption.mjs";
+import { limitsConfig, effectiveLimits as limitsEffectiveFn } from "./limits.mjs";
 import fs from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -2325,6 +2326,80 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // Tetti duri sui consumi: chi li supera viene fermato (verdetto stalled), non soltanto segnalato.
   const capped = new Set();
   const orchSamples = [];
+  // Errori del contratto limits: il codice viaggia nel reply e nel messaggio,
+  // così chi chiama distingue TASK_NOT_FOUND dagli altri guasti lato daemon.
+  const limitError = (code, message) => Object.assign(new Error(`${code}: ${message ?? code}`), { code });
+  const limitsConfigSafe = () => {
+    try { return limitsConfig(); } catch (err) { throw limitError("LIMIT_CONFIG_INVALID", err.message); }
+  };
+  const commitDraft = (task, draft) => {
+    for (const k of Object.keys(task)) delete task[k];
+    Object.assign(task, draft);
+  };
+  // Apre (o lascia stare) il pending limits di un passo bloccato per tetto.
+  // Livello = primo gradino che supera l'osservato; una notifica per livello:
+  // la chiave include il livello e il notifier la deduplica finché non scade
+  // il pending con un grant.
+  const openLimits = (task, stepId) => {
+    const step = task?.steps?.[stepId];
+    if (!step || step.status !== "blocked") return false;
+    const kind = step.blockedBy?.kind;
+    if (kind !== "cap" && kind !== "limits") return false;
+    if ((task.limitsPending ?? []).some((p) => p.kind === "limits" && p.step === stepId)) return false;
+    let cfg;
+    try { cfg = limitsConfigSafe(); } catch (err) { log(`limits: ${err.message}`); return false; }
+    // Tetti effettivi per ruolo/team (override da config): un passo architect a 13M non deve
+    // aprire pending col tetto base L0=8M quando il suo tetto effettivo è 16M.
+    const role = task.playbook?.steps?.find((s) => s.id === stepId)?.role;
+    const eff = (levelName) => {
+      try { return limitsEffectiveFn({ level: levelName, role, team: task.team, config: cfg, env: {} }); } catch { return null; }
+    };
+    const observed = consumption.weightedTokens(step.usage ?? {});
+    // taskTokens GROUP: somma di tutti i passi; il livello è il primo gradino che supera il totale.
+    let total = 0;
+    for (const st of Object.values(task.steps ?? {})) if (st?.usage) total += consumption.weightedTokens(st.usage);
+    const pickLevel = (field, value) => {
+      const l0 = eff("L0")?.[field];
+      if (!Number.isFinite(l0) || value <= l0) return 0;
+      for (const [i, name] of ["L1", "L2", "L3"].entries()) {
+        const v = eff(name)?.[field];
+        if (Number.isFinite(v) && value < v) return i + 1;
+      }
+      return 3;
+    };
+    const stepLevel = pickLevel("stepTokens", observed);
+    const taskLevel = pickLevel("taskTokens", total);
+    // GROUP (taskTokens) vince sul passo quando è più urgente: stesso livello o superiore.
+    const useTask = taskLevel > 0 && taskLevel >= stepLevel;
+    const field = useTask ? "taskTokens" : "stepTokens";
+    const level = useTask ? taskLevel : stepLevel;
+    if (!level) return false;
+    const fromV = eff(`L${level - 1}`)?.[field];
+    const ceilV = eff(`L${level}`)?.[field];
+    if (!Number.isFinite(fromV) || !Number.isFinite(ceilV)) return false;
+    const pending = {
+      id: `lim-${task.id}-${stepId}-${field}-${level}`, kind: "limits", field, role, step: stepId,
+      level, round: level - 1, observed: useTask ? total : observed, from: fromV, ceiling: ceilV,
+      question: `Il passo ${stepId} ha superato il tetto ${field === "taskTokens" ? "del task" : "di token"} (livello L${level}): concedere il margine successivo?`,
+      createdAt: new Date().toISOString(),
+      proposals: [
+        { id: "grant", action: "grant", level, field, to: ceilV, amount: ceilV - fromV, why: "Margine configurato", closeTask: false },
+        { id: "split", action: "split", tasks: [{ title: "Parte uno" }, { title: "Parte due" }] },
+        { id: "postpone", action: "postpone", task: { title: "Rimandato" } },
+        { id: "cancel", action: "cancel" },
+      ],
+    };
+    task.limitsPending = [...(task.limitsPending ?? []).filter((p) => p.step !== stepId), pending];
+    if (!task.pending || task.pending.kind === "limits") {
+      task.pending = pending;
+      task.status = level >= 3 ? "waiting_user" : "waiting_decision";
+    }
+    step.blockedBy = { kind: "limits", level, role, field, pending: pending.id };
+    save(task);
+    notifier?.raise(`limits:${task.id}:${stepId}:L${level}`, `yano: ${task.id} passo ${stepId} ha superato il tetto ${field} (livello L${level}), serve una decisione.`);
+    return true;
+  };
+
   const consumptionTick = (now = Date.now()) => {
     const r = consumption.tick({ beats, tasks: tasks.values(), notifier, log, now });
     // Budget orario dell'orchestratore: se lo supera lo fermo e resta spento un'ora (cooldown).
@@ -2366,6 +2441,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       log(`[${task.id}] ${s.role}: ${text}`);
       notifier?.raise(`cap:${a.id}`, `yano: ${s.id} fermato — ${s.why}`);
       void block(task, s.role, a, text, task.tabs?.[s.role], beats.get(s.id), "cap").catch((err) => log(`tetto di consumo: ${err.message}`));
+    }
+    // Passi già fermi per tetto (kind cap) o riaperti dopo un grant: il tick
+    // apre il pending del livello successivo, una notifica per livello.
+    for (const task of tasks.values()) {
+      if (task.status !== "running" && task.status !== "waiting_decision" && task.status !== "waiting_user") continue;
+      for (const stepId of Object.keys(task.steps ?? {})) openLimits(task, stepId);
     }
     return r;
   };
@@ -3346,6 +3427,63 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       await run(task, r.effects);
       return engine.summarize(task);
     },
+    // Grant di margine sui limiti (host-only, fuori TEAM_OPS): `by` è sempre
+    // deciso qui dal livello — L2 l'orchestratore, L3 il proprietario del
+    // canale, L1 il capo (escalateTo, o "lead") — mai dal payload.
+    async limitsGrant({ taskId, level, role, field, to, amount, why, closeTask, pendingId }) {
+      const task = tasks.get(taskId);
+      if (!task) throw limitError("TASK_NOT_FOUND", `task sconosciuto: ${taskId}`);
+      // Contratto: questa op pubblica concede SOLO a L2 (orchestratore). L1 è il
+      // giro interno del capo (stepExtra/orchExtend), L3 solo via limitsAnswer dell'utente:
+      // fuori contratto si chiude qui, prima di toccare engine o disco.
+      if (level !== 2) throw limitError("LIMIT_ROLE_MISMATCH", `limitsGrant concede solo a L2 (ricevuto L${level})`);
+      const by = "orchestrator";
+      const draft = structuredClone(task);
+      const r = engine.grantLimits(draft, { level, role, field, to, amount, why, by, closeTask, pendingId }, { config: limitsConfigSafe() });
+      if (!r.ok) throw limitError(r.code ?? "LIMIT_INPUT_INVALID", r.error ?? r.code);
+      commitDraft(task, draft);
+      const out = await apply(task, r);
+      save(task);
+      notifier?.clear(`limits:${task.id}:`);
+      return { ...out, grant: task.grants.at(-1) };
+    },
+    // Risposta a un pending limits (host-only): grant/split/postpone/cancel.
+    // A L2 il grant è rifiutato (LIMIT_ROLE_MISMATCH): lo concede l'orchestratore
+    // con limitsGrant; a L3 solo il proprietario del canale.
+    async limitsAnswer({ taskId, action, field, level, to, amount, why, closeTask, pendingId, proposalId, tasks: childSpecs, task: childSpec }) {
+      const task = tasks.get(taskId);
+      if (!task) throw limitError("TASK_NOT_FOUND", `task sconosciuto: ${taskId}`);
+      const open = engine.findOpenLimits?.(task) ?? task.pending;
+      const effLevel = level ?? open?.level;
+      const by = effLevel === 3 ? env.owner() : "orchestrator";
+      const draft = structuredClone(task);
+      // proposalId: risolto da engine sul pending (LIMIT_PROPOSAL_INVALID se assente/in conflitto).
+      // Inoltriamo come opzione engine, non come campo libero: il daemon non perde la traccia.
+      const created = [];
+      const makeChild = (pb, meta) => {
+        const c = engine.createTask(pb, meta);
+        const succ = c.task ?? c;
+        // Porta libera (stessa regola di create): la più piccola da 3100+10k non occupata.
+        const used = new Set([...tasks.values()].filter(engine.occupying).map((t) => t.port));
+        let port = 3100;
+        while (used.has(port)) port += 10;
+        succ.port = port;
+        // Worktree reale: senza, il successore non può partire. Se git fallisce, engine compensa.
+        const wt = createWorktree(succ.project ?? task.project, succ.id);
+        Object.assign(succ, wt);
+        created.push(succ);
+        return c;
+      };
+      const r = engine.answerLimits(draft, { action, field, level: effLevel, to, amount, why, by, closeTask, pendingId, proposalId, tasks: childSpecs, task: childSpec }, { config: limitsConfigSafe(), createTask: makeChild });
+      if (!r.ok) throw limitError(r.code ?? "LIMIT_INPUT_INVALID", r.error ?? r.code);
+      // Solo dopo il successo: successori in mappa e su disco, poi origine.
+      for (const child of created) { tasks.set(child.id, child); save(child); }
+      commitDraft(task, draft);
+      const out = await apply(task, r);
+      save(task);
+      notifier?.clear(`limits:${task.id}:`);
+      return { ...out, grant: task.grants?.at(-1) };
+    },
     // Proroga motivata del tetto di token del task (registrata); poi riprende i passi bloccati.
     async extend({ taskId, tokens, reason }) {
       const task = need(taskId);
@@ -3870,7 +4008,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (team && !(TEAM_OPS.has(msg.op) && owns(team, msg.taskId))) throw new Error(`il team ${team} non può eseguire ${msg.op}`);
         reply = { ok: true, data: await ops[msg.op](msg) };
       } catch (err) {
-        reply = { ok: false, error: err.message };
+        reply = { ok: false, error: err.message, ...(err.code ? { code: err.code } : {}) };
       }
       if (msg.reqId) await client.send(T.reply(msg.reqId, team ? teamTopics(team) : "yano"), reply);
     }).catch((err) => log(`errore: ${err.stack}`));
