@@ -148,11 +148,11 @@ yano projects                cartelle che l'orchestratore può leggere (yano pro
 yano vault list              nomi, destinazioni, usabilità e team autorizzati
 yano vault edit <nome> [opzioni] [--password-stdin]   modifica destinazione o credenziale
 yano vault rm <nome>         elimina
-yano vault allow <team|team/ruolo> <segreto…|*>  concede (crea il token se manca; un segreto
+yano vault allow <team>/<agente> <segreto…|*>  concede (crea il token se manca; un segreto
                                              mcp.agentOnly va solo a team/ruolo)
-yano vault deny <team|team/ruolo> <segreto…|*>   revoca
+yano vault deny <team>/<agente> <segreto…|*>   revoca
 yano vault web <team> on|off                 concede o nega il login web
-yano vault token <team|team/ruolo> | --host | --rotate  mostra una volta il token del container
+yano vault token <team>/<agente> | --host | --rotate  mostra una volta il token del container
 yano vault hostkey add <host[:porta]>        host key da stdin (formato known_hosts)
 yano server add <nome> [--host …] [--user …] [--auth key|password] [--key-file …] [--sudo password|nopasswd]
                              prepara il server per gli agenti: utente deploy, chiave, sudo chiuso
@@ -1505,6 +1505,7 @@ function projectsCommand(sub, ...rest) {
 }
 
 async function vaultCommand(sub, ...rest) {
+  if (sub === "--help" || sub === "-h" || rest.includes("--help") || rest.includes("-h")) { console.log(USAGE); return; }
   if (sub === "init") {
     const pass = rest.includes("--passphrase") ? await readSecret("Passphrase della cassaforte (non viene mostrata)") : undefined;
     const r = vault.init({ secret: pass });
@@ -1609,7 +1610,7 @@ async function vaultCommand(sub, ...rest) {
   }
   if (sub === "allow" || sub === "deny") {
     const [who, ...names] = rest;
-    if (!who || !names.length) throw new Error(`uso: yano vault ${sub} <team|team/ruolo> <segreto…|*>`);
+    if (!who || !names.length) throw new Error(`uso: yano vault ${sub} <team>/<agente> <segreto…|*>`);
     const items = vault.list();
     const existing = new Set(items.map((s) => s.name));
     for (const name of names) if (name !== "*" && !existing.has(name)) throw new Error(`segreto sconosciuto: ${name} (yano vault list)`);

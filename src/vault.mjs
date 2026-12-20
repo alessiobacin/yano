@@ -74,7 +74,7 @@ export function list() {
     // un generic custodito senza modo d'uso non è usabile dagli agenti
     agents: s.kind !== 'generic' || !!s.use,
     use: s.use ? { mode: s.use.mode, env: s.use.env, command: s.use.command } : null,
-    teams: Object.entries(policy.teams).filter(([, r]) => r.secrets.includes('*') || r.secrets.includes(name)).map(([t]) => t),
+    teams: Object.entries(policy.teams).filter(([, r]) => (r.secrets.includes('*') && !s.mcp?.agentOnly) || r.secrets.includes(name)).map(([t]) => t),
     // segreto con MCP ristretto: serve il grant del ruolo, non basta il team
     agentOnly: !!s.mcp?.agentOnly,
     roles: Object.entries(policy.agents ?? {}).filter(([, r]) => r.secrets.includes('*') || r.secrets.includes(name)).map(([a]) => a),

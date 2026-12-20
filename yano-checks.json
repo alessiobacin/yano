@@ -271,6 +271,20 @@
         "test/queue-list.test.mjs"
       ],
       "reason": "Regressione t165: env parallelo fuori scala deve clampare entro PARALLEL_RANGES (global/same 1-32, overlapping 1-8) e queue.pick deve bloccare overlap atteso con policy wait/ask, anche con parallel:true e vs occupanti/voci prese nello stesso giro, con whyWaiting/listing che dicono sovrapposizione. Se bypass env o pick senza overlap tornano, limits.test.mjs o queue.test.mjs diventano rossi."
+    },
+    {
+      "id": "vault-r3-r4-ritocchi",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/vault.test.mjs",
+        "test/vault-cli.test.mjs",
+        "test/cli-args.test.mjs"
+      ],
+      "reason": "t167 pezzo 4 (R3/R4): list().teams senza team con solo '*' per segreti mcp.agentOnly (nome esatto e roles invariati); help vault allow/deny/token con '<team>/<agente>' anche su 'vault allow --help', senza forma <team|team/ruolo>. Se uno dei due difetti torna, vault.test.mjs, vault-cli.test.mjs o cli-args.test.mjs diventano rossi."
     }
   ]
 }

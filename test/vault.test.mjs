@@ -267,3 +267,53 @@ test('agentOnly: nessuna scorciatoia — orchestratore con "*", ruoli senza gran
 
   vault.removeSecret('ANDROID_PHONE');
 });
+
+test('R3: uno star di solo team non mette in list().teams un segreto agentOnly', () => {
+  vault.addSecret('R3_ONLY', {
+    kind: 'api', origin: 'http://100.64.0.7:8080',
+    auth: { type: 'header', name: 'Authorization', scheme: 'Bearer' },
+    key: ['chiave', 'r3', 'finta'].join('-'),
+    allow: { methods: ['POST'], paths: ['/mcp'] },
+    allowPrivate: true,
+    mcp: { tools: ['t'], agentOnly: true },
+  });
+  vault.grant(vault.dir, 'r3team', ['*']);
+  vault.grantAgent(vault.dir, 'r3team/ruolo', ['R3_ONLY']);
+  const only = vault.list().find((s) => s.name === 'R3_ONLY');
+  assert.equal(only.agentOnly, true);
+  assert.ok(!only.teams.includes('r3team'), 'agentOnly + solo "*" di team: il team non deve comparire');
+  assert.ok(only.roles.includes('r3team/ruolo'), 'il ruolo col nome esatto resta');
+  const normal = vault.list().find((s) => s.name === 'a-server');
+  assert.ok(normal.teams.includes('r3team'), 'segreto normale + "*" di team: il team compare');
+  vault.removeSecret('R3_ONLY');
+});
+
+test('R3: agentOnly + wildcard di team - list() non elenca il team, secret normale sì', () => {
+  vault.addSecret('ANDROID_PHONE', {
+    kind: 'api', origin: 'http://100.64.0.7:8080',
+    auth: { type: 'header', name: 'Authorization', scheme: 'Bearer' },
+    key: ['chiave', 'arc', 'r3'].join('-'),
+    allow: { methods: ['POST'], paths: ['/mcp'] },
+    allowPrivate: true,
+    mcp: { tools: ARC_TOOLS, tailnetOnly: true, agentOnly: true },
+  });
+  // team con il solo wildcard: l'agente riservato non deve risultare concesso al team intero
+  vault.grant(vault.dir, 'star-team', ['*']);
+  const agentOnly = vault.list().find((s) => s.name === 'ANDROID_PHONE');
+  assert.equal(agentOnly.agentOnly, true);
+  assert.ok(!agentOnly.teams.includes('star-team'), `agentOnly non deve elencare il team con solo *: ${agentOnly.teams}`);
+  // lo stesso wildcard su un secret normale: il team deve risultare elencato
+  const normal = vault.list().find((s) => s.name === 'a-server');
+  assert.ok(normal.teams.includes('star-team'), 'secret normale con * deve elencare il team');
+  // nome esatto scritto a mano in policy resta visibile in list() (match invariato):
+  // vault.grant lo filtra, quindi si scrive la policy direttamente.
+  const policyPath = path.join(vault.dir, 'policy.json');
+  const policy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+  policy.teams['exact-team'] = { secrets: ['ANDROID_PHONE'] };
+  fs.writeFileSync(policyPath, JSON.stringify(policy, null, 2) + '\n', { mode: 0o600 });
+  assert.ok(vault.list().find((s) => s.name === 'ANDROID_PHONE').teams.includes('exact-team'));
+  // roles con nome esatto su agentOnly: il ruolo deve risultare elencato
+  vault.grantAgent(vault.dir, 'exact-team/backend', ['ANDROID_PHONE']);
+  assert.ok(vault.list().find((s) => s.name === 'ANDROID_PHONE').roles.includes('exact-team/backend'));
+  vault.removeSecret('ANDROID_PHONE');
+});
