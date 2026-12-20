@@ -295,10 +295,16 @@ export const worktreeGit = (team, worktree, uid = null) => (...args) => String(e
 // A handoff la config del gitdir va ripulita dalle chiavi che l'env non può vincere
 // (filter/diff-driver/textconv/diff.external/include sono a nome libero o multivalore):
 // un agente precedente potrebbe averle piantate e il git del successore le eseguerebbe.
-const SANITIZE_GIT = `for k in $(git config --file "$gd/config" --list --name-only 2>/dev/null | grep -E '^(filter\\.|diff\\..*\\.(textconv|command)$|diff\\.external$|include\\.|alias\\.)' || true); do git config --file "$gd/config" --unset-all "$k" 2>/dev/null || true; done`;
+// Sanifica OGNI file di config che git legge per questo worktree: la common dir (config di repo,
+// dove stanno filter/merge/diff/include piantati) e config.worktree (se extensions.worktreeConfig).
+// Risolvere via git stesso (commondir), mai indovinare "$gd/config" che in un worktree collegato
+// può non esistere. Pattern: chiavi a nome libero o eseguibili, non vincibili via env GIT_CONFIG_*.
+const SANITIZE_CFG = (file) => `for k in $(git config --file "${file}" --list --name-only 2>/dev/null | grep -E '^(filter\\.|merge\\..*\\.(driver|recursive)$|diff\\..*\\.(textconv|command|binary)$|diff\\.external$|include\\.|alias\\.|core\\.(fsmonitor|pager|sshcommand|gitproxy|askpass)$)' || true); do git config --file "${file}" --unset-all "$k" 2>/dev/null || true; done`;
+const SANITIZE_GIT = `common=$(cat "$gd/commondir" 2>/dev/null || echo "$gd"); case "$common" in /*) ;; *) common="$gd/$common" ;; esac; ${SANITIZE_CFG("$common/config")}; ${SANITIZE_CFG("$gd/config")}; ${SANITIZE_CFG("$gd/config.worktree")}`;
 export const chownBoxWorktree = (team, worktree, uid) => docker(["run", "--rm", "--user", "0",
   "-v", `${boxName(team)}-work:/work`, imageTag(team), "sh", "-c",
-  `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); [ -n "$gd" ] && (${SANITIZE_GIT} || true); chown -R ${uid}:agents "${worktree}" ${worktree}/.git "$gd"`]);
+  // gd viene dal file .git (scrivibile dall'agente precedente): validare il prefisso prima di chown -R da root.
+  `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); case "$gd" in /work/repos/*/worktrees/*) ${SANITIZE_GIT} ;; *) echo "gitdir non valida: $gd" >&2; exit 1 ;; esac; chown -R ${uid}:agents "${worktree}" "${worktree}/.git" "$gd"`]);
 
 // Un branch del Mac entra nel container (la base all'avvio, il branch del task quando si riesuma).
 async function syncBranch(task, branch) {

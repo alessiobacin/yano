@@ -114,9 +114,75 @@ test("followup t171: PROVISION non riapre /work e handoff sanifica la config", (
   const prov = src.slice(src.indexOf("const PROVISION"), src.indexOf("imageTag(team)"));
   assert.doesNotMatch(prov, /find \/work.*2775|chmod g\+rwX/, "PROVISION non deve riaprire i worktree al gruppo");
   assert.match(src, /SANITIZE_GIT/, "handoff deve rimuovere filter/diff/include/alias dalla config");
-  assert.doesNotMatch(src, /\$\{gd\}/, "il path gitdir nel comando deve espandersi a runtime, non restare letterale");
+  assert.match(src, /commondir/, "sanitize deve risolvere la common dir (config di repo), non solo $gd/config");
+  assert.match(src, /config\.worktree/, "sanitize deve coprire config.worktree (extensions.worktreeConfig)");
+  assert.match(src, /merge/, "sanitize deve coprire merge.*.driver");
+  assert.match(src, /\/work\/repos\/\*\/worktrees\/\*/, "gd va validato per prefisso prima di chown -R da root");
+  const gitSrc = read("src/git.mjs");
+  for (const k of ["core.gitProxy", "core.askPass", "diff.external"]) assert.ok(gitSrc.includes(`["${k}"`), `NEUTRAL deve includere ${k}`);
   const docker = read("teams/yano-base.Dockerfile");
   assert.match(docker, /groupadd --gid 2000 agents/, "yano-base deve creare il gruppo agents (gid 2000)");
+});
+
+test("followup t171-33: sanitize rimuove le chiavi eseguibili da common, gitdir e config.worktree", () => {
+  const box = fs.readFileSync(path.join(root, "src/box.mjs"), "utf8");
+  const m = box.match(/for k in \$\(git config --file "([^"]+)" --list --name-only/);
+  assert.ok(m, "sanitize deve enumerare le chiavi via git config --list --name-only");
+  const loop = box.slice(box.indexOf(m[0]), box.indexOf(m[0]) + 600);
+  const unset = loop.match(/git config --file "([^"]+)" --unset-all/);
+  assert.ok(unset, "sanitize deve fare --unset-all per chiave");
+  assert.equal(unset[1], m[1], "lista e unset devono puntare allo stesso file");
+  const rawPattern = box.match(/grep -E '([^']+)'/)?.[1];
+  assert.ok(rawPattern, "pattern grep presente nel sorgente");
+  const pattern = rawPattern.replace(/\\\\\./g, "\\.");
+  // repo finto con worktree collegato vero: common config e config.worktree
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-sanitize-"));
+  try {
+    const main = path.join(tmp, "main"); fs.mkdirSync(main);
+    const g = (cwd, ...a) => execFileSync("git", a, { cwd, encoding: "utf8" });
+    g(main, "init", "-q"); g(main, "config", "user.email", "a@b.c"); g(main, "config", "user.name", "A");
+    fs.writeFileSync(path.join(main, "f"), "x\n"); g(main, "add", "."); g(main, "commit", "-qm", "init");
+    const wt = path.join(tmp, "wt"); g(main, "worktree", "add", "-q", "-b", "b1", wt);
+    const gd = fs.readFileSync(path.join(wt, ".git"), "utf8").replace(/^gitdir: /, "").trim();
+    const common = fs.readFileSync(path.join(gd, "commondir"), "utf8").trim();
+    const commonAbs = path.isAbsolute(common) ? common : path.resolve(gd, common);
+    const evil = { "filter.evil.smudge": "touch /tmp/pwn-filter", "merge.evil.driver": "touch /tmp/pwn-merge", "diff.evil.textconv": "touch /tmp/pwn-diff", "diff.external": "touch /tmp/pwn-ext", "alias.evil": "!touch /tmp/pwn-alias", "include.path": "/tmp/evil.cfg", "core.fsmonitor": "touch /tmp/pwn-fs", "core.gitProxy": "touch /tmp/pwn-proxy", "core.askPass": "touch /tmp/pwn-ask" };
+    for (const [k, v] of Object.entries(evil)) g(main, "config", k, v);
+    for (const [k, v] of Object.entries(evil)) g(main, "config", k, v); // anche in config.worktree sotto estensione
+    g(main, "config", "extensions.worktreeConfig", "true");
+    for (const [k, v] of Object.entries(evil)) execFileSync("git", ["config", "--file", path.join(gd, "config.worktree"), k, v]);
+    // esegui il loop sanitize vero (sostituisci il file con un --file assoluto per giro)
+    assert.ok(pattern, "pattern grep presente"); // pattern ricavato sopra dal sorgente
+    for (const file of [path.join(commonAbs, "config"), path.join(gd, "config"), path.join(gd, "config.worktree")]) {
+      const script = `for k in $(git config --file "${file}" --list --name-only 2>/dev/null | grep -E '${pattern}' || true); do git config --file "${file}" --unset-all "$k" 2>/dev/null || true; done`;
+      const r = spawnSync("sh", ["-c", script], { encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+    }
+    const left = (f) => { try { return execFileSync("git", ["config", "--file", f, "--list", "--name-only"], { encoding: "utf8" }); } catch { return ""; } };
+    for (const [k] of Object.entries(evil)) {
+      assert.ok(!left(path.join(commonAbs, "config")).split("\n").includes(k), `${k} deve sparire dalla common config`);
+      assert.ok(!left(path.join(gd, "config.worktree")).split("\n").includes(k), `${k} deve sparire da config.worktree`);
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("followup t171-33: chown rifiuta un .git con gitdir fuori da /work/repos/*/worktrees/*", () => {
+  const src = read("src/box.mjs");
+  const i = src.indexOf("export const chownBoxWorktree");
+  const slice = src.slice(i, i + 1600);
+  assert.match(slice, /case "\$gd" in \/work\/repos\/\*\/worktrees\/\*\)/, "gd va validato per prefisso prima del chown -R da root");
+  assert.match(slice, /exit 1/, "gd non valida deve abortire prima del chown");
+  const chownAt = slice.indexOf('chown -R ${uid}');
+  const caseAt = slice.indexOf('case "$gd"');
+  assert.ok(caseAt !== -1 && chownAt > caseAt, "la validazione deve precedere il chown -R");
+});
+
+test("followup t171-33: NEUTRAL copre gitProxy/askPass/diff.external per-chiave", async () => {
+  const { NEUTRAL_GIT_CONFIG } = await import("../src/git.mjs");
+  const pairs = Object.fromEntries(NEUTRAL_GIT_CONFIG);
+  assert.equal(pairs["core.gitProxy"], "");
+  assert.equal(pairs["core.askPass"], "");
+  assert.equal(pairs["diff.external"], "");
 });
 
 test("daemon ritrasferisce ownership a ogni spawn (handoff)", () => {

@@ -19,6 +19,9 @@ export const NEUTRAL_GIT_CONFIG = [
   ["core.pager", "cat"],
   ["core.sshCommand", "/bin/false"],
   ["credential.helper", ""],
+  ["core.gitProxy", ""],
+  ["core.askPass", ""],
+  ["diff.external", ""],
 ];
 export const neutralGitEnv = () => Object.assign({ GIT_CONFIG_COUNT: String(NEUTRAL_GIT_CONFIG.length) },
   Object.fromEntries(NEUTRAL_GIT_CONFIG.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])));
