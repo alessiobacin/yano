@@ -200,11 +200,11 @@ test("grantLimits: pending solo su task.pending (fuori limitsPending) -> ripresa
   assert.equal(r.ok, true, JSON.stringify(r)); assert.equal(task.status, "running"); assert.ok(r.effects.length >= 1);
 });
 
-test("grantLimits legacy taskTokens {tokens,reason}: extraTokens una volta, niente doppio, alias XOR", () => {
+test("grantLimits legacy taskTokens {tokens,reason}: ledger unico senza extraTokens (t162), alias XOR", () => {
   let task = makeTask({ level: 3, field: "taskTokens", from: 30_000_000, observed: 31_000_000 });
   const r = grantLimits(task, { level: 3, field: "taskTokens", why: "chiude il task", by: "owner", tokens: 5_000_000, reason: "consegno oggi" }, { config });
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(task.extraTokens, 5_000_000, "extraTokens legacy una sola volta");
+  assert.ok(!task.extraTokens, "nessun extraTokens: canale rimosso, solo ledger");
   assert.equal(task.grants.length, 1); assert.deepEqual(Object.keys(task.grants[0]).sort(), ["amount","at","by","field","from","id","level","role","to","why","round"].sort());
   assert.equal(task.grants[0].to, 35_000_000); assert.equal(task.grants[0].amount, 5_000_000);
   // to esplicito non-token: niente extraTokens aggiuntivo.
@@ -287,6 +287,39 @@ test("answerLimits split: seconda create fallisce -> compensazione (rimossi 1, o
   assert.equal(task.status, before.status); assert.deepEqual(task.pending, before.pending);
   assert.ok(!task.followupIds, "nessun followupIds sull'origine");
   assert.deepEqual(task.grants ?? [], before.grants ?? []);
+});
+
+// t162 (a): proroga L1 senza pending limits usa la primitiva unica (grant ledger) via flush.
+test("grantTaskTokens con altro pending attivo: ledger ok, attesa intatta (t162 c)", () => {
+  const task = makeTask({ level: 2, field: "stepTokens", observed: 9_000_000, from: 8_000_000 });
+  const pid = task.pending.id;
+  const r = engine.grantTaskTokens(task, { tokens: 2_000_000, by: "cto", why: "ultimo giro per chiudere il task", step: "backend", config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.grants.length, 1); assert.equal(task.grants[0].field, "taskTokens");
+  assert.ok(!task.extraTokens);
+  assert.equal(task.pending?.id, pid, "l'attesa stepTokens resta attiva dopo il grant sintetico");
+  assert.equal(task.status, "waiting_decision");
+});
+
+test("grantTaskTokens senza pending limits: grant ledger L1, mai extraTokens", () => {
+  const { task } = createTask(structuredClone(playbook), { project: root, team: "dev", title: "Proroga L1" });
+  if (!engine.grantTaskTokens) throw new Error("primitiva unica grantTaskTokens assente");
+  const r = engine.grantTaskTokens(task, { tokens: 2_000_000, step: "backend", by: "cto", why: "ultimo giro per chiudere il task", config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.grants?.length, 1);
+  assert.equal(task.grants[0].level, 1); assert.equal(task.grants[0].by, "cto");
+  assert.equal(task.grants[0].field, "taskTokens"); assert.equal(task.grants[0].amount, 2_000_000);
+  assert.ok(!task.extraTokens, "nessun extraTokens: solo ledger");
+  assert.equal(task.steps.backend.status, "working", "ripreso dal cuore limits, non dal retry globale");
+});
+
+test("grantTaskTokens con pending taskTokens L2: grant su quello, extraTokens intatto", () => {
+  const task = makeTask({ level: 2, field: "taskTokens", observed: 50_000_000, from: 45_000_000 });
+  const beforeExtra = task.extraTokens ?? 0;
+  const r = engine.grantTaskTokens(task, { tokens: 5_000_000, step: "backend", by: "cto", why: "chiude il task", config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.grants?.length, 1); assert.equal(task.grants[0].level, 2);
+  assert.equal(task.extraTokens ?? 0, beforeExtra, "extraTokens rimossi come canale: mai toccato");
 });
 
 test("answerLimits postpone: un successore con titolo proposta o origine", () => {

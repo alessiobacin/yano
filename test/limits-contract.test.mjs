@@ -183,7 +183,9 @@ test("contratto limiti: identità per livello/canale e azioni finali non ambigue
   includes("| `limitsGrant` | L2 | orchestrator, op daemon/MCP | `orchestrator` |");
   includes("| `orchExtend` / `yano_extend` | L2 | orchestrator, op daemon/MCP | `orchestrator` |");
   includes("| `extend` | L3 | utente, CLI/MCP | `env.owner()` |");
-  includes("utente Telegram | `${env.owner()} da Telegram`");
+  includes("utente CLI | `env.owner()` |");
+  includes("Nessun percorso Telegram chiama `limitsAnswer`");
+  includes("il suffisso \"da Telegram\" NON si scrive mai in `grants[].by`");
   includes("nome in `playbook.escalateTo`");
   includes("`limitsGrant`, `limitsAnswer` e `orchExtend` restano assenti da `TEAM_OPS` e host-only come `extend`");
   includes("il gate team restituisce errore di permesso senza mutazioni");
