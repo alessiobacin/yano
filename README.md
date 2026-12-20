@@ -813,12 +813,12 @@ yano queue add ~/Development/sito "restyling" "" dev feature --needs-user   # pa
 yano queue add ~/Development/sito "export csv" "" dev --after q1            # dopo che q1 è unito
 yano queue list
 yano queue list --all       # anche le voci concluse
-yano queue max 3            # quanti task alla volta (1-8, default 2)
+yano queue max 3            # quanti task alla volta (1-32, default 8; scorciatoia di maxParallelGlobal)
 yano queue remove q2
 yano queue start q3         # rilascia una voce che aspetta te
 ```
 
-- Al massimo `max` task alla volta (default 2) e **uno per progetto**, salvo `--parallel` sulla voce:
+- Al massimo `max` task alla volta (default limits 8; `queue max` è scorciatoia di `maxParallelGlobal`, scala 1-32) e **uno per progetto**, salvo `--parallel` sulla voce:
   chiederlo esplicitamente è l'unico modo per avere due task sullo stesso progetto.
 - Un task finito o bloccato libera subito il posto. Un task bloccato o con una domanda aperta **non**
   viene rilanciato da solo e **non** ferma le altre voci: ricevi un avviso per ogni voce fermata. Il
