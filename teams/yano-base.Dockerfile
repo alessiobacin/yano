@@ -48,3 +48,11 @@ WORKDIR /opt/yano
 COPY package.json package-lock.json ./
 # Le dipendenze "peer" (pi) le fornisce pi-bolt.
 RUN npm ci --omit=dev --legacy-peer-deps --no-audit --no-fund && npm cache clean --force
+
+# Un utente di sistema per agente (slotUid in src/box.mjs: 2001..2016) e il gruppo "agents": stanno nell'immagine
+# comune perche' i team con un Dockerfile proprio (dev, team-and-agent-builder) partono da qui, non da base.Dockerfile.
+# Senza gruppo la preparazione dei volumi (chgrp agents) fallisce e nessun agente parte.
+RUN getent group agents >/dev/null || groupadd --gid 2000 agents; \
+    for slot in $(seq 1 16); do \
+      uid=$((2000+slot)); getent passwd $uid >/dev/null || useradd --uid $uid --gid agents --no-create-home --shell /bin/sh agent$slot; \
+    done
