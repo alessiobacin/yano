@@ -210,7 +210,9 @@ test("script test dei package.json: il runner chiude da solo", () => {
     assert.ok(scripts.length, `${file}: nessuno script test`);
     for (const [name, cmd] of scripts) {
       assert.match(cmd, /--test-force-exit/, `${file} ${name}`);
-      assert.match(cmd, /--test-timeout=60000/, `${file} ${name}`);
+      // Eccezione dichiarata t171: box-real e2e (Mac+Docker vero) richiede timeout lungo.
+      if (name === "test:vault-e2e") assert.match(cmd, /--test-timeout=900000/, `${file} ${name}`);
+      else assert.match(cmd, /--test-timeout=60000/, `${file} ${name}`);
     }
   }
 });

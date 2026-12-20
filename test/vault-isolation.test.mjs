@@ -109,6 +109,16 @@ test("worktreeGit passa la neutralizzazione via docker exec -e", () => {
   assert.match(slice, /neutralGitEnv/, "worktreeGit deve usare neutralGitEnv (stessa fonte di agentCommand)");
 });
 
+test("followup t171: PROVISION non riapre /work e handoff sanifica la config", () => {
+  const src = read("src/box.mjs");
+  const prov = src.slice(src.indexOf("const PROVISION"), src.indexOf("imageTag(team)"));
+  assert.doesNotMatch(prov, /find \/work.*2775|chmod g\+rwX/, "PROVISION non deve riaprire i worktree al gruppo");
+  assert.match(src, /SANITIZE_GIT/, "handoff deve rimuovere filter/diff/include/alias dalla config");
+  assert.doesNotMatch(src, /\$\{gd\}/, "il path gitdir nel comando deve espandersi a runtime, non restare letterale");
+  const docker = read("teams/yano-base.Dockerfile");
+  assert.match(docker, /groupadd --gid 2000 agents/, "yano-base deve creare il gruppo agents (gid 2000)");
+});
+
 test("daemon ritrasferisce ownership a ogni spawn (handoff)", () => {
   const src = read("src/daemon.mjs");
   assert.match(src, /chownBoxWorktree/, "daemon deve chiamare chownBoxWorktree al cambio agente");

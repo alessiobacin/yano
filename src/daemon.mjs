@@ -1679,7 +1679,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: identity.agentDir, home: identity.home, user: identity.uid, gitConfig: identity.gitConfig } };
       // t171: a ogni cambio agente l'ownership del worktree passa al suo uid (prima era del
       // gruppo agents: chiunque poteva riscrivere .git/config e rubare il token al git della vittima).
-      await boxes.chownBoxWorktree(task.team, task.worktree, identity.uid);
+      await boxes.chownBoxWorktree?.(task.team, task.worktree, identity.uid);
       task.agentUid = identity.uid;
       await boxes.writeFile(task.team, where.promptFile, prompt);
     } else fs.writeFileSync(promptFile, prompt);

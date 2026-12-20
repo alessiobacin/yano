@@ -179,8 +179,9 @@ set -e
 chown node:node /work /home/node
 mkdir -p /work/repos /work/tasks /work/tmp
 chgrp -R agents /work
-find /work -type d -exec chmod 2775 {} +
-find /work -type f -exec chmod g+rwX {} +
+# t171 followup: niente più find 2775/g+rwX su tutto /work (riapriva i worktree vecchi al gruppo):
+# solo le radici sotto sono 2755, il contenuto resta dell'uid che lo ha creato.
+find /work -maxdepth 1 -type d -exec chmod 2755 {} +
 chown node:agents /work/repos /work/tasks /work/tmp
 # t171: le radici restano traversabili ma non creano/rinominano entry altrui (2755, non 2775);
 # dentro, i worktree sono dell'agente (chown), non del gruppo.
@@ -291,9 +292,13 @@ export const worktreeGit = (team, worktree, uid = null) => (...args) => String(e
 // Ritrasferimento ownership worktree+gitdir a un nuovo uid (handoff tra agenti, t171):
 // nel container degli agenti manca CAP_CHOWN e node non tocca file altrui, quindi gira
 // come provisioning: container usa-e-getta root con i soli volumi del box.
+// A handoff la config del gitdir va ripulita dalle chiavi che l'env non può vincere
+// (filter/diff-driver/textconv/diff.external/include sono a nome libero o multivalore):
+// un agente precedente potrebbe averle piantate e il git del successore le eseguerebbe.
+const SANITIZE_GIT = `for k in $(git config --file "$gd/config" --list --name-only 2>/dev/null | grep -E '^(filter\\.|diff\\..*\\.(textconv|command)$|diff\\.external$|include\\.|alias\\.)' || true); do git config --file "$gd/config" --unset-all "$k" 2>/dev/null || true; done`;
 export const chownBoxWorktree = (team, worktree, uid) => docker(["run", "--rm", "--user", "0",
   "-v", `${boxName(team)}-work:/work`, imageTag(team), "sh", "-c",
-  `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); chown -R ${uid}:agents "${worktree}" \${gd:+"$gd"}`]);
+  `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); [ -n "$gd" ] && (${SANITIZE_GIT} || true); chown -R ${uid}:agents "${worktree}" ${worktree}/.git "$gd"`]);
 
 // Un branch del Mac entra nel container (la base all'avvio, il branch del task quando si riesuma).
 async function syncBranch(task, branch) {

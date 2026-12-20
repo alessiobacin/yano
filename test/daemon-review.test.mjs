@@ -91,6 +91,7 @@ const boxes = {
   killAgents: () => {},
   syncBase: () => {},
   publishBranch: () => {},
+  chownBoxWorktree: () => boxCalls.push("chownBoxWorktree"),
   worktreeGit: () => (...args) => (boxCalls.push(args.join(" ")), ""),
   exec: () => "",
 };
