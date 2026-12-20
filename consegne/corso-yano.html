@@ -48,7 +48,7 @@ footbar{position:fixed;left:0;right:0;bottom:0;background:var(--paper);border-to
 .footin .where{flex:1;text-align:center;font-size:13px;color:var(--mut)}
 kbd{background:#e7e5e4;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;font-family:inherit}
 .small{font-size:13px}
-@media (max-width:640px){h1{font-size:24px}h2{font-size:20px}section.slide{padding:16px 12px}}
+@media (max-width:640px){h1{font-size:24px}h2{font-size:20px}section.slide{padding:16px 12px}nav.dots{display:none}nav.dots.open{display:flex;max-height:46vh;overflow-y:auto}}
 @media (prefers-color-scheme:dark){
 :root{--bg:#1c1917;--paper:#292524;--ink:#f5f5f4;--mut:#d6d3d1;--line:#57534e;--cbg:#0c0a09}
 button{background:#44403c;color:#f5f5f4}.box{background:#1c1917}th{background:#44403c}nav.dots a{background:#44403c;color:#f5f5f4}}
@@ -57,7 +57,7 @@ button{background:#44403c;color:#f5f5f4}.box{background:#1c1917}th{background:#4
 <body>
 <header>
 <div class="bar"><b>Corso yano</b><span class="prog" aria-hidden="true"><i id="pfill"></i></span><span id="pcount" class="small mut">0/0</span>
-<button id="btoc" type="button">Indice</button><button id="bprev" type="button">← Indietro</button><button id="bnext" type="button" class="primary">Avanti →</button></div>
+<button id="btoc" type="button">Indice</button><button id="btoggle" type="button" aria-expanded="false" aria-controls="dots">Moduli</button><button id="bprev" type="button">← Indietro</button><button id="bnext" type="button" class="primary">Avanti →</button></div>
 <nav class="dots" id="dots" aria-label="Moduli"></nav>
 </header>
 <main id="main">
@@ -244,7 +244,7 @@ Verificato anche il rifiuto corretto: <code>env set YANO_OWNER valore-in-argv</c
 <p>La chat è il modo naturale per dare lavoro: <code>chat send "testo"</code> invia un messaggio all'orchestratore; <code>chat read [--after N] [--wait S] [--json]</code> legge le risposte.</p>
 <pre class="cmd"><code>node bin/yano.mjs chat read</code></pre>
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
-<div class="box out"><b>Risultato atteso.</b> Le risposte dell'orchestratore (in JSON con <code>--json</code>). <b>Verificato:</b> con il team attivo sbagliato, <code>chat read</code> rifiuta: <code>yano: il team dev non può eseguire replies</code> — stessa regola di <code>queue</code> e <code>status</code>: la chat vive lato orchestratore. Con il motore spento, <code>chat send</code> resta in attesa finché non avvii <code>yano up</code>.</div>
+<div class="box out"><b>Risultato atteso.</b> Le risposte dell'orchestratore (in JSON con <code>--json</code>). <b>Verificato:</b> con il team attivo sbagliato, <code>chat read</code> rifiuta: <code>yano: il team dev non può eseguire replies</code> — <code>replies</code> è il nome interno dell'operazione che legge le risposte (quello che <code>chat read</code> chiede al motore), non un comando da digitare. Stessa regola di <code>queue</code> e <code>status</code>: la chat vive lato orchestratore. Con il motore spento, <code>chat send</code> resta in attesa finché non avvii <code>yano up</code>.</div>
 <div class="box ex"><b>Esercizio.</b> Con yano acceso, invia «ciao, che task sono in corso?» con <code>chat send</code> e leggi la risposta con <code>chat read --wait 30</code>. Nota quanto tempo impiega la risposta: è il giro dell'orchestratore.</div>
 </section>
 
@@ -346,7 +346,7 @@ Risposta: <code>PROVA_SSH salvato. Concedilo a un team: yano vault allow &lt;tea
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
 <div class="box out"><b>Risultato atteso (verificato).</b>
 <pre class="cmd">PROVA_SSH            ssh     deploy@server.example.com:22           agents: sì   team: -
-PROVA_GEN            generic (custodito)                            agents: no   team: -
+PROVA_GEN            generic (custodito)                            agents: no   team: -  (creata dall'esercizio della slide precedente: se non l'hai ancora creata, qui vedi solo PROVA_SSH)
 Cassaforte: /work/tmp/t166/prova-home/secrets (i valori non vengono mai mostrati)</pre>
 Concedi con <code>vault allow &lt;team|team/ruolo&gt; &lt;segreto…|*&gt;</code>: al primo permesso, yano crea il token del team e lo mostra <b>una sola volta</b> (finisce nel container da solo; riavvia con <code>yano down</code> e <code>up</code> perché lo riceva). Negare: <code>vault deny &lt;team&gt; &lt;segreto&gt;</code>. Un segreto <code>mcp.agentOnly</code> va solo a <code>team/ruolo</code>. Altri comandi: <code>vault edit</code>, <code>vault rm</code>, <code>vault web &lt;team&gt; on|off</code>, <code>vault token</code> (o <code>--rotate</code>), <code>vault mfa</code>, <code>vault use</code>, <code>vault audit [n]</code>, <code>vault hostkey add</code>.</div>
 <div class="box ex"><b>Esercizio.</b> Concedi <code>PROVA_SSH</code> al team dev (<code>vault allow dev PROVA_SSH</code>), riguardalo in <code>vault list</code> (colonna team: dev), poi toglilo con <code>vault deny dev PROVA_SSH</code>. Nota il token mostrato una sola volta: non copiarlo in nessun file.</div>
@@ -389,7 +389,7 @@ Nessuna connessione reale avviene con un host inesistente: il controllo si ferma
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
 <div class="box out"><b>Risultato atteso (verificato).</b>
 <pre class="cmd">nessuna app: yano app add &lt;nome&gt; &lt;progetto&gt; --config &lt;file.json&gt;</pre>
-La configurazione completa richiede, tra l'altro: <code>deploy.kind</code> (files|docker), target di production (server e indirizzo), <code>staging.access</code> privato, <code>staging.env</code>, <code>staging.egressAllow</code>, <code>production.live</code> esplicito, integrazioni tutte <code>off</code> o sandbox, <code>scheduledJobs</code> off in staging, i due segreti del database, classificazione dei dati personali (<code>personal.tables</code>) e il comando dei dati finti (<code>seed</code>). Con un file incompleto, <code>app add</code> elenca <b>tutti</b> gli errori in una volta (verificato: 13 messaggi per un file con solo <code>name</code>).</div>
+La configurazione completa richiede, tra l'altro: <code>deploy.kind</code> (files|docker), target di production (server e indirizzo), <code>staging.access</code> privato, <code>staging.env</code>, <code>staging.egressAllow</code>, <code>production.live</code> esplicito, integrazioni tutte <code>off</code> o sandbox, <code>scheduledJobs</code> off in staging, i due segreti del database, classificazione dei dati personali (<code>personal.tables</code>) e il comando dei dati finti (<code>seed</code>). Con un file incompleto, <code>app add</code> elenca <b>tutti</b> gli errori in una volta (verificato: 14 righe di errore per un file con solo <code>name</code>).</div>
 <div class="box ex"><b>Esercizio.</b> Crea un file JSON con solo <code>{"name":"app-finta"}</code> in una cartella di prova ed esegui <code>app add app-finta &lt;cartella&gt; --config &lt;file&gt;</code>: conta gli errori e leggi perché ognuno è necessario (es. «staging deve essere privato»).</div>
 </section>
 
@@ -539,11 +539,11 @@ adesso: al Mac (fermo da 0s)</pre>
 <pre class="cmd"><code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs cron add "09:00" "prova corso"</code></pre>
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
 <div class="box out"><b>Risultato atteso (verificato, home finta).</b>
-<pre class="cmd">r1  0 9 * * *      prossima: 20/12/26, 09:00
+<pre class="cmd">&lt;id&gt;  0 9 * * *      prossima: &lt;data e ora di domani alle 09:00&gt;
     prova corso
 (yano è fermo: yano up)</pre>
-Con <code>cron</code> rileggi l'elenco: l'id <code>r1</code> serve per edit/rm/run. <b>WhatsApp</b> (modulo avvisi): <code>whatsapp setup &lt;progetto&gt; --channel evolution|cloud --secret &lt;nome&gt;</code>, <code>status|list</code>, <code>consent/optout</code> (consenso obbligatorio prima dell'invio), <code>send</code>, <code>approve</code> (il codice arriva su Telegram), <code>cancel|off</code>.</div>
-<div class="box ex"><b>Esercizio.</b> Nella home di prova aggiungi «09:00 — riepilogo mattina», rileggi con <code>cron</code>, poi spegnila con <code>cron edit r1 --off</code> e riaccendila con <code>cron edit r1 --on</code>. Infine eliminala con <code>cron rm r1</code>.</div>
+Con <code>cron</code> rileggi l'elenco: l'id assegnato alla tua voce (es. <code>r1</code>, <code>r2</code>…) serve per edit/rm/run: usalo subito, nella stessa home di prova. <b>WhatsApp</b> (modulo avvisi): <code>whatsapp setup &lt;progetto&gt; --channel evolution|cloud --secret &lt;nome&gt;</code>, <code>status|list</code>, <code>consent/optout</code> (consenso obbligatorio prima dell'invio), <code>send</code>, <code>approve</code> (il codice arriva su Telegram), <code>cancel|off</code>.</div>
+<div class="box ex"><b>Esercizio.</b> Nella home di prova aggiungi «09:00 — riepilogo mattina», rileggi con <code>cron</code>, poi spegnila con <code>cron edit &lt;id appena creato&gt; --off</code> e riaccendila con <code>cron edit &lt;id appena creato&gt; --on</code>. Infine eliminala con <code>cron rm &lt;id appena creato&gt;</code>.</div>
 </section>
 
 <section class="slide" data-mod="15 · Import team">
@@ -626,10 +626,10 @@ Eseguendo invece <code>node bin/yano.mjs</code> senza argomenti ottieni la lista
 <pre class="cmd"><code>node bin/yano.mjs analyst</code></pre>
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
 <div class="box out"><b>Risultato atteso (verificato).</b>
-<pre class="cmd">analista: acceso, alle 06:30 — prossima: 20/12/26, 06:30
-spesa di oggi: 0 token (0 in / 0 out), tetto 120000
-ultima analisi: mai
-  nessuna proposta aperta</pre>
+<pre class="cmd">analista: acceso, alle &lt;ora scelta&gt; — prossima: &lt;data e ora prossima analisi&gt;
+spesa di oggi: &lt;n&gt; token (&lt;n&gt; in / &lt;n&gt; out), tetto &lt;tetto&gt;
+ultima analisi: &lt;giorno ultima analisi oppure "mai"&gt;
+  &lt;eventuali proposte aperte, o "nessuna proposta aperta"&gt;</pre>
 E <code>update status</code> con motore spento risponde <code>yano: il motore non è attivo (yano up)</code>; <code>celeris status</code> mostra chiave assente/presente, modalità e tetti del giorno.</div>
 <div class="box ex"><b>Esercizio.</b> Esegui <code>analyst</code>, <code>update status</code> e <code>celeris status</code>: per ciascuno, lo stato è «spento/non configurato» o «attivo»? Se l'analista è acceso, a che ora gira domani?</div>
 </section>
@@ -663,7 +663,7 @@ E <code>update status</code> con motore spento risponde <code>yano: il motore no
 </table>
 <pre class="cmd"><code>node bin/yano.mjs pending --json</code></pre>
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
-<div class="box out"><b>Risultato atteso.</b> Stato delle attese in JSON (stesso contenuto del testo normale, formato macchina). In generale, molti comandi accettano <code>--json</code> (<code>requirements</code>, <code>limits show</code>, <code>inventory</code>, <code>parity</code>, <code>schedule</code>…): la firma esatta è nella lista senza argomenti. <b>Alias:</b> <code>yano secret</code> e <code>yano secrets</code> sono alias di <code>yano env</code> (variabili d'ambiente) e lo dicono quando li usi; le credenziali vere stanno in <code>yano vault</code>.</div>
+<div class="box out"><b>Risultato atteso.</b> Stato delle attese in JSON (stesso contenuto del testo normale, formato macchina). In generale, molti comandi accettano <code>--json</code> (<code>requirements</code>, <code>limits show</code>, <code>inventory</code>, <code>parity</code>, <code>cron</code>…): la firma esatta è nella lista senza argomenti. <b>Alias:</b> <code>yano secret</code> e <code>yano secrets</code> sono alias di <code>yano env</code> (variabili d'ambiente) e lo dicono quando li usi; le credenziali vere stanno in <code>yano vault</code>.</div>
 <div class="box ex"><b>Esercizio.</b> Per ciascun gruppo, trova un comando che non hai mai usato e leggi la sua firma nella lista completa. Poi esegui <code>pending --json</code> e <code>pending</code>: stesso contenuto, formato diverso.</div>
 </section>
 
@@ -675,7 +675,7 @@ E <code>update status</code> con motore spento risponde <code>yano: il motore no
 <li><code>env init</code>, imposta <code>YANO_OWNER</code> con valore finto, <code>env</code>, <code>env apply</code>.</li>
 <li><code>vault init</code>, aggiungi <code>PROVA_SSH</code> e <code>PROVA_GEN</code> finti, <code>vault list</code>, <code>vault use PROVA_GEN …</code>.</li>
 <li><code>vault allow dev PROVA_SSH</code> → <code>vault list</code> → <code>vault deny dev PROVA_SSH</code>.</li>
-<li><code>cron add "09:00" "prova corso"</code> → <code>cron</code> → <code>cron rm r1</code>.</li>
+<li><code>cron add "09:00" "prova corso"</code> → <code>cron</code> → <code>cron rm &lt;id appena creato&gt;</code>.</li>
 <li><code>team list teams/dev</code>, <code>team list teams/remediation</code>, <code>team list teams/team-and-agent-builder</code>.</li>
 <li><code>scan examples/notes-app</code>, <code>inventory examples/notes-app --json</code>.</li>
 <li><code>usage</code>, <code>scheda</code>, <code>limits show</code>, <code>context</code>, <code>pending</code>.</li>
@@ -748,6 +748,7 @@ document.getElementById("fnext").addEventListener("click",function(){go(cur+1);}
 document.getElementById("bprev").addEventListener("click",function(){go(cur-1);});
 document.getElementById("fprev").addEventListener("click",function(){go(cur-1);});
 document.getElementById("btoc").addEventListener("click",function(){go(1);});
+var _t=document.getElementById("btoggle");_t.addEventListener("click",function(){var d=document.getElementById("dots");var open=d.classList.toggle("open");_t.setAttribute("aria-expanded",String(open));});
 var cur=0;var _render=render;render=function(i){cur=i;_render(i);};
 document.addEventListener("keydown",function(ev){
   var t=ev.target;if(t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT"))return;
@@ -756,9 +757,14 @@ document.addEventListener("keydown",function(ev){
   else if(ev.key==="Home"){go(0);}else if(ev.key==="End"){go(slides.length-1);}
 });
 window.addEventListener("hashchange",function(){render(goHash());});
+[].forEach.call(document.querySelectorAll("pre.cmd"),function(pre){
+  var code=pre.querySelector("code");if(!code)return;
+  var b=document.createElement("button");b.type="button";b.className="copybtn";b.textContent="Copia comando";
+  b.style.margin="6px 0 12px";pre.after(b);
+});
 [].forEach.call(document.querySelectorAll(".copybtn"),function(btn){
   btn.addEventListener("click",function(){
-    var pre=btn.closest("section").querySelector("pre.cmd code");
+    var pre=btn.previousElementSibling&&btn.previousElementSibling.tagName==="PRE"?btn.previousElementSibling.querySelector("code"):btn.closest("section").querySelector("pre.cmd code");
     var txt=pre?pre.textContent:"";
     function done(){btn.textContent="Copiato ✓";setTimeout(function(){btn.textContent="Copia comando";},1600);}
     if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(done,function(){fallback();});}

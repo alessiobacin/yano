@@ -97,13 +97,19 @@
   },
   {
    "id": "corso-yano",
-   "title": "Corso yano in slide HTML",
+   "title": "Corso yano in slide HTML — indice moduli collassabile e copia per blocco anche su telefono",
    "steps": [
     {
      "goto": "/"
     },
     {
      "click": "Avanti →"
+    },
+    {
+     "click": "Moduli"
+    },
+    {
+     "click": "2 · Installazione"
     },
     {
      "click": "Copia comando"
@@ -114,7 +120,24 @@
      "text": "Imparare"
     },
     {
+     "text": "Installazione"
+    },
+    {
      "text": "Copiato"
+    }
+   ]
+  },
+  {
+   "id": "corso-mobile-copia",
+   "title": "Su telefono: aprire i moduli e copiare un comando",
+   "goal": "l'utente su telefono vuole aprire il modulo Installazione e copiare il suo comando senza che la barra in alto copra lo schermo",
+   "start": "/",
+   "expect": [
+    {
+     "text": "Corso yano"
+    },
+    {
+     "text": "Copia comando"
     }
    ]
   }

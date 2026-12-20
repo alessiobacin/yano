@@ -1,276 +1,284 @@
 {
-  "checks": [
-    {
-      "id": "git-senza-path",
-      "command": [
-        "node",
-        "--test",
-        "test/git-bin.test.mjs"
-      ],
-      "reason": "unit non eseguito con spawnSync git ENOENT quando PATH non contiene git: il motore risolve git all'avvio e i controlli girano anche in ambienti ripuliti"
-    },
-    {
-      "id": "prova-fallita-ritorna-agente",
-      "command": [
-        "env",
-        "-u",
-        "YANO_AGENT",
-        "-u",
-        "YANO_TOPICS",
-        "-u",
-        "YANO_TEAM_TOKEN",
-        "-u",
-        "YANO_MQTT_USER",
-        "-u",
-        "YANO_MQTT_PASSWORD",
-        "-u",
-        "YANO_BROKER",
-        "node",
-        "--test",
-        "--test-force-exit",
-        "test/daemon-parallel.test.mjs"
-      ],
-      "reason": "D1: la prova dichiarata fallita deve rimandare il passo all'agente, non lasciarlo in waiting_proof"
-    },
-    {
-      "id": "refactoring-playbook-validate",
-      "command": [
-        "node",
-        "--import",
-        "./test/scrub-env.mjs",
-        "--test",
-        "--test-force-exit",
-        "test/refactor-playbook.test.mjs"
-      ],
-      "reason": "reachesMerge deve usare il passo allowSkip e simulare proofResult, altrimenti il playbook refactoring è rifiutato"
-    },
-    {
-      "id": "prove-solo-passi-di-lavoro",
-      "command": [
-        "node",
-        "--import",
-        "./test/scrub-env.mjs",
-        "--test",
-        "--test-force-exit",
-        "test/engine-plan-tests.test.mjs"
-      ],
-      "reason": "gate come qa non devono richiedere prove e proofResult non può committare prima dell'approvazione"
-    },
-    {
-      "id": "commit-all-approvazione",
-      "command": [
-        "node",
-        "--import",
-        "./test/scrub-env.mjs",
-        "--test",
-        "--test-force-exit",
-        "test/daemon-tests.test.mjs"
-      ],
-      "reason": "la prova che passa non può cambiare commit: la suite del revisore deve riusare il rapporto"
-    },
-    {
-      "id": "prove-come-contratto",
-      "command": [
-        "node",
-        "--import",
-        "./test/scrub-env.mjs",
-        "--test",
-        "--test-force-exit",
-        "test/engine-plan-tests.test.mjs",
-        "test/refactor-playbook.test.mjs",
-        "test/pack.test.mjs"
-      ],
-      "reason": "riconosce il passo piano da allowSkip, non richiede prove ai gate, non commetta alla prova e simula proofResult in reachesMerge"
-    },
-    {
-      "id": "prova-contratto-regressione-t90-16",
-      "command": [
-        "node",
-        "--import",
-        "./test/scrub-env.mjs",
-        "--test",
-        "--test-force-exit",
-        "test/engine-plan-tests.test.mjs",
-        "test/refactor-playbook.test.mjs",
-        "test/daemon-parallel.test.mjs",
-        "test/daemon-tests.test.mjs"
-      ],
-      "reason": "regressione t90-16: il piano riconosce il passo allowSkip, esclude gate e automatici dalle prove, non committa al passaggio della prova e non notifica blocked quando il passo torna in coda"
-    },
-    {
-      "id": "git-senza-path-regressione-t90-18",
-      "command": [
-        "node",
-        "--import",
-        "./test/scrub-env.mjs",
-        "--test",
-        "--test-force-exit",
-        "test/git-bin.test.mjs"
-      ],
-      "reason": "Controllo unit rosso t90-18 (spawnSync git ENOENT): test/git-bin.test.mjs deve passare con PATH ripulito, con GIT risolto all'avvio in src/git.mjs"
-    },
-    {
-      "id": "prove-piano-isolate-e-requeue-t90-28",
-      "command": [
-        "node",
-        "--import",
-        "./test/scrub-env.mjs",
-        "--test",
-        "--test-force-exit",
-        "test/tests-declared.test.mjs",
-        "test/daemon-parallel.test.mjs",
-        "test/engine-plan-tests.test.mjs"
-      ],
-      "reason": "t90-128: pin DNS aggregato in un solo --resolve per URL dual-stack, IPv6 tra parentesi"
-    },
-    {
-      "id": "unit-launcher-git-path",
-      "stage": "unit",
-      "command": [
-        "node",
-        "test/helpers/engine-git-path-check.mjs"
-      ],
-      "reason": "Riproduce 'unit non eseguito: spawnSync git ENOENT': con PATH del launcher limitato a node, changedFiles e diffRange del motore devono trovare git e i test mirati devono partire."
-    },
-    {
-      "id": "pack-rust-dockerfile",
-      "stage": "unit",
-      "command": [
-        "node",
-        "--test",
-        "test/pack.test.mjs"
-      ],
-      "reason": "Il Dockerfile generato per dependencies.rust deve pinnare 1.97.0 con rustfmt e clippy, e il CARGO_HOME deve essere di node (chown): senza chown cargo fallisce con Permission denied (os error 13). Fallisce se il difetto torna."
-    },
-    {
-      "id": "t118-committed-da-commitfiles",
-      "command": [
-        "node",
-        "--test",
-        "test/codegraph.test.mjs"
-      ],
-      "reason": "committed deve essere solo il risultato di commitFiles: con working tree pulito deve restare false e non deve partire la reindicizzazione"
-    },
-    {
-      "id": "t118-host-agent-senza-chiave-om",
-      "command": [
-        "node",
-        "--test",
-        "test/codegraph.test.mjs"
-      ],
-      "reason": "Il lancio sul Mac non deve ereditare OMNI_CODE_KEY/OMNI_CODE_URL dall'ambiente del motore: lo script deve fare unset e l'agente restare con YANO_CODE_URL + token del team."
-    },
-    {
-      "id": "t118-box-scope-da-env",
-      "command": [
-        "node",
-        "--test",
-        "test/box.test.mjs"
-      ],
-      "reason": "boxEnv deve usare OMNI_YANO_SCOPE risolto dal motore da ~/.yano/.env (envFor), non solo da process.env: senza scope i container non leggono il grafo."
-    },
-    {
-      "id": "consumption-sei-soglie-configurabili",
-      "command": [
-        "node",
-        "--import",
-        "./test/scrub-env.mjs",
-        "--test",
-        "--test-force-exit",
-        "test/consumption.test.mjs",
-        "test/consumption-hard.test.mjs"
-      ],
-      "reason": "Regressione t126-3: la prova delle sei soglie esegue direttamente entrambi i file consumption con HOME/TMPDIR ripuliti, senza dipendere da script npm inesistenti."
-    },
-    {
-      "id": "t116c-contratto-limiti-eseguibile",
-      "command": [
-        "node",
-        "--import",
-        "./test/scrub-env.mjs",
-        "--test",
-        "--test-force-exit",
-        "test/limits-contract.test.mjs"
-      ],
-      "reason": "Regressione t129-7: il contratto deve bloccare retry/owner fuori scala, op team e by falsificato; grant ha precedenza su round/stepExtra senza doppio conteggio, resume non cicla, split/postpone crea prima di annullare; stati, identita, output/errori ed esempi JSON restano verificati."
-    },
-    {
-      "id": "t116d-cli-limiti-eseguibile",
-      "command": [
-        "node",
-        "--test",
-        "--test-force-exit",
-        "test/limits-cli.test.mjs",
-        "test/limits-contract.test.mjs"
-      ],
-      "reason": "Scheda grants + contratto limits: copre src/scorecard.mjs, docs/api-contract.md e yano-checks.json leggendo i file reali ed eseguendo la CLI yano scheda in subprocess. NON copre la CLI limits ne i task t116c-B/CLI non ancora merged."
-    },
-    {
-      "id": "t146-3-plan-regression",
-      "command": [
-        "node",
-        "--test",
-        "test/limits.test.mjs",
-        "test/queue.test.mjs",
-        "test/pending.test.mjs",
-        "test/daemon-parallel.test.mjs",
-        "test/merge.test.mjs"
-      ],
-      "reason": "Difetto piano REV1: pending kind overlap non cablato in src/pending.mjs (pendingOf null), parallel:true scavalcava maxParallelOverlapping/policy, semantica max=2 non testata, ask in queue.pick senza paths. Se uno torna, pending.test.mjs o daemon-parallel.test.mjs diventano rossi."
-    },
-    {
-      "id": "t146-24-pyramid-env",
-      "command": [
-        "node",
-        "--test",
-        "test/daemon-pyramid.test.mjs",
-        "test/daemon-parallel.test.mjs",
-        "test/limits.test.mjs",
-        "test/queue.test.mjs",
-        "test/pending.test.mjs",
-        "test/merge.test.mjs"
-      ],
-      "reason": "Regressione t146-24: con env agente reale (YANO_TEAM presente) daemon-pyramid rifiutava submit e i tetti parallel di default fermavano il merge dei fixture; isolamento env in testa ai file di test daemon + tetti larghi nel fixture pyramid. Se torna, daemon-pyramid o daemon-parallel diventano rossi con il comando nudo."
-    },
-    {
-      "id": "t140-b-daemon-limits",
-      "command": [
-        "node",
-        "--import",
-        "./test/scrub-env.mjs",
-        "--test",
-        "--test-force-exit",
-        "test/daemon-limits.test.mjs",
-        "test/daemon-tests.test.mjs"
-      ],
-      "reason": "Difetto review piano t160-1/t160-3 (bloccanti): GROUP non definito in src/docs/config (primitiva taskTokens L3 copre il grant di gruppo; grep GROUP assente dai limiti come prova fuori-scope); split/postpone senza save successori ne transazione create-prima/cancel-dopo; grant/answer senza {config: limitsConfig()} ne injection createTask ne draft atomico; errori need()/apply() senza code TASK_NOT_FOUND ne grant/pending completi sul filo. Se uno torna, test/daemon-limits.test.mjs diventa rosso: notifiche per livello deduplicate per pending.id senza doppia Telegram usage:new, by forzato per livello/canale ignorando payload, LIMIT_ROLE_MISMATCH/LIMIT_CAP_EXCEEDED senza save (file byte-identico), TASK_NOT_FOUND sul dispatch MQTT reale, split con origine+successori salvati. Richiede npm ci (aedes) prima: ERR_MODULE_NOT_FOUND e dipendenze, non difetto."
-    },
-    {
-      "id": "t140-limits-engine-daemon-eseguibili",
-      "command": [
-        "node",
-        "--import",
-        "./test/scrub-env.mjs",
-        "--test",
-        "--test-force-exit",
-        "test/daemon-limits.test.mjs",
-        "test/daemon-tests.test.mjs"
-      ],
-      "reason": "Controllo vincolante brief t140-B. GROUP = grant taskTokens a L3 (stessa primitiva grantLimits di extend/orchExtend, ledger task.grants): il tick lo apre quando la somma dei passi supera L0 taskTokens, con una notifica per livello. Split/postpone via limitsAnswer inietta nel daemon un wrapper SINCRONO createTask che crea il successore (engine.createTask), assegna porta libera, crea il worktree git e — solo dopo il successo engine — registra successori in mappa e su disco prima dell'origine cancelled; su eccezione engine compensa (LIMIT_INPUT_INVALID) e nulla viene registrato. limitsGrant nella op pubblica concede SOLO a L2 (by orchestrator; L1 giro interno del capo, L3 solo limitsAnswer utente): altri livelli LIMIT_ROLE_MISMATCH prima di engine, senza save. Errore TASK_NOT_FOUND/{code,error} sul dispatch MQTT reale; draft structuredClone, save solo su ok; proposalId risolto da engine (LIMIT_PROPOSAL_INVALID). Se uno torna, test/daemon-limits.test.mjs diventa rosso. Richiede npm ci prima (aedes): ERR_MODULE_NOT_FOUND=dipendenze non difetto."
-    },
-    {
-      "id": "t165-env-range-e-pick-overlap",
-      "command": [
-        "node",
-        "--test",
-        "test/limits.test.mjs",
-        "test/queue.test.mjs",
-        "test/pending.test.mjs",
-        "test/daemon-parallel.test.mjs",
-        "test/merge.test.mjs",
-        "test/queue-list.test.mjs"
-      ],
-      "reason": "Regressione t165: env parallelo fuori scala deve clampare entro PARALLEL_RANGES (global/same 1-32, overlapping 1-8) e queue.pick deve bloccare overlap atteso con policy wait/ask, anche con parallel:true e vs occupanti/voci prese nello stesso giro, con whyWaiting/listing che dicono sovrapposizione. Se bypass env o pick senza overlap tornano, limits.test.mjs o queue.test.mjs diventano rossi."
-    }
-  ]
+ "checks": [
+  {
+   "id": "git-senza-path",
+   "command": [
+    "node",
+    "--test",
+    "test/git-bin.test.mjs"
+   ],
+   "reason": "unit non eseguito con spawnSync git ENOENT quando PATH non contiene git: il motore risolve git all'avvio e i controlli girano anche in ambienti ripuliti"
+  },
+  {
+   "id": "prova-fallita-ritorna-agente",
+   "command": [
+    "env",
+    "-u",
+    "YANO_AGENT",
+    "-u",
+    "YANO_TOPICS",
+    "-u",
+    "YANO_TEAM_TOKEN",
+    "-u",
+    "YANO_MQTT_USER",
+    "-u",
+    "YANO_MQTT_PASSWORD",
+    "-u",
+    "YANO_BROKER",
+    "node",
+    "--test",
+    "--test-force-exit",
+    "test/daemon-parallel.test.mjs"
+   ],
+   "reason": "D1: la prova dichiarata fallita deve rimandare il passo all'agente, non lasciarlo in waiting_proof"
+  },
+  {
+   "id": "refactoring-playbook-validate",
+   "command": [
+    "node",
+    "--import",
+    "./test/scrub-env.mjs",
+    "--test",
+    "--test-force-exit",
+    "test/refactor-playbook.test.mjs"
+   ],
+   "reason": "reachesMerge deve usare il passo allowSkip e simulare proofResult, altrimenti il playbook refactoring è rifiutato"
+  },
+  {
+   "id": "prove-solo-passi-di-lavoro",
+   "command": [
+    "node",
+    "--import",
+    "./test/scrub-env.mjs",
+    "--test",
+    "--test-force-exit",
+    "test/engine-plan-tests.test.mjs"
+   ],
+   "reason": "gate come qa non devono richiedere prove e proofResult non può committare prima dell'approvazione"
+  },
+  {
+   "id": "commit-all-approvazione",
+   "command": [
+    "node",
+    "--import",
+    "./test/scrub-env.mjs",
+    "--test",
+    "--test-force-exit",
+    "test/daemon-tests.test.mjs"
+   ],
+   "reason": "la prova che passa non può cambiare commit: la suite del revisore deve riusare il rapporto"
+  },
+  {
+   "id": "prove-come-contratto",
+   "command": [
+    "node",
+    "--import",
+    "./test/scrub-env.mjs",
+    "--test",
+    "--test-force-exit",
+    "test/engine-plan-tests.test.mjs",
+    "test/refactor-playbook.test.mjs",
+    "test/pack.test.mjs"
+   ],
+   "reason": "riconosce il passo piano da allowSkip, non richiede prove ai gate, non commetta alla prova e simula proofResult in reachesMerge"
+  },
+  {
+   "id": "prova-contratto-regressione-t90-16",
+   "command": [
+    "node",
+    "--import",
+    "./test/scrub-env.mjs",
+    "--test",
+    "--test-force-exit",
+    "test/engine-plan-tests.test.mjs",
+    "test/refactor-playbook.test.mjs",
+    "test/daemon-parallel.test.mjs",
+    "test/daemon-tests.test.mjs"
+   ],
+   "reason": "regressione t90-16: il piano riconosce il passo allowSkip, esclude gate e automatici dalle prove, non committa al passaggio della prova e non notifica blocked quando il passo torna in coda"
+  },
+  {
+   "id": "git-senza-path-regressione-t90-18",
+   "command": [
+    "node",
+    "--import",
+    "./test/scrub-env.mjs",
+    "--test",
+    "--test-force-exit",
+    "test/git-bin.test.mjs"
+   ],
+   "reason": "Controllo unit rosso t90-18 (spawnSync git ENOENT): test/git-bin.test.mjs deve passare con PATH ripulito, con GIT risolto all'avvio in src/git.mjs"
+  },
+  {
+   "id": "prove-piano-isolate-e-requeue-t90-28",
+   "command": [
+    "node",
+    "--import",
+    "./test/scrub-env.mjs",
+    "--test",
+    "--test-force-exit",
+    "test/tests-declared.test.mjs",
+    "test/daemon-parallel.test.mjs",
+    "test/engine-plan-tests.test.mjs"
+   ],
+   "reason": "t90-128: pin DNS aggregato in un solo --resolve per URL dual-stack, IPv6 tra parentesi"
+  },
+  {
+   "id": "unit-launcher-git-path",
+   "stage": "unit",
+   "command": [
+    "node",
+    "test/helpers/engine-git-path-check.mjs"
+   ],
+   "reason": "Riproduce 'unit non eseguito: spawnSync git ENOENT': con PATH del launcher limitato a node, changedFiles e diffRange del motore devono trovare git e i test mirati devono partire."
+  },
+  {
+   "id": "pack-rust-dockerfile",
+   "stage": "unit",
+   "command": [
+    "node",
+    "--test",
+    "test/pack.test.mjs"
+   ],
+   "reason": "Il Dockerfile generato per dependencies.rust deve pinnare 1.97.0 con rustfmt e clippy, e il CARGO_HOME deve essere di node (chown): senza chown cargo fallisce con Permission denied (os error 13). Fallisce se il difetto torna."
+  },
+  {
+   "id": "t118-committed-da-commitfiles",
+   "command": [
+    "node",
+    "--test",
+    "test/codegraph.test.mjs"
+   ],
+   "reason": "committed deve essere solo il risultato di commitFiles: con working tree pulito deve restare false e non deve partire la reindicizzazione"
+  },
+  {
+   "id": "t118-host-agent-senza-chiave-om",
+   "command": [
+    "node",
+    "--test",
+    "test/codegraph.test.mjs"
+   ],
+   "reason": "Il lancio sul Mac non deve ereditare OMNI_CODE_KEY/OMNI_CODE_URL dall'ambiente del motore: lo script deve fare unset e l'agente restare con YANO_CODE_URL + token del team."
+  },
+  {
+   "id": "t118-box-scope-da-env",
+   "command": [
+    "node",
+    "--test",
+    "test/box.test.mjs"
+   ],
+   "reason": "boxEnv deve usare OMNI_YANO_SCOPE risolto dal motore da ~/.yano/.env (envFor), non solo da process.env: senza scope i container non leggono il grafo."
+  },
+  {
+   "id": "consumption-sei-soglie-configurabili",
+   "command": [
+    "node",
+    "--import",
+    "./test/scrub-env.mjs",
+    "--test",
+    "--test-force-exit",
+    "test/consumption.test.mjs",
+    "test/consumption-hard.test.mjs"
+   ],
+   "reason": "Regressione t126-3: la prova delle sei soglie esegue direttamente entrambi i file consumption con HOME/TMPDIR ripuliti, senza dipendere da script npm inesistenti."
+  },
+  {
+   "id": "t116c-contratto-limiti-eseguibile",
+   "command": [
+    "node",
+    "--import",
+    "./test/scrub-env.mjs",
+    "--test",
+    "--test-force-exit",
+    "test/limits-contract.test.mjs"
+   ],
+   "reason": "Regressione t129-7: il contratto deve bloccare retry/owner fuori scala, op team e by falsificato; grant ha precedenza su round/stepExtra senza doppio conteggio, resume non cicla, split/postpone crea prima di annullare; stati, identita, output/errori ed esempi JSON restano verificati."
+  },
+  {
+   "id": "t116d-cli-limiti-eseguibile",
+   "command": [
+    "node",
+    "--test",
+    "--test-force-exit",
+    "test/limits-cli.test.mjs",
+    "test/limits-contract.test.mjs"
+   ],
+   "reason": "Scheda grants + contratto limits: copre src/scorecard.mjs, docs/api-contract.md e yano-checks.json leggendo i file reali ed eseguendo la CLI yano scheda in subprocess. NON copre la CLI limits ne i task t116c-B/CLI non ancora merged."
+  },
+  {
+   "id": "t146-3-plan-regression",
+   "command": [
+    "node",
+    "--test",
+    "test/limits.test.mjs",
+    "test/queue.test.mjs",
+    "test/pending.test.mjs",
+    "test/daemon-parallel.test.mjs",
+    "test/merge.test.mjs"
+   ],
+   "reason": "Difetto piano REV1: pending kind overlap non cablato in src/pending.mjs (pendingOf null), parallel:true scavalcava maxParallelOverlapping/policy, semantica max=2 non testata, ask in queue.pick senza paths. Se uno torna, pending.test.mjs o daemon-parallel.test.mjs diventano rossi."
+  },
+  {
+   "id": "t146-24-pyramid-env",
+   "command": [
+    "node",
+    "--test",
+    "test/daemon-pyramid.test.mjs",
+    "test/daemon-parallel.test.mjs",
+    "test/limits.test.mjs",
+    "test/queue.test.mjs",
+    "test/pending.test.mjs",
+    "test/merge.test.mjs"
+   ],
+   "reason": "Regressione t146-24: con env agente reale (YANO_TEAM presente) daemon-pyramid rifiutava submit e i tetti parallel di default fermavano il merge dei fixture; isolamento env in testa ai file di test daemon + tetti larghi nel fixture pyramid. Se torna, daemon-pyramid o daemon-parallel diventano rossi con il comando nudo."
+  },
+  {
+   "id": "t140-b-daemon-limits",
+   "command": [
+    "node",
+    "--import",
+    "./test/scrub-env.mjs",
+    "--test",
+    "--test-force-exit",
+    "test/daemon-limits.test.mjs",
+    "test/daemon-tests.test.mjs"
+   ],
+   "reason": "Difetto review piano t160-1/t160-3 (bloccanti): GROUP non definito in src/docs/config (primitiva taskTokens L3 copre il grant di gruppo; grep GROUP assente dai limiti come prova fuori-scope); split/postpone senza save successori ne transazione create-prima/cancel-dopo; grant/answer senza {config: limitsConfig()} ne injection createTask ne draft atomico; errori need()/apply() senza code TASK_NOT_FOUND ne grant/pending completi sul filo. Se uno torna, test/daemon-limits.test.mjs diventa rosso: notifiche per livello deduplicate per pending.id senza doppia Telegram usage:new, by forzato per livello/canale ignorando payload, LIMIT_ROLE_MISMATCH/LIMIT_CAP_EXCEEDED senza save (file byte-identico), TASK_NOT_FOUND sul dispatch MQTT reale, split con origine+successori salvati. Richiede npm ci (aedes) prima: ERR_MODULE_NOT_FOUND e dipendenze, non difetto."
+  },
+  {
+   "id": "t140-limits-engine-daemon-eseguibili",
+   "command": [
+    "node",
+    "--import",
+    "./test/scrub-env.mjs",
+    "--test",
+    "--test-force-exit",
+    "test/daemon-limits.test.mjs",
+    "test/daemon-tests.test.mjs"
+   ],
+   "reason": "Controllo vincolante brief t140-B. GROUP = grant taskTokens a L3 (stessa primitiva grantLimits di extend/orchExtend, ledger task.grants): il tick lo apre quando la somma dei passi supera L0 taskTokens, con una notifica per livello. Split/postpone via limitsAnswer inietta nel daemon un wrapper SINCRONO createTask che crea il successore (engine.createTask), assegna porta libera, crea il worktree git e — solo dopo il successo engine — registra successori in mappa e su disco prima dell'origine cancelled; su eccezione engine compensa (LIMIT_INPUT_INVALID) e nulla viene registrato. limitsGrant nella op pubblica concede SOLO a L2 (by orchestrator; L1 giro interno del capo, L3 solo limitsAnswer utente): altri livelli LIMIT_ROLE_MISMATCH prima di engine, senza save. Errore TASK_NOT_FOUND/{code,error} sul dispatch MQTT reale; draft structuredClone, save solo su ok; proposalId risolto da engine (LIMIT_PROPOSAL_INVALID). Se uno torna, test/daemon-limits.test.mjs diventa rosso. Richiede npm ci prima (aedes): ERR_MODULE_NOT_FOUND=dipendenze non difetto."
+  },
+  {
+   "id": "t165-env-range-e-pick-overlap",
+   "command": [
+    "node",
+    "--test",
+    "test/limits.test.mjs",
+    "test/queue.test.mjs",
+    "test/pending.test.mjs",
+    "test/daemon-parallel.test.mjs",
+    "test/merge.test.mjs",
+    "test/queue-list.test.mjs"
+   ],
+   "reason": "Regressione t165: env parallelo fuori scala deve clampare entro PARALLEL_RANGES (global/same 1-32, overlapping 1-8) e queue.pick deve bloccare overlap atteso con policy wait/ask, anche con parallel:true e vs occupanti/voci prese nello stesso giro, con whyWaiting/listing che dicono sovrapposizione. Se bypass env o pick senza overlap tornano, limits.test.mjs o queue.test.mjs diventano rossi."
+  },
+  {
+   "id": "t166-corso-mobile-header-e-contenuti",
+   "command": [
+    "node",
+    "consegne/t166-verifica.mjs"
+   ],
+   "reason": "Regressione t166-12: su telefono l'header sticky con nav.dots sempre visibile occupava il 78% (360x740) e intercettava i tap su indice e «Copia comando» (Playwright: timeout tap, nav#dots/header subtree intercepts pointer events); inoltre schedule inesistente al posto di cron, id/data fissi in cron e analyst, «13 messaggi» app add (reali 14 righe), replies op interna non spiegata, printf|vault add senza bottone Copia, PROVA_GEN in vault list senza provenienza. Se uno torna, node consegne/t166-verifica.mjs stampa FAIL. Misura live: header <=170px a 360x740 e tap indice/copia OK via server-corso (vedi summary t166-12)."
+  }
+ ]
 }
