@@ -1989,9 +1989,9 @@ function limitsCeiling(task, pending, level, config) {
   const eff = limitsEffective({ level: "L" + level, role: pending.role, team: task.team, config, env: {} });
   return eff[pending.field];
 }
-// shortcut: promuove il prossimo pending limits registrato in task.limitsPending (A1 li popola); senza, running.
+// Chi risolve rimuove il pending da limitsPending prima di chiamare: qui resta solo da promuovere il successivo.
 function promoteLimits(task) {
-  const rest = (task.limitsPending ?? []).filter((p) => p.kind === "limits" && p !== task.pending);
+  const rest = (task.limitsPending ?? []).filter((p) => p.kind === "limits");
   if (rest.length) {
     task.limitsPending = rest;
     task.pending = rest[0];
@@ -2021,10 +2021,24 @@ function resumeLimitsStep(task, pending) {
   return active.length ? schedule(task) : [];
 }
 
-function validateGrant(task, input, { config, taskWide = false } = {}) {
+export const findOpenLimits = (task) => limitsPendingOf(task);
+
+// Normalizzazione alias legacy: tokens->amount, reason->why (un punto solo).
+// to XOR amount, amount XOR tokens: entrambi presenti = errore, mai coercizione silenziosa.
+function normalizeGrantInput(input) {
+  if (!input || typeof input !== "object") return { err: limitErr("LIMIT_INPUT_INVALID", "input non valido") };
+  if (input.to !== undefined && input.amount !== undefined) return { err: limitErr("LIMIT_INPUT_INVALID", "to e amount insieme") };
+  if (input.amount !== undefined && input.tokens !== undefined) return { err: limitErr("LIMIT_INPUT_INVALID", "amount e tokens insieme") };
+  const legacyTokens = input.amount === undefined && input.tokens !== undefined;
+  return { input: { ...input, amount: legacyTokens ? input.tokens : input.amount, why: input.why ?? input.reason, legacyTokens } };
+}
+
+function validateGrant(task, rawInput, { config, taskWide = false } = {}) {
   const pending = limitsPendingOf(task);
   if (!pending) return { err: limitErr("LIMIT_PENDING_MISSING", "nessuna attesa limits aperta") };
-  if (!input || typeof input !== "object") return { err: limitErr("LIMIT_INPUT_INVALID", "input non valido") };
+  const norm = normalizeGrantInput(rawInput);
+  if (norm.err) return { err: norm.err };
+  const input = norm.input;
   const { level, field, to, amount, why, by, role, pendingId, step, closeTask } = input;
   if (pendingId !== undefined && pendingId !== pending.id) return { err: limitErr("LIMIT_INPUT_INVALID", "pendingId non coerente") };
   if (step !== undefined && step !== pending.step) return { err: limitErr("LIMIT_INPUT_INVALID", "step non coerente") };
@@ -2045,16 +2059,27 @@ function validateGrant(task, input, { config, taskWide = false } = {}) {
   }
   let ceiling;
   try { ceiling = limitsCeiling(task, pending, level, config); } catch { return { err: limitErr("LIMIT_INPUT_INVALID", "config limiti non valida") }; }
+  // Legacy tokens (taskTokens): cap per singola richiesta 10M e tetto mai oltre il doppio base;
+  // il tetto effettivo resta anche quello del livello configurato.
+  const legacy = input.legacyTokens === true && pending.field === "taskTokens";
+  if (legacy) {
+    const base = config?.fields?.taskTokens?.levels?.L0;
+    const legacyCeiling = Number.isFinite(ceiling) && Number.isFinite(base) ? Math.min(ceiling, 2 * base) : NaN;
+    if (!Number.isFinite(legacyCeiling) || amount > 10_000_000 || (to !== undefined ? to : pending.from + amount) > legacyCeiling) return { err: limitErr("LIMIT_CAP_EXCEEDED", "richiesta legacy fuori scala") };
+    ceiling = legacyCeiling;
+  }
   const from = pending.from;
   const resolvedTo = to !== undefined ? to : amount !== undefined ? from + amount : ceiling;
   if (!Number.isFinite(ceiling) || resolvedTo > ceiling || resolvedTo <= from || resolvedTo < pending.observed) return { err: limitErr("LIMIT_CAP_EXCEEDED", "tetto richiesto fuori scala") };
-  return { pending, ceiling, from, to: resolvedTo };
+  return { pending, ceiling, from, to: resolvedTo, legacy };
 }
 
 function applyGrant(task, v, input) {
   const { pending, from, to } = v;
   const grant = { id: `g-${crypto.randomUUID()}`, at: new Date().toISOString(), level: pending.level, by: input.by, role: pending.role, field: pending.field, from, to, amount: to - from, why: input.why.trim(), round: pending.level };
   (task.grants ??= []).push(grant);
+  // Solo legacy taskTokens scrive extraTokens (una volta); consumption sottrae legacyExtra dal to del grant.
+  if (v.legacy) task.extraTokens = (task.extraTokens ?? 0) + grant.amount;
   log(task, `grant limiti ${pending.field}: ${from} -> ${to}`);
   record(task, { type: "limits-grant", step: pending.step, text: `grant ${grant.id}: ${pending.field} ${from}->${to}` });
   const effects = resumeLimitsStep(task, pending);
@@ -2102,9 +2127,12 @@ export function answerLimits(task, input, { config, createTask: make = createTas
   if (action === "cancel") {
     if (pending.level === 2) return limitErr("LIMIT_ROLE_MISMATCH", "cancel non disponibile a L2: dividi o posticipa");
     task.limitsPending = (task.limitsPending ?? []).filter((p) => p !== pending);
-    task.pending = null; task.status = "cancelled"; task.followupIds = [];
+    promoteLimits(task);
+    // Senza altre attese, promuove a cancelled (followupIds resta []); con altre, resta in attesa.
+    if (!otherLimitsPending(task).includes(task.pending) && !task.pending) task.status = "cancelled";
+    task.followupIds = [];
     log(task, "annullato su attesa limits"); record(task, { type: "limits-cancel", step: pending.step, text: "cancel" });
-    return { ok: true, taskId: task.id, status: "cancelled", action: "cancel", grant: null, pending: null, followupIds: [], effects: [] };
+    return { ok: true, taskId: task.id, status: task.status, action: "cancel", grant: null, pending: task.pending ?? null, followupIds: [], effects: [] };
   }
   // split / postpone: create-prima, cancel-dopo, compensazione best-effort.
   const titles = action === "split"
@@ -2124,16 +2152,22 @@ export function answerLimits(task, input, { config, createTask: make = createTas
       if (!succ.id) succ.id = meta.id;
     }
   } catch (e) {
-    for (const s of created) { s.status = "cancelled"; }
+    // Compensazione: chi ha creato i successori li annulla (contesto: id e onRemove
+    // iniettati dal boundary; senza, resta solo lo stato cancelled sul draft).
+    for (const s of created) {
+      s.status = "cancelled";
+      try { input.onRemove?.(s); } catch { /* best effort */ }
+    }
     return limitErr("LIMIT_INPUT_INVALID", `creazione successori fallita: ${e.message}`);
   }
   const followupIds = created.map((c) => c.id);
   task.followupIds = followupIds;
   task.limitsPending = (task.limitsPending ?? []).filter((p) => p !== pending);
-  task.pending = null; task.status = "cancelled";
+  promoteLimits(task);
+  if (!task.pending) task.status = "cancelled"; // con altre attese resta waiting_* sul prossimo pending
   log(task, `${action} su attesa limits: ${followupIds.join(", ")}`);
   record(task, { type: `limits-${action}`, step: pending.step, text: `${action}: ${followupIds.join(",")}` });
-  return { ok: true, taskId: task.id, status: "cancelled", action, grant: null, pending: null, followupIds, effects: [] };
+  return { ok: true, taskId: task.id, status: task.status, action, grant: null, pending: task.pending ?? null, followupIds, effects: [] };
 }
 
 // Comando di avvio della QA visuale quando l'app non ha script npm dev/start. Arriva solo da

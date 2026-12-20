@@ -291,6 +291,77 @@ test("limitsAnswer split L3: successori in mappa e su disco, origine cancelled\n
   }
 });
 
+test("orchExtend su pending L2: una voce ledger via primitiva, extraTokens intatto, status running", async () => {
+  const task = seedTask("t9021");
+  blockedWithUsage(task, 13_000_000);
+  daemon.consumptionTick();
+  assert.equal(task.pending?.level, 2);
+  const r = await call({ op: "orchExtend", taskId: "t9021", tokens: 2_000_000, reason: "chiude e consegna il task" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.data.grant.level, 2); assert.equal(r.data.grant.by, "orchestrator");
+  assert.equal(task.grants.length, 1); assert.ok(!task.extraTokens, "nessun extraTokens sulla via limits");
+  assert.equal(task.status, "running"); assert.equal(readDisk("t9021").grants.length, 1);
+});
+
+test("extend su pending L3: by owner, una voce; secondo extend senza pending rifiutato senza mutazioni", async () => {
+  const task = seedTask("t9022");
+  blockedWithUsage(task, 17_000_000);
+  daemon.consumptionTick();
+  assert.equal(task.pending?.level, 3);
+  const r = await call({ op: "extend", taskId: "t9022", tokens: 3_000_000, reason: "servono per finire" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.data.grant.level, 3); assert.equal(task.grants.length, 1); assert.ok(!task.extraTokens);
+  const before = readDisk("t9022");
+  const again = await call({ op: "extend", taskId: "t9022", tokens: 1_000_000, reason: "ancora" });
+  assert.equal(again.ok, false, JSON.stringify(again));
+  assert.match(again.error, /LIMIT_PENDING_MISSING/);
+  assert.equal(task.grants.length, 1, "nessun doppio grant");
+  assert.deepEqual(readDisk("t9022"), before);
+});
+
+test("limitsAnswer split: la seconda create fallisce -> origine intatta, nessun successore", async () => {
+  const task = seedTask("t9024");
+  blockedWithUsage(task, 17_000_000);
+  daemon.consumptionTick();
+  assert.equal(task.pending?.level, 3);
+  const before = readDisk("t9024");
+  // Precrea il branch del secondo successore: git worktree add -b fallisce davvero.
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("git", ["branch", "yano/t9024-followup-2", "HEAD"], { cwd: root, stdio: "ignore" });
+  const r = await call({ op: "limitsAnswer", taskId: "t9024", action: "split", tasks: [{ title: "Ok" }, { title: "Boom" }] });
+  try { execFileSync("git", ["branch", "-D", "yano/t9024-followup-2"], { cwd: root, stdio: "ignore" }); } catch { /* già via */ }
+  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.match(r.error, /LIMIT_INPUT_INVALID|creazione successori fallita/);
+  assert.equal(task.status, before.status);
+  assert.equal(task.pending?.id, before.pending?.id);
+  assert.ok(!daemon.tasks.has("t9024-followup-1"), "primo successore compensato: niente mappa");
+  assert.ok(!fs.existsSync(path.join(process.env.YANO_HOME, "tasks", "t9024-followup-1.json")), "niente disco");
+  assert.equal(fs.existsSync(path.join(root, ".yano", "worktrees", "t9024-followup-1")), false, "worktree rimosso");
+  assert.deepEqual(readDisk("t9024"), before);
+});
+
+test("due attese limits: grant sulla prima promuove la seconda (status op lo conferma)", async () => {
+  const task = seedTask("t9025");
+  blockedWithUsage(task, 17_000_000);
+  daemon.consumptionTick();
+  assert.equal(task.pending?.level, 3);
+  // Seconda attesa L2 su altro passo, come la produrrebbe il tick su più passi fermi.
+  const second = { ...task.pending, id: "lim-second", level: 2, step: "other", proposals: [] };
+  task.limitsPending = [task.pending, second];
+  task.steps.other = { status: "blocked", blockedBy: { kind: "limits", level: 2, role: "backend", field: "stepTokens", pending: "lim-second" } };
+  const before = readDisk("t9025");
+  const r = await call({ op: "limitsAnswer", taskId: "t9025", action: "grant", to: 20_000_000, why: "motivo pieno per chiudere" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.grants.length, 1);
+  assert.equal(task.steps.other.status, "blocked", "l'altra attesa resta bloccata");
+  const st = await call({ op: "status", taskId: "t9025" });
+  assert.equal(st.ok, true, JSON.stringify(st));
+  assert.equal(st.data.status, "waiting_decision");
+  assert.equal(st.data.pending?.id, "lim-second");
+  assert.equal(readDisk("t9025").grants.length, 1);
+  assert.ok(before, "disco precedente presente");
+});
+
 test("limitsAnswer postpone L3: un successore in mappa e su disco", async () => {
   const task = seedTask("t9015");
   blockedWithUsage(task, 17_000_000);

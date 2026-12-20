@@ -200,6 +200,95 @@ test("grantLimits: pending solo su task.pending (fuori limitsPending) -> ripresa
   assert.equal(r.ok, true, JSON.stringify(r)); assert.equal(task.status, "running"); assert.ok(r.effects.length >= 1);
 });
 
+test("grantLimits legacy taskTokens {tokens,reason}: extraTokens una volta, niente doppio, alias XOR", () => {
+  let task = makeTask({ level: 3, field: "taskTokens", from: 30_000_000, observed: 31_000_000 });
+  const r = grantLimits(task, { level: 3, field: "taskTokens", why: "chiude il task", by: "owner", tokens: 5_000_000, reason: "consegno oggi" }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.extraTokens, 5_000_000, "extraTokens legacy una sola volta");
+  assert.equal(task.grants.length, 1); assert.deepEqual(Object.keys(task.grants[0]).sort(), ["amount","at","by","field","from","id","level","role","to","why","round"].sort());
+  assert.equal(task.grants[0].to, 35_000_000); assert.equal(task.grants[0].amount, 5_000_000);
+  // to esplicito non-token: niente extraTokens aggiuntivo.
+  task = makeTask({ level: 3, field: "taskTokens", from: 30_000_000, observed: 31_000_000 });
+  const r2 = grantLimits(task, { level: 3, field: "taskTokens", amount: 4_000_000, why: "chiude il task", by: "owner" }, { config });
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  assert.ok(!task.extraTokens, "amount esplicito non tocca extraTokens");
+  // XOR violati e cap legacy.
+  task = makeTask({ level: 3, field: "taskTokens", from: 30_000_000, observed: 31_000_000 });
+  expectError(task, () => grantLimits(task, { level: 3, field: "taskTokens", amount: 1000, tokens: 1000, why: "x chiude", by: "o" }, { config }), "LIMIT_INPUT_INVALID");
+  expectError(task, () => grantLimits(task, { level: 3, field: "taskTokens", tokens: 11_000_000, reason: "supera cap legacy", why: "supera cap legacy", by: "o" }, { config }), "LIMIT_CAP_EXCEEDED");
+});
+
+test("findOpenLimits: task.pending se kind limits, altrimenti primo limitsPending", () => {
+  const task = makeTask({ level: 2 });
+  assert.equal(engine.findOpenLimits(task), task.pending);
+  const t2 = makeTask({ level: 2 }); t2.pending = null;
+  assert.equal(engine.findOpenLimits(t2), t2.limitsPending[0]);
+  const t3 = makeTask({ level: 2 }); t3.pending = null; t3.limitsPending = [];
+  assert.equal(engine.findOpenLimits(t3), null);
+});
+
+test("answerLimits split con altra attesa: promuove la seconda, non cancelled", () => {
+  const task = makeTask({ level: 3, extraPending: true });
+  const r = answerLimits(task, { action: "split", tasks: [{ title: "A" }, { title: "B" }], by: "owner" }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.followupIds.length, 2);
+  assert.equal(task.status, "waiting_user", "seconda attesa L3 attiva");
+  assert.equal(task.pending?.id, "lim-t1-frontend-stepTokens-2");
+  assert.equal(task.steps.frontend.status, "blocked");
+  const sm = engine.summarize(task);
+  assert.deepEqual(Object.keys(sm.pending).sort(), ["kind","label"]);
+});
+
+test("answerLimits cancel con altra attesa: promuove, followupIds resta []", () => {
+  const task = makeTask({ level: 3, extraPending: true });
+  const r = answerLimits(task, { action: "cancel", by: "owner" }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(task.followupIds, []);
+  assert.equal(task.pending?.id, "lim-t1-frontend-stepTokens-2");
+  assert.equal(task.status, "waiting_user");
+});
+
+test("answerLimits grant: due attese -> promuove la successiva, stato resta in attesa", () => {
+  const task = makeTask({ level: 3 });
+  const second = { ...task.steps.backend.blockedBy, pending: "lim-second", step: "other" };
+  task.limitsPending = [task.pending, { id: "lim-second", kind: "limits", field: "stepTokens", role: "backend", step: "other", level: 2, round: 1, observed: 100, from: 8000000, ceiling: 16000000, question: "q2", proposals: [] }];
+  task.steps.other = { status: "blocked", blockedBy: { ...second, kind: "limits" } };
+  const r = answerLimits(task, { action: "grant", to: 20000000, why: "motivo pieno", by: "owner" }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.status, "waiting_decision"); assert.equal(task.pending.id, "lim-second");
+  assert.equal(task.steps.other.status, "blocked");
+  assert.ok(Array.isArray(r.effects));
+});
+
+test("answerLimits grant: due attese, promosso il prossimo pending con status status", () => {
+  const task = makeTask({ level: 3 }); task.id = "t1"; task.title = "Origine";
+  const summ = engine.summarize?.(task);
+  // draft engine: summarize non espone run-state; status via proprietà task dirette
+  assert.equal(task.status, "waiting_user");
+  const second = { ...task.steps.backend.blockedBy, pending: "lim-second", step: "other" };
+  task.limitsPending = [task.pending, { id: "lim-second", kind: "limits", field: "stepTokens", role: "backend", step: "other", level: 2, round: 1, observed: 100, from: 8000000, ceiling: 16000000, question: "q2", proposals: [] }];
+  task.steps.other = { status: "blocked", blockedBy: { ...second, kind: "limits" } };
+  const r = answerLimits(task, { action: "grant", to: 20000000, why: "motivo pieno", by: "owner" }, { config });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.pending.id, "lim-second"); assert.equal(task.status, "waiting_decision");
+  assert.equal(engine.summarize(task).status, "waiting_decision");
+});
+
+test("answerLimits split: seconda create fallisce -> compensazione (rimossi 1, origine intatta)", () => {
+  const created = []; const removed = [];
+  let n = 0;
+  const fn = (pb, meta) => { n += 1; if (n === 2) throw new Error("boom create"); const c = createTask(pb, meta); created.push(c.task ?? c); return c; };
+  const task = makeTask({ level: 3 });
+  const before = structuredClone(task);
+  const r = answerLimits(task, { action: "split", tasks: [{ title: "A" }, { title: "B" }], by: "owner", onRemove: (s) => removed.push(s.id) }, { config, createTask: fn });
+  assert.equal(r.ok, false); assert.equal(r.code, "LIMIT_INPUT_INVALID"); assert.match(r.error, /fallita/);
+  assert.equal(created.length, 1); assert.deepEqual(removed, [created[0].id]);
+  assert.equal(created[0].status, "cancelled");
+  assert.equal(task.status, before.status); assert.deepEqual(task.pending, before.pending);
+  assert.ok(!task.followupIds, "nessun followupIds sull'origine");
+  assert.deepEqual(task.grants ?? [], before.grants ?? []);
+});
+
 test("answerLimits postpone: un successore con titolo proposta o origine", () => {
   const created = [];
   const fn = (pb, meta) => { const c = createTask(pb, meta); created.push(c); return c; };

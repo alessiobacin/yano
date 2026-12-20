@@ -13080,14 +13080,18 @@ gli altri blocchi restano invariati. `limitsGrant` e `limitsAnswer` non possono 
 
 La macchina a stati, per il `field` che ha superato il tetto, è:
 
-1. **L0 worker**: `running` → `waiting_decision` con `pending.level = 1`. Il daemon usa il normale
-   `escalateTo` del passo per assegnare il lavoro al manager/CTO e applica il margine di
-   `rounds["1"]`; la concessione è nel ledger con `level = 1`, `round = 1`. Se non esiste un
-   manager/CTO a cui escalare, oppure il margine L1 è assente/già consumato, lo stesso evento apre
-   direttamente `pending.level = 2`: non resta un task fermo senza destinatario.
-2. **L1 manager/CTO**: la funzione engine interna di grant/resume riporta `waiting_decision` →
-   `running`, cancella il `pending` e riporta il passo in coda con il ruolo scelto da `escalateTo`. Un nuovo superamento del
-   tetto L1 apre `waiting_decision` con `pending.level = 2`; non si torna a L0 né si concede L1 due volte.
+0. **Limiti di consumo, passo `cap`**: il superamento di un tetto di consumo apre il pending
+   limits e ferma il passo; il blocco resta `steps[stepId].blockedBy = {kind:"limits", ...}`.
+   La macchina sotto descrive le decisioni su quel pending.
+1. **L0 worker**: `running` → `waiting_decision` con `pending.level = 1` quando il consumo supera
+   il tetto base ma resta entro il margine L1. Il daemon assegna il lavoro al manager/CTO del
+   passo (`escalateTo`) per la decisione. La concessione del capo è il giro interno di proroga
+   del passo (`stepExtra`, fino a `stepGrantRounds`): **non crea una voce ledger** — il ledger
+   `task.grants` copre solo i grant L2/L3 espliciti (vedi tabella sotto).
+2. **L1 manager/CTO**: la decisione del capo riporta il passo in coda (`queued`/`review_queued`)
+   e il suo eventuale margine «attend» è la proroga legacy sul tetto task (`extraTokens`,
+   effetto engine `extend`): anche questo **non è una voce ledger** e non usa la primitiva
+   dei grant. Un nuovo superamento del tetto L1 apre `waiting_decision` con `pending.level = 2`; non si torna a L0 né si concedono giro-giri oltre quelli configurati.
 3. **L2 orchestrator**: la transizione L1 → L2 crea domanda e proposte e invia `task_limits` all'inbox
    dell'orchestratore. `limitsGrant` è consentito solo con `closeTask = true` o con `why` che dichiara
    in modo esplicito perché quel margine **chiude/consegna** il task. Il grant riporta `running`;
@@ -13169,7 +13173,8 @@ Forma completa: `{taskId, role?, level, field, to?, amount?, why, closeTask?}`.
   L1 usa la funzione engine interna e L3 usa `limitsAnswer`. `role`, se presente, deve essere identico
   a `pending.role`; se omesso viene copiato da lì. Non è possibile scegliere un ruolo arbitrario.
   **`by` non è un input**: il daemon scrive sempre `by = "orchestrator"`; `role` è il ruolo di
-  destinazione. Il grant interno L1 registra invece il nome del manager/CTO in `playbook.escalateTo`.
+  destinazione. Il giro interno L1 del capo (`playbook.escalateTo`) non scrive voci nel ledger (margine `stepExtra` /
+  proroga legacy `extraTokens`).
 - `field` è uno di `contextTokens`, `compactions`, `stepInferences`, `stepTokens`, `taskTokens`,
   `planInferences` e deve coincidere con `pending.field`. Il tetto del livello si calcola con
   `effectiveLimits({level: "L" + level, role: pending.role, team: task.team})[field]`, cioè sul valore
@@ -13238,6 +13243,12 @@ Esito JSON, tutte le chiavi: `{taskId, status, role, level:3, field, from, to, a
 grant:{id, at, level:3, by, role, field, from, to, amount, why, round:3}, pending}`. `status` è
 `running` oppure `waiting_user`/`waiting_decision` se resta un'altra attesa; `pending` è oggetto o
 `null`. `amount` è sempre ricalcolato come `to - from`.
+
+Allineamento t140-C: con un pending `limits` aperto, `extend` è un grant sulla primitiva condivisa
+(validazione completa prima di ogni mutazione, una voce `grants`, nessun `extraTokens`); senza
+pending limits resta la proroga legacy `taskTokens`. Su un task con ledger già presente e nessun
+pending, `extend`/`orchExtend` rispondono `LIMIT_PENDING_MISSING` senza mutazioni: niente fallback
+legacy silenzioso, niente doppio grant.
 Errori: `TASK_NOT_FOUND`, `LIMIT_PENDING_MISSING`, `LIMIT_LEVEL_EXHAUSTED`, `LIMIT_CAP_EXCEEDED`,
 `LIMIT_ROLE_MISMATCH`, `LIMIT_INPUT_INVALID`.
 
@@ -13260,7 +13271,7 @@ Errori: `TASK_NOT_FOUND`, `LIMIT_PENDING_MISSING`, `LIMIT_LEVEL_EXHAUSTED`, `LIM
 
 | Operazione | Livello | Chiamante/canale | `by` scritto dal daemon |
 | --- | --- | --- | --- |
-| decisione engine interna | L1 | manager/CTO del passo | nome in `playbook.escalateTo` |
+| decisione engine interna (giro del capo) | L1 | manager/CTO del passo | nome in `playbook.escalateTo` (voce ledger se il pending è limits L1, proroga legacy altrimenti) |
 | `limitsGrant` | L2 | orchestrator, op daemon/MCP | `orchestrator` |
 | `orchExtend` / `yano_extend` | L2 | orchestrator, op daemon/MCP | `orchestrator` |
 | `extend` | L3 | utente, CLI/MCP | `env.owner()` |
@@ -13295,30 +13306,39 @@ default e un parametro esplicito non può alzare il tetto oltre quanto consentit
 - `grant`: è consentito soltanto a L3, fissa `level = 3`, `round = 3` e il `by` del canale; riprende
   secondo la stessa regola delle attese multiple. Non può invocare il percorso L2 senza motivazione.
 - `split`: richiede almeno due voci `{title, description?}` con titoli non vuoti; crea i successori con
-  la normale `create`, registra `followupIds` sull'origine e annulla l'origine.
+  la normale `create`, registra `followupIds` sull'origine e annulla l'origine. Ordine obbligato:
+  tutte le `create` prima, `cancel` dell'origine dopo. Se una create fallisce, i successori già creati
+  sono compensati (stato `cancelled`, nessun ingresso in mappa/su disco, worktree e branch rimossi) e
+  l'origine resta intatta col suo pending.
 - `postpone`: crea un successore con lo stesso obiettivo, registra `followupIds` e annulla l'origine;
-  non cancella file/worktree e non introduce uno scheduler nuovo.
+  non cancella file/worktree e non introduce uno scheduler nuovo. Stessa regola create-prima/cancel-dopo
+  e stessa compensazione di `split` se la create fallisce.
 
 Per entrambe, ogni `create` riceve `project` assoluto, `team` e identificatore `playbook` dell'origine,
 che `create` valida di nuovo; titolo e descrizione vengono dalla proposta, con l'obiettivo originale come
 default di `postpone`. Non copia `port` né `worktree`: la normale `create` riserva una porta e un worktree
-nuovi per ciascun successore, senza condividerli con l'origine. L'ordine è create-prima/cancel-dopo: solo
+nuovi per ciascun successore, senza condividerli con l'origine. Le porte sono assegnate nella stessa
+transazione includendo i successori già creati (porta libera minima da 3100, passo 10), mai riusando
+quella del giro precedente. L'ordine è create-prima/cancel-dopo: solo
 dopo la creazione riuscita di tutti i successori una sola transazione salva `followupIds`, toglie il
 pending e annulla l'origine. Se una creazione o la transazione fallisce, l'origine resta in attesa e i
 successori già creati vengono annullati come compensazione: niente origine annullata senza successori e
 niente doppia esecuzione parziale.
 - `cancel`: annulla soltanto l'origine.
 
-`split`, `postpone` e `cancel` non scrivono `task.grants`, non cambiano i tetti effettivi, impostano
-`task.pending = null` e impediscono qualunque nuovo dispatch dell'origine. I successori partono dai
+`split`, `postpone` e `cancel` non scrivono `task.grants`, non cambiano i tetti effettivi e impediscono
+qualunque nuovo dispatch dell'origine sull'attesa risolta. Con altre attese aperte, la successiva
+pending viene promossa (stato `waiting_decision`/`waiting_user`) e l'origine resta non-cancellata;
+`solo senza` attese residue l'origine diventa `cancelled` con `pending = null`. I successori partono dai
 tetti configurati, senza ereditare il grant rifiutato.
 
 Output di `resume`, tutte le chiavi: `{taskId, status, action:"resume", grant:null, pending}`;
 `status` è `running`, `waiting_decision` o `waiting_user`, e `pending` è oggetto o `null`.
 Output di `grant`, tutte le chiavi: `{taskId, status, action:"grant", role, level:3, field, from, to,
 amount, round:3, grant:{id, at, level:3, by, role, field, from, to, amount, why, round:3}, pending}`.
-Output di chiusura, tutte le chiavi: `{taskId, status:"cancelled", action, grant:null, pending:null,
-followupIds}`; per `cancel`, `followupIds = []`.
+Output di chiusura, tutte le chiavi: `{taskId, status, action, grant:null, pending, followupIds}`;
+`status`/`pending` sono `cancelled`/`null` solo senza attese residue, altrimenti `waiting_*` col prossimo
+pending; per `cancel`, `followupIds = []`.
 Errori: `TASK_NOT_FOUND`, `LIMIT_PENDING_MISSING`, `LIMIT_LEVEL_EXHAUSTED`, `LIMIT_CAP_EXCEEDED`,
 `LIMIT_ROLE_MISMATCH`, `LIMIT_INPUT_INVALID`, `LIMIT_PROPOSAL_INVALID`, `LIMIT_SPLIT_INVALID`,
 `LIMIT_STILL_EXCEEDED`.
