@@ -327,8 +327,8 @@ test('criterio 8: le rotte di rilascio sono solo del Mac (403 per un team)', asy
   vaultMod.writeVault(home, 'passphrase-di-prova', vaultMod.emptyVault());
   const controlDir = join(home, 'broker');
   const host = policy.addHostToken(controlDir);
-  policy.savePolicy(controlDir, { teams: { dev: { secrets: ['*'], web: false } } });
-  const team = policy.addTeamToken(controlDir, 'dev');
+  policy.savePolicy(controlDir, { agents: { 'dev/dev': { secrets: ['*'], web: false } } });
+  const team = policy.addAgentToken(controlDir, 'dev/dev');
   writeFileSync(join(home, 'apps.json'), JSON.stringify({ version: 1, apps: { sito: {
     deploy: { kind: 'files' },
     staging: { server: 'STAGING', url: 'https://staging.example.internal:8443', access: 'tailnet', env: {}, egressAllow: [] },

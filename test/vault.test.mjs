@@ -35,10 +35,10 @@ vault.addSecret('bank', {
   fields: { user: '#u', pass: '#p', submit: '#s' }, username: 'me@example.com', password: 'Web-Pw-123',
 });
 vault.addHostKey('127.0.0.1', sshd.knownHostsLine());
-vault.grant(vault.dir, 'ops', ['a-server', 'bank']);
-vault.grant(vault.dir, 'devops', ['b-server']);
-const tokenA = vault.addTeamToken(vault.dir, 'ops').token;
-const tokenB = vault.addTeamToken(vault.dir, 'devops').token;
+vault.grant(vault.dir, 'ops/triage', ['a-server', 'bank']);
+vault.grant(vault.dir, 'devops/triage', ['b-server']);
+const tokenA = vault.addAgentToken(vault.dir, 'ops/triage').token;
+const tokenB = vault.addAgentToken(vault.dir, 'devops/triage').token;
 await vault.start();
 
 const HOST_TOKEN = JSON.parse(fs.readFileSync(path.join(vault.dir, 'agent-tokens.json'), 'utf8')).__host;
@@ -62,7 +62,7 @@ const call = async (pathname, { token, body } = {}) => {
 
 const exec = (token, body) => call('/v1/exec', { token, body });
 
-test('un agente col token del team A non usa i segreti del team B; senza token niente', async () => {
+test('un agente col token A non usa i segreti di B; senza token niente', async () => {
   const a = await call('/v1/secrets', { token: tokenA });
   assert.deepEqual(a.json.secrets.map((s) => s.name), ['a-server', 'bank']);
   const b = await call('/v1/secrets', { token: tokenB });
@@ -76,19 +76,19 @@ test('un agente col token del team A non usa i segreti del team B; senza token n
   for (const token of [undefined, '', 'inventato']) {
     assert.equal((await exec(token, { secret: 'a-server', command: 'uptime' })).status, 401);
   }
-  // il token di un team non è un token del Mac: non vede tutto
+  // il token di un agente non è un token del Mac: non vede tutto
   assert.equal((await call('/v1/secrets', { token: tokenA })).json.secrets.length < 3, true);
   assert.equal((await call('/v1/secrets', { token: HOST_TOKEN })).json.secrets.length, 3);
 });
 
-test('il login web resta solo ai team con il permesso', async () => {
+test('il login web resta solo all\'agente con il permesso', async () => {
   const denied = await call('/v1/login', { token: tokenA, body: { secret: 'bank' } });
   assert.equal(denied.status, 403);
   assert.equal(denied.json.error.code, 'WEB_NOT_ALLOWED');
-  vault.setWeb(vault.dir, 'ops', true);
+  vault.setWeb(vault.dir, 'ops/triage', true);
   const allowed = await call('/v1/login', { token: tokenA, body: { secret: 'bank' } });
   assert.notEqual(allowed.status, 403, 'col permesso non si ferma sulla policy');
-  vault.setWeb(vault.dir, 'ops', false);
+  vault.setWeb(vault.dir, 'ops/triage', false);
 });
 
 test('un comando pericoloso non parte senza approvazione, anche chiamando il broker direttamente', async () => {
@@ -100,14 +100,14 @@ test('un comando pericoloso non parte senza approvazione, anche chiamando il bro
   assert.deepEqual(sshd.execs, [], 'il server non deve aver ricevuto nulla');
 
   // si approva dal Mac: l'agente non può scrivere quel file né chiamare una rotta che approva
-  vault.recordApproval({ secret: 'a-server', command, ok: true, by: 'Alessio da terminale', taskId: 't11' });
+  vault.recordApproval({ secret: 'a-server', command, ok: true, by: 'Alessio da terminale', taskId: 't11', agent: 'ops/triage' });
   const ok = await exec(tokenA, { secret: 'a-server', command, taskId: 't11' });
   assert.equal(ok.status, 200);
   assert.deepEqual(ok.frames.at(-1), { type: 'exit', code: 0 });
   assert.deepEqual(sshd.execs, [command]);
   // vale solo per quel comando identico, una volta sola
   assert.equal((await exec(tokenA, { secret: 'a-server', command })).status, 428);
-  vault.recordApproval({ secret: 'a-server', command: 'reboot', ok: false, by: 'Alessio' });
+  vault.recordApproval({ secret: 'a-server', command: 'reboot', ok: false, by: 'Alessio', agent: 'ops/triage' });
   const denied = await exec(tokenA, { secret: 'a-server', command: 'reboot' });
   assert.equal(denied.status, 403);
   assert.equal(denied.json.error.code, 'APPROVAL_DENIED');
@@ -140,12 +140,12 @@ test('i valori non compaiono in output, registro, file del container né ambient
   // l'ambiente del container: token sì (serve a parlare col broker), valori no
   const env = box.boxEnv('ops', { mqtt: { ops: 'mqtt-pw' }, gateway: { ops: 'gw-token' } });
   assert.equal(env.YANO_VAULT_URL, vault.urlForContainer());
-  assert.equal(env.YANO_VAULT_TOKEN, tokenA);
+  assert.equal('YANO_VAULT_TOKEN' in env, false, 'il token dell\'agente non sta nell\'ambiente del container');
   assert.ok(!JSON.stringify(env).includes(SSH_PW));
   // un team senza permessi non riceve nemmeno il collegamento
   const none = box.boxEnv('team-and-agent-builder', { mqtt: {}, gateway: {} });
   assert.equal('YANO_VAULT_URL' in none, false);
-  assert.equal('YANO_VAULT_TOKEN' in none, false);
+  assert.equal('YANO_VAULT_URL' in none, false);
   // l'agente vede il comando nel diario, non il valore
   const diary = fs.readFileSync(new URL('../src/diary.mjs', import.meta.url), 'utf8');
   assert.match(diary, /redact/);
@@ -158,7 +158,7 @@ test('ogni uso finisce nel registro del broker', async () => {
   assert.ok(mine.some((e) => e.result === 'approval_required'));
   assert.ok(mine.some((e) => e.result === 'denied'));
   assert.equal(mine.find((e) => e.result === 'ok' && e.action === 'exec').secret, 'a-server');
-  assert.ok(mine.every((e) => e.client === 'team:ops'));
+  assert.ok(mine.every((e) => e.client === 'agent:ops/triage'), 'il registro dice quale agente ha usato cosa');
 });
 
 test('il team di prova gira in container, fuori dalla repo, e non dichiara CLI che l\'immagine non ha', async () => {
@@ -197,22 +197,19 @@ test('vault: segreto MCP ristretto, merge dei flag, grant del ruolo e pulizia', 
   assert.deepEqual(vault.secret('ANDROID_PHONE').mcp, { tools: [ARC_TOOLS[0]], tailnetOnly: true, agentOnly: true });
   assert.equal(vault.list().find((s) => s.name === 'ANDROID_PHONE').agentOnly, true);
 
-  vault.grantAgent(vault.dir, 'ops/backend', ['ANDROID_PHONE']);
+  vault.grant(vault.dir, 'ops/backend', ['ANDROID_PHONE']);
   const roleToken = vault.addAgentToken(vault.dir, 'ops/backend').token;
   // il valore del token del ruolo non sta nel file che legge il broker
   assert.ok(!fs.readFileSync(path.join(vault.dir, 'tokens.json'), 'utf8').includes(roleToken));
-  assert.deepEqual(vault.list().find((s) => s.name === 'ANDROID_PHONE').roles, ['ops/backend']);
+  assert.deepEqual(vault.list().find((s) => s.name === 'ANDROID_PHONE').usedBy, ['ops/backend']);
 
   // il processo del ruolo autorizzato riceve il token del ruolo e il segreto
   const asRole = vault.agentVault('ops', 'http://broker', 'backend');
   assert.equal(asRole.token, roleToken);
   assert.ok(asRole.secrets.some((s) => s.name === 'ANDROID_PHONE'));
-  // il team, e un ruolo senza grant, no: gli altri permessi restano gli stessi
-  for (const scope of [vault.agentVault('ops', 'http://broker'), vault.agentVault('ops', 'http://broker', 'frontend')]) {
-    assert.equal(scope.token, tokenA);
-    assert.ok(scope.secrets.some((s) => s.name === 'a-server'), 'i permessi ordinari del team restano');
-    assert.ok(!scope.secrets.some((s) => s.name === 'ANDROID_PHONE'), 'il segreto riservato non si vede');
-  }
+  // un altro agente dello stesso team, e il team senza agente: niente token, niente segreto riservato
+  assert.equal(vault.agentVault('ops', 'http://broker'), null);
+  assert.equal(vault.agentVault('ops', 'http://broker', 'frontend'), null);
 
   // solo il ruolo autorizzato ottiene l'MCP; agli altri il server non arriva proprio
   const herdr = await import('../src/herdr.mjs');
@@ -228,6 +225,7 @@ test('vault: segreto MCP ristretto, merge dei flag, grant del ruolo e pulizia', 
 });
 
 test('agentOnly: nessuna scorciatoia — orchestratore con "*", ruoli senza grant e team senza policy', () => {
+  if (vault.secret('ANDROID_PHONE')) vault.removeSecret('ANDROID_PHONE');
   vault.addSecret('ANDROID_PHONE', {
     kind: 'api', origin: 'http://100.64.0.7:8080',
     auth: { type: 'header', name: 'Authorization', scheme: 'Bearer' },
@@ -238,9 +236,13 @@ test('agentOnly: nessuna scorciatoia — orchestratore con "*", ruoli senza gran
   });
   const hidden = (scope) => scope.secrets.some((s) => s.name === 'ANDROID_PHONE');
 
-  // un grant team scritto a mano (o importato) non tracaccia il nome riservato nella policy
-  vault.grant(vault.dir, 'ops', ['ANDROID_PHONE']);
-  assert.ok(!vault.loadPolicy(vault.dir).teams.ops.secrets.includes('ANDROID_PHONE'));
+  // un grant per team (vecchio formato, scritto a mano) va segnalato e NON applicato
+  const polPath = path.join(vault.dir, 'policy.json');
+  const pol = JSON.parse(fs.readFileSync(polPath, 'utf8'));
+  pol.teams = { ops: { secrets: ['ANDROID_PHONE'], web: true } };
+  fs.writeFileSync(polPath, JSON.stringify(pol));
+  assert.ok(vault.legacyWarnings(vault.loadPolicy(vault.dir)).some((w) => w.includes('ops')), 'il permesso per team va segnalato');
+  assert.ok(!vault.agentVault('ops', 'http://broker', 'triage').secrets.some((x) => x.name === 'ANDROID_PHONE'), 'il permesso per team non è applicato');
 
   // orchestratore con "*": il segreto riservato non entra nel suo elenco MCP (gli altri restano)
   vault.addOrchestratorToken(vault.dir);
@@ -256,13 +258,13 @@ test('agentOnly: nessuna scorciatoia — orchestratore con "*", ruoli senza gran
 
   // un ruolo senza voce di team e senza grant non riceve nemmeno il collegamento al broker
   const roleToken = vault.addAgentToken(vault.dir, 'senzapolicy/backend').token;
-  assert.deepEqual(vault.vaultEnv('senzapolicy', 'http://broker', 'backend'), {});
+  assert.deepEqual(vault.vaultEnv('senzapolicy/backend', 'http://broker'), {});
   assert.equal(vault.agentVault('senzapolicy', 'http://broker', 'backend'), null);
 
   // B2: `yano vault allow senzapolicy/backend a-server` scrive policy.agents, non policy.teams:
   // il grant del ruolo deve bastare da solo, altrimenti la CLI stampa un token che non apre niente.
-  vault.grantAgent(vault.dir, 'senzapolicy/backend', ['a-server']);
-  assert.equal(vault.vaultEnv('senzapolicy', 'http://broker', 'backend').YANO_VAULT_TOKEN, roleToken);
+  vault.grant(vault.dir, 'senzapolicy/backend', ['a-server']);
+  assert.equal(vault.vaultEnv('senzapolicy/backend', 'http://broker').YANO_VAULT_TOKEN, roleToken);
   assert.deepEqual(vault.agentVault('senzapolicy', 'http://broker', 'backend').secrets.map((s) => s.name), ['a-server']);
 
   vault.removeSecret('ANDROID_PHONE');
