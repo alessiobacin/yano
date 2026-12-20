@@ -1812,7 +1812,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const offFile = path.join(HOME, "orchestrator-off");
     if (fs.existsSync(offFile) && Date.now() - fs.statSync(offFile).mtimeMs > 3600000) { try { fs.unlinkSync(offFile); log("orchestratore: finito il periodo di pausa, riparte"); } catch {} }
     const wanted = fs.existsSync(offFile) ? [] : [ORCH];
-    for (const t of tasks.values()) if (t.status === "running") wanted.push(...Object.keys(t.assignments).map((role) => agentId(t, role)));
+    // Un task fermo per sovrapposizione (t.paused) non ha nessuno al lavoro: rilanciare i suoi agenti li fa girare a vuoto e manda avvisi di instabilità.
+    for (const t of tasks.values()) if (t.status === "running" && !t.paused) wanted.push(...Object.keys(t.assignments).map((role) => agentId(t, role)));
     const now = Date.now();
     for (const id of wanted) {
       if (online.has(id)) {
