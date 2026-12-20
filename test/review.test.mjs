@@ -99,3 +99,10 @@ test("senza alternativa sana conserva il configurato e dichiara il fallback", as
   assert.equal(selected.fallback, true);
   assert.equal(selected.reason, "no-healthy-different-family");
 });
+
+test("revisore: i modelli gratuiti (:free) non si scelgono, hanno tetti giornalieri", async () => {
+  const { selectReviewer } = await import("../src/review.mjs");
+  const r = await selectReviewer({ configured: "group:muse-ember-1.1", authorModels: ["group:muse-ember-1.1"], served: ["group:nvidia/nemotron-3.5-super-vl:free"], isHealthy: async () => true });
+  assert.notEqual(r.model, "group:nvidia/nemotron-3.5-super-vl:free");
+  assert.equal(r.reason, "no-healthy-different-family");
+});
