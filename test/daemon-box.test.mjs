@@ -35,6 +35,7 @@ const boxes = {
   ensureBox: () => {},
   createBoxWorktree: (_team, project, id) => ({ team: "dev", root: project, base: "main", worktree: `/work/tasks/${id}`, branch: `yano/${id}` }),
   writeFile: () => {},
+  chownBoxWorktree: () => {}, // t171: fake, nessun docker
   copyIn: (_team, files) => files,
   killAgents: () => {},
   removeBoxWorktree: () => {},

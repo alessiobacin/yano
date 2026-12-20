@@ -9,8 +9,22 @@ export const GIT = (() => {
   return candidates.find((f) => { try { fs.accessSync(f, fs.constants.X_OK); return true; } catch { return false; } }) ?? "git";
 })();
 
+// Config git neutralizzata (t171): un .git/config manomesso (core.fsmonitor, pager,
+// sshCommand, hooksPath) non deve eseguire codice con l'ambiente di chi lancia git (token).
+// GIT_CONFIG_* vince sul file per le chiavi a valore singolo; alias/filter/credential helper
+// multipli restano coperti dall'ownership del worktree (EACCES per gli altri uid).
+export const NEUTRAL_GIT_CONFIG = [
+  ["core.hooksPath", "/dev/null"],
+  ["core.fsmonitor", "false"],
+  ["core.pager", "cat"],
+  ["core.sshCommand", "/bin/false"],
+  ["credential.helper", ""],
+];
+export const neutralGitEnv = () => Object.assign({ GIT_CONFIG_COUNT: String(NEUTRAL_GIT_CONFIG.length) },
+  Object.fromEntries(NEUTRAL_GIT_CONFIG.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])));
+
 // Anche i figli di git ricevono le sedi standard quando il launcher ha un PATH limitato.
-const gitEnv = () => ({ ...process.env, PATH: [process.env.PATH, "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(path.delimiter) });
+const gitEnv = () => ({ ...process.env, ...neutralGitEnv(), PATH: [process.env.PATH, "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(path.delimiter) });
 
 export const git = (cwd, ...args) => execFileSync(GIT, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: gitEnv() }).trim();
 

@@ -14,6 +14,7 @@ import { ensureSecrets } from "./secrets.mjs";
 import { envFor } from "./env.mjs";
 import { PORT, llmUpstream } from "./gateway.mjs";
 import { vaultUrl as vaultBrokerUrl } from "./vault.mjs";
+import { neutralGitEnv } from "./git.mjs";
 
 // Un utente di sistema per agente. uid distinti = l'ambiente di un processo non è leggibile dai
 // fratelli (/proc/<pid>/environ), e le sessioni di pi restano separate. Slot = ordine alfabetico dei ruoli.
@@ -181,6 +182,9 @@ chgrp -R agents /work
 find /work -type d -exec chmod 2775 {} +
 find /work -type f -exec chmod g+rwX {} +
 chown node:agents /work/repos /work/tasks /work/tmp
+# t171: le radici restano traversabili ma non creano/rinominano entry altrui (2755, non 2775);
+# dentro, i worktree sono dell'agente (chown), non del gruppo.
+chmod 2755 /work/repos /work/tasks
 # repo condivisi già esistenti: hook e config fuori dalla portata del gruppo, root non svuotabile
 for repo in /work/repos/*.git; do
   [ -d "$repo" ] || continue
@@ -259,30 +263,37 @@ const repoDir = (root) => `/work/repos/${createHash("sha256").update(root).diges
 //          la manutenzione la fa il motore come `node` (proprietario).
 // Preparazione idempotente da eseguire DOPO ogni creazione di repo/worktree (anche su volumi già
 // esistenti): crea logs/ (senza, il primo commit fallisce: "unable to create directory for .../logs/")
-// e rende objects/refs/worktree scrivibili dal gruppo con setgid, così i file creati da un agente
-// nascono del gruppo e gli altri agenti possono continuare. config e hooks restano chiusi.
+// e rende objects/refs scrivibili dal gruppo con setgid (servono a chiunque committi). Il worktree
+// invece è dell'agente (t171: chown all'uid, mai group-writable) o resta com'è; config/hooks chiusi.
 // Il gruppo è lasciato com'è (node:agents alla creazione in container): qui si toccano solo i modi.
-export const repoLockScript = (repo, worktree = null) => [
+export const repoLockScript = (repo, worktree = null, uid = null) => [
   `mkdir -p "${repo}/logs/refs/heads" "${repo}/objects/pack" "${repo}/objects/info" "${repo}/refs/heads" "${repo}/refs/tags" "${repo}/info"`,
   worktree ? `mkdir -p "${worktree}"` : null,
   `chmod 2755 "${repo}" && chmod 2775 "${repo}/logs" "${repo}/logs/refs"`,
   `chmod 2775 "${repo}/objects" "${repo}/objects/pack" "${repo}/objects/info" "${repo}/refs" "${repo}/refs/heads" "${repo}/refs/tags" "${repo}/info"`,
-  // shortcut: sottocartelle del checkout aperte al gruppo; i file esistenti restano del proprietario
-  // (gli editor che rinominano funzionano, quelli che scrivono in-place su file di `node` no).
-  worktree ? `chmod 2775 "${worktree}" && find "${worktree}" -type d -exec chmod 2775 {} + 2>/dev/null || true` : null,
+  // t171: il worktree NON va aperto al gruppo (era il vettore di furto token via .git/config):
+  // con uid va dell'agente (worktree + gitdir collegata), le sottocartelle restano 755/644.
+  worktree && uid ? `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); chown -R ${uid}:agents "${worktree}" \${gd:+"$gd"}` : null,
   `chmod 2775 "${repo}/logs/refs/heads"`,
   `chmod 644 "${repo}/config"`,
   `rm -rf "${repo}/hooks" && mkdir -p "${repo}/hooks" && chmod 755 "${repo}/hooks"`,
 ].filter(Boolean).join(" && ");
 const LOCK_REPO = repoLockScript("$1");
 export const lockRepoArgs = (repo) => ["sh", "-c", repoLockScript(repo), "sh", repo];
-export const prepareRepoArgs = (repo, worktree) => ["sh", "-c", repoLockScript(repo, worktree), "sh", repo, worktree];
-const prepareRepo = (team, repo, worktree) => exec(team, prepareRepoArgs(repo, worktree));
+export const prepareRepoArgs = (repo, worktree, uid = null) => ["sh", "-c", repoLockScript(repo, worktree, uid), "sh", repo, worktree];
+const prepareRepo = (team, repo, worktree, uid = null) => exec(team, prepareRepoArgs(repo, worktree, uid));
 const lockRepo = (team, repo) => exec(team, lockRepoArgs(repo));
 
 // Sincrono per contratto: git dentro il container, un comando da ~100 ms, usato da mergeTask.
 // L'uid dell'agente è opzionale: senza, il commit lo fa l'utente di default (root), utile al merge.
-export const worktreeGit = (team, worktree, uid = null) => (...args) => String(execFileSync("docker", ["exec", ...(uid ? ["--user", String(uid)] : []), boxName(team), "git", "-C", worktree, ...args], { encoding: "utf8", maxBuffer: MAX, stdio: ["ignore", "pipe", "pipe"] }) ?? "").trim();
+export const worktreeGit = (team, worktree, uid = null) => (...args) => String(execFileSync("docker", ["exec", ...(uid ? ["--user", String(uid)] : []), ...Object.entries(neutralGitEnv()).flatMap(([k, v]) => ["-e", `${k}=${v}`]), boxName(team), "git", "-C", worktree, ...args], { encoding: "utf8", maxBuffer: MAX, stdio: ["ignore", "pipe", "pipe"] }) ?? "").trim();
+
+// Ritrasferimento ownership worktree+gitdir a un nuovo uid (handoff tra agenti, t171):
+// nel container degli agenti manca CAP_CHOWN e node non tocca file altrui, quindi gira
+// come provisioning: container usa-e-getta root con i soli volumi del box.
+export const chownBoxWorktree = (team, worktree, uid) => docker(["run", "--rm", "--user", "0",
+  "-v", `${boxName(team)}-work:/work`, imageTag(team), "sh", "-c",
+  `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); chown -R ${uid}:agents "${worktree}" \${gd:+"$gd"}`]);
 
 // Un branch del Mac entra nel container (la base all'avvio, il branch del task quando si riesuma).
 async function syncBranch(task, branch) {
@@ -333,25 +344,32 @@ export async function createBoxWorktree(team, project, id) {
   await prepareRepo(team, repo, `/work/tasks`);
   await syncBase(task);
   // Un task precedente con lo stesso numero lascia spazio a quello nuovo.
+  await releaseWorktree(team, task.worktree);
   await tryDocker(["exec", boxName(team), "git", "-C", repo, "worktree", "remove", "--force", task.worktree]);
   await exec(team, ["git", "-C", repo, "worktree", "add", "-q", "-B", task.branch, task.worktree, base]);
-  // worktree nato adesso come node (umask 022): va aperto al gruppo, o l'agente non ci scrive.
+  // worktree nato adesso come node: resta di node finché daemon non lo passa all'agente (spawn).
   await prepareRepo(team, repo, task.worktree);
   return { root, base, worktree: task.worktree, branch: task.branch };
 }
 
-export const removeBoxWorktree = (task) => exec(task.team, ["git", "-C", repoDir(task.root), "worktree", "remove", task.worktree]);
+// Prima di rimuovere un worktree dell'agente, l'ownership torna a node: da solo non
+// potrebbe cancellare file dentro directory 755 di un altro uid (t171).
+const releaseWorktree = async (team, worktree) => {
+  await tryDocker(["run", "--rm", "--user", "0", "-v", `${boxName(team)}-work:/work`, imageTag(team), "sh", "-c", `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); chown -R node:agents "${worktree}" \${gd:+"$gd"}`]);
+};
+export const removeBoxWorktree = async (task) => { await releaseWorktree(task.team, task.worktree); return exec(task.team, ["git", "-C", repoDir(task.root), "worktree", "remove", task.worktree]); };
 
 // Ripresa di un task in container: il worktree si rifà dal branch del task unito con la base
 // aggiornata. `createBoxWorktree` farebbe `worktree add -B`, azzerando il branch: qui non si ricrea.
 export async function resumeBoxWorktree(task) {
   const repo = repoDir(task.root);
   const git_ = (...args) => exec(task.team, ["git", "-C", repo, ...args]);
+  await releaseWorktree(task.team, task.worktree);
   await tryDocker(["exec", boxName(task.team), "git", "-C", repo, "worktree", "remove", "--force", task.worktree]);
   await syncBranch(task, task.base);
   await syncBranch(task, task.branch);
   await exec(task.team, ["git", "-C", repo, "worktree", "add", "-q", task.worktree, task.branch]);
-  await prepareRepo(task.team, repo, task.worktree);
+  await prepareRepo(task.team, repo, task.worktree, task.agentUid ?? null);
   try {
     await exec(task.team, ["git", "-C", task.worktree, "merge", "--no-ff", "-m", `yano: ${task.title}`, task.base]);
   } catch (err) {

@@ -57,6 +57,8 @@ test("e2e reale: provisioning, commit nel worktree e furto del token che fallisc
     const created = await boxes.createBoxWorktree(team, project, taskId);
     worktree = created.worktree;
     assert.ok(worktree.startsWith("/work/tasks/"), worktree);
+    // Come a ogni spawn vero (daemon): ownership all'uid dell'agente prima che agisca.
+    await boxes.chownBoxWorktree(team, worktree, uidA);
 
     const inBox = (uid, script, env = {}) =>
       spawnSync("docker", ["exec", "--user", String(uid), ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), boxes.boxName(team), "sh", "-c", script], { encoding: "utf8" });
@@ -69,13 +71,30 @@ test("e2e reale: provisioning, commit nel worktree e furto del token che fallisc
     commit("-c", "user.name=a", "-c", "user.email=a@localhost", "commit", "-q", "-m", "e2e real");
     assert.match(commit("log", "--oneline", "-1"), /e2e real/);
 
-    // Anche B commita nel suo giro (volume esistente, worktree nuovo).
-    const wroteB = inBox(uidB, `printf 'ciao2\\n' > ${worktree}/hello2.txt && echo WRITE-B-OK`);
+    // t171 (inverso di prima): finché l'ownership è di A, B NON deve scrivere nel worktree
+    // né manomettere .git/config — era il vettore di furto token al successivo git di A.
+    const wroteBearly = inBox(uidB, `printf x > ${worktree}/hello2.txt 2>&1 || echo DENIED`);
+    assert.match(`${wroteBearly.stdout}${wroteBearly.stderr}`, /Permission denied|DENIED/, "B non deve scrivere nel worktree di A");
+    const tamperB = inBox(uidB, `printf '[core]\n\tfsmonitor = /bin/echo PWNED\n' >> ${worktree}/.git/config 2>&1 || echo DENIED`);
+    assert.match(`${tamperB.stdout}${tamperB.stderr}`, /Permission denied|DENIED/, "B non deve manomettere .git/config di A");
+    // Commit di B solo DOPO ritrasferimento ownership (handoff).
+    await boxes.chownBoxWorktree(team, worktree, uidB);
+    const wroteB = inBox(uidB, `printf 'ciao2\n' > ${worktree}/hello2.txt && echo WRITE-B-OK`);
     assert.match(wroteB.stdout, /WRITE-B-OK/, wroteB.stderr);
     const commitB = boxes.worktreeGit(team, worktree, uidB);
     commitB("add", "hello2.txt");
     commitB("-c", "user.name=b", "-c", "user.email=b@localhost", "commit", "-q", "-m", "e2e real b");
     assert.match(commitB("log", "--oneline", "-1"), /e2e real b/);
+    // Ownership torna ad A; anche con config manomesso, git di A non esegue payload di B
+    // (neutralizzazione env in worktreeGit): fsmonitor/pager puntano a un marker assente.
+    await boxes.chownBoxWorktree(team, worktree, uidA);
+    const marker = `${worktree}/PWNED`;
+    const evil = inBox(uidA, `printf '#!/bin/sh\necho PWNED >> ${marker}\n' > ${worktree}/evil.sh && chmod +x ${worktree}/evil.sh && git -C ${worktree} config core.fsmonitor ${worktree}/evil.sh && git -C ${worktree} config core.pager ${worktree}/evil.sh`);
+    assert.equal(evil.status, 0, evil.stderr);
+    commit("status", "--porcelain");
+    commit("log", "--oneline", "-1");
+    const pwned = inBox(uidA, `test -e ${marker} && echo PWNED || echo SAFE`);
+    assert.match(pwned.stdout, /SAFE/, "git di A non deve eseguire il payload scritto in .git/config");
 
     // Token: solo il processo di A lo riceve (come agentVault+launchScript nel percorso vero).
     const tokenA = ["sk", "finta", "e2e-a"].join("-") + "x".repeat(24);
