@@ -755,7 +755,8 @@ async function limitsCommand(...rest) {
   }
   if (action === "grant") {
     const { taskId, field, level, role, to, amount, why, closeTask } = parsed;
-    const data = await daemonCall("limitsGrant", { taskId, ...(role !== undefined ? { role } : {}), level, field, ...(to !== undefined ? { to } : {}), ...(amount !== undefined ? { amount } : {}), why, ...(closeTask ? { closeTask: true } : {}) });
+    const data = await daemonCall("limitsGrant", { taskId, ...(role !== undefined ? { role } : {}), level, field, ...(to !== undefined ? { to } : {}), ...(amount !== undefined ? { amount } : {}), why, closeTask: closeTask === true });
+    if (typeof data !== "object" || !data || !Object.keys(data).length) throw new Error("risposta vuota dal motore per limitsGrant: nessuna conferma");
     console.log(JSON.stringify(data, null, 2));
     return;
   }
@@ -772,6 +773,7 @@ async function limitsCommand(...rest) {
       if (closeTask) payload.closeTask = true;
     }
     const data = await daemonCall("limitsAnswer", payload);
+    if (typeof data !== "object" || !data || !Object.keys(data).length) throw new Error("risposta vuota dal motore per limitsAnswer: nessuna conferma");
     console.log(JSON.stringify(data, null, 2));
     return;
   }

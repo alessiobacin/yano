@@ -342,9 +342,9 @@ export function parseLimits(argv) {
   if (answerAction === "grant") {
     if (maybeField !== undefined && !LIMITS_FIELDS.includes(maybeField)) throw uso(`campo non valido per yano limits answer grant: ${maybeField} (validi: ${LIMITS_FIELDS.join(", ")})`);
     if (maybeField !== undefined) out.field = maybeField;
+    if (values["--why"] !== undefined && values["--why"].trim() === "") throw uso("--why non vuota");
     Object.assign(out, limitsGrantPayload(values));
     if (!Object.keys(out).some((k) => !["action", "taskId", "answerAction", "proposalId", "json"].includes(k))) out.closeTask = false;
-    if (values["--why"] !== undefined && values["--why"].trim() === "") throw uso("--why non vuota");
   }
   return out;
 }
