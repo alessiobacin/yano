@@ -113,12 +113,13 @@ test("remove toglie le voci senza task vivo", () => {
   assert.deepEqual(state.items, []);
 });
 
-test("start rilascia solo una voce che aspetta l'utente", () => {
+test("start rilascia una voce che aspetta l'utente (o una pending senza task: ok overlap t165)", () => {
   const state = queue.empty();
   queue.add(state, base);
   queue.add(state, { ...base, title: "aspetta te", needsUser: true });
   assert.throws(() => queue.release(state, "q9"), /voce sconosciuta: q9/);
-  assert.throws(() => queue.release(state, "q1"), /la voce q1 non aspetta l'utente/);
+  // t165: una pending senza task si rilascia come ok esplicito all'overlap atteso.
+  assert.equal(queue.release(state, "q1").overlapApproved, true);
   queue.refresh(state);
   assert.equal(state.items[1].status, "waiting_user");
   const item = queue.release(state, "q2");
@@ -580,13 +581,56 @@ test("task diviso (replacedBy): la voce segue i pezzi, finisce quando finiscono 
   assert.equal(s2.items[0].status, "stopped");
 });
 
+test("pick t165: overlap atteso con wait blocca prima del piano; start-and-review e ok esplicito passano", () => {
+  const limWait = { maxParallelGlobal: 4, maxParallelSameProject: 4, maxParallelOverlapping: 1, overlapPolicy: "wait" };
+  const two = queue.empty();
+  queue.add(two, { ...base, title: "uno", project: app, description: "tocca src/a.mjs" });
+  queue.add(two, { ...base, title: "due", project: app, description: "anche src/a.mjs" });
+  assert.deepEqual(queue.pick(two, [], limWait).map((i) => i.id), ["q1"], "stessi path attesi, wait cap1: pick ne prende 1");
+  assert.deepEqual(queue.pick(two, [], { ...limWait, overlapPolicy: "start-and-review" }).map((i) => i.id), ["q1", "q2"], "start-and-review: entrambi partono");
+  const ask = { ...limWait, overlapPolicy: "ask" };
+  assert.deepEqual(queue.pick(two, [], ask).map((i) => i.id), ["q1"], "ask senza ok: secondo fermo in pick");
+  assert.equal(queue.whyWaiting(two.items[1], [{ taskId: "t1", root: app, paths: ["src/a.mjs"] }], ask).reason, "sovrapposizione: serve il tuo ok");
+  queue.release(two, "q2");
+  assert.deepEqual(queue.pick(two, [], ask).map((i) => i.id), ["q1", "q2"], "dopo yano queue start (release) il secondo parte");
+  const cap2 = queue.empty();
+  queue.add(cap2, { ...base, title: "uno", project: app, description: "tocca src/a.mjs" });
+  queue.add(cap2, { ...base, title: "due", project: app, description: "anche src/a.mjs" });
+  queue.add(cap2, { ...base, title: "tre", project: app, description: "pure src/a.mjs" });
+  assert.deepEqual(queue.pick(cap2, [], { ...limWait, maxParallelOverlapping: 2 }).map((i) => i.id), ["q1", "q2"], "cap2: terzo fermo");
+  const disjoint = queue.empty();
+  queue.add(disjoint, { ...base, title: "uno", project: app, description: "tocca src/" });
+  queue.add(disjoint, { ...base, title: "due", project: app, description: "tocca src/b.mjs" });
+  assert.deepEqual(queue.pick(disjoint, [], limWait).map((i) => i.id), ["q1", "q2"], "overlap solo se paths si incrociano (cartella vs file dentro)");
+  const par = queue.empty();
+  queue.add(par, { ...base, title: "uno", project: app, description: "tocca src/a.mjs" });
+  queue.add(par, { ...base, title: "due", project: app, description: "anche src/a.mjs", parallel: true });
+  assert.deepEqual(queue.pick(par, [], limWait).map((i) => i.id), ["q1"], "parallel:true non esenta overlap");
+  par.items[1].overlapApproved = true;
+  assert.deepEqual(queue.pick(par, [], limWait).map((i) => i.id), ["q1", "q2"], "overlapApproved sblocca anche parallel");
+});
+
+test("pick t165: overlap vs occupante vivo/paused in whyWaiting e listing", () => {
+  const limWait = { maxParallelGlobal: 4, maxParallelSameProject: 4, maxParallelOverlapping: 1, overlapPolicy: "wait" };
+  const state = queue.empty();
+  queue.add(state, { ...base, title: "stessi", project: app, description: "modifica src/a.mjs" });
+  const live = [{ taskId: "t1", root: app, paths: ["src/a.mjs"] }];
+  assert.deepEqual(queue.pick(state, live, limWait).map((i) => i.id), [], "occupante vivo sugli stessi file: pick vuoto");
+  assert.deepEqual(queue.whyWaiting(state.items[0], live, limWait), { by: "t1", paths: ["src/a.mjs"], reason: "sovrapposizione" });
+  const paused = [{ taskId: "t9", root: app, paused: true, touched: ["src/a.mjs"] }];
+  assert.deepEqual(queue.pick(state, paused, limWait).map((i) => i.id), [], "occupante paused sui touched: conta");
+  assert.equal(queue.whyWaiting(state.items[0], paused, limWait).reason, "sovrapposizione");
+  const line = queue.listing([{ ...state.items[0], waiting: queue.whyWaiting(state.items[0], live, limWait) }]).lines[0];
+  assert.match(line, /fermo: sovrapposizione con t1 \(src\/a\.mjs\)/, "listing mostra chi e file");
+});
+
 test("pick t146: tetti globale e stesso progetto; la sovrapposizione non si guarda qui (D4)", () => {
   const state = queue.empty();
   queue.add(state, { ...base, title: "uno", project: app, description: "tocca src/a.mjs" });
   queue.add(state, { ...base, title: "due", project: app, description: "tocca src/b.mjs, file diversi" });
   queue.add(state, { ...base, title: "tre", project: app, description: "anche src/a.mjs" });
   const lim = { maxParallelGlobal: 4, maxParallelSameProject: 4, maxParallelOverlapping: 1, overlapPolicy: "wait" };
-  assert.deepEqual(queue.pick(state, [], lim).map((i) => i.id), ["q1", "q2", "q3"], "pick non guarda i file: stessi o diversi partono insieme entro i tetti; il gate ferma dopo il piano");
+  assert.deepEqual(queue.pick(state, [], lim).map((i) => i.id), ["q1", "q2"], "t165: q3 stessi file di q1 fermo in pick con wait cap1; gate resta barriera vera");
 
   const same1 = { ...lim, maxParallelSameProject: 1 };
   assert.deepEqual(queue.pick(state, [], same1).map((i) => i.id), ["q1"], "stesso progetto a 1: comportamento storico");
@@ -603,13 +647,14 @@ test("pick t146: tetti globale e stesso progetto; la sovrapposizione non si guar
   assert.deepEqual(queue.pick(twoProjects, [], glob1).map((i) => i.id), ["q1"], "limite globale a 1: uno alla volta ovunque");
 });
 
-test("pick t146: un occupante sugli stessi file non ferma la voce; whyWaiting dice solo tetti", () => {
+test("pick t146/t165: occupante sugli stessi file ferma la voce in pick e whyWaiting dice sovrapposizione", () => {
   const state = queue.empty();
   queue.add(state, { ...base, title: "stessi", project: app, description: "modifica src/a.mjs" });
   const lim = { maxParallelGlobal: 4, maxParallelSameProject: 4, maxParallelOverlapping: 1, overlapPolicy: "wait" };
   const occupants = [{ taskId: "t1", root: app, paths: ["src/a.mjs"] }];
-  assert.deepEqual(queue.pick(state, occupants, lim).map((i) => i.id), ["q1"], "la sovrapposizione la decide il gate dopo il piano, non pick");
-  assert.equal(queue.whyWaiting(state.items[0], occupants, lim), null, "whyWaiting non parla più di sovrapposizione");
+  assert.deepEqual(queue.pick(state, occupants, lim).map((i) => i.id), [], "t165: overlap atteso vs occupante ferma in pick");
+  assert.deepEqual(queue.whyWaiting(state.items[0], occupants, lim), { by: "t1", paths: ["src/a.mjs"], reason: "sovrapposizione" });
   const same1 = { ...lim, maxParallelSameProject: 1 };
-  assert.equal(queue.whyWaiting(state.items[0], occupants, same1).reason, "progetto occupato");
+  const disjoint = [{ taskId: "t1", root: app, paths: ["src/b.mjs"] }];
+  assert.equal(queue.whyWaiting(state.items[0], disjoint, same1).reason, "progetto occupato", "file disgiunti: resta motivo progetto occupato");
 });

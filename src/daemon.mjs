@@ -2580,7 +2580,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   // Coda automatica: riconciliazione, poi partono le voci che ci stanno (contratto v12, C e D).
-  const occupants = () => [...tasks.values()].filter(engine.occupying).map((t) => ({ taskId: t.id, root: t.root, paused: !!t.paused, paths: t.paths ?? null, touched: t.touched ?? [] }));
+  const occupants = () => [...tasks.values()].filter(engine.occupying).map((t) => ({ taskId: t.id, root: t.root, paused: !!t.paused, paths: t.paths ?? null, touched: t.touched ?? [], expectedPaths: queueApi.expectedPaths(t) }));
   // Coda ferma per un guasto d'ambiente (v27): `retryAt` è in memoria, l'episodio si annuncia una volta.
   let envRetryAt = 0;
   let blockedAnnounced = false;

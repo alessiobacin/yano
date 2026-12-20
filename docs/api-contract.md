@@ -13040,9 +13040,16 @@ l'eventuale conflitto arriva al revisore come `kind: "conflict"`. `ask`: il seco
 (`yano approve <task>`, registrato in `overlapApproved`). `yano queue max <n>` resta scorciatoia:
 validato 1-32 (stessa scala 1-32 di `maxParallelGlobal`/`limits set`), scrive SOLO `maxParallelGlobal` in limits.json via `setParallelLimit` — la fonte del tetto globale (`safeParallel()` nel daemon è l'unica verità letta): se toccato, gate, lettura op `queue max` e `queue list.max` leggono da lì; `state.max` in queue.json è solo specchio/fallback storico scritto dalla scorciatoia, mai fonte divergente, e vale come tetto solo finché l'utente non ha toccato `maxParallelGlobal` (dopo `limits set maxParallelGlobal 16`, op `queue max` e `queue list.max` dicono 16 anche con uno specchio divergente). I campi parallel si applicano uno a uno: campo mai toccato (uguale al default del template) = regola storica (un task per progetto, sovrapposizione 1 con `wait`, tetto globale da `state.max`); campo toccato = valore da limits.json. Un file coi soli default del template è «non configurato»: valgono le regole storiche. Lettura/scrittura: `yano limits show
 [--json]` e `yano limits set <campo> <valore>` (`--json` copre soglie, campi di parallelismo con
-descrizione/effetto e valori della politica). Il motivo per cui una voce in coda non parte è
-`queue.whyWaiting` (solo tetti: progetto occupato → limite globale; la sovrapposizione non si decide in
-coda: `queue.pick` non guarda i file e non esiste più `overlapOk`).
+descrizione/effetto e valori della politica). Valori env paralleli fuori scala (`YANO_MAX_PARALLEL_GLOBAL`/`_SAME_PROJECT`/`_OVERLAPPING`) sono
+clampati entro `PARALLEL_RANGES` (1-32 / 1-8) in `envValue`, come il file; campi non paralleli restano
+liberi. Il motivo per cui una voce in coda non parte è `queue.whyWaiting` (ordine: sovrapposizione
+attesa → progetto occupato → limite globale). `queue.pick` blocca prima del piano l'overlap atteso
+(`expectedPaths` della voce contro `paths`/`touched`/`expectedPaths` di occupanti e voci già prese
+stesso giro) oltre il tetto `maxParallelOverlapping` con policy `wait`/`ask`, senza ok esplicito —
+`parallel: true` esenta solo il tetto stesso-progetto, mai l'overlap. L'ok esplicito pre-piano è
+`yano queue start <voce>` (`release` imposta `overlapApproved` su voce senza task, `pending`/`waiting_user`);
+`start-and-review` non blocca mai in pick. Il gate dopo il piano (`engine.conflicts`) resta invariato e
+decide sui percorsi veri.
 
 Il gate di ammissione (`engine.conflicts`) valuta in quest'ordine per ogni task, fra i vivi dello stesso
 progetto con piano approvato o quasi: dichiarazione mancante di un precedente dello stesso progetto (`prevSame`, comportamento storico voluto: blocca solo fra task dello stesso progetto) → fermo per ogni politica;
