@@ -216,6 +216,14 @@ test("paperclip: grant proposto e applicato solo per coppia team/ruolo", () => {
   assert.match(src, /yano vault allow \$\{teamName\}\/\$\{role\}/, "il comando proposto deve essere per coppia");
 });
 
+test("controllo t171-44: git() host senza neutralizzazione e ripulisce l'env agente ereditato", () => {
+  const src = read("src/git.mjs");
+  assert.doesNotMatch(src, /gitEnv = \(\) => \(\{[^}]*neutralGitEnv/, "git() sull'host fidato non deve splatare neutralGitEnv (rompe hook/ssh legittimi)");
+  assert.match(src, /GIT_CONFIG_\(COUNT\|KEY_/, "gitEnv deve rimuovere le GIT_CONFIG_* ereditate");
+  const ua = read("src/selfupdate.mjs");
+  assert.match(ua, /safe\.directory/, "toplevel deve aggirare dubious ownership mirato");
+});
+
 test("e2e reale ripetibile: nome worktree unico per giro e cleanup in finally", () => {
   const src = read("test/box-real.test.mjs");
   assert.doesNotMatch(src, /"t-e2e-real"/, "niente worktree fisso: al secondo giro collide");
