@@ -381,6 +381,7 @@ export const SPECS = {
   pending: { flags: { "--json": false, "--telegram": false } },
   supervisione: { flags: { "--json": false } },
   mcptools: { flags: { "--json": false, "--since": true } },
+  api: { flags: { "--team": true, "--json": false, "--limit": true } },
   page: { flags: { "--port": true, "--host": true } },
   memory: MEMORY,
   whatsapp: WHATSAPP,

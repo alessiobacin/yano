@@ -639,6 +639,61 @@ export default async function (pi: ExtensionAPI) {
       },
     });
 
+    // API come fonte del catalogo: l'agente cerca, descrive e chiama le operazioni di una specifica OpenAPI
+    // senza averne gli schemi nel prompt. La chiamata passa dal broker (chiave, origine fissa, approvazioni).
+    if (process.env.YANO_API_SPECS) {
+      const apitools = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "apitools.mjs")).href);
+      const catalog = apitools.loadCatalog(process.env.YANO_API_SPECS);
+      if (catalog.ops.length) {
+        const tools = apitools.createApiTools({
+          catalog,
+          policy: mcpPolicy,
+          usable: async () => {
+            const { text: t } = await api("/v1/secrets");
+            return new Set(JSON.parse(t).secrets.filter((s: any) => s.usable).map((s: any) => s.name));
+          },
+          broker: async (secret: string, req: any, command: string) => {
+            const { text: raw } = await approved("/v1/http", secret, { secret, taskId, ...req }, command);
+            return JSON.parse(raw);
+          },
+          refuse,
+          command: (req: any) => classify.httpCommand(req),
+          record: (r: any) => { call({ op: "mcpUsage", record: r }).catch(() => {}); },
+          save: (full: string, id: string) => saveFull(full, { toolCallId: id })?.file ?? null,
+          max: mcptools.maxOutput(),
+        });
+        const wrap = (fn: any) => async (id: string, p: any) => text(await fn(p ?? {}, { toolCallId: id }));
+        pi.registerTool({
+          name: "yano_api_search",
+          label: "yano api search",
+          description: `Cerca operazioni nelle API registrate (${Object.keys(catalog.bySecret).join(", ")}) per parole chiave. Non ne conosci gli schemi: cerca, poi descrivi, poi chiama`,
+          parameters: Type.Object({
+            query: Type.String({ description: "cosa vuoi fare, in poche parole (es. rimborsa un pagamento)" }),
+            secret: Type.Optional(Type.String({ description: "limita a una API" })),
+            limit: Type.Optional(Type.Number({ description: "massimo risultati, predefinito 5" })),
+          }),
+          execute: wrap(tools.search),
+        });
+        pi.registerTool({
+          name: "yano_api_describe",
+          label: "yano api describe",
+          description: "Descrive un'operazione trovata con yano_api_search: argomenti, corpo e risposte",
+          parameters: Type.Object({ id: Type.String({ description: "identificatore segreto.operazione" }) }),
+          execute: wrap(tools.describe),
+        });
+        pi.registerTool({
+          name: "yano_api_call",
+          label: "yano api call",
+          description: "Chiama un'operazione già descritta. args ha i nomi degli argomenti, il corpo sta in args.body. Le operazioni che possono pagare o cancellare richiedono l'autorizzazione di chi ha chiesto il lavoro",
+          parameters: Type.Object({
+            id: Type.String({ description: "identificatore segreto.operazione" }),
+            args: Type.Optional(Type.Any({ description: "oggetto con gli argomenti descritti" })),
+          }),
+          execute: wrap(tools.call),
+        });
+      }
+    }
+
     pi.registerTool({
       name: "yano_db",
       label: "yano db",

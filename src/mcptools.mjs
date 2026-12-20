@@ -67,17 +67,21 @@ export function normalizePolicy(raw) {
   return p.allow.length || p.deny.length || p.approve.length ? p : null;
 }
 
-/** Decisione per una chiamata. deny > lista consentiti > approvazione > consentito. */
+/** Decisione per `server.strumento` (un server MCP, oppure un segreto api con la sua operazione). deny > lista consentiti > approvazione > consentito. */
+export function decideId(policy, server, tool) {
+  const p = normalizePolicy(policy);
+  const label = `${server}.${tool}`;
+  if (!p) return { action: "allow", mcp: true, id: label };
+  if (p.deny.some((d) => idMatches(d, server, tool))) return { action: "deny", mcp: true, id: label, reason: `${label} è vietato al tuo profilo` };
+  if (p.allow.length && !p.allow.some((a) => idMatches(a, server, tool))) return { action: "deny", mcp: true, id: label, reason: `${label} non è tra gli strumenti consentiti al tuo profilo` };
+  if (p.approve.some((a) => idMatches(a, server, tool))) return { action: "approve", mcp: true, id: label, reason: `${label} richiede l'autorizzazione di chi ha chiesto il lavoro` };
+  return { action: "allow", mcp: true, id: label };
+}
+
+/** Decisione per una chiamata a uno strumento di pi (`mcp__server__strumento`). */
 export function decide(policy, toolName) {
   const id = parseToolName(toolName);
-  if (!id) return { action: "allow", mcp: false };
-  const p = normalizePolicy(policy);
-  const label = `${id.server}.${id.tool}`;
-  if (!p) return { action: "allow", mcp: true, id: label };
-  if (p.deny.some((d) => idMatches(d, id.server, id.tool))) return { action: "deny", mcp: true, id: label, reason: `${label} è vietato al tuo profilo` };
-  if (p.allow.length && !p.allow.some((a) => idMatches(a, id.server, id.tool))) return { action: "deny", mcp: true, id: label, reason: `${label} non è tra gli strumenti consentiti al tuo profilo` };
-  if (p.approve.some((a) => idMatches(a, id.server, id.tool))) return { action: "approve", mcp: true, id: label, reason: `${label} richiede l'autorizzazione di chi ha chiesto il lavoro` };
-  return { action: "allow", mcp: true, id: label };
+  return id ? decideId(policy, id.server, id.tool) : { action: "allow", mcp: false };
 }
 
 /** Lo stesso controllo per l'adattatore pi: evento tool_call → `{ block, reason }`, `{ approve }` o niente. */
@@ -179,8 +183,8 @@ export function summarize(rows) {
     const m = new Map();
     for (const r of rows) {
       const k = key(r);
-      const a = m.get(k) ?? { calls: 0, errors: 0, denied: 0, ms: 0, bytes: 0, tokensEst: 0, viaCode: 0 };
-      a.calls++; a.errors += r.isError ? 1 : 0; a.denied += r.decision === "deny" ? 1 : 0; a.ms += r.ms; a.bytes += r.bytes; a.tokensEst += r.tokensEst; a.viaCode += r.via === "code" ? 1 : 0;
+      const a = m.get(k) ?? { calls: 0, errors: 0, denied: 0, ms: 0, bytes: 0, tokensEst: 0, viaCode: 0, viaApi: 0 };
+      a.calls++; a.errors += r.isError ? 1 : 0; a.denied += r.decision === "deny" ? 1 : 0; a.ms += r.ms; a.bytes += r.bytes; a.tokensEst += r.tokensEst; a.viaCode += r.via === "code" ? 1 : 0; a.viaApi += r.via === "api" ? 1 : 0;
       m.set(k, a);
     }
     return Object.fromEntries([...m].map(([k, a]) => [k, { ...a, avgMs: a.calls ? Math.round(a.ms / a.calls) : 0 }]));
@@ -192,5 +196,5 @@ export function summarize(rows) {
 export function cleanRecord(raw, agent) {
   const num = (v, max = 1e9) => (Number.isFinite(Number(v)) ? Math.min(Math.max(Math.round(Number(v)), 0), max) : 0);
   const str = (v, n) => String(v ?? "").replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, n);
-  return { at: Date.now(), agent: str(agent, 64), server: raw?.server ? str(raw.server, 64) : null, tool: str(raw?.tool, 120), ms: num(raw?.ms, 3.6e6), bytes: num(raw?.bytes), tokensEst: num(raw?.tokensEst), isError: raw?.isError === true, via: raw?.via === "code" ? "code" : "direct", decision: raw?.decision === "deny" ? "deny" : "allow" };
+  return { at: Date.now(), agent: str(agent, 64), server: raw?.server ? str(raw.server, 64) : null, tool: str(raw?.tool, 120), ms: num(raw?.ms, 3.6e6), bytes: num(raw?.bytes), tokensEst: num(raw?.tokensEst), isError: raw?.isError === true, via: raw?.via === "code" ? "code" : raw?.via === "api" ? "api" : "direct", decision: raw?.decision === "deny" ? "deny" : "allow" };
 }
