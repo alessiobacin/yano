@@ -168,7 +168,7 @@ async function configure(team, secrets) {
   await writeFile(team, `${AGENT_DIR}/caveman.json`, JSON.stringify({ defaultLevel: "full", showStatus: true }));
 }
 
-// Case, .gitconfig e permessi dei volumi di ogni agente: idempotente, a ogni avvio.
+// Case, .gitconfig e permessi dei volumi di ogni agente: idempotente, a ogni avvio (la passata ricorsiva su /work una volta sola).
 // Gira in un container usa-e-getta con le capability predefinite di Docker: il container degli
 // agenti resta senza capability (--cap-drop ALL), dove un `docker exec --user 0` non potrebbe
 // né fare chown (manca CAP_CHOWN) né toccare i file degli altri utenti (manca CAP_DAC_OVERRIDE).
@@ -177,9 +177,14 @@ set -e
 # volumi nati da root o da una versione precedente: si riportano a node:agents senza perdere file
 chown node:node /work /home/node
 mkdir -p /work/repos /work/tasks /work/tmp
-chgrp -R agents /work
-find /work -type d -exec chmod 2775 {} +
-find /work -type f -exec chmod g+rwX {} +
+# La passata ricorsiva su tutto /work (decine di GB di worktree e node_modules) si fa una volta sola:
+# il 20/12 ha tenuto fermo il motore per oltre un'ora. Dopo, il segno la salta; i file nuovi nascono già giusti.
+if [ ! -f /work/.yano-perms-v1 ]; then
+  chgrp -R agents /work
+  find /work -type d -exec chmod 2775 {} +
+  find /work -type f -exec chmod g+rwX {} +
+  touch /work/.yano-perms-v1
+fi
 chown node:agents /work/repos /work/tasks /work/tmp
 # repo condivisi già esistenti: hook e config fuori dalla portata del gruppo, root non svuotabile
 for repo in /work/repos/*.git; do
