@@ -310,7 +310,10 @@ export const worktreeGit = (team, worktree, uid = null) => (...args) => String(e
 // dove stanno filter/merge/diff/include piantati) e config.worktree (se extensions.worktreeConfig).
 // Risolvere via git stesso (commondir), mai indovinare "$gd/config" che in un worktree collegato
 // può non esistere. Pattern: chiavi a nome libero o eseguibili, non vincibili via env GIT_CONFIG_*.
-const SANITIZE_CFG = (file) => `for k in $(git config --file "${file}" --list --name-only 2>/dev/null | grep -E '^(filter\\.|merge\\..*\\.(driver|recursive)$|diff\\..*\\.(textconv|command|binary)$|diff\\.external$|include\\.|alias\\.|core\\.(fsmonitor|pager|sshcommand|gitproxy|askpass)$|credential\\.helper$)' || true); do git config --file "${file}" --unset-all "$k" 2>/dev/null || true; done`;
+const SANITIZE_CFG = (file) => `for k in $(git config --file "${file}" --list --name-only 2>/dev/null | grep -E '^(filter\\.|merge\\..*\\.(driver|recursive)$|diff\\..*\\.(textconv|command|binary)$|diff\\.external$|include\\.|includeif\\.|alias\\.|pager\\.|core\\.(fsmonitor|pager|sshcommand|gitproxy|askpass|editor)$|sequence\\.editor$|credential\\.helper$|credential\\..*\\.helper$)' || true); do git config --file "${file}" --unset-all "$k" 2>/dev/null || true; done`; // includeIf/pager.<cmd>/credential.<url>.helper/editor eseguibili: senza, rientrano dalla finestra (t171-76).
+// Sanifica la SOLA common config del repo bare PRIMA di ogni checkout (create/resume):
+// -c col wildcard smudge NON copre i filtri a nome libero (filter.evil.smudge) — provato.
+const sanitizeRepoConfig = (team, repo) => exec(team, ["sh", "-c", SANITIZE_CFG(`${repo}/config`)]);
 const SANITIZE_GIT = `common=$(cat "$gd/commondir" 2>/dev/null || echo "$gd"); case "$common" in /*) ;; *) common="$gd/$common" ;; esac; ${SANITIZE_CFG("$common/config")}; ${SANITIZE_CFG("$gd/config")}; ${SANITIZE_CFG("$gd/config.worktree")}`;
 export const chownBoxWorktree = (team, worktree, uid) => docker(["run", "--rm", "--user", "0",
   "-v", `${boxName(team)}-work:/work`, imageTag(team), "sh", "-c",
@@ -368,10 +371,11 @@ export async function createBoxWorktree(team, project, id) {
   // Un task precedente con lo stesso numero lascia spazio a quello nuovo.
   await releaseWorktree(team, task.worktree);
   await tryDocker(["exec", boxName(team), "git", "-C", repo, "worktree", "remove", "--force", task.worktree]);
-  // --no-checkout + checkout col filtro smudge azzerato: git() host (bare repo condiviso, config manomessa:
-  // filter.*.smudge piantato) non deve eseguire driver al checkout; la config si sanifica all'handoff.
+  // --no-checkout, sanitize della common config, poi checkout: un filter a nome libero piantato
+  // nel bare condiviso eseguirebbe come node al checkout (-c col wildcard smudge non lo copre).
   await exec(team, ["git", "-C", repo, "worktree", "add", "--no-checkout", "-q", "-B", task.branch, task.worktree, base]);
-  await exec(team, ["git", "-C", task.worktree, "-c", "filter.*.smudge=cat", "checkout", "-q", "-f", "HEAD"]);
+  await sanitizeRepoConfig(team, repo);
+  await exec(team, ["git", "-C", task.worktree, "checkout", "-q", "-f", "HEAD"]);
   // worktree nato adesso come node: resta di node finché daemon non lo passa all'agente (spawn).
   await prepareRepo(team, repo, task.worktree);
   return { root, base, worktree: task.worktree, branch: task.branch };
@@ -393,7 +397,11 @@ export async function resumeBoxWorktree(task) {
   await tryDocker(["exec", boxName(task.team), "git", "-C", repo, "worktree", "remove", "--force", task.worktree]);
   await syncBranch(task, task.base);
   await syncBranch(task, task.branch);
-  await exec(task.team, ["git", "-C", repo, "worktree", "add", "-q", task.worktree, task.branch]);
+  // --no-checkout + sanitize prima del checkout: come in create, un filter piantato nel giro
+  // precedente non deve eseguire al checkout di resume (prima merge/sanitize erano a valle).
+  await exec(task.team, ["git", "-C", repo, "worktree", "add", "--no-checkout", "-q", task.worktree, task.branch]);
+  await sanitizeRepoConfig(task.team, repo);
+  await exec(task.team, ["git", "-C", task.worktree, "checkout", "-q", "-f", "HEAD"]);
   await prepareRepo(task.team, repo, task.worktree, task.agentUid ?? null);
   // La config potrebbe portare driver/filter piantati dal giro precedente: sanificarla prima
   // del merge e girare il merge con l'env neutralizzato (probe11: merge driver eseguito a resume).

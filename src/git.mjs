@@ -21,6 +21,8 @@ export const NEUTRAL_GIT_CONFIG = [
   ["credential.helper", ""],
   ["core.gitProxy", ""],
   ["core.askPass", ""],
+  ["core.editor", ""],
+  ["sequence.editor", ""],
   ["diff.external", ""],
 ];
 export const neutralGitEnv = () => Object.assign({ GIT_CONFIG_COUNT: String(NEUTRAL_GIT_CONFIG.length) },
@@ -56,10 +58,19 @@ export function createWorktree(project, id) {
   const current = fs.existsSync(exclude) ? fs.readFileSync(exclude, "utf8") : "";
   const missing = [".yano/", ".playwright-cli/", "*.tsbuildinfo"].filter((l) => !current.split("\n").includes(l));
   if (missing.length) fs.appendFileSync(exclude, `\n${missing.join("\n")}\n`);
-  // --no-checkout + checkout col filtro smudge azzerato: un filter.*.smudge piantato nella config
-  // condivisa non deve eseguire codice al checkout (stesso vettore di box.mjs createBoxWorktree).
+  // --no-checkout + sanitize della common config + checkout: -c col wildcard smudge NON copre
+  // i filtri a nome libero (filter.evil.smudge eseguiva come utente host fidato, probe76).
+  // Sanifica solo le chiavi eseguibili a nome libero/multivalore; il resto della config resta.
   git(root, "worktree", "add", "--no-checkout", "-b", `yano/${id}`, worktree);
-  git(worktree, "-c", "filter.*.smudge=cat", "checkout", "-q", "-f", "HEAD");
+  {
+    const common = path.resolve(worktree, git(worktree, "rev-parse", "--git-common-dir"));
+    const cfg = path.join(common, "config");
+    const EXEC = /^(filter\.|merge\..*\.(driver|recursive)$|diff\..*\.(textconv|command|binary)$|diff\.external$|include\.|includeif\.|alias\.|pager\.|core\.(fsmonitor|pager|sshcommand|gitproxy|askpass|editor)$|sequence\.editor$|credential\.helper$|credential\..*\.helper$)/;
+    for (const k of git(worktree, "config", "--file", cfg, "--list", "--name-only").split("\n").filter((x) => EXEC.test(x))) {
+      try { git(worktree, "config", "--file", cfg, "--unset-all", k); } catch { /* chiave già assente */ }
+    }
+  }
+  git(worktree, "checkout", "-q", "-f", "HEAD");
   return { root, base, worktree, branch: `yano/${id}` };
 }
 

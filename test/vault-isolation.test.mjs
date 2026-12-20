@@ -227,14 +227,25 @@ test("controllo t171-44: git() host senza neutralizzazione e ripulisce l'env age
 test("merge main: checkout worktree senza filter smudge, repair senza .git, hooks senza rm cieco", () => {
   const box = read("src/box.mjs");
   assert.match(box, /worktree", "add", "--no-checkout"/, "createBoxWorktree deve creare senza checkout (config bare manomessa)");
-  assert.match(box, /filter\.\*\.smudge=cat/, "il checkout deve azzerare i filtri smudge a nome libero");
+  assert.doesNotMatch(box, /filter\.\*\.smudge=cat/, "-c filter.*.smudge NON copre filter.evil.smudge a nome libero (probe76): vietato");
+  assert.match(box, /sanitizeRepoConfig/, "sanitize della common config PRIMA del checkout");
+  const create = box.slice(box.indexOf("export async function createBoxWorktree"), box.indexOf("const releaseWorktree"));
+  assert.ok(create.indexOf("sanitizeRepoConfig") < create.indexOf('"checkout"'), "create: sanitize deve precedere il checkout");
+  const resume = box.slice(box.indexOf("export async function resumeBoxWorktree"));
+  assert.match(resume, /worktree", "add", "--no-checkout"/, "resume deve creare senza checkout prima del sanitize");
+  assert.ok(resume.indexOf("sanitizeRepoConfig") < resume.indexOf('"checkout"', resume.indexOf("sanitizeRepoConfig")), "resume: sanitize prima del checkout"); assert.ok(resume.indexOf('"checkout"') > resume.indexOf("sanitizeRepoConfig"), "resume: nessun checkout prima del sanitize");
+  for (const pat of ["includeif", "pager\\\\.", "sequence\\\\.editor", "credential\\\\..*\\\\.helper", "core\\\\.(fsmonitor"]) assert.ok(box.includes(pat), `SANITIZE_CFG deve coprire ${pat}`);
   const rep = box.slice(box.indexOf("export async function repairPermissions"));
   assert.match(rep, /! -path '\*\/\.git\/\*'.*! -name \.git/, "repairPermissions non deve riaprire i .git dei worktree (furto token)");
   assert.doesNotMatch(box, /rm -rf \"$\{repo\}\/hooks\" && mkdir/, "repoLockScript non deve fare rm -rf cieco su hooks");
   assert.match(box, /! -L \"\$\{repo\}\/hooks\"/, "hooks va rimosso solo se directory vera, non symlink");
   const gitSrc = read("src/git.mjs");
   assert.match(gitSrc, /worktree", "add", "--no-checkout"/, "createWorktree host deve creare senza checkout");
-  assert.match(gitSrc, /filter\.\*\.smudge=cat/, "createWorktree host deve azzerare i filtri smudge nel checkout");
+  assert.doesNotMatch(gitSrc, /filter\.\*\.smudge=cat/, "host: -c filter.*.smudge non copre i filtri a nome libero");
+  assert.match(gitSrc, /unset-all/, "createWorktree host deve sanificare la common config prima del checkout");
+  assert.match(gitSrc, /includeif\\\./, "pattern host deve coprire includeIf");
+  assert.match(gitSrc, /sequence\.editor/, "NEUTRAL host deve neutralizzare sequence.editor");
+  assert.match(gitSrc, /core\.editor/, "NEUTRAL host deve neutralizzare core.editor");
 });
 
 test("e2e reale ripetibile: nome worktree unico per giro e cleanup in finally", () => {
