@@ -309,6 +309,21 @@ export async function runTargeted(dir, files, { env, run, timeoutMs: limit = tim
   return { ...base, status, exitCode: r.status ?? null, durationMs: Date.now() - started, counts: parseCounts(raw), errors: raw.slice(0, MAX_OUTPUT) };
 }
 
+// Il riepilogo dei controlli sta in fondo e non si taglia mai: se la suite riempie già il tetto, si accorcia
+// lei (testa e coda), non l'esito dei controlli. Prima il motivo di un controllo fallito spariva e gli agenti
+// rifacevano all'infinito la stessa verifica "verde" senza vedere perché il merge restava fermo.
+export function joinCheckErrors(errors, checkText) {
+  const tail = String(checkText).slice(0, MAX_OUTPUT >> 1);
+  const budget = MAX_OUTPUT - tail.length - 1;
+  let base = String(errors ?? "");
+  if (base.length > budget) {
+    const head = Math.min(4096, budget >> 2);
+    const marker = "\n… (output tagliato) …\n";
+    base = `${base.slice(0, head)}${marker}${base.slice(-(budget - head - marker.length))}`;
+  }
+  return `${base}\n${tail}`;
+}
+
 export function withChecks(report, checks) {
   if (!checks.length) return report;
   const failed = checks.filter((c) => !c.ok);
@@ -318,7 +333,7 @@ export function withChecks(report, checks) {
     ...report,
     checks: checks.map((c) => ({ id: c.id, ok: c.ok })),
     status: failed.length && report.status === "passed" ? "failed" : report.status,
-    errors: `${report.errors}\n${lines}${detail ? `\n${detail}` : ""}`.slice(0, MAX_OUTPUT),
+    errors: joinCheckErrors(report.errors, `${lines}${detail ? `\n${detail}` : ""}`),
   };
 }
 
