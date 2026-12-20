@@ -317,3 +317,25 @@ test('R3: agentOnly + wildcard di team - list() non elenca il team, secret norma
   assert.ok(vault.list().find((s) => s.name === 'ANDROID_PHONE').roles.includes('exact-team/backend'));
   vault.removeSecret('ANDROID_PHONE');
 });
+
+test('R3 roles: agentOnly + grantAgent * non mette il ruolo in list().roles; nome esatto e segreto normale sì', () => {
+  vault.addSecret('R3_RONLY', {
+    kind: 'api', origin: 'http://100.64.0.7:8080',
+    auth: { type: 'header', name: 'Authorization', scheme: 'Bearer' },
+    key: ['chiave', 'r3', 'ruolo'].join('-'),
+    allow: { methods: ['POST'], paths: ['/mcp'] },
+    allowPrivate: true,
+    mcp: { tools: ['t'], agentOnly: true },
+  });
+  // SPEC: canUse/broker nega con '*': list() non deve elencare il ruolo col solo wildcard
+  vault.grantAgent(vault.dir, 'starteam/backend', ['*']);
+  const only = vault.list().find((s) => s.name === 'R3_RONLY');
+  assert.ok(!only.roles.includes('starteam/backend'), 'agentOnly + \'*\' di ruolo: il ruolo non deve comparire in roles');
+  // stesso '*' su un secret normale: il ruolo compare
+  const normal = vault.list().find((s) => s.name === 'a-server');
+  assert.ok(normal.roles.includes('starteam/backend'), 'segreto normale + \'*\' di ruolo: il ruolo compare');
+  // nome esatto su agentOnly: il ruolo compare
+  vault.grantAgent(vault.dir, 'exactteam/backend', ['R3_RONLY']);
+  assert.ok(vault.list().find((s) => s.name === 'R3_RONLY').roles.includes('exactteam/backend'));
+  vault.removeSecret('R3_RONLY');
+});

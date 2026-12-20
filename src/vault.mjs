@@ -77,7 +77,7 @@ export function list() {
     teams: Object.entries(policy.teams).filter(([, r]) => (r.secrets.includes('*') && !s.mcp?.agentOnly) || r.secrets.includes(name)).map(([t]) => t),
     // segreto con MCP ristretto: serve il grant del ruolo, non basta il team
     agentOnly: !!s.mcp?.agentOnly,
-    roles: Object.entries(policy.agents ?? {}).filter(([, r]) => r.secrets.includes('*') || r.secrets.includes(name)).map(([a]) => a),
+    roles: Object.entries(policy.agents ?? {}).filter(([, r]) => (r.secrets.includes('*') && !s.mcp?.agentOnly) || r.secrets.includes(name)).map(([a]) => a),
   }));
 }
 
