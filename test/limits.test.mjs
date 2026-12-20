@@ -315,6 +315,14 @@ test("parallelo: setParallelLimit scrive sul file attivo, range per campo (globa
   assert.equal(limitsConfig().parallel.overlapPolicy.default, "ask");
   for (const bad of [0, 33, 2.5, "3"]) assert.throws(() => setParallelLimit("maxParallelGlobal", bad), /1 e 32|intero/i);
   for (const bad of [0, 9, 2.5]) assert.throws(() => setParallelLimit("maxParallelOverlapping", bad), /1 e 8|intero/i);
+  // t165: env fuori scala parallela clampato entro PARALLEL_RANGES, non accettato tal quale; env Override segue stessa strada.
+  assert.equal(parallelLimits({ env: { YANO_MAX_PARALLEL_GLOBAL: "999999" } }).maxParallelGlobal, 32, "env global fuori scala clamp 32");
+  assert.equal(parallelLimits({ env: { YANO_MAX_PARALLEL_SAME_PROJECT: "999" } }).maxParallelSameProject, 32, "env same fuori scala clamp 32");
+  assert.equal(parallelLimits({ env: { YANO_MAX_PARALLEL_OVERLAPPING: "9999" } }).maxParallelOverlapping, 8, "env overlapping fuori scala clamp 8");
+  assert.equal(parallelLimits({ env: { YANO_MAX_PARALLEL_GLOBAL: "7" } }).maxParallelGlobal, 7, "env dentro scala invariato");
+  assert.equal(envOverride("maxParallelGlobal", { env: { YANO_MAX_PARALLEL_GLOBAL: "999999" } }), 32, "envOverride parallelo clampato");
+  assert.equal(envOverride("maxParallelOverlapping", { env: { YANO_MAX_PARALLEL_OVERLAPPING: "9999" } }), 8, "envOverride overlapping clampato");
+  assert.equal(effectiveLimits({ env: { YANO_LIMIT_STEP_TOKENS: "999999999" } }).stepTokens, 999999999, "campi non paralleli: env resta libero");
   assert.throws(() => setParallelLimit("contextTokens", 3), /parallelo|sconosciut/i);
   assert.throws(() => setParallelLimit("overlapPolicy", "forza"), /wait|start-and-review|ask/);
   // env vince sul file per i tre limiti numerici.
