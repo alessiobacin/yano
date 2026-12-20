@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, readJson, writeJson, loadTeam } from "./config.mjs";
-import { normalizeMany } from "./paths.mjs";
+import { normalizeMany, overlap } from "./paths.mjs";
 import { normalizeType } from "./development.mjs";
 import * as projectsApi from "./projects.mjs";
 
@@ -126,6 +126,7 @@ export function add(state, { project, title, description, brief, team: teamName 
     after,
     needsUser: !!needsUser,
     parallel: !!parallel,
+    overlapApproved: false,
     // Esperimento dell'analista: priorità più bassa di ogni task dell'utente (contratto v20, F).
     experiment: !!experiment,
     createdAt: new Date().toISOString(),
@@ -154,11 +155,13 @@ export function remove(state, id) {
 }
 
 // L'utente rilascia una voce che aspetta lui (anche appena aggiunta: lo stato lo dice il flag).
+// t165: vale anche come ok esplicito all'overlap atteso in pick (voce senza task, pending/waiting_user).
 export function release(state, id) {
   const item = state.items.find((i) => i.id === id);
   if (!item) throw new Error(`voce sconosciuta: ${id}`);
-  if (!item.needsUser && item.status !== "waiting_user") throw new Error(`la voce ${id} non aspetta l'utente`);
+  if (!item.needsUser && item.status !== "waiting_user" && !(item.status === "pending" && !item.taskId)) throw new Error(`la voce ${id} non aspetta l'utente`);
   item.needsUser = false;
+  item.overlapApproved = true;
   refresh(state);
   return item;
 }
@@ -246,9 +249,25 @@ export function idleWaiting(state, occupants = []) {
   return state.items.filter((i) => i.status === "waiting_user");
 }
 
-// Quali voci partono adesso (t146): ordine di id, tetti globale / stesso progetto.
-// La sovrapposizione non si guarda qui (D4): la decidono conflicts/gate dopo il piano, con i file veri.
-// Senza `limits` il comportamento è quello storico: `state.max` globale e un task per progetto.
+// Contender overlap atteso per una voce (t165): occupanti stessa root con paths incrociati.
+// Chi tiene i file conta anche se paused (paths+touched+expectedPaths già uniti in busy).
+const overlapContenders = (item, busy) => {
+  const mine = expectedPaths(item);
+  if (!mine.length) return [];
+  return busy.filter((o) => o.paths?.length && samePath(o.root, item.project)).map((o) => ({ occ: o, paths: overlap(mine, o.paths) })).filter((c) => c.paths.length);
+};
+const overlapBlocks = (item, busy, limits) => {
+  if (item.overlapApproved) return null;
+  const policy = limits?.overlapPolicy ?? "wait";
+  if (policy === "start-and-review") return null;
+  const cap = limits?.maxParallelOverlapping ?? 1;
+  const contenders = overlapContenders(item, busy);
+  return contenders.length >= cap && contenders[0] ? contenders[0] : null;
+};
+
+// Quali voci partono adesso (t146+t165): ordine di id, tetti globale / stesso progetto / overlap atteso.
+// L'overlap pre-piano guarda i percorsi attesi (expectedPaths); il gate dopo il piano resta la barriera vera.
+// Senza `limits` il comportamento è quello storico: `state.max` globale e un task per progetto (overlap wait cap1).
 // Un task fermo per sovrapposizione conta nel progetto ma non nel tetto: tiene i file, non il posto.
 // Gli esperimenti stanno in fondo e non partono finché una voce normale non è ancora `pending`.
 export function pick(state, occupants = [], limits) {
@@ -269,19 +288,27 @@ export function pick(state, occupants = [], limits) {
       const sameCount = busy.filter((o) => samePath(o.root, item.project)).length;
       if (sameCount >= maxSame) continue;
     }
+    // parallel:true esenta solo stesso-progetto, mai l'overlap atteso (wait/ask senza ok esplicito).
+    if (overlapBlocks(item, busy, limits)) continue;
     busy.push({ root: item.project, paths: expectedPaths(item) });
     picked.push(item);
   }
   return picked;
 }
 
-// Perché una voce pending non parte (t146): stesso motivo con cui pick la tiene ferma.
+// Perché una voce pending non parte (t146+t165): stesso motivo con cui pick la tiene ferma.
+// Ordine: overlap atteso -> (parallel) -> progetto occupato -> limite globale.
 export function whyWaiting(item, occupants = [], limits) {
   if (!item || item.status !== "pending") return null;
   const maxGlobal = limits?.maxParallelGlobal ?? 2;
   const maxSame = limits?.maxParallelSameProject ?? 1;
-  const live = occupants.filter((o) => !o.paused);
+  const safePaths = (list) => { try { return normalizeMany(list ?? []); } catch { return (list ?? []).filter((p) => typeof p === "string" && p); } };
+  const busy = occupants.map((o) => ({ ...o, paths: safePaths([...(o.paths ?? []), ...(o.touched ?? []), ...(o.expectedPaths ?? [])]) }));
+  const policy = limits?.overlapPolicy ?? "wait";
+  const blocked = overlapBlocks(item, busy, limits);
+  if (blocked) return { by: blocked.occ.taskId ?? blocked.occ.root ?? blocked.occ.id, paths: blocked.paths, reason: policy === "ask" ? "sovrapposizione: serve il tuo ok" : "sovrapposizione" };
   if (item.parallel) return null;
+  const live = occupants.filter((o) => !o.paused);
   const same = live.filter((o) => samePath(o.root, item.project));
   if (same.length >= maxSame && same[0]) return { by: same[0].taskId ?? same[0].root, paths: [], reason: "progetto occupato" };
   if (live.length >= maxGlobal && live[0]) return { by: live[0].taskId ?? live[0].root, paths: [], reason: "limite globale" };

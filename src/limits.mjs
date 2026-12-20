@@ -355,10 +355,14 @@ export function parseEnvNumber(raw) {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-function envValue(field, env) {
+function envValue(name, field, env) {
   if (!env || typeof env !== "object") fail("env non valido: oggetto atteso");
   if (!own(env, field.env)) return null;
-  return parseEnvNumber(env[field.env]);
+  const value = parseEnvNumber(env[field.env]);
+  if (value === null) return null;
+  // t165: gli env paralleli rispettano PARALLEL_RANGES come il file (clamp dichiarato, mai fuori scala).
+  const range = PARALLEL_RANGES[name];
+  return range ? Math.min(range[1], Math.max(range[0], value)) : value;
 }
 
 export function limitsConfig(opts) {
@@ -383,7 +387,7 @@ export function effectiveLimits(opts = {}) {
   for (const name of FIELD_NAMES) {
     const field = cfg.fields[name];
     const selected = levelFor(field, opts);
-    const fromEnv = envValue(field, env);
+    const fromEnv = envValue(name, field, env);
     if (fromEnv !== null) {
       result[name] = fromEnv;
       continue;
@@ -403,7 +407,7 @@ export function envOverride(fieldName, opts = {}) {
   if (typeof fieldName !== "string" || !FIELD_NAMES.includes(fieldName)) fail(`soglia sconosciuta: ${String(fieldName)}`);
   const cfg = opts.config === undefined ? limitsConfig() : validateConfig(opts.config);
   const env = opts.env === undefined ? process.env : opts.env;
-  return envValue(cfg.fields[fieldName], env);
+  return envValue(fieldName, cfg.fields[fieldName], env);
 }
 
 export function setLimit(fieldName, value, opts = {}) {
