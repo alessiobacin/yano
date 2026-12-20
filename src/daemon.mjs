@@ -932,8 +932,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (task.onDemand && !task.tabs?.[e.role]) await spawnAgent(task, e.role);
         await dispatch(task, e.role);
       } else if (e.type === "extend") {
-        const g = grantExtension(task, e.tokens, `decisione di ${e.by}: ${e.reason}`);
-        if (!g.ok) log(`[${task.id}] proroga non concessa: ${g.error}`);
+        // CTO L1 (decisione di escalation): primitiva unica con attesa limits se aperta;
+        // senza attesa resta proroga legacy limitata (grantExtension), nessuna mutazione extraTokens diretta.
+        const pending = engine.findOpenLimits?.(task) ?? (task.pending?.kind === "limits" ? task.pending : null);
+        if (pending && pending.level === 1) {
+          try { await applyLimitsGrant(task, { level: 1, field: pending.field, tokens: e.tokens, reason: e.reason, why: e.reason, by: e.by }); }
+          catch (err) { log(`[${task.id}] proroga non concessa: ${err.message}`); }
+        } else { const g = grantExtension(task, e.tokens, `decisione di ${e.by}: ${e.reason}`); if (!g.ok) log(`[${task.id}] proroga non concessa: ${g.error}`); }
       } else if (e.type === "cancel") {
         const id = agentId(task, e.role);
         await client.send(inbox(id), { type: "cancel", assignmentId: e.assignmentId });
@@ -3430,32 +3435,27 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // Grant di margine sui limiti (host-only, fuori TEAM_OPS): `by` è sempre
     // deciso qui dal livello — L2 l'orchestratore, L3 il proprietario del
     // canale, L1 il capo (escalateTo, o "lead") — mai dal payload.
-    async limitsGrant({ taskId, level, role, field, to, amount, why, closeTask, pendingId }) {
+    async limitsGrant({ taskId, level, role, field, to, amount, why, closeTask, pendingId, tokens, reason }) {
       const task = tasks.get(taskId);
       if (!task) throw limitError("TASK_NOT_FOUND", `task sconosciuto: ${taskId}`);
       // Contratto: questa op pubblica concede SOLO a L2 (orchestratore). L1 è il
       // giro interno del capo (stepExtra/orchExtend), L3 solo via limitsAnswer dell'utente:
       // fuori contratto si chiude qui, prima di toccare engine o disco.
       if (level !== 2) throw limitError("LIMIT_ROLE_MISMATCH", `limitsGrant concede solo a L2 (ricevuto L${level})`);
-      const by = "orchestrator";
-      const draft = structuredClone(task);
-      const r = engine.grantLimits(draft, { level, role, field, to, amount, why, by, closeTask, pendingId }, { config: limitsConfigSafe() });
-      if (!r.ok) throw limitError(r.code ?? "LIMIT_INPUT_INVALID", r.error ?? r.code);
-      commitDraft(task, draft);
-      const out = await apply(task, r);
-      save(task);
-      notifier?.clear(`limits:${task.id}:`);
-      return { ...out, grant: task.grants.at(-1) };
+      // Alias legacy tokens/reason normalizzati qui (engine ne gestisce l'XOR); by resta del canale.
+      const legacy = tokens !== undefined && amount === undefined && to === undefined;
+      return this.applyLimitsGrant(task, { level, role, field, to, amount, why: why ?? reason, by: "orchestrator", closeTask, pendingId, ...(legacy ? { tokens } : {}) });
     },
     // Risposta a un pending limits (host-only): grant/split/postpone/cancel.
     // A L2 il grant è rifiutato (LIMIT_ROLE_MISMATCH): lo concede l'orchestratore
     // con limitsGrant; a L3 solo il proprietario del canale.
-    async limitsAnswer({ taskId, action, field, level, to, amount, why, closeTask, pendingId, proposalId, tasks: childSpecs, task: childSpec }) {
+    async limitsAnswer({ taskId, action, field, level, to, amount, why, closeTask, pendingId, proposalId, tasks: childSpecs, task: childSpec, by: byIn, channel }) {
       const task = tasks.get(taskId);
       if (!task) throw limitError("TASK_NOT_FOUND", `task sconosciuto: ${taskId}`);
       const open = engine.findOpenLimits?.(task) ?? task.pending;
       const effLevel = level ?? open?.level;
-      const by = effLevel === 3 ? env.owner() : "orchestrator";
+      const byChan = byIn ?? channel;
+      const by = effLevel === 3 ? (byChan && String(byChan).includes("Telegram") ? `${env.owner()} da Telegram` : env.owner()) : "orchestrator";
       const draft = structuredClone(task);
       // proposalId: risolto da engine sul pending (LIMIT_PROPOSAL_INVALID se assente/in conflitto).
       // Inoltriamo come opzione engine, non come campo libero: il daemon non perde la traccia.
@@ -3463,8 +3463,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const makeChild = (pb, meta) => {
         const c = engine.createTask(pb, meta);
         const succ = c.task ?? c;
-        // Porta libera (stessa regola di create): la più piccola da 3100+10k non occupata.
-        const used = new Set([...tasks.values()].filter(engine.occupying).map((t) => t.port));
+        // Porta libera (stessa regola di create): la più piccola da 3100+10k non occupata,
+        // includendo i successori già creati in questo giro (tasks non ancora aggiornato).
+        const used = new Set([...tasks.values(), ...created].filter(engine.occupying).map((t) => t.port));
         let port = 3100;
         while (used.has(port)) port += 10;
         succ.port = port;
@@ -3474,7 +3475,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         created.push(succ);
         return c;
       };
-      const r = engine.answerLimits(draft, { action, field, level: effLevel, to, amount, why, by, closeTask, pendingId, proposalId, tasks: childSpecs, task: childSpec }, { config: limitsConfigSafe(), createTask: makeChild });
+      // onRemove: compensazione se una create successiva fallisce (worktree+branch via).
+      const onRemove = (child) => {
+        try { removeWorktree(child); } catch { /* best effort */ }
+        if (child.branch) { try { git(child.root, "branch", "-D", child.branch); } catch { /* best effort */ } }
+      };
+      const r = engine.answerLimits(draft, { action, field, level: effLevel, to, amount, why, by, closeTask, pendingId, proposalId, tasks: childSpecs, task: childSpec, onRemove }, { config: limitsConfigSafe(), createTask: makeChild });
       if (!r.ok) throw limitError(r.code ?? "LIMIT_INPUT_INVALID", r.error ?? r.code);
       // Solo dopo il successo: successori in mappa e su disco, poi origine.
       for (const child of created) { tasks.set(child.id, child); save(child); }
@@ -3484,24 +3490,57 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       notifier?.clear(`limits:${task.id}:`);
       return { ...out, grant: task.grants?.at(-1) };
     },
+    // Primitiva unica dei grant limits (t140-C): draft di engine.grantLimits,
+    // validazione completa prima di ogni mutazione, commit solo a successo.
+    // extend/orchExtend/limitsGrant/limitsAnswer(L3 grant) passano tutti di qui.
+    async applyLimitsGrant(task, input) {
+      const draft = structuredClone(task);
+      const r = engine.grantLimits(draft, input, { config: limitsConfigSafe() });
+      if (!r.ok) throw limitError(r.code ?? "LIMIT_INPUT_INVALID", r.error ?? r.code);
+      commitDraft(task, draft);
+      const out = await apply(task, r);
+      save(task);
+      notifier?.clear(`limits:${task.id}:`);
+      return { ...out, grant: task.grants.at(-1) };
+    },
     // Proroga motivata del tetto di token del task (registrata); poi riprende i passi bloccati.
+    // Con un pending limits aperto è un grant L3 dell'utente (una voce ledger,
+    // niente extraTokens); senza, resta la proroga legacy sul tetto task.
     async extend({ taskId, tokens, reason }) {
       const task = need(taskId);
+      const pending = engine.findOpenLimits?.(task) ?? (task.pending?.kind === "limits" ? task.pending : null);
+      if (pending) {
+        return this.applyLimitsGrant(task, { level: 3, tokens, reason, why: reason, by: env.owner(), role: pending.role, field: pending.field });
+      }
+      // Task già nel perimetro limits (ledger presente) senza pending: niente
+      // fallback legacy mutante, il grant è già stato dato una volta sola.
+      if ((task.grants ?? []).length) throw limitError("LIMIT_PENDING_MISSING", "nessuna attesa limits aperta");
+      // Primitiva legacy taskTokens (cap 10M/doppio base in engine): una voce ledger + extraTokens.
+      const legacyPending = { kind: "limits", field: "taskTokens", level: 3, role: undefined, step: undefined, id: "legacy", from: consumption.limits().taskTokens, observed: 0, ceiling: 2 * consumption.limits().taskTokens };
       const n = Math.round(Number(tokens));
-      if (!Number.isFinite(n) || n <= 0 || n > 60_000_000) throw new Error("tokens: da 1 a 60000000");
+      if (!Number.isFinite(n) || n <= 0 || n > 10_000_000) throw new Error("tokens: da 1 a 10000000");
       if (!String(reason ?? "").trim()) throw new Error("serve il motivo");
-      task.extraTokens = (task.extraTokens ?? 0) + n;
-      save(task);
+      const draft = structuredClone(task); draft.pending = legacyPending;
+      try { const r = engine.grantLimits(draft, { level: 3, field: "taskTokens", tokens: n, reason, by: env.owner() }, { config: limitsConfigSafe() }); if (!r.ok) throw limitError(r.code ?? "LIMIT_INPUT_INVALID", r.error ?? r.code); commitDraft(task, draft); } catch (err) { if (err.code) throw err; throw limitError("LIMIT_INPUT_INVALID", err.message); }
       log(`[${task.id}] proroga di ${formatTokens(n)}: ${reason}`);
       try { remember(task, memory.entries.decision(task, { what: "proroga", text: `${formatTokens(n)}: ${reason}` })); } catch { /* idem */ }
       return apply(task, engine.retry(task, `proroga ${formatTokens(n)}: ${reason}`));
     },
     // Proroga dell'orchestratore: motivata, fino a 10M alla volta e al massimo il doppio del tetto; poi riprende i passi bloccati.
+    // Con un pending limits L2 aperto è un grant ledger; senza, proroga legacy.
     async orchExtend({ taskId, tokens, reason }) {
       const task = need(taskId);
-      const g = grantExtension(task, tokens, `orchestratore: ${reason}`);
-      if (!g.ok) throw new Error(g.error);
-      return apply(task, engine.retry(task, `proroga ${formatTokens(g.tokens)}: ${reason}`));
+      const pending = engine.findOpenLimits?.(task) ?? (task.pending?.kind === "limits" ? task.pending : null);
+      if (pending) {
+        return this.applyLimitsGrant(task, { level: pending.level, tokens, reason, why: reason, by: "orchestrator", role: pending.role, field: pending.field });
+      }
+      // Senza attesa: proroga legacy tramite primitiva (cap 10M/doppio base), mai grantExtension diretta.
+      const legacyPending = { kind: "limits", field: "taskTokens", level: 2, role: undefined, step: undefined, id: "legacy", from: consumption.limits().taskTokens, observed: 0, ceiling: 2 * consumption.limits().taskTokens };
+      const draft = structuredClone(task); draft.pending = legacyPending;
+      const r = engine.grantLimits(draft, { level: 2, field: "taskTokens", tokens, reason, why: reason, by: "orchestrator", closeTask: true }, { config: limitsConfigSafe() });
+      if (!r.ok) throw new Error(r.error);
+      commitDraft(task, draft);
+      return apply(task, engine.retry(task, `proroga ${formatTokens(tokens)}: ${reason}`));
     },
     // Rinuncia alla QA visuale bloccata (decisione del proprietario, registrata).
     async skipVisual({ taskId, reason, by }) {
