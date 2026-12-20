@@ -4028,7 +4028,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (kind !== "presence") {
       let early;
       try { early = JSON.parse(payload); } catch { /* lo dice il ramo normale */ }
-      if (early?.op === "queue" || early?.op === "request" || early?.op === "replies") {
+      // Anche lo stato (sola lettura) dall'host risponde subito: dietro un merge o una QA lunga
+      // la CLI andava in timeout ("il motore non risponde") pur con il motore vivo.
+      const readOnly = !team && (early?.op === "status" || (early?.op === "selfUpdate" && (early.action ?? "status") === "status"));
+      if (early?.op === "queue" || early?.op === "request" || early?.op === "replies" || readOnly) {
         (async () => {
           let reply;
           try {
