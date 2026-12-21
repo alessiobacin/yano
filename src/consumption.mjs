@@ -152,6 +152,20 @@ export function hardStops(beats, tasks, lim) {
   const max = cfg ? maxRoundsOf(cfg) : 0;
   const byId = new Map([...(tasks ?? [])].map((t) => [t.id, t]));
   const out = [];
+  // Metadati del livello pertinente all'osservato (L0-L3): letti solo al primo stop di token, mai
+  // usati per decidere lo stop. Per un taskTokens il ruolo non entra nella scelta del tetto.
+  let ladder = null;
+  const levelMeta = (field, observed, task, role) => {
+    if (!ladder) { const c = cfg ?? limitsConfig(); ladder = { c, max: maxRoundsOf(c) }; }
+    const { task: _t, round: _r, ...sel } = role === undefined ? taskSelector(task, ladder.max) : selectorFor(task, role, ladder.max);
+    const cap = (i) => effectiveLimits({ ...sel, level: `L${i}`, config: ladder.c })[field];
+    let level = 1;
+    if (observed > cap(0)) {
+      level = 3;
+      for (const i of [1, 2, 3]) if (observed < cap(i)) { level = i; break; }
+    }
+    return { field, observed, from: cap(level - 1), ceiling: cap(level) };
+  };
   for (const [id, b] of beats ?? []) {
     if (!b?.busy || !b.usage) continue;
     const [taskId, role] = String(id).split(".");
@@ -162,8 +176,12 @@ export function hardStops(beats, tasks, lim) {
     const current = limFor(lim, task, role, cfg, max);
     let why = null;
     let kind = "step";
+    let meta = null;
     const step = task.assignments[role].step;
-    if (now > current.stepTokens) why = `${k(now)} token in un passo (tetto ${k(current.stepTokens)})`;
+    if (now > current.stepTokens) {
+      why = `${k(now)} token in un passo (tetto ${k(current.stepTokens)})`;
+      meta = levelMeta("stepTokens", now, task, role);
+    }
     else if (step === "plan" && (u.inferences ?? 0) > current.planInferences) why = `${u.inferences} inferenze nel piano (tetto ${current.planInferences}): un piano non deve girare a vuoto`;
     else if ((u.compactions ?? 0) > current.compactions) why = `${u.compactions} compattazioni in un passo (tetto ${current.compactions}): il riassunto non basta a ripartire, si divide il lavoro`;
     else if ((u.inferences ?? 0) > current.stepInferences) why = `${u.inferences} inferenze in un passo (tetto ${current.stepInferences})`;
@@ -171,9 +189,9 @@ export function hardStops(beats, tasks, lim) {
       let sum = now;
       for (const s of Object.values(task.steps ?? {})) if (s?.usage) sum += weightedTokens(s.usage);
       const cap = taskCap(current, task);
-      if (sum > cap) { why = `${k(sum)} token in tutto il task (tetto ${k(cap)})`; kind = "task"; }
+      if (sum > cap) { why = `${k(sum)} token in tutto il task (tetto ${k(cap)})`; kind = "task"; meta = levelMeta("taskTokens", sum, task, undefined); }
     }
-    if (why) out.push({ id, taskId, role, why, kind });
+    if (why) out.push({ id, taskId, role, why, kind, ...meta });
   }
   return out;
 }
