@@ -38,6 +38,7 @@ const prorogheConcesse = (task) => Math.max(0, Number(task?.extraTokens) || 0) +
 import * as oversight from "./oversight.mjs";
 import { askAdvisor } from "./advisor.mjs";
 import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
+import { gcTeam } from "./gc.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
 import { ensureReport, cachedReport, firstFailure, reportPath, readReport, writeReport, labelTriage, suiteBlocking, runChecks, targetedTests, runTargeted, timeoutMs, redact, suiteEnv, runDeclared } from "./tests.mjs";
@@ -4223,6 +4224,21 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
   const timers = tickMs ? [setInterval(() => { chain = chain.then(() => { chainAt = Date.now(); }).then(() => unfreezeTick()).then(() => stuckTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  // Pulizia oraria dei worktree dei task conclusi da oltre 24 h (solo avviso; YANO_GC=apply la esegue da sola, YANO_GC=0 la spegne, YANO_GC_KEEP_HOURS la regola).
+  if (tickMs && process.env.YANO_GC !== "0") {
+    const sweep = async () => {
+      for (const team of boxApi.boxTeams()) {
+        try {
+          const r = await gcTeam({ team, tasks: [...tasks.values()], apply: process.env.YANO_GC === "apply", keepHours: Number(process.env.YANO_GC_KEEP_HOURS) || undefined, log });
+          if (r.removed.length) log(`pulizia ${team}: tolti i worktree di ${r.removed.join(", ")}`);
+          else if (r.plan.remove.length && process.env.YANO_GC !== "apply") log(`pulizia ${team}: ${r.plan.remove.length} worktree di task conclusi si possono togliere (yano gc --apply, o YANO_GC=apply per farlo da solo ogni ora)`);
+        } catch (err) { log(`pulizia ${team}: ${err.message}`); }
+      }
+    };
+    const first = setTimeout(sweep, 5 * 60_000); first.unref?.();
+    const every = setInterval(sweep, 60 * 60_000); every.unref?.();
+    timers.push(first, every);
+  }
   client.on("error", (err) => log(`mqtt: ${err.message}`));
   return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, failoverTasks, consumptionTick, analystTick, whatsappTick, pyramid, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
