@@ -57,7 +57,7 @@ test("in ombra il motore fa esattamente quello di oggi (stessi effetti, stesso t
   const withC = advisorRun();
   const rows = await waitRows(1);
   env.remove("CELERIS_API_KEY");
-  assert.ok(rows >= 1, "la riga in ombra è stata scritta");
+  assert.ok(rows >= 1, "la riga in ombra è stata scritta entro 10s");
   // Gli id degli incarichi sono casuali: si confronta lo stato che conta, non gli id.
   const shape = (t) => ({
     advise: t.steps.backend.advise,
@@ -73,7 +73,7 @@ test("in ombra il motore fa esattamente quello di oggi (stessi effetti, stesso t
 
 // Le scritture in ombra sono fire-and-forget: si aspetta che arrivino, senza bloccare il motore.
 async function waitRows(min) {
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 400; i++) {
     const n = fs.existsSync(celeris.rowFile) ? fs.readFileSync(celeris.rowFile, "utf8").trim().split("\n").filter(Boolean).length : 0;
     if (n >= min) return n;
     await new Promise((ok) => setTimeout(ok, 25));
@@ -81,12 +81,16 @@ async function waitRows(min) {
   return 0;
 }
 
-test("in ombra il registro dice cosa avrebbe deciso Celeris", () => {
-  const rows = fs.readFileSync(celeris.rowFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  const advisor = rows.filter((r) => r.use === "advisor" && r.mode === "shadow" && r.fallback === null);
-  assert.ok(advisor.length >= 1, "una riga per la consulenza in ombra");
-  assert.equal(advisor.at(-1).decision, true);
-  assert.ok(advisor.at(-1).prob >= 0.85);
+test("in ombra il registro dice cosa avrebbe deciso Celeris", async () => {
+  let shadowRow;
+  await waitFor(() => {
+    const rows = (fs.existsSync(celeris.rowFile) ? fs.readFileSync(celeris.rowFile, "utf8").trim().split("\n").filter(Boolean) : []).map((l) => JSON.parse(l));
+    shadowRow = rows.filter((r) => r.use === "advisor" && r.mode === "shadow" && r.fallback === null).at(-1);
+    return shadowRow;
+  }, 5000);
+  assert.ok(shadowRow, "riga advisor shadow scritta (fallback null, decision presente)");
+  assert.equal(shadowRow.decision, true);
+  assert.ok(shadowRow.prob >= 0.85);
 });
 
 test("nessun modulo di controllo importa celeris", () => {
@@ -157,7 +161,7 @@ test("route: la riga in ombra riceve il suo esito quando l'escalation chiude", a
     const fail = () => { send(t, "backend", "done"); send(t, "reviewer", "changes_requested"); };
     for (let i = 0; i < 4; i++) fail();
     assert.equal(t.assignments.cto.kind, "escalation");
-    assert.ok(await waitFor(() => t.steps.backend.celeris?.route || rowsOf().some((r) => r.use === "route")), "route in ombra");
+    assert.ok(await waitFor(() => t.steps.backend.celeris?.route), "route in ombra");
     send(t, "cto", "done", { models: ["controllore"] });
     assert.ok(await waitFor(() => outcomes().some((o) => o.label === true)), "esito vero di route scritto");
     const routeIds = rowsOf().filter((r) => r.use === "route").map((r) => r.id);

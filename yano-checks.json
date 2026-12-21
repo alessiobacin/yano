@@ -329,6 +329,18 @@
         "consegne/t166-verifica.mjs"
       ],
       "reason": "Regressione t166-12: su telefono l'header sticky con nav.dots sempre visibile occupava il 78% (360x740) e intercettava i tap su indice e «Copia comando» (Playwright: timeout tap, nav#dots/header subtree intercepts pointer events); inoltre schedule inesistente al posto di cron, id/data fissi in cron e analyst, «13 messaggi» app add (reali 14 righe), replies op interna non spiegata, printf|vault add senza bottone Copia, PROVA_GEN in vault list senza provenienza. Se uno torna, node consegne/t166-verifica.mjs stampa FAIL. Misura live: header <=170px a 360x740 e tap indice/copia OK via server-corso (vedi summary t166-12)."
+    },
+    {
+      "id": "celeris-uses-shadow",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/celeris-uses.test.mjs"
+      ],
+      "reason": "Suite rossa al merge (ac8fca4ba): 'in ombra il registro dice cosa avrebbe deciso Celeris' ETIMEDOUT sotto carico = attesa a race su scrittura fire-and-forget (waitRows 40x25ms=1s). Il controllo fallisce se la riga advisor shadow con fallback=null, decision=true, prob>=0.85 non arriva entro la deadline esplicita (waitRows/waitFor), anche sotto box carico. Nessun --test-timeout alzato."
     }
   ]
 }
