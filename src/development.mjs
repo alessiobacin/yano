@@ -218,7 +218,9 @@ const keyOf = (found) => found.map((f) => `${f.file}|${f.line ?? ""}|${f.categor
 export function escalate(task, { paths = [], diff = "", ignore = [] } = {}) {
   const dev = developmentOf(task);
   const skip = new Set(ignore);
-  const found = [...sensitivePaths(paths, skip), ...sensitiveDiff(diff, skip)];
+  // Le dipendenze (node_modules e le copie messe da parte node_modules.stale-*) non sono diff del task: gonfiavano lo stato di centinaia di KB.
+  const vendored = (f) => /(^|\/)node_modules(\.stale-[^/]*)?\//.test(String(f.file));
+  const found = [...sensitivePaths(paths, skip), ...sensitiveDiff(diff, skip)].filter((f) => !vendored(f));
   const key = keyOf(found);
   const added = found.length ? addGates(task) : [];
   if (found.length) {

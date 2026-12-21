@@ -154,12 +154,14 @@ const isGrave = (f) =>
 // leggono escono in errore, e non è un guasto della scansione.
 const hasPackages = (file) => /"node_modules\/|"dependencies"\s*:\s*\{\s*"/.test(fs.readFileSync(file, "utf8"));
 
-const SKIP_DIRS = new Set(["node_modules", ".git", ".yano"]);
+const SKIP_DIRS = new Set([".git", ".yano"]);
+// node_modules e le sue copie messe da parte (node_modules.stale-*) sono dipendenze, non codice del progetto.
+const skipDir = (name) => SKIP_DIRS.has(name) || name === "node_modules" || name.startsWith("node_modules.stale-");
 const OWN_EXEMPT = new Set([".yano-scan-ignore.json"]);
 const TEXT = /\.(m?js|cjs|jsx|tsx?|py|go|rb|php|ya?ml|json|env|toml|sh|pem|key|txt|html)$|^\.env/;
 const walk = (dir, base = dir, out = []) => {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (SKIP_DIRS.has(e.name)) continue;
+    if (skipDir(e.name)) continue;
     const full = path.join(dir, e.name);
     if (e.isDirectory()) walk(full, base, out);
     else if (e.isFile()) out.push(path.relative(base, full).split(path.sep).join("/"));

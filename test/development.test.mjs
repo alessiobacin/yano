@@ -366,3 +366,10 @@ test("escalate: una scansione già partita (scanning) torna da rifare invece di 
   assert.equal(r.reset, true);
   assert.equal(task.steps.scan.status, "pending", "la scansione non resta in scanning mentre reviewer e security aspettano");
 });
+
+test("escalate: node_modules e node_modules.stale-* non contano come diff sensibile", () => {
+  const task = { playbook: pb(), steps: {}, development: undefined };
+  const r = dev.escalate(task, { paths: ["broker/node_modules.stale-1797879159955/ssh2/lib/protocol/crypto.js", "broker/node_modules/ssh2/lib/auth.js"], diff: "" });
+  assert.equal(r.sensitive, false);
+  assert.deepEqual(r.locations, []);
+});
