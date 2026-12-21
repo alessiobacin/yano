@@ -282,16 +282,19 @@ test('R3 usedBy: agentOnly + grant * non elenca la coppia; segreto normale sì',
   // '*' non si concede via grant (i riservati restano fuori): si scrive la policy a mano
   const policyPath = path.join(vault.dir, 'policy.json');
   const before = fs.readFileSync(policyPath, 'utf8');
-  const pol = JSON.parse(before);
-  pol.agents['starused/backend'] = { secrets: ['*'], web: false };
-  fs.writeFileSync(policyPath, JSON.stringify(pol, null, 2) + '\n', { mode: 0o600 });
-  const only = vault.list().find((s) => s.name === 'R3_USED');
-  assert.ok(!only.usedBy.includes('starused/backend'), 'agentOnly + \'*\': la coppia non deve comparire in usedBy');
-  const normal = vault.list().find((s) => s.name === 'a-server');
-  assert.ok(normal.usedBy.includes('starused/backend'), 'segreto normale + \'*\': la coppia compare in usedBy');
-  // nome esatto su agentOnly: la coppia compare
-  vault.grant(vault.dir, 'exactused/backend', ['R3_USED']);
-  assert.ok(vault.list().find((s) => s.name === 'R3_USED').usedBy.includes('exactused/backend'));
-  fs.writeFileSync(policyPath, before, { mode: 0o600 });
+  try {
+    const pol = JSON.parse(before);
+    pol.agents['starused/backend'] = { secrets: ['*'], web: false };
+    fs.writeFileSync(policyPath, JSON.stringify(pol, null, 2) + '\n', { mode: 0o600 });
+    const only = vault.list().find((s) => s.name === 'R3_USED');
+    assert.ok(!only.usedBy.includes('starused/backend'), 'agentOnly + \'*\': la coppia non deve comparire in usedBy');
+    const normal = vault.list().find((s) => s.name === 'a-server');
+    assert.ok(normal.usedBy.includes('starused/backend'), 'segreto normale + \'*\': la coppia compare in usedBy');
+    // nome esatto su agentOnly: la coppia compare
+    vault.grant(vault.dir, 'exactused/backend', ['R3_USED']);
+    assert.ok(vault.list().find((s) => s.name === 'R3_USED').usedBy.includes('exactused/backend'));
+  } finally {
+    fs.writeFileSync(policyPath, before, { mode: 0o600 });
+  }
   vault.removeSecret('R3_USED');
 });
