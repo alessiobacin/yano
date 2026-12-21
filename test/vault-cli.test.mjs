@@ -283,3 +283,18 @@ test('ruoli: grant al team rifiutato, token del ruolo mostrato una volta, deny i
   const after = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, 'broker', 'policy.json'), 'utf8'));
   assert.deepEqual(after.agents['dev/frontend'].secrets, []);
 });
+
+test('R4: vault allow/deny/token --help mostra <team>/<agente>, senza forma obsoleta', () => {
+  for (const sub of ['allow', 'deny', 'token']) {
+    for (const flag of ['--help', '-h']) {
+      const r = yano([sub, flag]);
+      assert.equal(r.status, 0, `yano vault ${sub} ${flag} deve uscire 0: ${r.stderr}`);
+      assert.ok(r.stdout.includes('<team>/<agente>'), `yano vault ${sub} ${flag} deve documentare <team>/<agente>`);
+      assert.ok(!r.stdout.includes('<team|team/ruolo>'), `yano vault ${sub} ${flag} non deve mostrare la forma obsoleta`);
+    }
+  }
+  const plain = yano(['--help']);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.ok(plain.stdout.includes('<team>/<agente>'));
+  assert.ok(!plain.stdout.includes('<team|team/ruolo>'));
+});

@@ -79,7 +79,7 @@ export function list() {
     use: s.use ? { mode: s.use.mode, env: s.use.env, command: s.use.command } : null,
     agentOnly: !!s.mcp?.agentOnly,
     // chi lo usa davvero: coppie <team>/<agente>, mai il team intero
-    usedBy: Object.entries(policy.agents).filter(([, r]) => r.secrets.includes('*') || r.secrets.includes(name)).map(([key]) => key),
+    usedBy: Object.entries(policy.agents).filter(([, r]) => (r.secrets.includes('*') && !s.mcp?.agentOnly) || r.secrets.includes(name)).map(([key]) => key),
   }));
 }
 
