@@ -80,7 +80,7 @@ export function startOmShim({ port = Number(process.env.YANO_MEMORY_PORT || 6767
         }
         if (action === "search") {
           const limit = Math.min(Number(body.limit) || 5, 20);
-          const r = await call(cfg, "memory_search", { query: String(body.query ?? "").slice(0, 1000) || ns, scopes: [scopeId], limit: Math.min(limit * 5, 50) });
+          const r = await call(cfg, "memory_search", { query: String(body.query ?? "").slice(0, 1000) || ns, scopes: [scopeId], limit: Math.min(limit * 5, 50), budgetTokens: 2000 });
           const results = (r.hits ?? []).map((h) => h.memory).filter((x) => x?.subject === ns).slice(0, limit)
             .map((x) => ({ id: x.id, content: x.statement, metadata: { kind: x.type, at: x.recordedAt }, createdAt: x.recordedAt }));
           return json(res, 200, { results });
