@@ -285,6 +285,18 @@
       "reason": "Regressione t149-7: repo/worktree creati dopo il provisioning devono essere scrivibili dal gruppo (logs/objects/refs, config/hooks chiusi), grant paperclip solo per coppia team/ruolo, e2e box-real ripetibile con cleanup. Include la suite sandbox di main (ex test/sandbox.test.mjs)."
     },
     {
+      "id": "t171-vault-isolation-worktree",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "test/vault-isolation.test.mjs",
+        "test/daemon-box.test.mjs"
+      ],
+      "reason": "Difetto t171: worktree group-writable via repoLockScript/find 2775 e config git manomessa eseguita dal git della vittima (fsmonitor/pager/sshCommand). Il controllo fallisce se il worktree torna group-writable o la neutralizzazione git sparisce da agentCommand/worktreeGit/daemon. Box-real e2e richiede Mac con Docker vero: escluso qui, coperto da test:vault-e2e."
+    },
+    {
       "id": "t170-vault-e2e-script",
       "command": [
         "node",
