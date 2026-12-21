@@ -100,19 +100,21 @@ spacciato per verde.
   Vale se l'agente resta utente suo; agente già root o bug kernel/Docker fuori modello
   (parziale t169 §followup 4). `git gc --auto` da agente può solo avvisare (root repo
   2755). Nessuna azione qui.
-- **F5 — Furto token via worktree condiviso / fsmonitor: TASK DEDICATO SEPARATO,
-  NON-MERGE dichiarato finché aperto.** Non è un followup chiuso qui e nessuna fix è
-  stata applicata (riscrittura fuori scope brief). Stato: bloccante aperto su t149
-  (riproduzione t149-11 §1 e t169-7: agente B riscrive `.git`/file nel worktree di A,
-  puntandolo a gitdir con `core.fsmonitor` arbitrario; quando A lancia git, il comando
-  gira con env di A, token compreso; `hooksPath=/dev/null` copre solo gli hook).
-  Riverificato questo giro su t149: `core.fsmonitor=false` compare solo in
-  `src/gitread.mjs` (lettura sicura del motore, non neutralizzazione per l'agente) —
-  nessuna neutralizzazione fsmonitor in `src/herdr.mjs`/`src/box.mjs`. Direzione
-  (da parziale t169, non sola-config `core.fsmonitor=false`): ownership per-agente
-  trasferita dal motore a ogni avvio o worktree separati con merge, più
-  neutralizzazione config pericolose in difesa. **Finché F5 è aperto, t149 NON va
-  mergiato su main.**
+- **F5 — Furto token via worktree condiviso / fsmonitor: TASK DEDICATO t171,
+  NON-MERGE dichiarato finché t171 non è su main.** Non è un followup chiuso qui e
+  nessuna fix è stata applicata in t175 (fuori scope brief). Riproduzione: t149-11 §1
+  + t169-7 (agente B riscrive `.git`/file nel worktree di A puntandolo a gitdir con
+  `core.fsmonitor` arbitrario; quando A lancia git il comando gira con env di A,
+  token compreso; `hooksPath=/dev/null` copre solo gli hook). Su main/t149 manca
+  neutralizzazione (`core.fsmonitor=false` solo in `src/gitread.mjs`). **Chiusura in
+  corso su t171** (branch `yano/t171`, non ancestor di HEAD): commit `6172f995c`
+  (t171-76) aggiunge `SANITIZE_CFG` in `src/box.mjs:313` — rimuove da config repo
+  `core.fsmonitor` (+include, pager, credential helper, editor, filter/merge/diff
+  driver) prima di checkout, via `sanitizeRepoConfig`/`SANITIZE_GIT`. **Condizione di
+  chiusura verificabile**: merge t171 su main + `SANITIZE_CFG` presente/verificata
+  post-merge e prova fsmonitor mirata verde; a quel punto questo riferimento si
+  allinea (solo doc) e il NON-MERGE t149 decade. **Finché t171 non è su main, t149
+  NON va mergiato.**
 - **F6 — Followup scritti non bloccanti ereditati da t149-11: INDIRIZZATI, codice
   intatto.** (a) `src/vault.mjs` `list()` include wildcard `*` per segreti `agentOnly`:
   `vault list` può mostrare un utilizzatore che non può aprire. (b) help

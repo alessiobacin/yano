@@ -284,6 +284,16 @@
         "test/box.test.mjs"
       ],
       "reason": "Baseline t175: policy+box verdi solo con isolamento env (scrub-env/TMPDIR task). Senza scrub-env, le YANO_* dell'agente contaminano il daemon di test: box.test.mjs fallisce TypeError reading 'id' (13 pass/1 fail) — documentato in consegne/t175-1-security.md, non difetto di codice. Con scrub-env: 14 pass/0 fail. Il check fallisce se la baseline si rompe. Riconciliare con merge gemello t149 (conflitto yano-checks.json gia unico noto)."
+    },
+    {
+      "id": "t175-f5-t171-doc",
+      "command": [
+        "node",
+        "--input-type=module",
+        "-e",
+        "import fs from 'node:fs';const t=fs.readFileSync('consegne/t175-1-security.md','utf8');const a=['t171','6172f995c','SANITIZE_CFG','NON-MERGE'].filter(s=>!t.includes(s));if(a.length){console.error('manca:',a.join(','));process.exit(1)};console.log('F5-t171-doc-ok')"
+      ],
+      "reason": "Difetto t175-29: F5 senza citazione t171/chiusura. Fallisce se t171/6172f995c/SANITIZE_CFG/NON-MERGE spariscono da consegne/t175-1-security.md (doc-only, nessun src/test)."
     }
   ]
 }
