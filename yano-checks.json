@@ -1,6 +1,18 @@
 {
   "checks": [
     {
+      "id": "celeris-uses-shadow",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/celeris-uses.test.mjs"
+      ],
+      "reason": "Difetto t173/t175: gate senza scrub-env, git dubious ownership (owner worktree diverso dall'esecutore) → rev-parse fallisce → src/celeris.mjs projectAllowed false → righe shadow fallback project_off, shadowOn non appende mai step.celeris → 4-5 test rossi. Fix nel setup del test (safe.directory solo HOME finta, mai reali) + scrub-env safe=* in HOME temporanea. Se setup rimosso o safe sparisce, celeris-uses.test.mjs torna rosso sotto ownership diversa."
+    },
+    {
       "id": "git-senza-path",
       "command": [
         "node",

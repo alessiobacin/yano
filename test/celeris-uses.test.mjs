@@ -8,6 +8,17 @@ import path from "node:path";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-celeris-uses-"));
 process.env.YANO_HOME = path.join(tmp, "home");
+// Fix t175/t173-121: il gate esegue senza scrub-env → git dubious ownership fa fallire
+// rev-parse → projectAllowed false → shadow project_off. safe.directory SOLO nella
+// HOME finta di questo test (mai ~/.yano/~/.ssh/~/.gitconfig reali).
+if (!process.env.GIT_CONFIG_GLOBAL) {
+  const gh = path.join(tmp, "home-git");
+  fs.mkdirSync(gh, { recursive: true });
+  fs.writeFileSync(path.join(gh, ".gitconfig"), "[user]\n\tname = yano-test\n\temail = yano-test@localhost\n[safe]\n\tdirectory = *\n");
+  process.env.HOME = gh;
+  process.env.GIT_CONFIG_GLOBAL = path.join(gh, ".gitconfig");
+  process.env.GIT_CONFIG_SYSTEM = "/dev/null";
+}
 delete process.env.CELERIS_API_KEY;
 // Chiave finta costruita a pezzi: nessuno scanner la confonde con un segreto vero.
 const fakeKey = (tag) => ["celeris", "finta", tag].join("-");
