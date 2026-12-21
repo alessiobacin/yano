@@ -291,9 +291,9 @@
         "node",
         "--input-type=module",
         "-e",
-        "import fs from 'node:fs';const t=fs.readFileSync('consegne/t175-1-security.md','utf8');const a=['t171','6172f995c','SANITIZE_CFG','NON-MERGE'].filter(s=>!t.includes(s));if(a.length){console.error('manca:',a.join(','));process.exit(1)};console.log('F5-t171-doc-ok')"
+        "import fs from 'node:fs';const t=fs.readFileSync('consegne/t175-1-security.md','utf8');const a=['t171','6172f995c','SANITIZE_CFG','ancestor di `main`'].filter(s=>!t.includes(s));if(a.length){console.error('manca:',a.join(','));process.exit(1)};console.log('F5-post-merge-ok')"
       ],
-      "reason": "Difetto t175-29: F5 senza citazione t171/chiusura. Fallisce se t171/6172f995c/SANITIZE_CFG/NON-MERGE spariscono da consegne/t175-1-security.md (doc-only, nessun src/test)."
+      "reason": "F5 post-merge (t175-37): fallisce se t171/6172f995c/SANITIZE_CFG/ancestor-di-main spariscono da consegne/t175-1-security.md. Vecchia formulazione NON-MERGE rimossa: t149+t171 gia' ancestor di main fba46bdeb, SANITIZE_CFG in src/box.mjs:318 su main."
     }
   ]
 }

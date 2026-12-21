@@ -72,21 +72,21 @@ TMPDIR=/work/tmp/t175 E2E_STRICT=1 node --import ./test/scrub-env.mjs --test \
 
 Ambiente di questo giro: Linux, Docker non disponibile → e2e Docker reale NON provata
 qui. La prova vera resta solo su Mac post-merge gemello (`npm run test:vault-e2e`).
-Su questo worktree `vault-isolation.test.mjs`/`box-real.test.mjs` sono assenti finché
-t149 non è mergiato (atteso pre-merge, non difetto): verificato, nessun "Could not find"
-spacciato per verde.
+Nota sincrono (t175-37): su main `fba46bdeb` t149 e t171 sono già ancestor
+(verificato `merge-base --is-ancestor` = SI per entrambi) e `SANITIZE_CFG` è in
+`src/box.mjs:318` su main; `vault-isolation`/`box-real` esistono su main ma non in
+questo worktree finché non si sincronizza su main corrente — nessun "Could not find"
+spacciato per verde qui.
 
 ## Followup F1–F6: chiusi o indirizzati
 
-- **F1 — Merge t149→main: INDIRIZZATO (non chiuso qui).** Destinazione: pezzo gemello
-  del merge (fuori scope di questo followup). Stato verificato questo giro:
-  `yano/t149` NON è ancestor di `yano/t175` (merge non fatto);
-  `git merge-tree --write-tree HEAD yano/t149` → unico conflitto
-  `CONFLICT (content): yano-checks.json` (conflitto già unico noto). Dopo il merge,
-  `vault-isolation`/`box-real` diventano eseguibili sul worktree del task e vanno
-  ri-eseguiti lì (minima 4/4 attesa; scrub-env 17/17 attesa; box-real solo Mac).
-  Nuova riga di conflitto possibile: la voce `t175-baseline-scrub-env` aggiunta qui a
-  `yano-checks.json` va riconciliata al merge gemello (stesso file).
+- **F1 — Merge t149→main: CHIUSO dal pezzo gemello (verificato su main).**
+  `yano/t149` è ancestor di `main` (`fba46bdeb`, verificato questo giro con
+  `merge-base --is-ancestor`); il conflitto unico `yano-checks.json` è stato
+  riconciliato al merge gemello. Post-merge `vault-isolation`/`box-real` sono
+  eseguibili sul worktree sincronizzato su main (minima 4/4 attesa; scrub-env
+  17/17 attesa; box-real solo Mac). Questo worktree t175 va sincronizzato su main
+  corrente per rieseguirli (fuori da questo doc-only).
 - **F2 — E2E Docker reale solo Mac: INDIRIZZATO, NON provata qui.** Destinazione:
   macchina Mac post-merge gemello (`npm run test:vault-e2e`, strict). Qui (Linux,
   niente Docker): senza strict skip motivato dichiarato dal test; con strict
@@ -100,21 +100,15 @@ spacciato per verde.
   Vale se l'agente resta utente suo; agente già root o bug kernel/Docker fuori modello
   (parziale t169 §followup 4). `git gc --auto` da agente può solo avvisare (root repo
   2755). Nessuna azione qui.
-- **F5 — Furto token via worktree condiviso / fsmonitor: TASK DEDICATO t171,
-  NON-MERGE dichiarato finché t171 non è su main.** Non è un followup chiuso qui e
-  nessuna fix è stata applicata in t175 (fuori scope brief). Riproduzione: t149-11 §1
-  + t169-7 (agente B riscrive `.git`/file nel worktree di A puntandolo a gitdir con
-  `core.fsmonitor` arbitrario; quando A lancia git il comando gira con env di A,
-  token compreso; `hooksPath=/dev/null` copre solo gli hook). Su main/t149 manca
-  neutralizzazione (`core.fsmonitor=false` solo in `src/gitread.mjs`). **Chiusura in
-  corso su t171** (branch `yano/t171`, non ancestor di HEAD): commit `6172f995c`
-  (t171-76) aggiunge `SANITIZE_CFG` in `src/box.mjs:313` — rimuove da config repo
-  `core.fsmonitor` (+include, pager, credential helper, editor, filter/merge/diff
-  driver) prima di checkout, via `sanitizeRepoConfig`/`SANITIZE_GIT`. **Condizione di
-  chiusura verificabile**: merge t171 su main + `SANITIZE_CFG` presente/verificata
-  post-merge e prova fsmonitor mirata verde; a quel punto questo riferimento si
-  allinea (solo doc) e il NON-MERGE t149 decade. **Finché t171 non è su main, t149
-  NON va mergiato.**
+- **F5 — Furto token via worktree condiviso / fsmonitor: CHIUSO tramite t171 su main.**
+  Riproduzione storica: t149-11 §1 + t169-7 (agente B riscrive `.git`/file nel worktree
+  di A puntandolo a gitdir con `core.fsmonitor` arbitrario; quando A lancia git il
+  comando gira con env di A, token compreso; `hooksPath=/dev/null` copre solo gli hook).
+  Chiusura: task/branch t171 commit `6172f995c` (t171-76) con `SANITIZE_CFG` in
+  `src/box.mjs` — su main `fba46bdeb` `yano/t171` è ancestor e `SANITIZE_CFG` è a
+  `src/box.mjs:318` (verificato); rimuove da config repo `core.fsmonitor` (+include,
+  pager, credential helper, editor, filter/merge/diff driver) prima di checkout, via
+  `sanitizeRepoConfig`/`SANITIZE_GIT`. Nessun divieto residuo: t149 è già su main.
 - **F6 — Followup scritti non bloccanti ereditati da t149-11: INDIRIZZATI, codice
   intatto.** (a) `src/vault.mjs` `list()` include wildcard `*` per segreti `agentOnly`:
   `vault list` può mostrare un utilizzatore che non può aprire. (b) help
