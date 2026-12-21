@@ -169,7 +169,7 @@ async function configure(team, secrets) {
   await writeFile(team, `${AGENT_DIR}/caveman.json`, JSON.stringify({ defaultLevel: "full", showStatus: true }));
 }
 
-// Case, .gitconfig e permessi dei volumi di ogni agente: idempotente, a ogni avvio (la passata ricorsiva su /work una volta sola).
+// Case, .gitconfig e permessi dei volumi di ogni agente: idempotente, a ogni avvio (nessuna passata ricorsiva su /work/tasks).
 // Gira in un container usa-e-getta con le capability predefinite di Docker: il container degli
 // agenti resta senza capability (--cap-drop ALL), dove un `docker exec --user 0` non potrebbe
 // né fare chown (manca CAP_CHOWN) né toccare i file degli altri utenti (manca CAP_DAC_OVERRIDE).
@@ -178,7 +178,10 @@ set -e
 # volumi nati da root o da una versione precedente: si riportano a node:agents senza perdere file
 chown node:node /work /home/node
 mkdir -p /work/repos /work/tasks /work/tmp
-chgrp -R agents /work
+# mai ricorsivo su /work/tasks: sono GB di node_modules e il passo superava i 15 min a ogni avvio (21/12: motore fermo, t173.qa)
+chgrp -R agents /work/repos /work/tmp
+find /work/tasks -maxdepth 2 ! -group agents -exec chgrp agents {} +
+chgrp agents /work
 # t171 followup: niente più find 2775/g+rwX su tutto /work (riapriva i worktree vecchi al gruppo):
 # solo le radici sotto sono 2755, il contenuto resta dell'uid che lo ha creato.
 find /work -maxdepth 1 -type d -exec chmod 2755 {} +
