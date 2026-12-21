@@ -21,9 +21,45 @@ function credentials() {
   return host ? { username: "yano", password: host } : {};
 }
 
+// Il broker (mosquitto 2.1) butta fuori il client che manda un pacchetto sopra ~1,5 MB ("oversize packet") e mqtt.js
+// rimanda lo stesso pacchetto a ogni riconnessione: il motore restava in loop per ore (21/12, un brief da > 2 MB al qa).
+// Prima di spedire si accorcia la stringa più lunga del messaggio, tenendo testa e coda.
+export const MAX_PACKET_BYTES = 900_000;
+const bytes = (s) => Buffer.byteLength(s);
+function longestString(v, path = [], best = { len: 0, path: null }) {
+  if (typeof v === "string") { if (v.length > best.len) { best.len = v.length; best.path = path; } }
+  else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) longestString(x, [...path, k], best);
+  return best;
+}
+export function fitMessage(msg, max = MAX_PACKET_BYTES) {
+  let json = JSON.stringify(msg);
+  if (bytes(json) <= max) return { json, cut: 0 };
+  const before = bytes(json);
+  let copy = structuredClone(msg);
+  for (let i = 0; i < 40 && bytes(json) > max; i++) {
+    const { len, path } = longestString(copy);
+    if (!path) break;
+    const excess = bytes(json) - max;
+    const keep = Math.max(200, len - Math.ceil(excess * 1.2) - 200);
+    let holder = copy;
+    for (const k of path.slice(0, -1)) holder = holder[k];
+    const key = path.at(-1);
+    const text = holder[key];
+    const head = Math.ceil(keep * 0.7);
+    holder[key] = `${text.slice(0, head)}\n[... accorciato: ${len - keep} caratteri tolti per il limite del broker ...]\n${text.slice(len - (keep - head))}`;
+    json = JSON.stringify(copy);
+  }
+  if (bytes(json) > max) json = JSON.stringify({ type: msg?.type ?? "troncato", truncated: true, note: "messaggio troppo grande per il broker" });
+  return { json, cut: before - bytes(json) };
+}
+
 export function connect(options = {}) {
   const client = mqtt.connect(BROKER, { reconnectPeriod: 2000, ...credentials(), ...options });
-  client.send = (topic, msg, opts = {}) => client.publishAsync(topic, JSON.stringify(msg), { qos: 1, ...opts });
+  client.send = (topic, msg, opts = {}) => {
+    const { json, cut } = fitMessage(msg);
+    if (cut) console.log(`${new Date().toISOString()} mqtt: messaggio per ${topic} accorciato di ${cut} byte (limite del broker)`);
+    return client.publishAsync(topic, json, { qos: 1, ...opts });
+  };
   return client;
 }
 
