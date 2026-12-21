@@ -202,7 +202,18 @@ export async function runSuite(suiteDir, { timeoutMs: limit = timeoutMs(), env, 
     const declared = [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {}), ...(root.required ?? [])];
     if (!declared.some((dep) => !fs.existsSync(path.join(root.cwd, "node_modules", dep)))) continue;
     // L'installazione precede il container: gli script dei pacchetti non devono eseguire codice sul Mac.
-    const install = await runLocal({ command: [...root.args, "--ignore-scripts"], cwd: root.cwd, env: runEnv, timeoutMs: limit });
+    let install = await runLocal({ command: [...root.args, "--ignore-scripts"], cwd: root.cwd, env: runEnv, timeoutMs: limit });
+    // node_modules di un altro uid (creato da un agente, anche a metà): npm ci non può cancellarlo e la suite resterebbe
+    // rossa per sempre senza colpa del diff. La cartella padre è scrivibile: si sposta da parte e si reinstalla una volta.
+    if ((install.status !== 0 || install.error) && /\bEACCES\b|permission denied/i.test(`${install.stderr ?? ""}${install.stdout ?? ""}`)) {
+      const nm = path.join(root.cwd, "node_modules");
+      const stash = path.join("/work/tmp", `stale-node_modules-${path.basename(root.cwd)}-${Date.now()}`);
+      let moved = false;
+      for (const dest of [stash, `${nm}.stale-${Date.now()}`]) {
+        try { fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.renameSync(nm, dest); moved = true; break; } catch {}
+      }
+      if (moved) install = await runLocal({ command: [...root.args, "--ignore-scripts"], cwd: root.cwd, env: runEnv, timeoutMs: limit });
+    }
     if (install.status !== 0 || install.error) {
       const raw = `npm ci in ${root.label} non riuscito\n${install.stdout ?? ""}${install.stderr ?? ""}${install.error?.message ?? ""}`;
       return { ...base, isolation, status: "failed", exitCode: install.status ?? null, errorCode: install.error?.code ?? null, signal: install.signal ?? null, durationMs: Date.now() - started, counts: null, errors: redact(raw, secretValues(env)).slice(0, MAX_OUTPUT), truncated: raw.length > MAX_OUTPUT };
