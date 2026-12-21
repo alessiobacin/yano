@@ -294,6 +294,18 @@
         "import fs from 'node:fs';const t=fs.readFileSync('consegne/t175-1-security.md','utf8');const a=['t171','6172f995c','SANITIZE_CFG','ancestor di `main`'].filter(s=>!t.includes(s));if(a.length){console.error('manca:',a.join(','));process.exit(1)};console.log('F5-post-merge-ok')"
       ],
       "reason": "F5 post-merge (t175-37): fallisce se t171/6172f995c/SANITIZE_CFG/ancestor-di-main spariscono da consegne/t175-1-security.md. Vecchia formulazione NON-MERGE rimossa: t149+t171 gia' ancestor di main fba46bdeb, SANITIZE_CFG in src/box.mjs:318 su main."
+    },
+    {
+      "id": "celeris-uses-shadow",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/celeris-uses.test.mjs"
+      ],
+      "reason": "Ripristinata (reviewer t175): il gate fallisce se i 4 test ombra Celeris tornano rossi per dubious ownership (git rev-parse --show-toplevel fallisce -> projectAllowed false -> fallback project_off -> shadowOn non appende id). Il test imposta safe.directory per la root reale SOLO nella HOME temporanea del test (mai ~/.yano/~/.ssh reali): deterministico in qualsiasi ambiente. Attese esplicite sulla riga con fallback=null lasciate per-test (waitRows/waitFor), nessun timeout alzato, nessun test saltato/rimosso."
     }
   ]
 }
