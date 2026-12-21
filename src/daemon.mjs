@@ -1188,6 +1188,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // Un rosso in cache sullo stesso commit non si riusa quando il gate chiede una prova nuova (reuseFailed: false).
     const cached = cachedReport(task.root, sha, { startedAt, reuseFailed });
     if (cached.cached) return cached;
+    // La suite gira come node: il worktree di un agente (uid proprio, 2755) non gli permette di creare node_modules
+    // (npm ci EACCES, suite rossa per sempre senza colpa del diff, t185/t186). I permessi si riparano prima di ogni prova.
+    try { await boxes.repairPermissions?.(task.team, task.id); } catch {}
     // Il TMPDIR del task vale là dove gira la suite: dentro il container è il suo /work/tmp/<id>.
     const env = task.tmp === boxes.tmpDir(task.id) ? ["env", `TMPDIR=${task.tmp}`] : [];
     const out = JSON.parse(await boxes.exec(task.team, [...env, "node", path.join(boxes.APP, "src", "tests.mjs"), dir, "--json"]));
