@@ -4142,8 +4142,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // Coda, request e replies non passano dalla catena dei task: la coda sono transazioni brevi
     // su queue.json (contratto t64, B); replies aspetta senza tenere fermo il motore, altrimenti
     // un messaggio in arrivo non potrebbe essere scritto nell'outbox mentre si aspetta.
+    let early;
     if (kind !== "presence") {
-      let early;
       try { early = JSON.parse(payload); } catch { /* lo dice il ramo normale */ }
       // Anche lo stato (sola lettura) dall'host risponde subito: dietro un merge o una QA lunga
       // la CLI andava in timeout ("il motore non risponde") pur con il motore vivo.
@@ -4169,6 +4169,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         return;
       }
     }
+    // Autorizzazioni e verifiche dall'host passano dalla catena dietro suite e merge lunghi: la CLI e lo studio
+    // andavano in timeout pur con la richiesta ancora valida (e l'utente cliccava di nuovo). Se la catena non
+    // arriva in ACK_SLOW_MS si risponde "accodata"; l'operazione resta in coda e si esegue appena tocca a lei.
+    const ACK_SLOW_OPS = new Set(["approve", "ok", "reject"]);
+    const slowAck = { sent: false, timer: null };
+    if (!team && kind !== "presence" && early?.reqId && ACK_SLOW_OPS.has(early.op)) {
+      slowAck.timer = setTimeout(() => {
+        slowAck.sent = true;
+        client.send(T.reply(early.reqId, "yano"), { ok: true, data: { queued: true, message: "In coda: il motore sta finendo un lavoro lungo, l'operazione parte appena tocca a lei." } }).catch(() => {});
+      }, Number(process.env.YANO_ACK_SLOW_MS) || 8000);
+      slowAck.timer.unref?.();
+    }
     chain = chain.then(async () => {
       if (kind === "presence") {
         const [taskId, role] = id.split(".");
@@ -4192,6 +4204,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } catch (err) {
         reply = { ok: false, error: err.message, ...(err.code ? { code: err.code } : {}) };
       }
+      clearTimeout(slowAck.timer);
+      if (slowAck.sent) { if (!reply.ok) log(`${msg.op} accodata e poi fallita: ${reply.error}`); return; }
       if (msg.reqId) await client.send(T.reply(msg.reqId, team ? teamTopics(team) : "yano"), reply);
     }).catch((err) => log(`errore: ${err.stack}`));
   });
