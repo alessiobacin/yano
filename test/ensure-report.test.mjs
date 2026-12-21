@@ -234,3 +234,27 @@ ETIMEDOUT during connect EADDRINUSE`;
   assert.deepEqual(firstFailure({ errors: "✖ rosso", exitCode: null, errorCode: "EADDRINUSE", signal: "SIGKILL" }).flags, ["EADDRINUSE", "SIGKILL"]);
   assert.deepEqual(firstFailure({ errors: "✖ rosso", status: "timeout", errorCode: "ETIMEDOUT" }).flags, ["ETIMEDOUT"]);
 });
+
+test("npm ci rosso per EACCES: node_modules altrui spostato da parte e reinstallazione una volta", async () => {
+  const dir = project("broker-eacces");
+  const nm = path.join(dir, "broker", "node_modules");
+  fs.mkdirSync(path.join(nm, "ssh2"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "broker", "package.json"), '{"name":"broker","version":"1.0.0"}\n');
+  const order = path.join(tmp, "broker-eacces-order");
+  fs.writeFileSync(path.join(dir, "suite.mjs"), `import fs from "node:fs";\nfs.appendFileSync(${JSON.stringify(order)}, "suite\\n");\nconsole.log("# pass 1\\n# fail 0");\n`);
+  const bin = path.join(tmp, "fake-npm-eacces-bin");
+  fs.mkdirSync(bin, { recursive: true });
+  // Primo giro: node_modules presente -> EACCES. Dopo lo spostamento non c'è più e l'installazione riesce.
+  fs.writeFileSync(path.join(bin, "npm"), `#!/bin/sh\nprintf 'ci\\n' >> ${JSON.stringify(order)}\nif [ -d node_modules ]; then echo "npm error code EACCES" >&2; exit 243; fi\nmkdir -p node_modules/aedes node_modules/ssh2 node_modules/mqtt\n`);
+  fs.chmodSync(path.join(bin, "npm"), 0o755);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${bin}:${oldPath}`;
+  try {
+    await withCmd("node suite.mjs", async () => {
+      const r = await ensureReport({ projectRoot: dir, suiteDir: dir, sandbox: false });
+      assert.equal(r.report.status, "passed", r.report.errors);
+    });
+  } finally { process.env.PATH = oldPath; }
+  assert.equal(fs.readFileSync(order, "utf8"), "ci\nci\nsuite\n");
+  assert.equal(fs.existsSync(path.join(nm, "mqtt")), true);
+});

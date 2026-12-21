@@ -27,7 +27,7 @@ export function yanoScope(root = process.env.YANO_ROOT || path.resolve(path.dirn
 
 const KINDS = { decision: "decision", procedure: "procedure", problem: "problem", fix: "procedure", antipattern: "antipattern", test: "artifact" };
 
-export async function omCall(cfg, op, body, timeoutMs = op === "memory_remember" ? 25_000 : 8000) {
+export async function omCall(cfg, op, body, timeoutMs = op === "memory_remember" ? 40_000 : 20_000) {
   const r = await fetch(`${cfg.url}/v1/${op}`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${cfg.key}` },

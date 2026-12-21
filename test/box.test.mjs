@@ -89,7 +89,9 @@ test("un team in container consegna solo i propri task e non comanda il motore",
     await client.send(`${root}/engine/inbox`, { ...msg, reqId });
     return answer;
   };
-  const task = (await ask("yano", { op: "create", project, title: "x", team: "dev" })).data;
+  const created = await ask("yano", { op: "create", project, title: "x", team: "dev" });
+  assert.ok(created.data, `create fallita: ${created.error}`);
+  const task = created.data;
   daemon.tasks.get(task.id).box = true;
 
   assert.match((await ask("yano/teams/dev", { op: "create", project, title: "y" })).error, /non può eseguire create/);
