@@ -62,6 +62,7 @@ yano release                 versione di ogni ambiente, app per app
 yano release approve <task>  promuove in production la versione provata in staging
 yano release reject <task> --note "…"   rimanda indietro il lavoro (la produzione non si tocca)
 yano release rollback <app> [--to <backup>]   riporta production all'ultimo backup (o a quello indicato)
+yano gc [--apply] [--keep-hours N]   toglie i worktree dei task annullati/conclusi (prova se manca --apply; i rami restano)
 yano queue [list] [--all]    coda dei task: cosa aspetta di partire (--all: anche le concluse)
 yano chat send "testo" | read [--after N] [--wait S] [--json]   parla con l'orchestratore e legge le sue risposte
 yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--dev veloce|medio|approfondito] [--design '<json>'] [--replaces qN]
@@ -469,6 +470,21 @@ async function down() {
   await health.stopVault();
   spawnSync("docker", ["stop", "yano-mqtt"]);
   console.log("yano fermato. Le tab dei task in corso restano; `yano close <task>` a motore attivo le chiude.");
+}
+
+// Pulizia dei worktree dei task conclusi: `yano gc` mostra cosa toglierebbe, `yano gc --apply` lo toglie.
+async function gcCommand(...args) {
+  const { gcTeam, DEFAULT_KEEP_HOURS } = await import("../src/gc.mjs");
+  const apply = args.includes("--apply");
+  const i = args.indexOf("--keep-hours");
+  const keepHours = i >= 0 ? Number(args[i + 1]) : DEFAULT_KEEP_HOURS;
+  if (!Number.isFinite(keepHours) || keepHours < 0) throw new Error("--keep-hours vuole un numero di ore (0 o più)");
+  const tasks = await engine({ op: "status" }, { print: false });
+  for (const team of box.boxTeams()) {
+    const r = await gcTeam({ team, tasks, apply, keepHours, log: console.log });
+    console.log(`${team}: ${r.plan.remove.length} da togliere, ${r.plan.keep.length} restano${apply ? `, tolti ${r.removed.length}` : " (prova: aggiungi --apply)"}`);
+    for (const x of r.plan.remove) console.log(`  ${x.name} (${x.status})`);
+  }
 }
 
 async function engine(msg, { print = true, timeout } = {}) {
@@ -2065,6 +2081,7 @@ try {
   else if (cmd === "model") await modelCommand(...args);
   else if (cmd === "shots") console.log(shots(...args).join("\n"));
   else if (cmd === "limits") await limitsCommand(...args);
+  else if (cmd === "gc") await gcCommand(...args);
   else if (cmd === "status") await engine({ op: "status", taskId: a });
   else if (cmd === "queue") await queueCommand(...args);
   else if (cmd === "chat") await chatCommand(...args);
