@@ -271,6 +271,19 @@
         "test/queue-list.test.mjs"
       ],
       "reason": "Regressione t165: env parallelo fuori scala deve clampare entro PARALLEL_RANGES (global/same 1-32, overlapping 1-8) e queue.pick deve bloccare overlap atteso con policy wait/ask, anche con parallel:true e vs occupanti/voci prese nello stesso giro, con whyWaiting/listing che dicono sovrapposizione. Se bypass env o pick senza overlap tornano, limits.test.mjs o queue.test.mjs diventano rossi."
+    },
+    {
+      "id": "t175-baseline-scrub-env",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "broker/test/policy.test.mjs",
+        "test/box.test.mjs"
+      ],
+      "reason": "Baseline t175: policy+box verdi solo con isolamento env (scrub-env/TMPDIR task). Senza scrub-env, le YANO_* dell'agente contaminano il daemon di test: box.test.mjs fallisce TypeError reading 'id' (13 pass/1 fail) — documentato in consegne/t175-1-security.md, non difetto di codice. Con scrub-env: 14 pass/0 fail. Il check fallisce se la baseline si rompe. Riconciliare con merge gemello t149 (conflitto yano-checks.json gia unico noto)."
     }
   ]
 }
