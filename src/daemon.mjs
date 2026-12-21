@@ -10,6 +10,8 @@ import { inventory } from "./inventory.mjs";
 import * as parityApi from "./parity.mjs";
 import { connect, T, teamTopics } from "./bus.mjs";
 import * as boxApi from "./box.mjs";
+import * as supervision from "./supervision.mjs";
+import * as mcptools from "./mcptools.mjs";
 import * as designApi from "./design.mjs";
 import { ensureSecrets, secretsFile } from "./secrets.mjs";
 import * as recurring from "./recurring.mjs";
@@ -96,7 +98,7 @@ export const TEAM_OPS = new Set(["submit", "consult", "consulted", "guard", "pro
 export async function commitStep(task, step, files, { log = () => {}, onError, boxes = boxApi, commit = commitFiles, reindex = reindexCode } = {}) {
   let committed = false;
   try {
-    committed = commit(task.worktree, files, `yano(${step}): ${task.title}`, task.box ? boxes.worktreeGit(task.team, task.worktree) : undefined);
+    committed = commit(task.worktree, files, `yano(${step}): ${task.title}`, task.box ? boxes.worktreeGit(task.team, task.worktree, task.agentUid ?? null) : undefined);
   } catch (err) {
     if (onError) await onError({ event: "commit_failed", step, reason: err.message });
     else throw err;
@@ -459,7 +461,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (!Object.keys(task.pendingModels).length) delete task.pendingModels;
       try { await relaunch(agentId(task, role)); save(task); return; }
       catch (err) {
-        task.pendingModels[role] = parked;
+        // Il marker è stato tolto sopra (e l'oggetto con lui se era l'ultimo): va ricreato, altrimenti TypeError e failover perso.
+        (task.pendingModels ??= {})[role] = parked;
         save(task);
         log(`[${task.id}] ${role} non riavviato col modello nuovo: ${err.message}`);
         return;
@@ -1673,7 +1676,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     let where = { cwd: task.worktree, promptFile };
     if (task.box) {
       await boxes.ensureBox(task.team, { log, build: false, busy: () => teamBusy(task.team) });
-      where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: boxes.AGENT_DIR } };
+      // Un utente di sistema per agente. Il token del broker arriva solo al suo exec.
+      const identity = boxes.agentIdentity?.(task.team, role) ?? { uid: 0, home: boxes.AGENT_DIR, agentDir: boxes.AGENT_DIR, gitConfig: "/home/node/agents/.gitconfig" };
+      if (!identity) throw new Error(`ruolo ${role} non è nel team ${task.team}`);
+      where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: identity.agentDir, home: identity.home, user: identity.uid, gitConfig: identity.gitConfig } };
+      // t171: a ogni cambio agente l'ownership del worktree passa al suo uid (prima era del
+      // gruppo agents: chiunque poteva riscrivere .git/config e rubare il token al git della vittima).
+      await boxes.chownBoxWorktree?.(task.team, task.worktree, identity.uid);
+      task.agentUid = identity.uid;
       await boxes.writeFile(task.team, where.promptFile, prompt);
     } else fs.writeFileSync(promptFile, prompt);
     // I nomi di production non arrivano all'agente nemmeno se concessi (t67, G1).
@@ -1739,6 +1749,28 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return h.digest("hex").slice(0, 16);
   }
   let orchIdleSince = 0;
+  // Sentinella della catena del motore: se un'operazione la tiene ferma (docker, git, una QA) oltre la
+  // soglia, lo si dice subito con cosa sta aspettando, invece di scoprirlo ore dopo.
+  let chainAt = Date.now();
+  let stallAlerted = false;
+  const STALL_MS = Number(process.env.YANO_STALL_MS || 20 * 60_000);
+  function chainStallCheck(now = Date.now()) {
+    const idleMs = now - chainAt;
+    if (idleMs < STALL_MS) {
+      if (stallAlerted) { stallAlerted = false; log("motore di nuovo in movimento"); notifier.clear("engine:stall"); }
+      return;
+    }
+    if (stallAlerted) return;
+    stallAlerted = true;
+    let waiting = "";
+    try {
+      const out = execFileSync("ps", ["-o", "etime=,command=", "-g", String(process.pid)], { encoding: "utf8", timeout: 5000 });
+      waiting = out.split("\n").map((l) => l.trim()).filter((l) => l && !l.includes("daemon.mjs") && !l.includes("gateway.mjs") && !l.startsWith("ps ")).slice(0, 3).map((l) => l.slice(0, 160)).join(" | ");
+    } catch { /* nessun dettaglio */ }
+    const text = `yano: il motore è fermo da ${Math.round(idleMs / 60_000)} minuti (la catena dei task non avanza)${waiting ? `; sta aspettando: ${waiting}` : ""}.`;
+    log(text);
+    notifier.raise("engine:stall", text);
+  }
   async function refreshStaleOrchestrator(now = Date.now()) {
     if (!online.has(ORCH) || fs.existsSync(path.join(HOME, "orchestrator-off"))) { orchIdleSince = 0; return; }
     let saved = {};
@@ -1787,7 +1819,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const offFile = path.join(HOME, "orchestrator-off");
     if (fs.existsSync(offFile) && Date.now() - fs.statSync(offFile).mtimeMs > 3600000) { try { fs.unlinkSync(offFile); log("orchestratore: finito il periodo di pausa, riparte"); } catch {} }
     const wanted = fs.existsSync(offFile) ? [] : [ORCH];
-    for (const t of tasks.values()) if (t.status === "running") wanted.push(...Object.keys(t.assignments).map((role) => agentId(t, role)));
+    // Un task fermo per sovrapposizione (t.paused) non ha nessuno al lavoro: rilanciare i suoi agenti li fa girare a vuoto e manda avvisi di instabilità.
+    for (const t of tasks.values()) if (t.status === "running" && !t.paused) wanted.push(...Object.keys(t.assignments).map((role) => agentId(t, role)));
     const now = Date.now();
     for (const id of wanted) {
       if (online.has(id)) {
@@ -2018,10 +2051,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         const action = watchdog.observeBlocked(key);
         if (action === "renotify") {
           // Dopo il margine di 10 minuti senza che il manager lo abbia sbloccato, l'orchestratore lo sa: una volta sola.
+          const cls = supervision.classify(step.blockReason, step.blockedBy);
+          if (step.cause !== cls.cause) { step.cause = cls.cause; save(task); }
+          if (cls.infra && cls.repair && (repairsTried.get(`${key}.${cls.cause}`) ?? 0) < REPAIRS_MAX) continue; // lo ripara il motore (superviseInfra)
           if (!step.orchNotified) {
             step.orchNotified = true;
             save(task);
-            await notifyOrch(task, { event: "task_blocked", step: stepId, reason: `il passo ${stepId} è bloccato da oltre 10 minuti e il manager non l'ha sbloccato: ${step.blockReason ?? ""}` });
+            const infraNote = cls.infra ? ` [CAUSA DI INFRASTRUTTURA (${cls.label}): riparazione automatica già tentata senza esito. NON creare task per questo: serve un intervento umano]` : "";
+            if (cls.infra) notifier.raise(`infra:${key}`, `yano: ${task.id}.${stepId} bloccato per ${cls.label} e la riparazione automatica non è bastata. ${step.blockReason ?? ""}`.slice(0, 400));
+            await notifyOrch(task, { event: "task_blocked", step: stepId, reason: `il passo ${stepId} è bloccato da oltre 10 minuti e il manager non l'ha sbloccato (${cls.label}): ${step.blockReason ?? ""}${infraNote}` });
           } else await notify(task, { event: "still_blocked", step: stepId, reason: step.blockReason });
         }
         else if (action === "alert") {
@@ -2295,8 +2333,76 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       void memory.flush(task, { save: () => save(task), onError: () => {} });
     }
   };
+  // Supervisione deterministica (20/12): registro a tre livelli, riparazioni di infrastruttura, riga oraria all'orchestratore.
+  // Nessun modello nel giro normale: i modelli si svegliano solo per un'anomalia che dura e che il codice non sa riparare.
+  const repairsTried = new Map();
+  const REPAIRS_MAX = 2;
+  const SUP_FILE = path.join(HOME, "supervision.json");
+  let supBusy = false;
+  let supDupAt = 0;
+  let supLastWrite = 0;
+  let supLastHour = 0;
+  let supPrev = new Set();
+  let supImageBuild = null;
+  async function repairDuplicates() {
+    for (const team of new Set([...tasks.values()].filter((t) => t.box && t.status === "running").map((t) => t.team))) {
+      const procs = await boxes.agentProcs?.(team);
+      if (!procs?.length) continue;
+      const stop = supervision.duplicatePids(procs);
+      for (const uid of new Set(stop.map((p) => p.uid))) {
+        const mine = stop.filter((p) => p.uid === uid);
+        log(`supervisione: ${mine.length} copie duplicate di ${[...new Set(mine.map((p) => p.agent))].join(", ")}: le fermo`);
+        await boxes.stopProcs(team, uid, mine.map((p) => p.pid));
+      }
+    }
+  }
+  async function superviseInfra(now = Date.now()) {
+    if (supBusy) return;
+    supBusy = true;
+    try {
+      if (now - supDupAt >= 5 * 60_000) { supDupAt = now; await repairDuplicates().catch((err) => log(`supervisione: duplicati: ${err.message}`)); }
+      const d = supervision.digest(tasks.values(), { now });
+      if (now - supLastWrite >= 60_000) {
+        supLastWrite = now;
+        try { fs.writeFileSync(SUP_FILE, JSON.stringify(d, null, 1)); } catch { /* sola lettura per la CLI */ }
+      }
+      // Riparazioni di infrastruttura, al massimo REPAIRS_MAX tentativi per passo e causa.
+      for (const a of d.anomalies.filter((x) => x.infra && x.repair && x.step)) {
+        const task = tasks.get(a.task);
+        if (!task || (a.minutes ?? 0) < 2) continue;
+        const k = `${a.task}.${a.step}.${a.cause}`;
+        const tried = repairsTried.get(k) ?? 0;
+        if (tried >= REPAIRS_MAX) continue;
+        repairsTried.set(k, tried + 1);
+        log(`supervisione: ${a.task}.${a.step} bloccato per ${a.cause}: riparo (tentativo ${tried + 1}/${REPAIRS_MAX})`);
+        try {
+          if (a.repair === "permessi" && task.box) await boxes.repairPermissions?.(task.team, task.id);
+          else if (a.repair === "immagine") {
+            if (!supImageBuild) supImageBuild = (async () => { for (const team of boxes.boxTeams()) if (!(await boxes.hasImage(team))) await boxes.buildImage(team, { log }); })().catch((err) => log(`supervisione: immagine: ${err.message}`)).finally(() => { supImageBuild = null; });
+            continue; // al ritorno della costruzione il prossimo giro riprova il passo
+          }
+          await ops.retry({ taskId: task.id, note: `Riparato dal motore (${a.cause}): riprendi dal punto in cui eri.` });
+        } catch (err) { log(`supervisione: riparazione ${a.repair}: ${err.message}`); }
+      }
+      // Riga oraria all'orchestratore: solo se ci sono anomalie che durano da più di un giro e non sono riparabili dal motore.
+      if (now - supLastHour >= 60 * 60_000) {
+        supLastHour = now;
+        const stay = supervision.persistent(d.anomalies, supPrev);
+        supPrev = new Set(d.anomalies.map((x) => x.key));
+        log(`supervisione: ${d.line}`);
+        const up = supervision.forOrchestrator(stay, { repairsLeft: (x) => (x.step ? REPAIRS_MAX - (repairsTried.get(`${x.task}.${x.step}.${x.cause}`) ?? 0) : 0) });
+        if (up.length) {
+          const text = up.map((x) => x.text).join("; ");
+          try { await client.send(inbox(ORCH), { type: "notify", event: "supervision", taskId: null, title: "supervisione", reason: text }); } catch { /* l'orchestratore può non esserci */ }
+        }
+      }
+      for (const k of [...repairsTried.keys()]) { const [t, s] = k.split("."); if (!tasks.get(t) || tasks.get(t).steps?.[s]?.status !== "blocked") repairsTried.delete(k); }
+    } finally { supBusy = false; }
+  }
   const liveTick = async () => {
     retryMemory();
+    await superviseInfra().catch((err) => log(`supervisione: ${err.message}`));
+    try { chainStallCheck(); } catch (err) { log(`motore fermo: ${err.message}`); }
     await refreshStaleOrchestrator().catch((err) => log(`orchestratore: ${err.message}`));
     await liveFailures();
     await probeTaskModels();
@@ -2985,6 +3091,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   const ops = {
     async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false, development, replaces, overflow }) {
+      // Supervisione: l'orchestratore non apre doppioni né task per cause di infrastruttura che il motore ripara da solo.
+      {
+        const blocked = supervision.createGuard({ title, description, requestedBy: queueId || overflow !== "queue" ? "altro" : requestedBy, replaces }, [...tasks.values()], supervision.digest(tasks.values()).anomalies);
+        if (blocked) { log(`create rifiutato: ${blocked}`); throw new Error(blocked); }
+      }
       // Dall'orchestratore (pezzi, seguiti): oltre il massimo di task in parallelo non si parte subito,
       // si va in coda. Senza questo i pezzi partivano tutti insieme (6 task, Mac a carico 36).
       if (overflow === "queue" && !queueId) {
@@ -3208,6 +3319,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     },
     // Un comando rischioso passa solo se chi ha chiesto il lavoro lo ha autorizzato, identico.
     // La richiesta si valida prima di toccare il task (t57): senza comando non c'è niente da autorizzare.
+    // Metrica di una chiamata MCP: solo misure, mai argomenti o contenuti. L'agente lo stabilisce il topic.
+    async mcpUsage({ record, agent }) {
+      mcptools.appendUsage(mcptools.cleanRecord(record, agent), path.join(HOME, "mcp-usage.jsonl"));
+      return { ok: true };
+    },
     async guard({ taskId, role, server, command, why, missing }) {
       const task = need(taskId);
       if (typeof role !== "string" || !role.trim()) throw new Error("richiesta non valida: role deve essere una stringa non vuota");
@@ -3315,13 +3431,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         await run(task, r.effects);
         return { kind, decided: !!ok };
       }
-      const { label, server, command } = task.pending;
+      const { label, server, command, role: pendingRole } = task.pending;
       (task.approvals ??= []).push({ command: label, server, raw: command, ok: !!ok, by, at: new Date().toISOString() });
       try { remember(task, memory.entries.decision(task, { what: ok ? "autorizzato" : "negato", text: label })); } catch { /* la memoria non ferma la decisione */ }
       delete task.pending;
       // La decisione arriva al broker, che è l'unico a eseguire sui server: senza, il comando non parte.
       // Solo per i server veri: 'locale' è un comando sul Mac, il broker non c'entra.
-      if (server && server !== "locale" && command) vault.recordApproval({ secret: server, command, ok: !!ok, by, taskId });
+      if (server && server !== "locale" && command) vault.recordApproval({ secret: server, command, ok: !!ok, by, taskId, agent: pendingRole ? `${task.team}/${pendingRole}` : null });
       const note = ok ? `Autorizzato da ${by}: puoi eseguire esattamente \`${label}\`.` : `${by} NON autorizza \`${label}\`: trova una strada senza perdita di dati, oppure chiudi spiegando cosa resta da fare.`;
       const r = engine.retry(task, note);
       if (r.ok) await run(task, r.effects);
@@ -4031,6 +4147,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Anche lo stato (sola lettura) dall'host risponde subito: dietro un merge o una QA lunga
       // la CLI andava in timeout ("il motore non risponde") pur con il motore vivo.
       const readOnly = !team && (early?.op === "status" || (early?.op === "selfUpdate" && (early.action ?? "status") === "status"));
+      if (early?.op === "mcpUsage" && team && id) {
+        (async () => {
+          try { await ops.mcpUsage({ record: early.record, agent: id }); } catch (err) { log(`mcp metrica: ${err.message}`); }
+          if (early.reqId) await client.send(T.reply(early.reqId, teamTopics(team)), { ok: true });
+        })().catch((err) => log(`errore: ${err.stack}`));
+        return;
+      }
       if (early?.op === "queue" || early?.op === "request" || early?.op === "replies" || readOnly) {
         (async () => {
           let reply;
@@ -4099,7 +4222,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(() => unfreezeTick()).then(() => stuckTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(() => { chainAt = Date.now(); }).then(() => unfreezeTick()).then(() => stuckTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   client.on("error", (err) => log(`mqtt: ${err.message}`));
   return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, failoverTasks, consumptionTick, analystTick, whatsappTick, pyramid, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }

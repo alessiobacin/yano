@@ -265,11 +265,22 @@ export function checksForStage(checks, stage = "suite") {
   return (checks ?? []).filter((c) => (c.stage ?? "suite") === stage);
 }
 
+// I controlli `node --test` girano nel container del team con le variabili YANO_* dell'agente: i test
+// parlerebbero col motore vero e falliscono (t171: 5 controlli rossi solo al merge, verdi fuori). Il preload
+// del progetto li isola, come fa `npm test`.
+export function scrubbed(command, dir) {
+  const i = command.indexOf("node");
+  if (i < 0 || !command.includes("--test") || command.includes("--import")) return command;
+  if (!fs.existsSync(path.join(dir, "test", "scrub-env.mjs"))) return command;
+  return [...command.slice(0, i + 1), "--import", "./test/scrub-env.mjs", ...command.slice(i + 1)];
+}
+
 export async function runChecks(dir, { sandbox, projectRoot, env, limit, stage } = {}) {
   const { checks, error } = readChecks(dir, { stage });
   if (error) return [{ id: CHECKS_FILE, ok: false, output: error }];
   const out = [];
-  for (const c of checksForStage(checks, stage)) {
+  for (const c0 of checksForStage(checks, stage)) {
+    const c = { ...c0, command: scrubbed(c0.command, dir) };
     const res = sandbox === false
       ? await runLocal({ command: c.command, cwd: dir, env, timeoutMs: limit })
       : (await runIsolated({ command: c.command, projectRoot, suiteDir: dir, env, timeoutMs: limit })).r;
@@ -309,6 +320,21 @@ export async function runTargeted(dir, files, { env, run, timeoutMs: limit = tim
   return { ...base, status, exitCode: r.status ?? null, durationMs: Date.now() - started, counts: parseCounts(raw), errors: raw.slice(0, MAX_OUTPUT) };
 }
 
+// Il riepilogo dei controlli sta in fondo e non si taglia mai: se la suite riempie già il tetto, si accorcia
+// lei (testa e coda), non l'esito dei controlli. Prima il motivo di un controllo fallito spariva e gli agenti
+// rifacevano all'infinito la stessa verifica "verde" senza vedere perché il merge restava fermo.
+export function joinCheckErrors(errors, checkText) {
+  const tail = String(checkText).slice(0, MAX_OUTPUT >> 1);
+  const budget = MAX_OUTPUT - tail.length - 1;
+  let base = String(errors ?? "");
+  if (base.length > budget) {
+    const head = Math.min(4096, budget >> 2);
+    const marker = "\n… (output tagliato) …\n";
+    base = `${base.slice(0, head)}${marker}${base.slice(-(budget - head - marker.length))}`;
+  }
+  return `${base}\n${tail}`;
+}
+
 export function withChecks(report, checks) {
   if (!checks.length) return report;
   const failed = checks.filter((c) => !c.ok);
@@ -318,7 +344,7 @@ export function withChecks(report, checks) {
     ...report,
     checks: checks.map((c) => ({ id: c.id, ok: c.ok })),
     status: failed.length && report.status === "passed" ? "failed" : report.status,
-    errors: `${report.errors}\n${lines}${detail ? `\n${detail}` : ""}`.slice(0, MAX_OUTPUT),
+    errors: joinCheckErrors(report.errors, `${lines}${detail ? `\n${detail}` : ""}`),
   };
 }
 

@@ -42,7 +42,9 @@ export const blocks = (state) => BLOCKING.has(state?.phase ?? "idle");
 
 const toplevel = (dir) => {
   try {
-    return fs.realpathSync(execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
+    // safe.directory mirato: il toplevel può essere un antenato di dir, quindi li elenco tutti.
+    const dirs = []; for (let d = path.resolve(dir); !dirs.includes(d); d = path.dirname(d)) dirs.push(d);
+    return fs.realpathSync(execFileSync("git", [...dirs.flatMap((d) => ["-c", `safe.directory=${d}`]), "rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
   } catch {
     return null;
   }

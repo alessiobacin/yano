@@ -1,0 +1,142 @@
+{
+  "note": "token = caratteri/4, stima locale della prima richiesta; non sono token fatturati",
+  "at": "2026-12-20T15:52:48.277Z",
+  "summary": {
+    "classicTokensPerTool": 182,
+    "note": "stima lineare dai punti misurati; i punti non misurati NON sono dati"
+  },
+  "rows": [
+    {
+      "mode": "classic",
+      "exposure": "direct",
+      "tools": 50,
+      "complete": true,
+      "declaredCount": 56,
+      "systemTokens": 672,
+      "toolDefsTokens": 10244,
+      "totalTokens": 10916,
+      "ms": 83
+    },
+    {
+      "mode": "progressive",
+      "exposure": "deferred",
+      "tools": 50,
+      "complete": true,
+      "declaredCount": 7,
+      "systemTokens": 739,
+      "toolDefsTokens": 1326,
+      "totalTokens": 2065,
+      "ms": 69
+    },
+    {
+      "mode": "code",
+      "exposure": "codemode",
+      "tools": 50,
+      "complete": true,
+      "declaredCount": 7,
+      "systemTokens": 766,
+      "toolDefsTokens": 1676,
+      "totalTokens": 2442,
+      "ms": 70
+    },
+    {
+      "mode": "classic",
+      "exposure": "direct",
+      "tools": 500,
+      "complete": true,
+      "declaredCount": 506,
+      "systemTokens": 672,
+      "toolDefsTokens": 92314,
+      "totalTokens": 92986,
+      "ms": 198
+    },
+    {
+      "mode": "progressive",
+      "exposure": "deferred",
+      "tools": 500,
+      "complete": true,
+      "declaredCount": 7,
+      "systemTokens": 739,
+      "toolDefsTokens": 1326,
+      "totalTokens": 2065,
+      "ms": 68
+    },
+    {
+      "mode": "code",
+      "exposure": "codemode",
+      "tools": 500,
+      "complete": true,
+      "declaredCount": 7,
+      "systemTokens": 766,
+      "toolDefsTokens": 1676,
+      "totalTokens": 2442,
+      "ms": 66
+    },
+    {
+      "mode": "classic",
+      "exposure": "direct",
+      "tools": 2500,
+      "complete": false,
+      "declaredCount": 0,
+      "systemTokens": 85,
+      "toolDefsTokens": 1,
+      "totalTokens": 86,
+      "ms": 2886
+    },
+    {
+      "mode": "progressive",
+      "exposure": "deferred",
+      "tools": 2500,
+      "complete": true,
+      "declaredCount": 7,
+      "systemTokens": 739,
+      "toolDefsTokens": 1326,
+      "totalTokens": 2065,
+      "ms": 72
+    },
+    {
+      "mode": "code",
+      "exposure": "codemode",
+      "tools": 2500,
+      "complete": true,
+      "declaredCount": 7,
+      "systemTokens": 766,
+      "toolDefsTokens": 1676,
+      "totalTokens": 2442,
+      "ms": 68
+    },
+    {
+      "mode": "classic",
+      "exposure": "direct",
+      "tools": 5000,
+      "complete": false,
+      "declaredCount": 0,
+      "systemTokens": 85,
+      "toolDefsTokens": 1,
+      "totalTokens": 86,
+      "ms": 11264
+    },
+    {
+      "mode": "progressive",
+      "exposure": "deferred",
+      "tools": 5000,
+      "complete": true,
+      "declaredCount": 7,
+      "systemTokens": 739,
+      "toolDefsTokens": 1326,
+      "totalTokens": 2065,
+      "ms": 90
+    },
+    {
+      "mode": "code",
+      "exposure": "codemode",
+      "tools": 5000,
+      "complete": true,
+      "declaredCount": 7,
+      "systemTokens": 766,
+      "toolDefsTokens": 1676,
+      "totalTokens": 2442,
+      "ms": 70
+    }
+  ]
+}

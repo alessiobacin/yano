@@ -133,23 +133,31 @@ yano vault add DB_RO --kind db --engine postgres --host db.example.com --databas
 yano vault add GH --kind generic            # custodito: non usabile finché non dichiari come
 yano vault use GH --program /usr/local/bin/gh-mcp --env GH_TOKEN --mode mcp
 
-yano vault list                        # nomi, destinazioni, usabilità e team: mai i valori
+yano vault list                        # nomi, destinazioni, usabilità e agenti che usano ogni segreto: mai i valori
 yano vault edit prod-web --user root   # cambia destinazione o credenziale (--password-stdin)
 yano vault rm bank
 yano vault import-env STRIPE_API_KEY   # sposta una variabile da .env alla cassaforte, senza mostrarla
 
-yano vault allow remediation prod-web  # chi può usare cosa; crea il token del container
-yano vault deny remediation prod-web
-yano vault web remediation on          # login ai siti: permesso per team
-yano vault token remediation --rotate  # nuovo token (il container va riavviato)
+yano vault allow remediation/worker prod-web  # permesso sul SINGOLO agente; crea il suo token
+yano vault deny remediation/worker prod-web
+yano vault web remediation/worker on          # login ai siti: permesso per agente
+yano vault token remediation/worker --rotate  # nuovo token (il container va riavviato)
 yano vault audit 20                    # chi ha usato cosa, dove, quando
 ```
 
 - I segreti si aggiungono **solo da terminale del Mac**, con inserimento nascosto (o
   `--password-stdin` per l'automazione): il valore non finisce mai in `argv` né in output.
-- Ogni container riceve un **token del suo team**: vale solo per i segreti concessi in
-  `~/.yano/broker/policy.json`, che è il playbook di sicurezza del broker. Team assente dalla policy =
-  negato tutto. Il token del Mac (`yano vault token --host`) resta sul Mac.
+- Ogni **agente** riceve il suo token (utente di sistema distinto nel container, slot
+  2001-2016): vale solo per i segreti concessi alla coppia `<team>/<agente>` in
+  `~/.yano/broker/policy.json`. Default: negato a tutti. Non esiste il permesso all'intero
+  team: uno presente in una vecchia policy viene segnalato e non applicato. L'agente vede
+  solo l'elenco dei suoi segreti; il registro (`yano vault audit`) dice quale agente ha
+  usato cosa. Il token del Mac (`yano vault token --host`) resta sul Mac.
+- **Limite dichiarato**: isolamento tra agenti dello stesso container = utenti di sistema
+  distinti + home 0700 + token solo nell'ambiente del processo dell'agente (non
+  nell'ambiente del container). Non protegge da un agente già root nel container o da
+  vulnerabilità del kernel: `/proc` degli altri processi resta illeggibile per processi
+  non privilegiati (hidepid non serve con uid distinti per i segreti di ambiente).
 - Lo strumento `yano_ssh` dell'agente accetta il **nome di un server registrato** (li elenca
   `yano_servers`): host, utente e chiave vengono dal segreto. Con `yano_http`, `yano_db` e
   `yano_run` l'agente usa un segreto `api`, `db` o `generic` senza vederlo.
@@ -1368,7 +1376,7 @@ eventi strutturati, mai trascrizioni, diff o file.
 | `yano up`, `down`, `health`, `logs` | avvio, arresto, controlli, log del motore |
 | `yano context [--probe]` | soglia di compattazione, sessione per passo, prova della cache dei prompt |
 | `yano setup`, `yano env …` | configurazione e variabili |
-| `yano vault …` | gestore segreti: chiavi e password dei server, permessi per team, registro |
+| `yano vault …` | gestore segreti: chiavi e password dei server, permessi per singolo agente (`<team>/<agente>`), registro |
 | `yano status [task]`, `yano log …` | stato e diario |
 | `yano task <progetto o -> "titolo" ["descrizione"] [team] [playbook] [--dev veloce\|medio\|approfondito] [--design '<json>'] [--credentials A,B]` | crea un task senza orchestratore: team di default `dev`, i flag si riconoscono in qualunque posizione e uno sconosciuto è un errore |
 | `yano queue …` | coda dei task: aggiunge (anche con `--dev`), elenca, toglie, rilascia, imposta quanti alla volta |
