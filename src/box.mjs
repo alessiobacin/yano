@@ -179,7 +179,9 @@ set -e
 chown node:node /work /home/node
 mkdir -p /work/repos /work/tasks /work/tmp
 # mai ricorsivo su /work/tasks: sono GB di node_modules e il passo superava i 15 min a ogni avvio (21/12: motore fermo, t173.qa)
-chgrp -R agents /work/repos /work/tmp
+chgrp -R agents /work/repos
+# /work/tmp: oltre 1,2 milioni di file (yano-test-* dei test); mai ricorsivo, solo i primi due livelli (21/12: provisioning oltre 15 min, motore fermo)
+find /work/tmp -maxdepth 2 ! -group agents -exec chgrp agents {} +
 find /work/tasks -maxdepth 2 ! -group agents -exec chgrp agents {} +
 chgrp agents /work
 # t171 followup: niente più find 2775/g+rwX su tutto /work (riapriva i worktree vecchi al gruppo):
