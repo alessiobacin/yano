@@ -33,6 +33,13 @@ export function backendOnlyOf(files = [], pkg, { brief = "" } = {}) {
   }
   const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
   for (const d of UI_DEPS) if (deps[d]) evidence.push(`package.json: ${d}`);
+  // Progetto node con script ma senza dev/start, senza dipendenze UI e brief senza interfaccia: i file
+  // html/css trovati (es. la pagina di stato del motore) non sono un'app avviabile, la QA visuale
+  // bloccherebbe il task con «nessun comando di avvio» senza poter mai partire.
+  const scripts = pkg?.scripts ?? {};
+  if (evidence.length && Object.keys(scripts).length && !scripts.dev && !scripts.start && !UI_DEPS.some((x) => deps[x]) && !UI_BRIEF.test(String(brief))) {
+    return { backendOnly: true, evidence: [] };
+  }
   return { backendOnly: evidence.length === 0, evidence: evidence.slice(0, 5) };
 }
 

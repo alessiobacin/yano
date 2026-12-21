@@ -74,6 +74,20 @@ const blockedWithUsage = (task, input) => {
   assert.equal(r.ok, true, JSON.stringify(r));
 };
 
+// Successori di prova (yano/t90NN-followup-*): un run interrotto (timeout, kill) non
+// esegue after() e il rerun fallirebbe con "branch già esistente". Si puliscono anche
+// prima di partire, per pattern e non per elenco di id.
+async function cleanFollowups() {
+  const { execFileSync } = await import("node:child_process");
+  const git = (...a) => { try { return execFileSync("git", a, { cwd: root, stdio: ["ignore", "pipe", "ignore"] }).toString(); } catch { return ""; } };
+  for (const b of git("branch", "--list", "yano/t90*-followup-*", "--format=%(refname:short)").split("\n").map((x) => x.trim()).filter(Boolean)) {
+    git("worktree", "remove", "--force", path.join(root, ".yano", "worktrees", b.replace(/^yano\//, "")));
+  }
+  git("worktree", "prune");
+  for (const b of git("branch", "--list", "yano/t90*-followup-*", "--format=%(refname:short)").split("\n").map((x) => x.trim()).filter(Boolean)) git("branch", "-D", b);
+}
+await cleanFollowups();
+
 after(async () => {
   await daemon.stop();
   for (const c of clients) c.end(true);
@@ -81,11 +95,7 @@ after(async () => {
   aedes.close();
   // I successori split/postpone creano worktree veri nel repo di questo worktree
   // di progetto: senza pulizia il rerun fallisce per branch già esistente.
-  const { execFileSync } = await import("node:child_process");
-  for (const id of ["t9014-followup-1", "t9014-followup-2", "t9015-followup-1"]) {
-    try { execFileSync("git", ["worktree", "remove", "--force", path.join(root, ".yano", "worktrees", id)], { cwd: root, stdio: "ignore" }); } catch { /* già via */ }
-    try { execFileSync("git", ["branch", "-D", `yano/${id}`], { cwd: root, stdio: "ignore" }); } catch { /* già via */ }
-  }
+  await cleanFollowups();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
