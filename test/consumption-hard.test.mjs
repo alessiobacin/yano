@@ -138,6 +138,25 @@ test("limiti: null usa la configurazione, un numero non viene ignorato in silenz
   assert.throws(() => limits(50_000), /limiti: oggetto atteso/);
 });
 
+test("hardStops A1 espone field/observed/from/ceiling su tetto passo e task (override incluso)", () => {
+  const research = task({ assignments: { researcher: { id: "r1", step: "backend" } } });
+  assert.deepEqual(hardStops(beat({ cacheRead: 33_000_123, inferences: 1 }, "researcher"), [research]), [{
+    id: "t1.researcher", taskId: "t1", role: "researcher",
+    why: "33 000 123 token in un passo (tetto 16 000 000)", kind: "step",
+    field: "stepTokens", observed: 33_000_123, from: 32_000_000, ceiling: 40_000_000,
+  }]);
+  withActive((cfg) => {
+    cfg.fields.taskTokens.teams.rosso = { L0: 20_000_000, L1: 25_000_000, L2: 40_000_000, L3: 50_000_000 };
+  }, () => {
+    const red = task({ team: "rosso", steps: { a: { usage: { cacheRead: 35_000_000 } } } });
+    assert.deepEqual(hardStops(beat({ cacheRead: 100 }), [red]), [{
+      id: "t1.backend", taskId: "t1", role: "backend",
+      why: "35 000 100 token in tutto il task (tetto 20 000 000)", kind: "task",
+      field: "taskTokens", observed: 35_000_100, from: 25_000_000, ceiling: 40_000_000,
+    }]);
+  });
+});
+
 test("ruolo o team malformati non rompono controlli e tetti", () => {
   const weird = task({
     team: "bad/team",
