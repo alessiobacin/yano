@@ -98,7 +98,7 @@ const newProject = ({ ui = false } = {}) => {
   }
   git(project, "config", "user.email", "t@t");
   git(project, "config", "user.name", "t");
-  fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ name: "app", version: "0.0.0" }));
+  fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ name: "app", version: "0.0.0", scripts: { dev: "node -e 0" } }));
   fs.writeFileSync(
     path.join(project, "suite.mjs"),
     `import fs from "node:fs";

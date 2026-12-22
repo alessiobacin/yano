@@ -27,6 +27,7 @@ test("create con design: scelta nel task e nei brief, errori chiari", { timeout:
   // Un foglio di stile: il progetto ha un'interfaccia, quindi la ricetta ha il passo frontend.
   fs.mkdirSync(path.join(project, "src"));
   fs.writeFileSync(path.join(project, "src", "app.css"), "body { margin: 0 }\n");
+  fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ name: "app", scripts: { dev: "node -e 0" } }));
   git("add", "-A");
   git("commit", "-m", "init");
 
