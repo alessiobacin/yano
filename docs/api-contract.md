@@ -13329,7 +13329,8 @@ default e un parametro esplicito non può alzare il tetto oltre quanto consentit
 - `resume`: se il consumo è ancora oltre il tetto risponde `LIMIT_STILL_EXCEEDED` senza mutazioni o
   notifiche. Se è rientrato, usa l'helper mirato per cancellare soltanto l'attesa attiva e non scrive
   grant. Se ne restano altre promuove il prossimo pending e mantiene lo stato di attesa; altrimenti
-  riporta `running`.
+  riporta `running`. Il `retry()` globale non riapre mai un passo con attesa limits aperta
+  (`blockedBy.pending` presente in `limitsPending`): lo sblocco passa solo da questa ripresa mirata.
 - `grant`: è consentito soltanto a L3, fissa `level = 3`, `round = 3` e il `by` del canale; riprende
   secondo la stessa regola delle attese multiple. Non può invocare il percorso L2 senza motivazione.
 - `split`: richiede almeno due voci `{title, description?}` con titoli non vuoti; crea i successori con
