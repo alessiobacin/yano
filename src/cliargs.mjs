@@ -411,6 +411,7 @@ export const SPECS = {
   retry: { flags: {} },
   extend: { flags: {} },
   "waive": { flags: {} },
+  "cancel": { flags: {} },
   solo: { flags: {} },
   ok: { flags: {} },
   scheda: { flags: { "--days": true, "--json": false } },

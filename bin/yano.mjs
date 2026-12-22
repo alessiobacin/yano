@@ -96,7 +96,7 @@ yano ok <task> [difetti N] ["nota"]  conferma la verifica e chiude il task; dife
 yano scheda [--days N] [--json]  costo e qualità per task (token, costo, tempi, giri, difetti)
 yano no <task> "cosa cambiare"   rifiuta: riapre il team con la nota (come resume)
 yano resume <task> [ruolo] "cosa cambiare"   riesuma un agente o il team, anche a task chiuso
-yano close <task>            chiude gli agenti del task
+yano cancel <task>           annulla il task: chiude gli agenti, lo segna annullato e libera il worktree (alias: close)
 yano app <task> [--remove] -- <comando…>   comando di avvio per la QA visuale (quando mancano gli script npm)
 yano model                   livelli, modelli risolti di ogni team e modelli disponibili
 yano model set orchestrator|manager|advisor <modello>   il livello: vale per tutti i team
@@ -2120,7 +2120,10 @@ try {
     const r = parseResume(args);
     await engine({ op: "resume", taskId: r.taskId, roles: r.roles, note: r.note, by: `${env.owner()} da terminale` });
   }
-  else if (cmd === "close") await engine({ op: "close", taskId: a });
+  else if (cmd === "close" || cmd === "cancel") {
+    if (!a) throw new Error("uso: yano cancel <task>");
+    await engine({ op: "close", taskId: a });
+  }
   // `yano app` ha due funzioni diverse: ambienti (t67: list|add|env) e comando di avvio della
   // QA visuale (t77: <task> [--remove] -- <argv>, mai passato da una shell). Gli id dei task
   // (t66…) non sono mai list/add/env, quindi la prima parola basta a distinguerle; senza

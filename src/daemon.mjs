@@ -4190,7 +4190,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // Autorizzazioni e verifiche dall'host passano dalla catena dietro suite e merge lunghi: la CLI e lo studio
     // andavano in timeout pur con la richiesta ancora valida (e l'utente cliccava di nuovo). Se la catena non
     // arriva in ACK_SLOW_MS si risponde "accodata"; l'operazione resta in coda e si esegue appena tocca a lei.
-    const ACK_SLOW_OPS = new Set(["approve", "ok", "reject"]);
+    const ACK_SLOW_OPS = new Set(["approve", "ok", "reject", "close", "waive", "retry"]);
     const slowAck = { sent: false, timer: null };
     if (!team && kind !== "presence" && early?.reqId && ACK_SLOW_OPS.has(early.op)) {
       slowAck.timer = setTimeout(() => {

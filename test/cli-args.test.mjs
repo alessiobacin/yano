@@ -88,6 +88,7 @@ const CASES = {
   extend: { argv: ["t1", "5m", "motivo"], values: {}, positional: ["t1", "5m", "motivo"] },
   solo: { argv: ["t1", "motivo"], values: {}, positional: ["t1", "motivo"] },
   "waive": { argv: ["t1", "motivo"], values: {}, positional: ["t1", "motivo"] },
+  "cancel": { argv: ["t1"], values: {}, positional: ["t1"] },
   ok: { argv: ["t1"], values: {}, positional: ["t1"] },
   scheda: { argv: ["--days", "7"], values: { "--days": "7" }, positional: [] },
   no: { argv: ["t1", "nota"], values: {}, positional: ["t1", "nota"] },
