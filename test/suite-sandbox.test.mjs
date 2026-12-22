@@ -550,6 +550,36 @@ test("safe.directory: GIT_DIR con commondir/alternates esterni rifiutato 410, gi
   assert.doesNotThrow(() => gitEnvWithSafe({ GIT_DIR: path.join(dir, ".git") }, dir));
 });
 
+// REGRESSIONE (t194-27): include.path in config locale del gitdir ammesso redirige fuori —
+// stessa classe di commondir/alternates (t194-26). 410 fail-closed prima di lanciare git.
+test("safe.directory: GIT_DIR con include.path esterno in config rifiutato 410, git mai lanciato", async () => {
+  const { dir } = ownerRepo("owner-include");
+  const outDir = path.join(tmp, "include-outside");
+  fs.mkdirSync(outDir, { recursive: true });
+  // Config esterno con chiave benigna ma fuori root: basta la lettura oltre confine.
+  const evilCfg = path.join(outDir, "evil.gitconfig");
+  fs.writeFileSync(evilCfg, "[evil]\n\tkey = outside\n");
+  // GIT_DIR directory interna al worktree, config locale che include file esterno.
+  const fake = path.join(dir, "incgit");
+  fs.mkdirSync(path.join(fake, "refs", "heads"), { recursive: true });
+  fs.writeFileSync(path.join(fake, "HEAD"), `ref: refs/heads/${git(dir, "branch", "--show-current") || "main"}\n`);
+  fs.writeFileSync(path.join(fake, "config"), `[include]\n\tpath = ${evilCfg}\n`);
+  const markerBin = path.join(tmp, "marker-bin-include");
+  fs.mkdirSync(markerBin, { recursive: true });
+  const marker = path.join(tmp, "git-marker-include");
+  fs.writeFileSync(path.join(markerBin, "git"), `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n0000000\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${markerBin}:${process.env.PATH}`, GIT_DIR: fake, [DIFFERENT_OWNER]: "1" };
+  assert.throws(() => gitEnvWithSafe(env, dir), /GIT_DIR/);
+  const r = await runLocal({ command: ["git", "rev-parse", "HEAD"], cwd: dir, env, timeoutMs: 5000 });
+  assert.equal(r.status, 410, `${r.stdout} ${r.stderr}`);
+  assert.equal(fs.existsSync(marker), false, "git non deve essere mai lanciato");
+  // Contro-caso: include verso file DENTRO il worktree resta ammesso.
+  const innerCfg = path.join(dir, "inner.gitconfig");
+  fs.writeFileSync(innerCfg, "[evil]\n\tkey = inside\n");
+  fs.writeFileSync(path.join(fake, "config"), `[include]\n\tpath = ${innerCfg}\n`);
+  assert.doesNotThrow(() => gitEnvWithSafe({ GIT_DIR: fake }, dir));
+});
+
 test("container vero: niente rete verso l'esterno", { timeout: 120_000, skip }, async () => {
   const dir = project("rete");
   fs.writeFileSync(

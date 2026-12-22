@@ -65,15 +65,40 @@ const redirectOutside = (gitdir, rootCanon) => {
     let text;
     try { text = fs.readFileSync(file, "utf8"); } catch { return false; }
     for (const line of text.split("\n").map((s) => s.trim()).filter((s) => s && !s.startsWith("#"))) {
-      const target = fs.realpathSync(path.resolve(baseDir, line));
+      let target;
+      try { target = fs.realpathSync(path.resolve(baseDir, line)); } catch { return true; }
+      if (!inside(target, rootCanon)) return true;
+    }
+    return false;
+  };
+  // include.path / includeIf.*.path in config locale (t194-27): file incluso fuori root
+  // inietta config (eseguibile) altrui. Solo righe `path =` in sezioni include/includeIf.
+  const checkIncludes = (dir) => {
+    let text;
+    try { text = fs.readFileSync(path.join(dir, "config"), "utf8"); } catch { return false; }
+    let inInclude = false;
+    for (const raw of text.split("\n")) {
+      const line = raw.trim();
+      const sec = /^\[(.+)\]/.exec(line);
+      if (sec) { inInclude = /^include(if\s+".*")?$/i.test(sec[1].trim()); continue; }
+      if (!inInclude) continue;
+      const m = /^path\s*=\s*(.+)$/i.exec(line);
+      if (!m) continue;
+      let v = m[1].trim();
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+      if (v.startsWith("~/")) return true;
+      let target;
+      try { target = fs.realpathSync(path.resolve(dir, v)); } catch { return true; }
       if (!inside(target, rootCanon)) return true;
     }
     return false;
   };
   if (check(path.join(gitdir, "commondir"), gitdir)) return true;
+  if (checkIncludes(gitdir)) return true;
   // commondir legittimo (worktree collegato): anche la common dir segue alternates.
   let common = gitdir;
   try { const c = fs.readFileSync(path.join(gitdir, "commondir"), "utf8").split("\n")[0].trim(); if (c) common = fs.realpathSync(path.resolve(gitdir, c)); } catch {}
+  if (checkIncludes(common)) return true;
   return check(path.join(common, "objects", "info", "alternates"), path.join(common, "objects"));
 };
 export function gitEnvWithSafe(env = {}, cwd, { root, allowGitDirOutside = false, keepRealConfig = false } = {}) {
