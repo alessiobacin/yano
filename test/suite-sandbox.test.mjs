@@ -657,6 +657,56 @@ test("safe.directory: ref symlink esterno + GIT_OBJECT_DIRECTORY rifiutati 410, 
   assert.doesNotThrow(() => gitEnvWithSafe({ GIT_DIR: path.join(dir, ".git") }, dir));
 });
 
+// REGRESSIONE (t194-35): include quotato con commento inline — `(val.startsWith('"') &&
+// val.endsWith('"'))` falliva con `path = "/tmp/x" # c` e il path assoluto esterno
+// passava come relativo interno. Commenti fuori virgolette rimossi prima di risolvere.
+test("safe.directory: include quotato con commento inline verso esterno rifiutato 410", () => {
+  const { dir } = ownerRepo("owner-include-quoted");
+  const outside = path.join(tmp, "ext-quoted.cfg");
+  fs.writeFileSync(outside, "[outside]\n\tkey = reached\n");
+  const fake = path.join(dir, "fake");
+  fs.mkdirSync(fake, { recursive: true });
+  fs.writeFileSync(path.join(fake, "config"), `[include] path = "${outside}" # commento\n`);
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: fake }, dir), /GIT_DIR/);
+});
+
+// REGRESSIONE (t194-35): symlink objects/ e refs/<qualsiasi-namespace>/ dentro GIT_DIR
+// interno indirizzano a repo esterno — il walk completo del gitdir li rifiuta 410.
+test("safe.directory: objects symlink e refs/foo symlink verso esterno rifiutati 410", async () => {
+  const { dir } = ownerRepo("owner-symlink-walk");
+  const outDir = ownerRepo("owner-symlink-out").dir;
+  fs.writeFileSync(path.join(outDir, "secret.txt"), "SEGRETO-ESTERNO\n");
+  assert.equal(setupGit(outDir, "add", "-A").status, 0);
+  assert.equal(setupGit(outDir, "commit", "-qm", "secret").status, 0);
+  const sha = head(outDir);
+  // Variante B: HEAD -> refs/foo/main (symlink), objects symlink.
+  const foogit = path.join(dir, "foogit");
+  fs.mkdirSync(path.join(foogit, "refs", "foo"), { recursive: true });
+  fs.writeFileSync(path.join(foogit, "HEAD"), "ref: refs/foo/main\n");
+  fs.symlinkSync(path.join(outDir, ".git", "refs", "heads", "main"), path.join(foogit, "refs", "foo", "main"));
+  fs.symlinkSync(path.join(outDir, ".git", "objects"), path.join(foogit, "objects"));
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: foogit }, dir), /GIT_DIR/);
+  const markerBin = path.join(tmp, "marker-bin-walk");
+  fs.mkdirSync(markerBin, { recursive: true });
+  const marker = path.join(tmp, "git-marker-walk");
+  fs.writeFileSync(path.join(markerBin, "git"), `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n0000000\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${markerBin}:${process.env.PATH}`, GIT_DIR: foogit, [DIFFERENT_OWNER]: "1" };
+  const r = await runLocal({ command: ["git", "show", "HEAD:secret.txt"], cwd: dir, env, timeoutMs: 5000 });
+  assert.equal(r.status, 410, `${r.stdout} ${r.stderr}`);
+  assert.equal(fs.existsSync(marker), false, "git non deve essere mai lanciato");
+  assert.ok(!`${r.stdout}`.includes("SEGRETO"), "contenuto esterno mai letto");
+  // Variante D: solo objects symlink, ref file con sha esterno.
+  const objgit = path.join(dir, "objgit");
+  fs.mkdirSync(path.join(objgit, "refs", "heads"), { recursive: true });
+  fs.writeFileSync(path.join(objgit, "HEAD"), "ref: refs/heads/main\n");
+  fs.writeFileSync(path.join(objgit, "refs", "heads", "main"), `${sha}\n`);
+  fs.symlinkSync(path.join(outDir, ".git", "objects"), path.join(objgit, "objects"));
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: objgit }, dir), /GIT_DIR/);
+  // Dangling interno innocuo (target letterale dentro root): ammesso.
+  fs.symlinkSync(path.join(dir, ".git", "refs", "heads", "nonexistent"), path.join(dir, ".git", "refs", "heads", "dangle"));
+  assert.doesNotThrow(() => gitEnvWithSafe({ GIT_DIR: path.join(dir, ".git") }, dir));
+});
+
 test("container vero: niente rete verso l'esterno", { timeout: 120_000, skip }, async () => {
   const dir = project("rete");
   fs.writeFileSync(

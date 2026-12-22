@@ -90,9 +90,22 @@ const redirectOutside = (gitdir, rootCanon) => {
     let text;
     try { text = fs.readFileSync(file, "utf8"); } catch { return false; }
     const paths = [];
+    // Valore gitconfig: commenti inline fuori virgolette spariscono, virgolette/escape
+    // processati (t194-35) — `"/tmp/x" # c` resta il path assoluto /tmp/x, non relativo.
+    const unquote = (v) => {
+      let out = ""; let quoted = false;
+      for (let i = 0; i < v.length; i++) {
+        const c = v[i];
+        if (c === "\\" && i + 1 < v.length && (v[i + 1] === '"' || v[i + 1] === "\\" || v[i + 1] === "n" || v[i + 1] === "t" || v[i + 1] === "b")) { out += v[i + 1] === "n" ? "\n" : v[i + 1] === "t" ? "\t" : v[i + 1] === "b" ? "\b" : v[i + 1]; i++; continue; }
+        if (c === '"') { quoted = !quoted; continue; }
+        if (!quoted && (c === "#" || c === ";")) break;
+        out += c;
+      }
+      return out.trim();
+    };
     const collect = (v) => {
-      let val = v.trim();
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) val = val.slice(1, -1);
+      const val = unquote(v);
+      if (!val) return;
       if (val.startsWith("~/")) paths.push(null);
       else paths.push(val);
     };
@@ -128,35 +141,40 @@ const redirectOutside = (gitdir, rootCanon) => {
     if (v1 && wc && checkIncludesIn(path.join(dir, "config.worktree"), dir)) return true;
     return false;
   };
-  // Ref symlink (t194-31): un file in refs/ che è symlink a un ref fuori root fa leggere
-  // oggetti altrui via HEAD interno. Solo symlink → target reale fuori root = 410.
-  // File regolari (committati) non sono toccati; packed-refs non coperto (non è symlink).
-  const checkRefSymlinks = (dir) => {
-    const roots = ["refs/heads", "refs/tags", "refs/remotes"];
-    const walk = (d) => {
-      let entries;
-      try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return false; }
-      for (const e of entries) {
-        const p = path.join(d, e.name);
-        if (e.isSymbolicLink()) {
-          let real;
-          try { real = fs.realpathSync(p); } catch { return true; }
-          if (!inside(real, rootCanon)) return true;
-        } else if (e.isDirectory()) { if (walk(p)) return true; }
-      }
-      return false;
-    };
-    for (const r of roots) if (walk(path.join(dir, r))) return true;
+  // Symlink nel gitdir (t194-31/t194-35): qualsiasi symlink in gitdir/common dir che
+  // risolve fuori root = 410 (objects, packed-refs, HEAD, config, refs in OGNI namespace).
+  // Walk completo limitato al nome: file regolari intatti. Symlink dangling: innocuo
+  // solo se il target letterale (relativo risolto / assoluto) sta dentro root — git
+  // ignora ref rotti, ma un dangling a /etc/... non deve passare.
+  const checkSymlinks = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return false; }
+    for (const e of entries) {
+      const p = path.join(dir, e.name);
+      if (e.isSymbolicLink()) {
+        let real;
+        try { real = fs.realpathSync(p); }
+        catch {
+          // Dangling: innocuo solo se il target letterale, risolto attraverso
+          // l'antenato esistente più vicino, resta dentro root (t194-35 ritocco).
+          let linkTarget;
+          try { linkTarget = fs.readlinkSync(p); } catch { return true; }
+          if (!resolveInsideOrNull(path.dirname(p), linkTarget)) return true;
+          continue;
+        }
+        if (!inside(real, rootCanon)) return true;
+      } else if (e.isDirectory()) { if (checkSymlinks(p)) return true; }
+    }
     return false;
   };
   if (check(path.join(gitdir, "commondir"), gitdir)) return true;
   if (checkIncludes(gitdir)) return true;
-  if (checkRefSymlinks(gitdir)) return true;
+  if (checkSymlinks(gitdir)) return true;
   // commondir legittimo (worktree collegato): anche la common dir segue alternates.
   let common = gitdir;
   try { const c = fs.readFileSync(path.join(gitdir, "commondir"), "utf8").split("\n")[0].trim(); if (c) common = fs.realpathSync(path.resolve(gitdir, c)); } catch {}
   if (checkIncludes(common)) return true;
-  if (checkRefSymlinks(common)) return true;
+  if (checkSymlinks(common)) return true;
   return check(path.join(common, "objects", "info", "alternates"), path.join(common, "objects"));
 };
 export function gitEnvWithSafe(env = {}, cwd, { root, allowGitDirOutside = false, keepRealConfig = false } = {}) {
