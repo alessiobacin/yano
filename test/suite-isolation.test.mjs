@@ -101,7 +101,7 @@ function found(text, file = path.join(HERE, "finto.test.mjs")) {
   const rules = isFixture(file) ? [...PORT_RULES, ...FIXTURE_RULES] : PORT_RULES;
   const hits = [];
   text.split("\n").forEach((line, i) => {
-    // `app.listen(3000, "0.0.0.0")` dentro una stringa fixture non apre nulla.
+    // Un ascolto su porta fissa e bind all-interfaces dentro una stringa fixture non apre nulla.
     // I commenti possono citare esempi con porte fisse (la regola qui sotto, i campioni
     // dell'autotest): non aprono socket, quindi non vengono segnalati.
     // I commenti e le stringhe con `.listen(` non aprono socket. Un commento multilinea che
