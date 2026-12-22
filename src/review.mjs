@@ -38,8 +38,8 @@ export async function selectReviewer({ configured, authorModels = [], advisorMod
   if (family !== "unknown" && !authorFamilies.includes(family) && !advisorLeaves.has(leafOf(configured))) return result(configured, "configured-different-family");
   const candidates = distinct(served)
     .filter((model) => model !== configured)
-    // I modelli gratuiti (":free") hanno tetti giornalieri: una revisione lanciata lì cade a metà con 429.
-    .filter((model) => !/:free\b/i.test(String(model)))
+    // I modelli gratuiti (":free", router "…/free") hanno tetti giornalieri: una revisione lanciata lì cade a metà con 429.
+    .filter((model) => !/:free\b|[/:]free(?:@|$)/i.test(String(model)))
     // "llmproxy" è l'instradamento automatico, non un modello: non dice chi risponde.
     .filter((model) => String(model).trim().toLowerCase() !== "llmproxy")
     .filter((model) => {
