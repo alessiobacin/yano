@@ -129,6 +129,7 @@ const mkProject = (name) => {
   // Un foglio di stile: il progetto ha un'interfaccia, quindi la ricetta ha frontend e QA visuale.
   fs.mkdirSync(path.join(project, "src"), { recursive: true });
   fs.writeFileSync(path.join(project, "src", "app.css"), "body { margin: 0 }\n");
+    fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ name: "app", scripts: { dev: "node -e 0" } }));
   git(project, "add", "-A");
   git(project, "commit", "-m", "init");
   return project;

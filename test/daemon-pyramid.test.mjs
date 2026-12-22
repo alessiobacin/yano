@@ -49,7 +49,7 @@ const project = () => {
   git(dir, "init", "-b", "main");
   git(dir, "config", "user.email", "t@t");
   git(dir, "config", "user.name", "t");
-  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "app", version: "0.0.0" }));
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "app", version: "0.0.0", scripts: { dev: "node -e 0" } }));
   git(dir, "add", "-A");
   git(dir, "commit", "-m", "init");
   return dir;
@@ -130,6 +130,7 @@ test("visuale ancora pending non blocca la consegna del lavoro", { timeout: 30_0
   const assignment = Object.values(task.assignments).find((a) => a.kind === "work");
   const conFrontend = {
     ...task,
+    development: { ...(task.development ?? {}), backendOnly: false },
     playbook: { ...task.playbook, steps: [...(task.playbook.steps ?? []).filter((s) => s.id !== "visual"), { id: "visual" }] },
     steps: { ...task.steps, frontend: { ...(task.steps.frontend ?? {}), skipped: false }, visual: { ...(task.steps.visual ?? {}), status: "pending" } },
   };

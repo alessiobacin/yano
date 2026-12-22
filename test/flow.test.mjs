@@ -26,6 +26,7 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
   // Un foglio di stile: il progetto ha un'interfaccia, quindi la ricetta ha frontend e QA visuale.
   fs.mkdirSync(path.join(project, "src"), { recursive: true });
   fs.writeFileSync(path.join(project, "src", "app.css"), "body { margin: 0 }\n");
+  fs.writeFileSync(path.join(project, "src", "App.tsx"), "export default function App() { return null; }\n");
   const git = (...a) => execFileSync("git", a, { cwd: project, encoding: "utf8" });
   git("init", "-b", "main");
   git("config", "user.email", "t@t");
