@@ -62,13 +62,33 @@ export function gitEnvWithSafe(env = {}, cwd, { root, allowGitDirOutside = false
   delete out.GIT_CONFIG_GLOBAL;
   delete out.GIT_CONFIG_SYSTEM;
   delete out.GIT_CONFIG_NOSYSTEM;
+  // GIT_CONFIG_PARAMETERS (t194-20): git lo onora come config da riga di comando
+  // (wildcard safe.directory, core.hooksPath arbitrario) — fuori dal filtro a coppie.
+  delete out.GIT_CONFIG_PARAMETERS;
   const base = root ? canonPath(root) : gitRootFor(cwd);
   if (env.GIT_DIR && !allowGitDirOutside) {
     const workRoot = base ?? gitRootFor(cwd);
     let ok = false;
     try {
-      const gdReal = fs.realpathSync(path.resolve(cwd ?? process.cwd(), String(env.GIT_DIR)));
-      ok = Boolean(workRoot) && inside(gdReal, canonPath(workRoot));
+      let gdReal = fs.realpathSync(path.resolve(cwd ?? process.cwd(), String(env.GIT_DIR)));
+      // gitdir-file (t194-20/t194-22): un .git FILE con riga `gitdir: <path>` rinvia —
+      // ammesso se il target è dentro il worktree, oppure è il .git proprio del worktree
+      // collegato (dirname == root, basename .git) con back-reference <target>/gitdir;
+      // repo arbitrari/esterni restano 410 fail-closed.
+      if (fs.statSync(gdReal).isFile()) {
+        const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(gdReal, "utf8"));
+        if (!m) throw new Error("gitdir-file senza riga gitdir");
+        const target = fs.realpathSync(path.resolve(path.dirname(gdReal), m[1].trim()));
+        const rootCanon = workRoot ? canonPath(workRoot) : null;
+        const insideTarget = Boolean(rootCanon) && inside(target, rootCanon);
+        const own = Boolean(rootCanon) && path.basename(gdReal) === ".git" && path.dirname(gdReal) === rootCanon;
+        const backRef = own ? fs.realpathSync(fs.readFileSync(path.join(target, "gitdir"), "utf8").trim()) === gdReal : false;
+        if (!insideTarget && !backRef) throw new Error("gitdir-file non registrato per questo worktree");
+        gdReal = target;
+        ok = true;
+      } else {
+        ok = Boolean(workRoot) && inside(gdReal, canonPath(workRoot));
+      }
     } catch { ok = false; }
     if (!ok) throw Object.assign(new Error(`GIT_DIR fuori worktree rifiutato: ${env.GIT_DIR}`), { code: 410 });
   }

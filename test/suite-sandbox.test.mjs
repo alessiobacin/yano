@@ -432,6 +432,91 @@ test("safe.directory: credential.<url>.helper, core.gitProxy e VALUE orfani filt
   assert.equal(Number(env.GIT_CONFIG_COUNT), n);
 });
 
+// REGRESSIONE (t194-20): GIT_CONFIG_PARAMETERS ereditato non deve sopravvivere: git lo
+// onora (safe.directory=* wildcard, core.hooksPath arbitrario) bypassando il filtro coppie.
+// Solo delete, niente 410: con env errore l'helper lascia passare solo l'eccezione puntuale.
+test("safe.directory: GIT_CONFIG_PARAMETERS ereditato rimosso, solo eccezione puntuale", async () => {
+  const { dir } = ownerRepo("owner-parameters");
+  const hostile = { GIT_CONFIG_PARAMETERS: "'safe.directory=*' 'core.hooksPath=/tmp/evil'", GIT_CONFIG_GLOBAL: "/tmp/evil" };
+  const env = gitEnvWithSafe(hostile, dir);
+  assert.equal(env.GIT_CONFIG_PARAMETERS, undefined, "PARAMETERS deve sparire");
+  assert.equal(env.GIT_CONFIG_GLOBAL, undefined);
+  // Anche senza repo (early-return): PARAMETERS non resta in giro.
+  const noRepo = path.join(tmp, "no-repo-parameters");
+  fs.mkdirSync(noRepo, { recursive: true });
+  assert.equal(gitEnvWithSafe({ GIT_CONFIG_PARAMETERS: "'safe.directory=*'" }, noRepo).GIT_CONFIG_PARAMETERS, undefined);
+  // Comportamento reale: git nudo (senza helper) con PARAMETERS ostile wildcard
+  // passa, ma qui conta che il runner fresh usa SOLO l'eccezione puntuale: con
+  // l'helper il PARAMETERS sparisce e git gira (status 0, HEAD esatto).
+  const full = { PATH: process.env.PATH, HOME: path.join(tmp, "params-home"), TMPDIR: tmp, [DIFFERENT_OWNER]: "1", GIT_CONFIG_PARAMETERS: "'safe.directory=*'" };
+  fs.mkdirSync(full.HOME, { recursive: true });
+  const nakedEnv = { ...full };
+  delete nakedEnv.GIT_CONFIG_PARAMETERS;
+  const naked = spawnSync("git", ["status", "--porcelain"], { cwd: dir, env: nakedEnv, encoding: "utf8" });
+  assert.equal(naked.status, 128, `${naked.stdout} ${naked.stderr}`);
+  const r = await runLocal({ command: ["git", "rev-parse", "HEAD"], cwd: dir, env: full, timeoutMs: 5000 });
+  assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`);
+  assert.equal(r.stdout.trim(), head(dir));
+});
+
+// REGRESSIONE (t194-20): bypass GIT_DIR via gitdir-file. Un file .git dentro il worktree
+// con riga `gitdir: <esterno>/.git` non deve passare: il target reale decide, fail-closed.
+test("safe.directory: GIT_DIR via gitdir-file a repo esterno rifiutato 410, git mai lanciato", async () => {
+  const { dir } = ownerRepo("owner-gitdirfile");
+  const evil = path.join(tmp, "evil-gitdir-repo");
+  fs.mkdirSync(evil, { recursive: true });
+  assert.equal(setupGit(evil, "init", "-q", "-b", "main").status, 0);
+  for (const [k, v] of [["user.email", "t@t"], ["user.name", "t"]]) assert.equal(setupGit(evil, "config", k, v).status, 0);
+  fs.writeFileSync(path.join(evil, "x.txt"), "x\n");
+  assert.equal(setupGit(evil, "add", "-A").status, 0);
+  assert.equal(setupGit(evil, "commit", "-m", "evil").status, 0);
+  // wt/sub/.git è un FILE (gitdir-file) che punta al .git del repo esterno.
+  const sub = path.join(dir, "sub");
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(sub, ".git"), `gitdir: ${path.join(evil, ".git")}\n`);
+  const gdFile = path.join(sub, ".git");
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: gdFile }, dir), /GIT_DIR/);
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: "sub/.git" }, dir), /GIT_DIR/);
+  // Runner fresh: 410 prima di lanciare git (HEAD esterno mai letto: marker assente).
+  const markerBin = path.join(tmp, "marker-bin-gitdir");
+  fs.mkdirSync(markerBin, { recursive: true });
+  const marker = path.join(tmp, "git-marker-gitdir");
+  fs.writeFileSync(path.join(markerBin, "git"), `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n0000000\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${markerBin}:${process.env.PATH}`, GIT_DIR: gdFile, [DIFFERENT_OWNER]: "1" };
+  const r = await runLocal({ command: ["git", "rev-parse", "HEAD"], cwd: dir, env, timeoutMs: 5000 });
+  assert.equal(r.status, 410, `${r.stdout} ${r.stderr}`);
+  assert.equal(fs.existsSync(marker), false, "git non deve essere mai lanciato");
+  // Contro-prova: gitdir-file che punta DENTRO il worktree (.git del repo stesso) passa.
+  const okFile = path.join(dir, "ok-link");
+  fs.writeFileSync(okFile, `gitdir: ${path.join(dir, ".git")}\n`);
+  assert.doesNotThrow(() => gitEnvWithSafe({ GIT_DIR: okFile }, dir));
+});
+
+// REGRESSIONE (t194-22): worktree collegato legittimo. Il .git file della root punta a
+// <comune>.git/worktrees/<id> (fuori dal worktree): GIT_DIR=.git o assoluto devono passare.
+// Prova di appartenenza: .git file proprio del worktree + back-reference <target>/gitdir.
+test("safe.directory: GIT_DIR=.git di worktree collegato ammesso, repo arbitrario resta 410", async () => {
+  const { dir } = ownerRepo("owner-linked");
+  const linked = path.join(tmp, "linked-wt");
+  assert.equal(setupGit(dir, "worktree", "add", "-q", "-b", "linked-branch", linked, "HEAD").status, 0);
+  const dotGit = path.join(linked, ".git");
+  assert.ok(fs.statSync(dotGit).isFile(), "linked worktree: .git deve essere file");
+  // Helper puro: relativo e assoluto ammessi (target fuori worktree ma registrato).
+  assert.doesNotThrow(() => gitEnvWithSafe({ GIT_DIR: ".git" }, linked));
+  assert.doesNotThrow(() => gitEnvWithSafe({ GIT_DIR: dotGit }, linked));
+  // Comportamento reale: runner fresh con GIT_DIR=.git esegue e legge HEAD del linked.
+  const env = { PATH: process.env.PATH, HOME: path.join(tmp, "linked-home"), TMPDIR: tmp, GIT_DIR: ".git", [DIFFERENT_OWNER]: "1" };
+  fs.mkdirSync(env.HOME, { recursive: true });
+  const r = await runLocal({ command: ["git", "rev-parse", "HEAD"], cwd: linked, env, timeoutMs: 5000 });
+  assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`);
+  assert.equal(r.stdout.trim(), head(linked));
+  // Contro-caso: gitdir-file arbitrario (stesso albero ma non registrato) resta 410.
+  const fakeSub = path.join(linked, "fake");
+  fs.mkdirSync(fakeSub, { recursive: true });
+  fs.writeFileSync(path.join(fakeSub, ".git"), `gitdir: ${path.join(dir, ".git")}\n`);
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: path.join(fakeSub, ".git") }, linked), /GIT_DIR/);
+});
+
 test("container vero: niente rete verso l'esterno", { timeout: 120_000, skip }, async () => {
   const dir = project("rete");
   fs.writeFileSync(
