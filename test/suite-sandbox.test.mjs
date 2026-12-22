@@ -517,6 +517,39 @@ test("safe.directory: GIT_DIR=.git di worktree collegato ammesso, repo arbitrari
   assert.throws(() => gitEnvWithSafe({ GIT_DIR: path.join(fakeSub, ".git") }, linked), /GIT_DIR/);
 });
 
+// REGRESSIONE (t194-26): GIT_DIR dentro worktree ma con commondir/alternates che puntano fuori
+// — git li segue e legge il repo esterno (secret.txt esterno status 0 prima del fix).
+test("safe.directory: GIT_DIR con commondir/alternates esterni rifiutato 410, git mai lanciato", async () => {
+  const { dir } = ownerRepo("owner-redirect");
+  const outDir = ownerRepo("owner-redirect-out").dir;
+  fs.writeFileSync(path.join(outDir, "secret.txt"), "SEGRETO-ESTERNO\n");
+  assert.equal(setupGit(outDir, "add", "-A").status, 0);
+  assert.equal(setupGit(outDir, "commit", "-qm", "secret").status, 0);
+  // commondir: fake gitdir interno che redirige la common dir al repo esterno.
+  const fake = path.join(dir, "fakegit");
+  fs.mkdirSync(fake, { recursive: true });
+  fs.writeFileSync(path.join(fake, "HEAD"), "ref: refs/heads/main\n");
+  fs.writeFileSync(path.join(fake, "commondir"), `${path.join(outDir, ".git")}\n`);
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: fake }, dir), /GIT_DIR/);
+  const markerBin = path.join(tmp, "marker-bin-redirect");
+  fs.mkdirSync(markerBin, { recursive: true });
+  const marker = path.join(tmp, "git-marker-redirect");
+  fs.writeFileSync(path.join(markerBin, "git"), `#!/bin/sh\ntouch ${JSON.stringify(marker)}\necho 0000000\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${markerBin}:${process.env.PATH}`, GIT_DIR: fake, [DIFFERENT_OWNER]: "1" };
+  const r = await runLocal({ command: ["git", "show", "HEAD:secret.txt"], cwd: dir, env, timeoutMs: 5000 });
+  assert.equal(r.status, 410, `${r.stdout} ${r.stderr}`);
+  assert.equal(fs.existsSync(marker), false, "git non deve essere mai lanciato");
+  assert.ok(!`${r.stdout}`.includes("SEGRETO"), "contenuto esterno mai letto");
+  // alternates: oggetti rediretti fuori, ref locale.
+  const alt = path.join(dir, "altgit");
+  fs.mkdirSync(path.join(alt, "objects", "info"), { recursive: true });
+  fs.writeFileSync(path.join(alt, "HEAD"), "ref: refs/heads/main\n");
+  fs.writeFileSync(path.join(alt, "objects", "info", "alternates"), `${path.join(outDir, ".git", "objects")}\n`);
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: alt }, dir), /GIT_DIR/);
+  // Contro-caso: gitdir interno legittimo senza redirect resta ammesso.
+  assert.doesNotThrow(() => gitEnvWithSafe({ GIT_DIR: path.join(dir, ".git") }, dir));
+});
+
 test("container vero: niente rete verso l'esterno", { timeout: 120_000, skip }, async () => {
   const dir = project("rete");
   fs.writeFileSync(

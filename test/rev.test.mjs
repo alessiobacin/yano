@@ -43,6 +43,30 @@ test("git() host: GIT_DIR esplicito fuori worktree è onorato, non rifiutato", (
   }
 });
 
+// REGRESSIONE (t194-26): git() host fidato deve preservare la config reale dell'utente
+// (GLOBAL/SYSTEM) — prima gitEnvWithSafe li cancellava e gitIdentity ricadeva sul default.
+test("git() host: GIT_CONFIG_GLOBAL reale preservata (user.email dal file)", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-rev-global-"));
+  const repo = path.join(tmp, "repo");
+  fs.mkdirSync(repo);
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+  const cfg = path.join(tmp, "gitconfig");
+  fs.writeFileSync(cfg, "[user]\n\tname = HostUser\n\temail = host@example.com\n");
+  const savedGlobal = process.env.GIT_CONFIG_GLOBAL;
+  const savedParams = process.env.GIT_CONFIG_PARAMETERS;
+  process.env.GIT_CONFIG_GLOBAL = cfg;
+  process.env.GIT_CONFIG_PARAMETERS = "'safe.directory=*'";
+  try {
+    assert.equal(git(repo, "config", "user.email"), "host@example.com", "GLOBAL reale deve restare nel percorso host");
+    assert.equal(git(repo, "config", "user.name"), "HostUser");
+  } finally {
+    if (savedGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = savedGlobal;
+    if (savedParams === undefined) delete process.env.GIT_CONFIG_PARAMETERS;
+    else process.env.GIT_CONFIG_PARAMETERS = savedParams;
+  }
+});
+
 test("sameRev: uguali, prefisso corto, non misurabile, diversi", () => {
   assert.equal(sameRev(REV, REV), true);
   assert.equal(sameRev(REV, REV.slice(0, 7)), true, "un rev corto è lo stesso commit");
