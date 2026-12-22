@@ -67,9 +67,12 @@ function seedTask(id) {
   return task;
 }
 const readDisk = (id) => JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, "tasks", `${id}.json`), "utf8"));
-const blockedWithUsage = (task, input) => {
+const blockedWithUsage = (task, input, grants = 0) => {
   const a = task.assignments.backend;
   assert.ok(a, "serve un incarico backend attivo");
+  // t193-B: level viene da stepExtra (primitiva). La fixture storica derivava
+  // il livello dall'usage sopratetto; qui grants = giri già concessi.
+  if (grants > 0) { task.stepExtra ??= {}; task.stepExtra.backend = grants; }
   const r = engine.submit(task, "backend", { assignmentId: a.id, verdict: "stalled", summary: "ancora al lavoro", usage: { input }, blockedKind: "cap" });
   assert.equal(r.ok, true, JSON.stringify(r));
 };
@@ -118,7 +121,7 @@ test("consumptionTick oltre il tetto L0: blocco limits L1, una notifica, tick id
 
 test("limitsGrant a L2: by sempre orchestrator, payload ignorato, ledger su disco", async () => {
   const task = seedTask("t9020");
-  blockedWithUsage(task, 13_000_000); // oltre L1 12M, sotto L2 16M: il tick apre L2
+  blockedWithUsage(task, 13_000_000, 1); // oltre L1 12M, sotto L2 16M: il tick apre L2
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 2);
   const r = await call({ op: "limitsGrant", taskId: "t9020", level: 2, field: "stepTokens", why: "chiude il task", by: "falso" });
@@ -131,7 +134,7 @@ test("limitsGrant a L2: by sempre orchestrator, payload ignorato, ledger su disc
 
 test("limitsAnswer grant a L2 rifiutato con LIMIT_ROLE_MISMATCH, senza save", async () => {
   const task = seedTask("t9002");
-  blockedWithUsage(task, 13_000_000); // oltre L1 (12M): tick apre L2
+  blockedWithUsage(task, 13_000_000, 1); // oltre L1 (12M): tick apre L2
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 2);
   const before = readDisk("t9002");
@@ -173,7 +176,7 @@ test("un team in container non può eseguire limitsGrant/limitsAnswer", async ()
 
 test("limitsAnswer risume a L3 solo utente: by = owner, sblocca il passo", async () => {
   const task = seedTask("t9003");
-  blockedWithUsage(task, 17_000_000); // oltre L2 (16M), sotto L3 (20M): tick apre L3
+  blockedWithUsage(task, 17_000_000, 2); // oltre L2 (16M), sotto L3 (20M): tick apre L3
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 3);
   assert.equal(task.status, "waiting_user");
@@ -254,7 +257,7 @@ test("tick: consumo task oltre L0 taskTokens apre pending taskTokens al livello 
 
 test("limitsGrant dall'op pubblica rigetta level 1 e 3 prima di engine; level 2 resta l'unica via", async () => {
   const task = seedTask("t9012");
-  blockedWithUsage(task, 17_000_000);
+  blockedWithUsage(task, 17_000_000, 2);
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 3);
   const before = readDisk("t9012");
@@ -269,7 +272,7 @@ test("limitsGrant dall'op pubblica rigetta level 1 e 3 prima di engine; level 2 
 
 test("limitsAnswer: proposalId inesistente → LIMIT_PROPOSAL_INVALID senza save; sola proposalId grant ok", async () => {
   const task = seedTask("t9013");
-  blockedWithUsage(task, 17_000_000);
+  blockedWithUsage(task, 17_000_000, 2);
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 3);
   const before = readDisk("t9013");
@@ -288,7 +291,7 @@ test("limitsAnswer: proposalId inesistente → LIMIT_PROPOSAL_INVALID senza save
 
 test("limitsAnswer split L3: successori in mappa e su disco, origine cancelled\n", async () => {
   const task = seedTask("t9014");
-  blockedWithUsage(task, 17_000_000);
+  blockedWithUsage(task, 17_000_000, 2);
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 3);
   const r = await call({ op: "limitsAnswer", taskId: "t9014", action: "split", tasks: [{ title: "Prima metà" }, { title: "Seconda metà" }] });
@@ -306,7 +309,7 @@ test("limitsAnswer split L3: successori in mappa e su disco, origine cancelled\n
 
 test("orchExtend su pending L2: una voce ledger via primitiva, extraTokens intatto, status running", async () => {
   const task = seedTask("t9021");
-  blockedWithUsage(task, 13_000_000);
+  blockedWithUsage(task, 13_000_000, 1);
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 2);
   const r = await call({ op: "orchExtend", taskId: "t9021", tokens: 2_000_000, reason: "chiude e consegna il task" });
@@ -318,7 +321,7 @@ test("orchExtend su pending L2: una voce ledger via primitiva, extraTokens intat
 
 test("extend su pending L3: by owner, una voce; secondo extend senza pending rifiutato senza mutazioni", async () => {
   const task = seedTask("t9022");
-  blockedWithUsage(task, 17_000_000);
+  blockedWithUsage(task, 17_000_000, 2);
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 3);
   const r = await call({ op: "extend", taskId: "t9022", tokens: 3_000_000, reason: "servono per finire" });
@@ -337,7 +340,7 @@ test("extend su pending L3: by owner, una voce; secondo extend senza pending rif
 // payload sono sempre ignorati e il ledger porta owner() pulito.
 test("limitsAnswer L3: by/channel Telegram dal payload ignorati, by = owner() pulito", async () => {
   const task = seedTask("t9028");
-  blockedWithUsage(task, 17_000_000);
+  blockedWithUsage(task, 17_000_000, 2);
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 3);
   const r = await call({ op: "limitsAnswer", taskId: "t9028", action: "grant", level: 3, amount: 4_000_000, why: "chiude il task", by: "falso-attore", channel: "Telegram.123" });
@@ -349,7 +352,7 @@ test("limitsAnswer L3: by/channel Telegram dal payload ignorati, by = owner() pu
 
 test("limitsAnswer split: la seconda create fallisce -> origine intatta, nessun successore", async () => {
   const task = seedTask("t9024");
-  blockedWithUsage(task, 17_000_000);
+  blockedWithUsage(task, 17_000_000, 2);
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 3);
   const before = readDisk("t9024");
@@ -370,7 +373,7 @@ test("limitsAnswer split: la seconda create fallisce -> origine intatta, nessun 
 
 test("due attese limits: grant sulla prima promuove la seconda (status op lo conferma)", async () => {
   const task = seedTask("t9025");
-  blockedWithUsage(task, 17_000_000);
+  blockedWithUsage(task, 17_000_000, 2);
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 3);
   // Seconda attesa L2 su altro passo, come la produrrebbe il tick su più passi fermi.
@@ -392,7 +395,7 @@ test("due attese limits: grant sulla prima promuove la seconda (status op lo con
 
 test("limitsAnswer postpone L3: un successore in mappa e su disco", async () => {
   const task = seedTask("t9015");
-  blockedWithUsage(task, 17_000_000);
+  blockedWithUsage(task, 17_000_000, 2);
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 3);
   const r = await call({ op: "limitsAnswer", taskId: "t9015", action: "postpone", task: { title: "Lo rimando" } });
@@ -451,4 +454,110 @@ test("submit escalation PROSEGUI PROROGA: una voce ledger, extraTokens intatto",
   assert.equal(grants[0].by, "cto"); assert.equal(grants[0].amount, 2_000_000);
   assert.ok(!task.extraTokens, "extraTokens mai toccato: canale rimosso");
   assert.equal(readDisk("t9026").grants.length, 1);
+});
+
+// t193-B: il percorso openLimits del daemon delega alla primitiva engine.
+// level/blockedBy/limitsPending/array/idempotenza sono del motore: qui si
+// confronta il tick del daemon con una chiamata diretta a openLimitsHold su
+// una fixture equivalente (stessi playbook, usage, stepExtra e metadati tetto).
+test("daemon limits A1: openLimits delega a openLimitsHold, level e blockedBy equivalgono al motore", async () => {
+  const src = fs.readFileSync(path.join(root, "src/daemon.mjs"), "utf8");
+  assert.match(src, /engine\.openLimitsHold\(/, "il daemon deve chiamare la primitiva engine.openLimitsHold");
+  assert.doesNotMatch(src, /pickLevel/, "niente policy locale pickLevel nel daemon");
+  const openLimitsSrc = src.slice(src.indexOf("const openLimits ="), src.indexOf("const consumptionTick"));
+  assert.doesNotMatch(openLimitsSrc, /step\.blockedBy\s*=/, "il daemon non sovrascrive blockedBy: lo scrive la primitiva");
+  const lv = (n) => config.fields.stepTokens.levels[`L${n}`];
+  const directTask = (id, usage, extra) => {
+    const { task } = engine.createTask(structuredClone(playbook), { id, project: root, team: "dev", title: "Prova" });
+    if (extra !== undefined) task.stepExtra = { backend: extra };
+    const a = task.assignments.backend;
+    assert.ok(a, "serve un incarico backend attivo");
+    const r = engine.submit(task, "backend", { assignmentId: a.id, verdict: "stalled", summary: "ancora al lavoro", usage: { input: usage }, blockedKind: "cap" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    return task;
+  };
+  const directPending = (task, level, observed) => {
+    delete task.steps.backend.blockedBy; // cap va azzerato prima: la primitiva rifiuta il cap (vedi daemon)
+    const r = engine.openLimitsHold(task, "backend", { field: "stepTokens", observed, from: lv(level - 1), ceiling: lv(level), question: "margine?", now: "2026-01-01T00:00:00.000Z" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    return r.pending;
+  };
+  const equivalent = (daemonTask, engineTask, level) => {
+    const p = daemonTask.pending, q = engineTask.pending;
+    assert.ok(p, "il tick del daemon deve aprire il pending");
+    assert.ok(q, "la chiamata diretta deve aprire il pending");
+    for (const key of ["level", "round", "field", "observed", "from", "ceiling"]) assert.equal(p[key], q[key], `${key}: daemon=${p[key]} motore=${q[key]}`);
+    assert.equal(p.level, level, "level atteso dalla primitiva");
+    assert.deepEqual({ ...daemonTask.steps.backend.blockedBy, pending: "x" }, { ...engineTask.steps.backend.blockedBy, pending: "x" }, "blockedBy equivalenti modulo id del pending");
+    assert.equal(daemonTask.steps.backend.blockedBy.pending, p.id);
+    assert.ok(Array.isArray(daemonTask.limitsPending), "limitsPending ARRAY sul daemon");
+    assert.ok(Array.isArray(engineTask.limitsPending), "limitsPending ARRAY sul motore");
+    assert.equal(daemonTask.limitsPending.length, 1);
+  };
+  // Gradino L1: usage 8.5M oltre L0 (8M), nessun giro concesso (stepExtra assente -> level 1).
+  {
+    const task = seedTask("t9A11");
+    blockedWithUsage(task, 8_500_000);
+    daemon.consumptionTick();
+    const twin = directTask("t9A12-motore", 8_500_000);
+    directPending(twin, 1, 8_500_000);
+    equivalent(task, twin, 1);
+  }
+  // Clamp L3: due giri concessi (stepExtra 2), usage 17M oltre L2 (16M) -> level 3, mai oltre.
+  {
+    const task = seedTask("t9A13");
+    task.stepExtra = { backend: 2 };
+    blockedWithUsage(task, 17_000_000);
+    daemon.consumptionTick();
+    const twin = directTask("t9A14-motore", 17_000_000, 2);
+    directPending(twin, 3, 17_000_000);
+    equivalent(task, twin, 3);
+    assert.equal(task.status, "waiting_user");
+  }
+  // Clamp duro: stepExtra 9 -> level resta 3 (clamp della primitiva, non 10).
+  {
+    const task = seedTask("t9A15");
+    task.stepExtra = { backend: 9 };
+    blockedWithUsage(task, 25_000_000);
+    daemon.consumptionTick();
+    const twin = directTask("t9A16-motore", 25_000_000, 9);
+    directPending(twin, 3, 25_000_000);
+    equivalent(task, twin, 3);
+  }
+  // Idempotenza: seconda chiamata/tick senza duplicati, limitsPending ARRAY anche su disco.
+  {
+    const task = seedTask("t9A17");
+    task.stepExtra = { backend: 1 };
+    blockedWithUsage(task, 13_000_000);
+    raises.length = 0;
+    daemon.consumptionTick();
+    assert.equal(task.pending.level, 2);
+    assert.equal(task.limitsPending.length, 1);
+    const onDisk = readDisk("t9A17");
+    assert.ok(Array.isArray(onDisk.limitsPending), "limitsPending ARRAY su disco");
+    assert.equal(onDisk.limitsPending.length, 1);
+    assert.equal(onDisk.steps.backend.blockedBy.kind, "limits");
+    const before = structuredClone(task);
+    const notices = raises.filter((r) => r.key === `limits:t9A17:backend:L2`).length;
+    daemon.consumptionTick();
+    assert.deepEqual(structuredClone(task), before, "secondo tick: nessuna mutazione");
+    assert.equal(task.limitsPending.length, 1, "nessun pending duplicato");
+    assert.equal(raises.filter((r) => r.key === `limits:t9A17:backend:L2`).length, notices, "nessuna notifica duplicata");
+  }
+  // blockedBy non-limits: il tick non lo tocca e non apre pending (la primitiva rifiuta con LIMIT_HOLD_FOREIGN).
+  {
+    const task = seedTask("t9A18");
+    blockedWithUsage(task, 13_000_000, 1);
+    task.steps.backend.blockedBy = { kind: "independence", control: "gate" };
+    const before = structuredClone(task);
+    raises.length = 0;
+    daemon.consumptionTick();
+    assert.deepEqual(task.steps.backend.blockedBy, { kind: "independence", control: "gate" }, "blockedBy estraneo intatto");
+    assert.deepEqual(structuredClone(task), before, "blockedBy non-limits: il tick non muta il task");
+    assert.equal(raises.filter((r) => r.key.startsWith("limits:t9A18:")).length, 0, "nessuna notifica limits");
+    const twin = directTask("t9A19-motore", 13_000_000);
+    twin.steps.backend.blockedBy = { kind: "independence", control: "gate" };
+    const r = engine.openLimitsHold(twin, "backend", { field: "stepTokens", observed: 13_000_000 });
+    assert.equal(r.ok, false); assert.equal(r.code, "LIMIT_HOLD_FOREIGN");
+  }
 });

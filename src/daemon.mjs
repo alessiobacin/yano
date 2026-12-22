@@ -2454,9 +2454,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     Object.assign(task, draft);
   };
   // Apre (o lascia stare) il pending limits di un passo bloccato per tetto.
-  // Livello = primo gradino che supera l'osservato; una notifica per livello:
-  // la chiave include il livello e il notifier la deduplica finché non scade
-  // il pending con un grant.
+  // Delega alla primitiva engine.openLimitsHold: level (clamp da stepExtra),
+  // blockedBy, idempotenza e limitsPending ARRAY sono del motore; qui restano
+  // solo metadati del tetto effettivo, persistenza e notifica per livello.
   const openLimits = (task, stepId) => {
     const step = task?.steps?.[stepId];
     if (!step || step.status !== "blocked") return false;
@@ -2465,55 +2465,46 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if ((task.limitsPending ?? []).some((p) => p.kind === "limits" && p.step === stepId)) return false;
     let cfg;
     try { cfg = limitsConfigSafe(); } catch (err) { log(`limits: ${err.message}`); return false; }
-    // Tetti effettivi per ruolo/team (override da config): un passo architect a 13M non deve
-    // aprire pending col tetto base L0=8M quando il suo tetto effettivo è 16M.
+    // Tetti effettivi per ruolo/team (override da config): servono solo come
+    // metadati (from/ceiling) del gradino che la primitiva apre; mai per
+    // ricavare il livello, che appartiene al motore.
     const role = task.playbook?.steps?.find((s) => s.id === stepId)?.role;
     const eff = (levelName) => {
       try { return limitsEffectiveFn({ level: levelName, role, team: task.team, config: cfg, env: {} }); } catch { return null; }
     };
+    const level = Math.min(3, Math.max(1, Math.trunc(Number(task.stepExtra?.[role]) || 0) + 1));
     const observed = consumption.weightedTokens(step.usage ?? {});
-    // taskTokens GROUP: somma di tutti i passi; il livello è il primo gradino che supera il totale.
     let total = 0;
     for (const st of Object.values(task.steps ?? {})) if (st?.usage) total += consumption.weightedTokens(st.usage);
-    const pickLevel = (field, value) => {
-      const l0 = eff("L0")?.[field];
-      if (!Number.isFinite(l0) || value <= l0) return 0;
-      for (const [i, name] of ["L1", "L2", "L3"].entries()) {
-        const v = eff(name)?.[field];
-        if (Number.isFinite(v) && value < v) return i + 1;
-      }
-      return 3;
-    };
-    const stepLevel = pickLevel("stepTokens", observed);
-    const taskLevel = pickLevel("taskTokens", total);
-    // GROUP (taskTokens) vince sul passo quando è più urgente: stesso livello o superiore.
-    const useTask = taskLevel > 0 && taskLevel >= stepLevel;
+    // Gate (non policy di livello): la primitiva apre sempre, quindi il daemon
+    // non la chiama finché l'osservato non ha superato il tetto EFFETTIVO del
+    // gradino precedente (override ruolo/team). Il livello resta del motore.
+    const fromStep = eff(`L${level - 1}`)?.stepTokens;
+    const fromTask = eff(`L${level - 1}`)?.taskTokens;
+    const over = (v, n) => Number.isFinite(n) && v > n;
+    if (Number.isFinite(fromStep) && !over(observed, fromStep) && !over(total, fromTask)) return false;
+    const useTask = over(total, fromTask);
     const field = useTask ? "taskTokens" : "stepTokens";
-    const level = useTask ? taskLevel : stepLevel;
-    if (!level) return false;
     const fromV = eff(`L${level - 1}`)?.[field];
     const ceilV = eff(`L${level}`)?.[field];
     if (!Number.isFinite(fromV) || !Number.isFinite(ceilV)) return false;
-    const pending = {
-      id: `lim-${task.id}-${stepId}-${field}-${level}`, kind: "limits", field, role, step: stepId,
-      level, round: level - 1, observed: useTask ? total : observed, from: fromV, ceiling: ceilV,
+    // cap = blocco ARRIVATO dal tick (nessun pending): la primitiva converte
+    // solo cap/limits, mai un blockedBy estraneo. Si azzera prima della chiamata.
+    if (kind === "cap") delete step.blockedBy;
+    const r = engine.openLimitsHold(task, stepId, {
+      field, observed: useTask ? total : observed, from: fromV, ceiling: ceilV,
       question: `Il passo ${stepId} ha superato il tetto ${field === "taskTokens" ? "del task" : "di token"} (livello L${level}): concedere il margine successivo?`,
-      createdAt: new Date().toISOString(),
       proposals: [
         { id: "grant", action: "grant", level, field, to: ceilV, amount: ceilV - fromV, why: "Margine configurato", closeTask: false },
         { id: "split", action: "split", tasks: [{ title: "Parte uno" }, { title: "Parte due" }] },
         { id: "postpone", action: "postpone", task: { title: "Rimandato" } },
         { id: "cancel", action: "cancel" },
       ],
-    };
-    task.limitsPending = [...(task.limitsPending ?? []).filter((p) => p.step !== stepId), pending];
-    if (!task.pending || task.pending.kind === "limits") {
-      task.pending = pending;
-      task.status = level >= 3 ? "waiting_user" : "waiting_decision";
-    }
-    step.blockedBy = { kind: "limits", level, role, field, pending: pending.id };
+    });
+    if (!r.ok) { log(`limits: ${r.code}: ${r.error}`); return false; }
+    const pending = r.pending;
     save(task);
-    notifier?.raise(`limits:${task.id}:${stepId}:L${level}`, `yano: ${task.id} passo ${stepId} ha superato il tetto ${field} (livello L${level}), serve una decisione.`);
+    notifier?.raise(`limits:${task.id}:${stepId}:L${pending.level}`, `yano: ${task.id} passo ${stepId} ha superato il tetto ${pending.field} (livello L${pending.level}), serve una decisione.`);
     return true;
   };
 
