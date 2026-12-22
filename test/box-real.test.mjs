@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 
 const onMac = process.platform === "darwin";
 const dockerOk = spawnSync("docker", ["info"], { encoding: "utf8" }).status === 0;
@@ -35,10 +35,13 @@ test("e2e reale: provisioning, commit nel worktree e furto del token che fallisc
   const taskId = `t-e2e-${randomUUID().slice(0, 8)}`;
   let worktree = null;
   let project = null;
+  let repoPath = null;
   const cleanup = () => {
     try {
-      spawnSync("docker", ["exec", boxes.boxName(team), "sh", "-c", `pkill -f "sleep 120" 2>/dev/null; rm -rf /work/tasks/${taskId} /work/repos/* 2>/dev/null; true`], { encoding: "utf8" });
+      spawnSync("docker", ["exec", boxes.boxName(team), "sh", "-c", `pkill -f "sleep 120" 2>/dev/null; rm -rf /work/tasks/${taskId} ${repoPath ?? ""} 2>/dev/null; true`], { encoding: "utf8" });
     } catch { /* best effort */ }
+    // Mai /work/repos/*: il box dev è quello VERO dell'utente e ogni repo lì contiene i branch dei task
+    // in corso (22/12: la suite del self-update li cancellò tutti, 17 task orfani). Solo il repo di questo giro.
     // Niente rm di container/volumi: il box del team è condiviso con l'utente sul Mac.
     // Si rimuove solo worktree e tmp di questo giro (il container resta per il giro dopo).
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -56,6 +59,7 @@ test("e2e reale: provisioning, commit nel worktree e furto del token che fallisc
 
     const created = await boxes.createBoxWorktree(team, project, taskId);
     worktree = created.worktree;
+    repoPath = `/work/repos/${createHash("sha256").update(created.root).digest("hex").slice(0, 12)}.git`;
     assert.ok(worktree.startsWith("/work/tasks/"), worktree);
     // Come a ogni spawn vero (daemon): ownership all'uid dell'agente prima che agisca.
     await boxes.chownBoxWorktree(team, worktree, uidA);
