@@ -580,6 +580,83 @@ test("safe.directory: GIT_DIR con include.path esterno in config rifiutato 410, 
   assert.doesNotThrow(() => gitEnvWithSafe({ GIT_DIR: fake }, dir));
 });
 
+// REGRESSIONE (t194-31, review/security): same-line `[include] path = ...`, `config.worktree`
+// con extensions.worktreeConfig e include mancante (ENOENT) dentro/fuori root.
+test("safe.directory: include same-line e config.worktree esterni rifiutati 410, ENOENT interno ammesso", async () => {
+  const { dir } = ownerRepo("owner-include2");
+  const outDir = path.join(tmp, "include2-outside");
+  fs.mkdirSync(outDir, { recursive: true });
+  const evilCfg = path.join(outDir, "evil2.gitconfig");
+  fs.writeFileSync(evilCfg, "[evil]\n\tkey = outside\n");
+  const fake = path.join(dir, "inc2git");
+  fs.mkdirSync(path.join(fake, "refs", "heads"), { recursive: true });
+  fs.writeFileSync(path.join(fake, "HEAD"), `ref: refs/heads/${git(dir, "branch", "--show-current") || "main"}\n`);
+  // same-line: nessun `path` su riga successiva ([include] path = <esterno>).
+  fs.writeFileSync(path.join(fake, "config"), `[include] path = ${evilCfg}\n`);
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: fake }, dir), /GIT_DIR/, "include same-line esterno ammesso");
+  // config.worktree: letto solo con repositoryformatversion=1 + extensions.worktreeConfig=true.
+  fs.writeFileSync(path.join(fake, "config"), "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n");
+  fs.writeFileSync(path.join(fake, "config.worktree"), `[include]\n\tpath = ${evilCfg}\n`);
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: fake }, dir), /GIT_DIR/, "config.worktree include esterno ammesso");
+  // ENOENT interno: git ignora include mancanti; percorso risolto (antenato esistente) dentro root → ammesso.
+  fs.writeFileSync(path.join(fake, "config"), "[include]\n\tpath = ./extra-assente.cfg\n");
+  fs.rmSync(path.join(fake, "config.worktree"), { force: true });
+  assert.doesNotThrow(() => gitEnvWithSafe({ GIT_DIR: fake }, dir));
+  // ENOENT esterno: percorso diretto fuori root → 410 anche se il file non esiste.
+  fs.writeFileSync(path.join(fake, "config"), `[include]\n\tpath = ${path.join(outDir, "non-esiste.cfg")}\n`);
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: fake }, dir), /GIT_DIR/, "include esterno mancante ammesso");
+  // ENOENT via symlink interno che risolve fuori → 410.
+  const linkDir = path.join(dir, "linkdir");
+  fs.mkdirSync(linkDir, { recursive: true });
+  const viaLink = path.join(outDir, "linkfuori");
+  fs.symlinkSync(outDir, viaLink, "dir");
+  fs.writeFileSync(path.join(fake, "config"), `[include]\n\tpath = ${path.join(viaLink, "nope.cfg")}\n`);
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: fake }, dir), /GIT_DIR/);
+});
+
+// REGRESSIONE (t194-31, security): env GIT_OBJECT_DIRECTORY/common-dir e ref symlink
+// redirigono il object store fuori nonostante GIT_DIR interno. 410 prima di lanciare git.
+test("safe.directory: ref symlink esterno + GIT_OBJECT_DIRECTORY rifiutati 410, nessun contenuto esterno", async () => {
+  const { dir } = ownerRepo("owner-obj");
+  const outDir = path.join(tmp, "obj-outside");
+  fs.mkdirSync(outDir, { recursive: true });
+  git(outDir, "init", "-q", "-b", "main");
+  git(outDir, "config", "user.email", "t@t");
+  git(outDir, "config", "user.name", "t");
+  fs.writeFileSync(path.join(outDir, "secret.txt"), "SEGRETO-ESTERNO\n");
+  git(outDir, "add", "-A");
+  git(outDir, "commit", "-qm", "secret");
+  const fa = path.join(dir, "refgit");
+  fs.mkdirSync(path.join(fa, "refs", "heads"), { recursive: true });
+  fs.writeFileSync(path.join(fa, "HEAD"), "ref: refs/heads/main\n");
+  // ref symlink → repo esterno: con GIT_OBJECT_DIRECTORY esterno git leggerebbe out.
+  fs.symlinkSync(path.join(outDir, ".git", "refs", "heads", "main"), path.join(fa, "refs", "heads", "main"));
+  const markerBin = path.join(tmp, "marker-bin-obj");
+  fs.mkdirSync(markerBin, { recursive: true });
+  const marker = path.join(tmp, "git-marker-obj");
+  fs.writeFileSync(path.join(markerBin, "git"), `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n0000000\n`, { mode: 0o755 });
+  const env = {
+    ...process.env, PATH: `${markerBin}:${process.env.PATH}`, GIT_DIR: fa,
+    GIT_OBJECT_DIRECTORY: path.join(outDir, ".git", "objects"),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(outDir, ".git", "objects"),
+    GIT_COMMON_DIR: path.join(outDir, ".git"),
+    GIT_INDEX_FILE: path.join(outDir, ".git", "index"),
+    GIT_WORK_TREE: outDir, GIT_SHALLOW_FILE: path.join(outDir, ".git", "shallow"),
+    GIT_NAMESPACE: "ns", [DIFFERENT_OWNER]: "1",
+  };
+  assert.throws(() => gitEnvWithSafe(env, dir), /GIT_DIR/);
+  const r = await runLocal({ command: ["git", "show", "HEAD:secret.txt"], cwd: dir, env, timeoutMs: 5000 });
+  assert.equal(r.status, 410, `${r.stdout} ${r.stderr}`);
+  assert.equal(fs.existsSync(marker), false, "git non deve essere mai lanciato");
+  assert.ok(!`${r.stdout}`.includes("SEGRETO"), "contenuto esterno mai letto");
+  // Le env redirect vanno rimosse dal ramo runner anche senza GIT_DIR esplicito.
+  const cleaned = gitEnvWithSafe({ GIT_OBJECT_DIRECTORY: path.join(outDir, ".git", "objects"), GIT_COMMON_DIR: path.join(outDir, ".git") }, dir);
+  assert.equal(cleaned.GIT_OBJECT_DIRECTORY, undefined);
+  assert.equal(cleaned.GIT_COMMON_DIR, undefined);
+  // Contro-caso: repo interno legittimo (GIT_DIR=.git) senza redirect resta ammesso.
+  assert.doesNotThrow(() => gitEnvWithSafe({ GIT_DIR: path.join(dir, ".git") }, dir));
+});
+
 test("container vero: niente rete verso l'esterno", { timeout: 120_000, skip }, async () => {
   const dir = project("rete");
   fs.writeFileSync(

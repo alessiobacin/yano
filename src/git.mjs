@@ -71,34 +71,92 @@ const redirectOutside = (gitdir, rootCanon) => {
     }
     return false;
   };
-  // include.path / includeIf.*.path in config locale (t194-27): file incluso fuori root
-  // inietta config (eseguibile) altrui. Solo righe `path =` in sezioni include/includeIf.
-  const checkIncludes = (dir) => {
+  // include.path / includeIf.*.path in config locale (t194-27/t194-31): file incluso
+  // fuori root inietta config (eseguibile) altrui. Parser completo per la sintassi che
+  // git accetta: `[include] path = ...` same-line, righe separate, e `config.worktree`
+  // (letto solo con repositoryformatversion=1 + extensions.worktreeConfig=true nel
+  // `config` della stessa dir). Nessun include esterno è eseguito durante il controllo.
+  // ENOENT innocuo solo se il percorso, risolto attraverso l'antenato esistente più
+  // vicino, resta dentro la root canonica; fuori o via symlink esterno → 410.
+  const resolveInsideOrNull = (baseDir, v) => {
+    let cur = path.isAbsolute(v) ? v : path.resolve(baseDir, v);
+    const suffix = [];
+    while (true) {
+      try { const real = fs.realpathSync(cur); return inside(path.join(real, ...suffix), rootCanon); }
+      catch { const parent = path.dirname(cur); if (parent === cur) return false; suffix.unshift(path.basename(cur)); cur = parent; }
+    }
+  };
+  const checkIncludesIn = (file, baseDir) => {
     let text;
-    try { text = fs.readFileSync(path.join(dir, "config"), "utf8"); } catch { return false; }
+    try { text = fs.readFileSync(file, "utf8"); } catch { return false; }
+    const paths = [];
+    const collect = (v) => {
+      let val = v.trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) val = val.slice(1, -1);
+      if (val.startsWith("~/")) paths.push(null);
+      else paths.push(val);
+    };
     let inInclude = false;
     for (const raw of text.split("\n")) {
       const line = raw.trim();
-      const sec = /^\[(.+)\]/.exec(line);
-      if (sec) { inInclude = /^include(if\s+".*")?$/i.test(sec[1].trim()); continue; }
+      const sec = /^\[(.+)\](.*)$/.exec(line);
+      if (sec) {
+        const name = sec[1].trim();
+        inInclude = /^include(if\s+".*")?$/i.test(name);
+        // same-line: `[include] path = ...` — git accetta la coppia sulla riga della sezione.
+        const rest = sec[2] ?? "";
+        const m = /^\s*path\s*=\s*(.+)$/i.exec(rest);
+        if (inInclude && m) collect(m[1]);
+        continue;
+      }
       if (!inInclude) continue;
       const m = /^path\s*=\s*(.+)$/i.exec(line);
-      if (!m) continue;
-      let v = m[1].trim();
-      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-      if (v.startsWith("~/")) return true;
-      let target;
-      try { target = fs.realpathSync(path.resolve(dir, v)); } catch { return true; }
-      if (!inside(target, rootCanon)) return true;
+      if (m) collect(m[1]);
     }
+    for (const p of paths) {
+      if (p === null || !resolveInsideOrNull(baseDir, p)) return true;
+    }
+    return false;
+  };
+  const checkIncludes = (dir) => {
+    if (checkIncludesIn(path.join(dir, "config"), dir)) return true;
+    // config.worktree: vivo solo se `config` dichiara format v1 + worktreeConfig.
+    let cfg = "";
+    try { cfg = fs.readFileSync(path.join(dir, "config"), "utf8"); } catch { return false; }
+    const v1 = /repositoryformatversion\s*=\s*1/.test(cfg);
+    const wc = /worktreeconfig\s*=\s*(true|yes|on|1)/i.test(cfg);
+    if (v1 && wc && checkIncludesIn(path.join(dir, "config.worktree"), dir)) return true;
+    return false;
+  };
+  // Ref symlink (t194-31): un file in refs/ che è symlink a un ref fuori root fa leggere
+  // oggetti altrui via HEAD interno. Solo symlink → target reale fuori root = 410.
+  // File regolari (committati) non sono toccati; packed-refs non coperto (non è symlink).
+  const checkRefSymlinks = (dir) => {
+    const roots = ["refs/heads", "refs/tags", "refs/remotes"];
+    const walk = (d) => {
+      let entries;
+      try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return false; }
+      for (const e of entries) {
+        const p = path.join(d, e.name);
+        if (e.isSymbolicLink()) {
+          let real;
+          try { real = fs.realpathSync(p); } catch { return true; }
+          if (!inside(real, rootCanon)) return true;
+        } else if (e.isDirectory()) { if (walk(p)) return true; }
+      }
+      return false;
+    };
+    for (const r of roots) if (walk(path.join(dir, r))) return true;
     return false;
   };
   if (check(path.join(gitdir, "commondir"), gitdir)) return true;
   if (checkIncludes(gitdir)) return true;
+  if (checkRefSymlinks(gitdir)) return true;
   // commondir legittimo (worktree collegato): anche la common dir segue alternates.
   let common = gitdir;
   try { const c = fs.readFileSync(path.join(gitdir, "commondir"), "utf8").split("\n")[0].trim(); if (c) common = fs.realpathSync(path.resolve(gitdir, c)); } catch {}
   if (checkIncludes(common)) return true;
+  if (checkRefSymlinks(common)) return true;
   return check(path.join(common, "objects", "info", "alternates"), path.join(common, "objects"));
 };
 export function gitEnvWithSafe(env = {}, cwd, { root, allowGitDirOutside = false, keepRealConfig = false } = {}) {
@@ -107,6 +165,12 @@ export function gitEnvWithSafe(env = {}, cwd, { root, allowGitDirOutside = false
     delete out.GIT_CONFIG_GLOBAL;
     delete out.GIT_CONFIG_SYSTEM;
     delete out.GIT_CONFIG_NOSYSTEM;
+  }
+  // Env che redirigono object store/common dir/index fuori dal worktree (t194-31,
+  // security): nel ramo runner non si propagano mai — GIT_DIR interno + questi
+  // puntavano git a un repo altrui leggendo ref/oggetti esterni.
+  if (!allowGitDirOutside) {
+    for (const k of ["GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_SHALLOW_FILE", "GIT_NAMESPACE"]) delete out[k];
   }
   // GIT_CONFIG_PARAMETERS (t194-20): git lo onora come config da riga di comando
   // (wildcard safe.directory, core.hooksPath arbitrario) — fuori dal filtro a coppie.
