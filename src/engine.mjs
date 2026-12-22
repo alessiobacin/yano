@@ -1937,7 +1937,8 @@ export function escalateBlocked(task, id, why) {
 }
 
 export function retry(task, note, { auto = false } = {}) {
-  const blocked = Object.entries(task.steps).filter(([, s]) => s.status === "blocked" && !(auto && HOLD_KINDS.has(s.blockedBy?.kind)));
+  // shortcut: retry globale non riapre mai una attesa limits aperta (t196 H1); upgrade se serve sblocco mirato -> resumeLimits.
+  const blocked = Object.entries(task.steps).filter(([, s]) => s.status === "blocked" && !(auto && HOLD_KINDS.has(s.blockedBy?.kind)) && !(s.blockedBy?.kind === "limits" && (task.limitsPending ?? []).some((p) => p.kind === "limits" && p.id === s.blockedBy.pending)));
   if (!blocked.length) return { ok: false, error: "nessun passo bloccato", effects: [] };
   // O tutti o niente: un conflitto ancora aperto non tocca nemmeno gli altri passi bloccati.
   for (const [id] of blocked) {
@@ -2009,7 +2010,7 @@ function resumeLimitsStep(task, pending) {
   task.limitsPending = (task.limitsPending ?? []).filter((p) => !(p?.kind === "limits" && p.id === pending.id));
   if (task.pending?.kind === "limits" && task.pending.id === pending.id) task.pending = null;
   const step = task.steps[pending.step];
-  if (step?.status === "blocked" && step.blockedBy?.kind === "limits") {
+  if (step?.status === "blocked" && step.blockedBy?.kind === "limits" && step.blockedBy.pending === pending.id) {
     const phase = step.blockedPhase;
     const resumed = phase === "review" ? "review_queued" : phase === "escalation" ? "escalate_queued" : phase === "judgment" ? "judgment_queued" : "queued";
     const d = def(task, pending.step);
