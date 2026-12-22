@@ -119,6 +119,19 @@ test("consumptionTick oltre il tetto L0: blocco limits L1, una notifica, tick id
   assert.equal(raises.filter((r) => r.key.includes("limits:")).length, 1, "secondo tick: nessuna notifica nuova per lo stesso livello");
 });
 
+test("openLimits: primitiva rifiuta (step fuori playbook) -> blockedBy cap intatto, nessun pending, nessuna notifica", async () => {
+  const task = seedTask("t9030");
+  // Step orfano: presente in task.steps ma assente dal playbook -> def=null,
+  // la primitiva risponde LIMIT_HOLD_INVALID. Il daemon prima cancellava il
+  // cap e su !ok non lo ripristinava: in memoria il passo usciva da HOLD.
+  task.steps.orfano = { status: "blocked", usage: { input: 9_000_000 }, blockedBy: { kind: "cap" } };
+  raises.length = 0;
+  daemon.consumptionTick();
+  assert.equal(task.steps.orfano.blockedBy?.kind, "cap", "cap preservato dopo rifiuto primitiva");
+  assert.equal((task.limitsPending ?? []).length, 0, "nessun pending limits aperto");
+  assert.equal(raises.filter((r) => r.key.includes("limits:")).length, 0, "nessuna notifica limits");
+});
+
 test("limitsGrant a L2: by sempre orchestrator, payload ignorato, ledger su disco", async () => {
   const task = seedTask("t9020");
   blockedWithUsage(task, 13_000_000, 1); // oltre L1 12M, sotto L2 16M: il tick apre L2
@@ -465,7 +478,10 @@ test("daemon limits A1: openLimits delega a openLimitsHold, level e blockedBy eq
   assert.match(src, /engine\.openLimitsHold\(/, "il daemon deve chiamare la primitiva engine.openLimitsHold");
   assert.doesNotMatch(src, /pickLevel/, "niente policy locale pickLevel nel daemon");
   const openLimitsSrc = src.slice(src.indexOf("const openLimits ="), src.indexOf("const consumptionTick"));
-  assert.doesNotMatch(openLimitsSrc, /step\.blockedBy\s*=/, "il daemon non sovrascrive blockedBy: lo scrive la primitiva");
+  // blockedBy lo scrive la primitiva: vietata l'assegnazione limits locale;
+  // consentito solo il restore del cap azzerato prima della chiamata (su !ok).
+  assert.doesNotMatch(openLimitsSrc, /step\.blockedBy\s*=\s*\{[^}]*kind:\s*["']limits["']/, "il daemon non costruisce blockedBy limits: lo scrive la primitiva");
+  assert.match(openLimitsSrc, /step\.blockedBy\s*=\s*capBlockedBy/, "restore cap su !ok presente");
   const lv = (n) => config.fields.stepTokens.levels[`L${n}`];
   const directTask = (id, usage, extra) => {
     const { task } = engine.createTask(structuredClone(playbook), { id, project: root, team: "dev", title: "Prova" });

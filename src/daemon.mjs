@@ -2489,8 +2489,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const ceilV = eff(`L${level}`)?.[field];
     if (!Number.isFinite(fromV) || !Number.isFinite(ceilV)) return false;
     // cap = blocco ARRIVATO dal tick (nessun pending): la primitiva converte
-    // solo cap/limits, mai un blockedBy estraneo. Si azzera prima della chiamata.
-    if (kind === "cap") delete step.blockedBy;
+    // solo cap/limits, mai un blockedBy estraneo. Si azzera prima della chiamata
+    // ma su !ok va ripristinato: mai perdere il cap in memoria (sarebbe salvato
+    // al prossimo save altrove e il passo uscirebbe da HOLD_KINDS).
+    const capBlockedBy = kind === "cap" ? step.blockedBy : null;
+    if (capBlockedBy) delete step.blockedBy;
     const r = engine.openLimitsHold(task, stepId, {
       field, observed: useTask ? total : observed, from: fromV, ceiling: ceilV,
       question: `Il passo ${stepId} ha superato il tetto ${field === "taskTokens" ? "del task" : "di token"} (livello L${level}): concedere il margine successivo?`,
@@ -2501,7 +2504,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         { id: "cancel", action: "cancel" },
       ],
     });
-    if (!r.ok) { log(`limits: ${r.code}: ${r.error}`); return false; }
+    if (!r.ok) {
+      step.blockedBy = capBlockedBy;
+      log(`limits: ${r.code}: ${r.error}`); return false;
+    }
     const pending = r.pending;
     save(task);
     notifier?.raise(`limits:${task.id}:${stepId}:L${pending.level}`, `yano: ${task.id} passo ${stepId} ha superato il tetto ${pending.field} (livello L${pending.level}), serve una decisione.`);
