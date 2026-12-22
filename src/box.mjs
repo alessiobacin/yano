@@ -230,7 +230,18 @@ export const provisionArgs = (team) => ["run", "--rm", "--user", "0",
   imageTag(team), "sh", "-c", PROVISION];
 // Con un tetto di tempo e un nome: un container usa-e-getta senza nome sopravvive al timeout del client
 // docker e il motore resterebbe ad aspettarlo (20/12: oltre un'ora di motore fermo).
-export const provisionAgents = async (team, { timeoutMs = Number(process.env.YANO_PROVISION_TIMEOUT_MS || 15 * 60_000) } = {}) => {
+// Una sola alla volta per team: il nome del container è fisso e il `rm -f` iniziale di una chiamata
+// uccideva quella in corso (uscita 137: "non riavviato col modello nuovo" a raffica, 22/12).
+const provisionChain = new Map();
+export const provisionAgents = (team, opts = {}) => {
+  const prev = provisionChain.get(team) ?? Promise.resolve();
+  const run = prev.catch(() => {}).then(() => provisionAgentsNow(team, opts));
+  const tail = run.catch(() => {});
+  provisionChain.set(team, tail);
+  tail.then(() => { if (provisionChain.get(team) === tail) provisionChain.delete(team); });
+  return run;
+};
+const provisionAgentsNow = async (team, { timeoutMs = Number(process.env.YANO_PROVISION_TIMEOUT_MS || 15 * 60_000) } = {}) => {
   const name = `${boxName(team)}-provision`;
   await tryDocker(["rm", "-f", name]);
   const [, , ...rest] = provisionArgs(team);
