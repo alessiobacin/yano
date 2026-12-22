@@ -482,6 +482,8 @@ test("daemon limits A1: openLimits delega a openLimitsHold, level e blockedBy eq
   // consentito solo il restore del cap azzerato prima della chiamata (su !ok).
   assert.doesNotMatch(openLimitsSrc, /step\.blockedBy\s*=\s*\{[^}]*kind:\s*["']limits["']/, "il daemon non costruisce blockedBy limits: lo scrive la primitiva");
   assert.match(openLimitsSrc, /step\.blockedBy\s*=\s*capBlockedBy/, "restore cap su !ok presente");
+  assert.doesNotMatch(openLimitsSrc, /Math\.min\(3,\s*Math\.max\(1,[^)]*stepExtra/, "niente formula locale di level da stepExtra: level solo da r.pending della primitiva");
+  assert.match(openLimitsSrc, /\.pending\.level/, "level letto dalla primitiva");
   const lv = (n) => config.fields.stepTokens.levels[`L${n}`];
   const directTask = (id, usage, extra) => {
     const { task } = engine.createTask(structuredClone(playbook), { id, project: root, team: "dev", title: "Prova" });

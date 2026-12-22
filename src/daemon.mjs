@@ -2472,27 +2472,42 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const eff = (levelName) => {
       try { return limitsEffectiveFn({ level: levelName, role, team: task.team, config: cfg, env: {} }); } catch { return null; }
     };
-    const level = Math.min(3, Math.max(1, Math.trunc(Number(task.stepExtra?.[role]) || 0) + 1));
     const observed = consumption.weightedTokens(step.usage ?? {});
     let total = 0;
     for (const st of Object.values(task.steps ?? {})) if (st?.usage) total += consumption.weightedTokens(st.usage);
+    // Level appartiene alla primitiva: si chiama per leggerlo da r.pending, poi
+    // si ripristina lo snapshot e si decide gate/metadati dal suo livello.
+    // cap va azzerato prima (la primitiva rifiuta blockedBy estraneo al limits);
+    // su gate chiuso o !ok si ripristina: mai perdere il cap in memoria.
+    const capBlockedBy = kind === "cap" ? step.blockedBy : null;
+    if (capBlockedBy) delete step.blockedBy;
+    const prevPending = task.pending;
+    const prevStatus = task.status;
+    const hadPending = "pending" in task, hadLimits = "limitsPending" in task, prevLimits = task.limitsPending;
+    const probe = engine.openLimitsHold(task, stepId, { field: "stepTokens", observed });
+    if (!probe.ok) {
+      step.blockedBy = capBlockedBy;
+      log(`limits: ${probe.code}: ${probe.error}`); return false;
+    }
+    const level = probe.pending.level;
     // Gate (non policy di livello): la primitiva apre sempre, quindi il daemon
-    // non la chiama finché l'osservato non ha superato il tetto EFFETTIVO del
+    // non conferma finché l'osservato non ha superato il tetto EFFETTIVO del
     // gradino precedente (override ruolo/team). Il livello resta del motore.
     const fromStep = eff(`L${level - 1}`)?.stepTokens;
     const fromTask = eff(`L${level - 1}`)?.taskTokens;
     const over = (v, n) => Number.isFinite(n) && v > n;
-    if (Number.isFinite(fromStep) && !over(observed, fromStep) && !over(total, fromTask)) return false;
+    // Ripristina snapshot: annulla la probe (pending/blockedBy/status mutati).
+    delete step.blockedBy;
+    if (hadLimits) task.limitsPending = prevLimits; else delete task.limitsPending;
+    if (hadPending) task.pending = prevPending; else delete task.pending;
+    task.status = prevStatus;
+    step.blockedBy = capBlockedBy;
+    if (!over(observed, fromStep) && !over(total, fromTask)) return false;
     const useTask = over(total, fromTask);
     const field = useTask ? "taskTokens" : "stepTokens";
     const fromV = eff(`L${level - 1}`)?.[field];
     const ceilV = eff(`L${level}`)?.[field];
     if (!Number.isFinite(fromV) || !Number.isFinite(ceilV)) return false;
-    // cap = blocco ARRIVATO dal tick (nessun pending): la primitiva converte
-    // solo cap/limits, mai un blockedBy estraneo. Si azzera prima della chiamata
-    // ma su !ok va ripristinato: mai perdere il cap in memoria (sarebbe salvato
-    // al prossimo save altrove e il passo uscirebbe da HOLD_KINDS).
-    const capBlockedBy = kind === "cap" ? step.blockedBy : null;
     if (capBlockedBy) delete step.blockedBy;
     const r = engine.openLimitsHold(task, stepId, {
       field, observed: useTask ? total : observed, from: fromV, ceiling: ceilV,
