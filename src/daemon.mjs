@@ -1445,7 +1445,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     task.engineBusy = true;
     try {
       // Solo la QA vera prende il turno (t91): lo skip non passa mai dal semaforo.
-      report = engine.visualApplicable(task)
+      // Senza un modo di avviare l'app (comando dichiarato, script dev/start) la QA visuale non parte: si salta, non si blocca.
+      const startable = (task.appCommand?.argv?.length ?? 0) > 0 || !!(readPackage(task.root)?.scripts?.dev || readPackage(task.root)?.scripts?.start);
+      report = engine.visualApplicable(task) && (startable || visual)
         ? await heavy.run({ taskId: task.id, step, kind: "visual", onWait: heavyWait(task, step, "QA visuale") }, () => (visual ?? runVisualTask)(task, step))
         : { status: "skipped" };
       if (report.status !== "skipped") writeVisual(task.root, report, step);

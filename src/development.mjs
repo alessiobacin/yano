@@ -36,10 +36,14 @@ export function backendOnlyOf(files = [], pkg, { brief = "" } = {}) {
   // Progetto node con script ma senza dev/start, senza dipendenze UI e brief senza interfaccia: i file
   // html/css trovati (es. la pagina di stato del motore) non sono un'app avviabile, la QA visuale
   // bloccherebbe il task con «nessun comando di avvio» senza poter mai partire.
+  // Regola ferma (22/12): la QA visuale parte solo se l'app si può avviare davvero, cioè dipendenze UI o script
+  // dev/start. File html/css da soli (pagina di stato, documenti) o un brief che nomina una «pagina» non bastano:
+  // il passo visivo si bloccava con «nessun comando di avvio» e costava tempo e soldi per niente (t177).
   const scripts = pkg?.scripts ?? {};
-  if (evidence.length && Object.keys(scripts).length && !scripts.dev && !scripts.start && !UI_DEPS.some((x) => deps[x]) && !UI_BRIEF.test(String(brief))) {
-    return { backendOnly: true, evidence: [] };
-  }
+  const startable = !!scripts.dev || !!scripts.start || UI_DEPS.some((x) => deps[x]);
+  // I componenti (tsx, jsx, vue, svelte, astro) sono interfaccia di per sé; html/css/public no, se non c'è come avviarli.
+  const component = evidence.some((f) => /\.(tsx|jsx|vue|svelte|astro)$/.test(f));
+  if (!startable && !component) return { backendOnly: true, evidence: [] };
   return { backendOnly: evidence.length === 0, evidence: evidence.slice(0, 5) };
 }
 

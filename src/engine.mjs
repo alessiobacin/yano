@@ -955,6 +955,8 @@ const checksOf = (task, id, control) => (control === "gate" ? (def(task, id)?.fi
 // La QA visuale serve solo se c'è una pagina: frontend non saltato o almeno un file di interfaccia.
 const UI_FILE = [/^(app|pages|src)\/.+\.(tsx|jsx|vue|svelte|astro|html)$/, /\.(css|scss|sass|less)$/, /^public\//];
 export function visualApplicable(task) {
+  // Un task dichiarato «solo backend» non fa mai QA visuale, qualunque file html/css abbia toccato.
+  if (task.development?.backendOnly === true) return false;
   const frontend = task.steps.frontend;
   if (frontend && !frontend.skipped) return true;
   const files = task.playbook.steps.flatMap((d) => task.steps[d.id].files ?? []);

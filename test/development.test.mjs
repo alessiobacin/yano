@@ -21,15 +21,18 @@ test("normalizeType: default medio, tipi validi, valore ignoto rifiutato", () =>
 test("backendOnlyOf: solo backend dai file, interfaccia dai file e dalle dipendenze", () => {
   // Script senza dev/start, nessuna dipendenza UI, brief neutro: html/css non sono un'app avviabile.
   assert.deepEqual(dev.backendOnlyOf(["src/engine.mjs", "src/statuspage/page.html", "src/statuspage/page.css"], { scripts: { test: "node --test" } }, { brief: "Cassaforte: prove post-merge" }), { backendOnly: true, evidence: [] });
-  assert.equal(dev.backendOnlyOf(["src/statuspage/page.html"], { scripts: { test: "x" } }, { brief: "ritocca la pagina" }).backendOnly, false);
+  // html senza modo di avviarlo: nessuna QA visuale, nemmeno se il brief nomina la pagina (22/12, t177).
+  assert.equal(dev.backendOnlyOf(["src/statuspage/page.html"], { scripts: { test: "x" } }, { brief: "ritocca la pagina" }).backendOnly, true);
   assert.equal(dev.backendOnlyOf(["src/statuspage/page.html"], { scripts: { test: "x", dev: "vite" } }, { brief: "x" }).backendOnly, false);
   assert.deepEqual(dev.backendOnlyOf(["src/engine.mjs", "bin/yano.mjs"], { dependencies: { mqtt: "5" } }), { backendOnly: true, evidence: [] });
   const ui = dev.backendOnlyOf(["src/engine.mjs", "app/page.tsx", "src/index.css"], {});
   assert.equal(ui.backendOnly, false);
   assert.deepEqual(ui.evidence, ["app/page.tsx", "src/index.css"]);
   const html = dev.backendOnlyOf(["index.html"], {});
-  assert.equal(html.backendOnly, false);
-  assert.deepEqual(html.evidence, ["index.html"]);
+  assert.equal(html.backendOnly, true);
+  const htmlDev = dev.backendOnlyOf(["index.html"], { scripts: { start: "node s.mjs" } });
+  assert.equal(htmlDev.backendOnly, false);
+  assert.deepEqual(htmlDev.evidence, ["index.html"]);
   const next = dev.backendOnlyOf(["src/engine.mjs"], { dependencies: { next: "15" } });
   assert.equal(next.backendOnly, false);
   assert.deepEqual(next.evidence, ["package.json: next"]);

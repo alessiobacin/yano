@@ -29,6 +29,8 @@ test("QA visuale non eseguita: rapporto scritto, diario not_run, notifica, QA as
   fs.writeFileSync(path.join(project, "a.txt"), "a\n");
   fs.mkdirSync(path.join(project, "src"), { recursive: true });
   fs.writeFileSync(path.join(project, "src", "app.css"), "body { margin: 0 }\n");
+  // Senza script dev/start la QA visuale non parte più (22/12): qui serve un modo di avviare l app perché il passo giri.
+  fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ name: "app", scripts: { dev: "node server.mjs" } }));
   git("add", "-A");
   git("commit", "-m", "init");
 
