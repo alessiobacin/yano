@@ -97,7 +97,7 @@ team-and-agent-builder           5 agenti, su richiesta — repo
 <p>L'<b>orchestratore</b> (ruolo <code>orchestrator</code>) riceve la tua richiesta in chat e la trasforma in task. Il <b>manager</b> di team (<code>cto</code> in dev) pianifica e passa il lavoro ai ruoli. <b>Worker</b> (backend, frontend, reviewer, qa, security) eseguono i passi. I <b>controllori</b> sono modelli più forti che correggono gli <b>autori</b>: se il modello di un ruolo è in conflitto con il suo controllore, il task si ferma e chiede un cambio esplicito (<code>yano model task</code>). L'<b>advisor</b> entra quando un task non si chiude.</p>
 <pre class="cmd"><code>node bin/yano.mjs model</code></pre>
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
-<div class="box out"><b>Risultato atteso.</b> Livelli e modelli per team, es. (valori di partenza, nessun file):
+<div class="box out"><b>Risultato atteso.</b> Output di esempio troncato; valori non verificati in questa slide. Livelli e modelli per team, es. (valori di partenza, nessun file):
 <pre class="cmd">livelli: valori di partenza, nessun file
   orchestrator …
   manager      …
@@ -116,7 +116,7 @@ team dev:
 <p>Prima di installare pacchetti, chiedi a yano cosa manca. <code>requirements</code> è <b>solo lettura</b>: non installa niente. Ti dice sistema, cosa c'è (✓) e cosa manca con il comando per installarlo.</p>
 <pre class="cmd"><code>node bin/yano.mjs requirements</code></pre>
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
-<div class="box out"><b>Risultato atteso.</b> Una riga per requisito, es.:
+<div class="box out"><b>Risultato atteso.</b> Output di esempio troncato; valori non verificati in questa slide. Una riga per requisito, es.:
 <pre class="cmd">Debian GNU/Linux 12 · arm64 · debian-arm64
 ✓ brew  non applicabile
 ✓ git 2.39.5
@@ -877,6 +877,7 @@ document.addEventListener("keydown",function(ev){
 window.addEventListener("hashchange",function(){render(goHash());});
 [].forEach.call(document.querySelectorAll("pre.cmd"),function(pre){
   var code=pre.querySelector("code");if(!code)return;
+  var nx=pre.nextElementSibling;if(nx&&nx.classList.contains("row")&&nx.querySelector("button.copybtn"))return;
   var b=document.createElement("button");b.type="button";b.className="copybtn";b.textContent="Copia comando";
   b.style.margin="6px 0 12px";pre.after(b);
 });
