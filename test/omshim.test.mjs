@@ -1,6 +1,7 @@
 import test from "node:test";
+import http from "node:http";
 import assert from "node:assert/strict";
-import { startOmShim } from "../src/omshim.mjs";
+import { omCall, startOmShim } from "../src/omshim.mjs";
 
 // Le stesse rotte di supermemory, con omni-memory dietro (simulato): scrivere e rileggere per namespace.
 const store = [];
@@ -38,4 +39,29 @@ test("shim: senza omni-memory configurato dice 503, contenuto vuoto 400, errore 
   await withShim(async (base) => { assert.equal((await fetch(`${base}/health`)).status, 503); }, { config: () => null });
   await withShim(async (base) => { assert.equal((await post(`${base}/ns/utente/document`, { content: "" })).status, 400); });
   await withShim(async (base) => { assert.equal((await post(`${base}/ns/utente/document`, { content: "a" })).status, 502); }, { call: async () => { throw new Error("giù"); } });
+});
+
+test("omCall: otto ricerche insieme arrivano insieme al server, non una alla volta", async () => {
+  let now = 0, max = 0;
+  const srv = http.createServer((req, res) => {
+    req.resume(); now++; max = Math.max(max, now);
+    setTimeout(() => { now--; res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ result: { op: req.url, auth: req.headers.authorization } })); }, 80);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  try {
+    const cfg = { url: `http://127.0.0.1:${srv.address().port}`, key: "prova" };
+    const out = await Promise.all(Array.from({ length: 8 }, () => omCall(cfg, "memory_search", { query: "x" })));
+    assert.equal(max, 8);
+    assert.deepEqual(out[0], { op: "/v1/memory_search", auth: "Bearer prova" });
+  } finally { srv.closeAllConnections(); srv.close(); }
+});
+
+test("omCall: errore HTTP con lo stato, e tempo scaduto", async () => {
+  const srv = http.createServer((req, res) => { req.resume(); if (req.url.endsWith("whoami")) { res.statusCode = 502; res.end("proxy"); } /* le altre non rispondono mai */ });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  try {
+    const cfg = { url: `http://127.0.0.1:${srv.address().port}`, key: "prova" };
+    await assert.rejects(omCall(cfg, "whoami", {}), (e) => e.status === 502 && /HTTP 502/.test(e.message));
+    await assert.rejects(omCall(cfg, "memory_search", {}, 60), (e) => e.name === "TimeoutError");
+  } finally { srv.closeAllConnections(); srv.close(); }
 });

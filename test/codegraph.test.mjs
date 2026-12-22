@@ -34,24 +34,29 @@ gitCmd(repo, "add", "a.txt");
 gitCmd(repo, "commit", "-qm", "primo");
 const firstSha = gitCmd(repo, "rev-parse", "HEAD");
 
+// omCall usa node:http, non fetch: qui risponde un server vero su una porta locale.
+const fakeOm = async (reply) => {
+  const srv = http.createServer((req, res) => {
+    let raw = ""; req.on("data", (d) => { raw += d; });
+    req.on("end", () => { const [status, body] = reply(req, JSON.parse(raw)); res.statusCode = status; res.end(JSON.stringify(body)); });
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${srv.address().port}`, close: () => { srv.closeAllConnections(); srv.close(); } };
+};
+
 test("omcode: le quattro letture chiamano /v1/code_* con scopeId, chiave e parametri", async () => {
   const calls = [];
-  const fake = async (url, init) => {
-    calls.push({ url, auth: init.headers.authorization, body: JSON.parse(init.body) });
-    return { ok: true, status: 200, text: async () => JSON.stringify({ result: { ok: true } }) };
-  };
-  setEnv({ OMNI_CODE_URL: "http://om.test/", OMNI_CODE_KEY: FAKE_KEY, OMNI_YANO_SCOPE: "scope-prova" });
-  const oldFetch = globalThis.fetch;
-  globalThis.fetch = fake;
+  const om = await fakeOm((req, body) => { calls.push({ url: req.url, auth: req.headers.authorization, body }); return [200, { result: { ok: true } }]; });
+  setEnv({ OMNI_CODE_URL: `${om.url}/`, OMNI_CODE_KEY: FAKE_KEY, OMNI_YANO_SCOPE: "scope-prova" });
   try {
     assert.deepEqual(await codeOverview({ query: "q" }), { ok: true });
     assert.deepEqual(await codeFind({ name: "fn" }), { ok: true });
     assert.deepEqual(await codeCallers({ symbol: "fn" }), { ok: true });
     assert.deepEqual(await codeImpact({ symbol: "fn" }), { ok: true });
     assert.deepEqual(await codeIndex({ commit: "abc" }), { ok: true });
-  } finally { globalThis.fetch = oldFetch; restore(); }
+  } finally { om.close(); restore(); }
   assert.deepEqual(calls.map((c) => c.url), [
-    "http://om.test/v1/code_overview", "http://om.test/v1/code_find", "http://om.test/v1/code_callers", "http://om.test/v1/code_impact", "http://om.test/v1/code_index",
+    "/v1/code_overview", "/v1/code_find", "/v1/code_callers", "/v1/code_impact", "/v1/code_index",
   ]);
   for (const c of calls) {
     assert.equal(c.auth, `Bearer ${FAKE_KEY}`);
@@ -80,10 +85,9 @@ test("omcode: senza configurazione o con errore HTTP, errore leggibile col nome 
     setEnv({ OMNI_CODE_URL: "http://om.test", OMNI_CODE_KEY: FAKE_KEY, OMNI_YANO_SCOPE: "${OMNI_YANO_SCOPE}" });
     await assert.rejects(() => codeOverview(), /scope del progetto mancante/);
   } finally { if (oldRoot === undefined) delete process.env.YANO_ROOT; else process.env.YANO_ROOT = oldRoot; }
-  setEnv({ OMNI_CODE_URL: "http://om.test", OMNI_CODE_KEY: FAKE_KEY, OMNI_YANO_SCOPE: "scope-prova" });
-  const oldFetch = globalThis.fetch;
-  globalThis.fetch = async () => ({ ok: false, status: 503, text: async () => "{}" });
-  try { await assert.rejects(() => codeFind({ name: "x" }), /code_find: HTTP 503/); } finally { globalThis.fetch = oldFetch; restore(); }
+  const om = await fakeOm(() => [503, {}]);
+  setEnv({ OMNI_CODE_URL: om.url, OMNI_CODE_KEY: FAKE_KEY, OMNI_YANO_SCOPE: "scope-prova" });
+  try { await assert.rejects(() => codeFind({ name: "x" }), /code_find: HTTP 503/); } finally { om.close(); restore(); }
 });
 
 test("reindexCode: indicizza il commit corrente una volta, salta se già fatto, rifà dopo un nuovo commit o un merge", async () => {

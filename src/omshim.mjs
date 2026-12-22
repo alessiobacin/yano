@@ -2,6 +2,7 @@
 // Stesse rotte di supermemory (/ns/<ns>/document|search|profile, /v3/documents/<id>, /health) servite
 // dal motore su 127.0.0.1:6767: memory.mjs, il gateway e gli agenti non cambiano. Dietro le rotte c'è
 // omni-memory: il progetto yano è lo scope, il namespace (progetto_*, ruolo_*, utente) è il `subject`.
+import https from "node:https";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -27,16 +28,36 @@ export function yanoScope(root = process.env.YANO_ROOT || path.resolve(path.dirn
 
 const KINDS = { decision: "decision", procedure: "procedure", problem: "problem", fix: "procedure", antipattern: "antipattern", test: "artifact" };
 
-export async function omCall(cfg, op, body, timeoutMs = op === "memory_remember" ? 40_000 : 20_000) {
-  const r = await fetch(`${cfg.url}/v1/${op}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${cfg.key}` },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
+// Non `fetch`: verso un server HTTP/2 (tailscale serve) tiene una connessione sola e ci manda i POST uno alla volta,
+// quindi le ricerche di piu' agenti si mettevano in fila (misurato il 22/12: 3 al secondo invece di 12-19).
+const AGENTS = { "http:": new http.Agent({ keepAlive: true, maxSockets: 16 }), "https:": new https.Agent({ keepAlive: true, maxSockets: 16 }) };
+const READS = /^(memory_(search|context|recent|get)|scope_list|whoami|project_resolve|code_(overview|find|callers|impact))$/;
+function post(url, headers, body, timeoutMs, retry = false) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const signal = AbortSignal.timeout(timeoutMs);
+    const req = (u.protocol === "https:" ? https : http).request(u, {
+      method: "POST", agent: AGENTS[u.protocol], signal, headers: { ...headers, "content-length": Buffer.byteLength(body) },
+    }, (res) => {
+      const parts = [];
+      res.on("data", (d) => parts.push(d));
+      res.on("error", (e) => reject(signal.aborted ? signal.reason : e));
+      res.on("end", () => resolve({ status: res.statusCode, raw: Buffer.concat(parts).toString("utf8") }));
+    });
+    req.on("error", (e) => {
+      if (signal.aborted) return reject(signal.reason);
+      // Connessione riusata che il server aveva gia' chiuso: una lettura si rifa una volta (una scrittura no: potrebbe essere arrivata).
+      if (retry && req.reusedSocket && e.code === "ECONNRESET") return resolve(post(url, headers, body, timeoutMs));
+      reject(e);
+    });
+    req.end(body);
   });
-  const raw = await r.text();
+}
+
+export async function omCall(cfg, op, body, timeoutMs = op === "memory_remember" ? 40_000 : 20_000) {
+  const { status, raw } = await post(`${cfg.url}/v1/${op}`, { "content-type": "application/json", authorization: `Bearer ${cfg.key}` }, JSON.stringify(body), timeoutMs, READS.test(op));
   let data = {}; try { data = raw ? JSON.parse(raw) : {}; } catch { /* corpo non JSON */ }
-  if (!r.ok) { const e = new Error(`${op}: HTTP ${r.status}`); e.status = r.status; throw e; }
+  if (status < 200 || status > 299) { const e = new Error(`${op}: HTTP ${status}`); e.status = status; throw e; }
   return data.result ?? data;
 }
 
