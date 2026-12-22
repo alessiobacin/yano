@@ -132,6 +132,23 @@ test("openLimits: primitiva rifiuta (step fuori playbook) -> blockedBy cap intat
   assert.equal(raises.filter((r) => r.key.includes("limits:")).length, 0, "nessuna notifica limits");
 });
 
+test("openLimits: blockedBy limits senza pending -> intatto su gate chiuso e su probe rifiutata", async () => {
+  // Regressione review t193-16: per kind=limits lo snapshot era null e il
+  // restore assegnava null, distruggendo il blocco in memoria.
+  const task = seedTask("t9031");
+  const bb = { kind: "limits", level: 1, role: "backend", field: "stepTokens", pending: "lim-fantasma" };
+  task.steps.backend = { status: "blocked", usage: { input: 1_000_000 }, blockedBy: structuredClone(bb) };
+  raises.length = 0;
+  daemon.consumptionTick();
+  assert.deepEqual(task.steps.backend.blockedBy, bb, "gate chiuso (usage sotto L0): blockedBy limits intatto");
+  assert.equal(raises.filter((r) => r.key.includes("limits:")).length, 0, "gate chiuso: nessuna notifica");
+  // Probe rifiutata: step orfano (fuori playbook) gia' blockedBy limits.
+  task.steps.orfano = { status: "blocked", usage: { input: 9_000_000 }, blockedBy: structuredClone(bb) };
+  daemon.consumptionTick();
+  assert.deepEqual(task.steps.orfano.blockedBy, bb, "probe !ok: blockedBy limits intatto");
+  assert.equal((task.limitsPending ?? []).length, 0, "nessun pending aperto dai rifiuti");
+});
+
 test("limitsGrant a L2: by sempre orchestrator, payload ignorato, ledger su disco", async () => {
   const task = seedTask("t9020");
   blockedWithUsage(task, 13_000_000, 1); // oltre L1 12M, sotto L2 16M: il tick apre L2
@@ -481,7 +498,8 @@ test("daemon limits A1: openLimits delega a openLimitsHold, level e blockedBy eq
   // blockedBy lo scrive la primitiva: vietata l'assegnazione limits locale;
   // consentito solo il restore del cap azzerato prima della chiamata (su !ok).
   assert.doesNotMatch(openLimitsSrc, /step\.blockedBy\s*=\s*\{[^}]*kind:\s*["']limits["']/, "il daemon non costruisce blockedBy limits: lo scrive la primitiva");
-  assert.match(openLimitsSrc, /step\.blockedBy\s*=\s*capBlockedBy/, "restore cap su !ok presente");
+  assert.match(openLimitsSrc, /step\.blockedBy\s*=\s*prevBlockedBy/, "restore blockedBy originale su gate chiuso/!ok presente");
+  assert.doesNotMatch(openLimitsSrc, /capBlockedBy/, "niente snapshot solo-cap: il restore deve coprire anche kind=limits");
   assert.doesNotMatch(openLimitsSrc, /Math\.min\(3,\s*Math\.max\(1,[^)]*stepExtra/, "niente formula locale di level da stepExtra: level solo da r.pending della primitiva");
   assert.match(openLimitsSrc, /\.pending\.level/, "level letto dalla primitiva");
   const lv = (n) => config.fields.stepTokens.levels[`L${n}`];
