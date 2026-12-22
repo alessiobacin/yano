@@ -465,6 +465,28 @@ test("A1 primitive: resumeLimits e grantLimits dopo reload JSON confrontano pend
   assert.equal(reloadedGrant.status, "running");
 });
 
+test("t196 H1: retry() non riapre attese limits aperte; grant sintetico non tocca passo di altra attesa", () => {
+  const task = makeTask({ level: 2 });
+  task.steps.frontend.status = "blocked"; task.steps.frontend.blockedPhase = "working";
+  task.steps.frontend.blockedBy = { kind: "cap" };
+  const r = engine.retry(task, "nota");
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.steps.backend.status, "blocked", "passo in attesa limits non riaperto da retry globale");
+  assert.equal(task.steps.backend.blockedBy.pending, task.pending.id);
+  assert.equal(task.steps.frontend.status, "queued", "passo cap-blocked ripreso come prima");
+  const onlyLimits = clone(task); onlyLimits.steps.frontend.status = "queued"; delete onlyLimits.steps.frontend.blockedBy;
+  const noLimits = engine.retry(onlyLimits, "x");
+  assert.equal(noLimits.ok, false, "nessun passo riapribile: solo attesa limits");
+  assert.equal(onlyLimits.steps.backend.status, "blocked");
+  // grant sintetico taskTokens su step con attesa limits aperta (altro campo): non risume
+  const t2 = makeTask({ level: 2 });
+  const g = engine.grantTaskTokens(t2, { tokens: 2_000_000, by: "cto", why: "chiude il task", step: "backend", config, level: 1, observed: 1_000_000 });
+  assert.equal(g.ok, true, JSON.stringify(g));
+  assert.equal(t2.steps.backend.status, "blocked", "attesa stepTokens intatta dopo grant sintetico taskTokens");
+  assert.equal(t2.steps.backend.blockedBy.pending, t2.pending.id);
+  assert.equal(t2.pending.id, "lim-t1-backend-stepTokens-1");
+});
+
 test("answerLimits postpone: un successore con titolo proposta o origine", () => {
   const created = [];
   const fn = (pb, meta) => { const c = createTask(pb, meta); created.push(c); return c; };
@@ -473,4 +495,8 @@ test("answerLimits postpone: un successore con titolo proposta o origine", () =>
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(created.length, 1); assert.equal(created[0].task.title, "Rimandato");
   assert.equal(task.status, "cancelled"); assert.equal(task.followupIds.length, 1);
+  const task2 = makeTask({ level: 2 }); task2.title = "Titolo origine";
+  const r2 = answerLimits(task2, { action: "postpone", by: "orchestrator" }, { config, createTask: fn });
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  assert.equal(created.at(-1).task.title, "Titolo origine", "senza proposalId riusa titolo origine (contratto)");
 });
