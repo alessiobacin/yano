@@ -28,15 +28,244 @@ export const NEUTRAL_GIT_CONFIG = [
 export const neutralGitEnv = () => Object.assign({ GIT_CONFIG_COUNT: String(NEUTRAL_GIT_CONFIG.length) },
   Object.fromEntries(NEUTRAL_GIT_CONFIG.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])));
 
+// Root del worktree dal .git più vicino alla cwd (directory o file di worktree collegato),
+// canonicalizzata. Nessun `git rev-parse` per scoprirla: fallirebbe prima dell'eccezione.
+// Un GIT_DIR che punta fuori dal worktree viene rifiutato qui, prima di qualunque accesso.
+export function gitRootFor(cwd) {
+  const start = path.resolve(String(cwd ?? "."));
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    const dot = path.join(dir, ".git");
+    let st;
+    try { st = fs.statSync(dot); } catch { st = null; }
+    if (st) return fs.realpathSync(dir);
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+  }
+}
+
+const inside = (child, parent) => child === parent || child.startsWith(parent + path.sep);
+
+// Eccezione puntuale safe.directory per i runner fresh (t194-3): HOME vuota/filtro
+// GIT_CONFIG_* eliminano safe.directory e git muore 128 «dubious ownership». L'helper
+// neutralizza le sorgenti di config ereditate (GLOBAL/SYSTEM/NOSYSTEM sempre, anche senza
+// repo) e le coppie ostili (safe.directory ereditata, chiavi eseguibili filter/alias/
+// include/core.fsmonitor/sshCommand/hooksPath/pager, credential.helper) — le coppie benigne
+// complete sono conservate e ricompattate — poi aggiunge la sola safe.directory=<root
+// canonica esatta>. Niente antenati generici, wildcard o config globali reali.
+// GIT_DIR fuori worktree (realpath, fail-closed): rifiutato (410) prima di qualunque accesso.
+const HOSTILE_PAIR = /^(safe\.directory|core\.(fsmonitor|sshcommand|hookspath|pager|gitproxy|askpass|editor|worktree)|credential\..*\.helper|credential\.helper|filter\.|alias\.|include|seq.*\.editor|diff\.external|merge\..*\.(driver|recursive)|diff\..*\.(textconv|command))/;
+// Canonicalizza solo se il path esiste: root=/work su un host senza /work non deve lanciare
+// prima di docker (t194-15). Il fallback resta la risoluzione letterale, mai improvvisato.
+const canonPath = (p) => { const r = path.resolve(String(p)); try { return fs.realpathSync(r); } catch { return r; } };
+// Puntatori che git segue dentro un gitdir (t194-26): commondir, objects/info/alternates.
+// Un GIT_DIR dentro il worktree che redirige fuori legge repo altrui: rifiuto 410 come symlink.
+// Le righe relative/commento sono risolte contro il gitdir; righe fuori worktree → 410.
+const redirectOutside = (gitdir, rootCanon) => {
+  const check = (file, baseDir) => {
+    let text;
+    try { text = fs.readFileSync(file, "utf8"); } catch { return false; }
+    for (const line of text.split("\n").map((s) => s.trim()).filter((s) => s && !s.startsWith("#"))) {
+      let target;
+      try { target = fs.realpathSync(path.resolve(baseDir, line)); } catch { return true; }
+      if (!inside(target, rootCanon)) return true;
+    }
+    return false;
+  };
+  // include.path / includeIf.*.path in config locale (t194-27/t194-31): file incluso
+  // fuori root inietta config (eseguibile) altrui. Parser completo per la sintassi che
+  // git accetta: `[include] path = ...` same-line, righe separate, e `config.worktree`
+  // (letto solo con repositoryformatversion=1 + extensions.worktreeConfig=true nel
+  // `config` della stessa dir). Nessun include esterno è eseguito durante il controllo.
+  // ENOENT innocuo solo se il percorso, risolto attraverso l'antenato esistente più
+  // vicino, resta dentro la root canonica; fuori o via symlink esterno → 410.
+  const resolveInsideOrNull = (baseDir, v) => {
+    let cur = path.isAbsolute(v) ? v : path.resolve(baseDir, v);
+    const suffix = [];
+    while (true) {
+      try { const real = fs.realpathSync(cur); return inside(path.join(real, ...suffix), rootCanon); }
+      catch { const parent = path.dirname(cur); if (parent === cur) return false; suffix.unshift(path.basename(cur)); cur = parent; }
+    }
+  };
+  const checkIncludesIn = (file, baseDir) => {
+    let text;
+    try { text = fs.readFileSync(file, "utf8"); } catch { return false; }
+    const paths = [];
+    // Valore gitconfig: commenti inline fuori virgolette spariscono, virgolette/escape
+    // processati (t194-35) — `"/tmp/x" # c` resta il path assoluto /tmp/x, non relativo.
+    const unquote = (v) => {
+      let out = ""; let quoted = false;
+      for (let i = 0; i < v.length; i++) {
+        const c = v[i];
+        if (c === "\\" && i + 1 < v.length && (v[i + 1] === '"' || v[i + 1] === "\\" || v[i + 1] === "n" || v[i + 1] === "t" || v[i + 1] === "b")) { out += v[i + 1] === "n" ? "\n" : v[i + 1] === "t" ? "\t" : v[i + 1] === "b" ? "\b" : v[i + 1]; i++; continue; }
+        if (c === '"') { quoted = !quoted; continue; }
+        if (!quoted && (c === "#" || c === ";")) break;
+        out += c;
+      }
+      return out.trim();
+    };
+    const collect = (v) => {
+      const val = unquote(v);
+      if (!val) return;
+      if (val.startsWith("~/")) paths.push(null);
+      else paths.push(val);
+    };
+    let inInclude = false;
+    for (const raw of text.split("\n")) {
+      const line = raw.trim();
+      const sec = /^\[(.+)\](.*)$/.exec(line);
+      if (sec) {
+        const name = sec[1].trim();
+        inInclude = /^include(if\s+".*")?$/i.test(name);
+        // same-line: `[include] path = ...` — git accetta la coppia sulla riga della sezione.
+        const rest = sec[2] ?? "";
+        const m = /^\s*path\s*=\s*(.+)$/i.exec(rest);
+        if (inInclude && m) collect(m[1]);
+        continue;
+      }
+      if (!inInclude) continue;
+      const m = /^path\s*=\s*(.+)$/i.exec(line);
+      if (m) collect(m[1]);
+    }
+    for (const p of paths) {
+      if (p === null || !resolveInsideOrNull(baseDir, p)) return true;
+    }
+    return false;
+  };
+  const checkIncludes = (dir) => {
+    if (checkIncludesIn(path.join(dir, "config"), dir)) return true;
+    // config.worktree: vivo solo se `config` dichiara format v1 + worktreeConfig.
+    let cfg = "";
+    try { cfg = fs.readFileSync(path.join(dir, "config"), "utf8"); } catch { return false; }
+    const v1 = /repositoryformatversion\s*=\s*1/.test(cfg);
+    const wc = /worktreeconfig\s*=\s*(true|yes|on|1)/i.test(cfg);
+    if (v1 && wc && checkIncludesIn(path.join(dir, "config.worktree"), dir)) return true;
+    return false;
+  };
+  // Symlink nel gitdir (t194-31/t194-35): qualsiasi symlink in gitdir/common dir che
+  // risolve fuori root = 410 (objects, packed-refs, HEAD, config, refs in OGNI namespace).
+  // Walk completo limitato al nome: file regolari intatti. Symlink dangling: innocuo
+  // solo se il target letterale (relativo risolto / assoluto) sta dentro root — git
+  // ignora ref rotti, ma un dangling a /etc/... non deve passare.
+  const checkSymlinks = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return false; }
+    for (const e of entries) {
+      const p = path.join(dir, e.name);
+      if (e.isSymbolicLink()) {
+        let real;
+        try { real = fs.realpathSync(p); }
+        catch {
+          // Dangling: innocuo solo se il target letterale, risolto attraverso
+          // l'antenato esistente più vicino, resta dentro root (t194-35 ritocco).
+          let linkTarget;
+          try { linkTarget = fs.readlinkSync(p); } catch { return true; }
+          if (!resolveInsideOrNull(path.dirname(p), linkTarget)) return true;
+          continue;
+        }
+        if (!inside(real, rootCanon)) return true;
+      } else if (e.isDirectory()) { if (checkSymlinks(p)) return true; }
+    }
+    return false;
+  };
+  if (check(path.join(gitdir, "commondir"), gitdir)) return true;
+  if (checkIncludes(gitdir)) return true;
+  if (checkSymlinks(gitdir)) return true;
+  // commondir legittimo (worktree collegato): anche la common dir segue alternates.
+  let common = gitdir;
+  try { const c = fs.readFileSync(path.join(gitdir, "commondir"), "utf8").split("\n")[0].trim(); if (c) common = fs.realpathSync(path.resolve(gitdir, c)); } catch {}
+  if (checkIncludes(common)) return true;
+  if (checkSymlinks(common)) return true;
+  return check(path.join(common, "objects", "info", "alternates"), path.join(common, "objects"));
+};
+export function gitEnvWithSafe(env = {}, cwd, { root, allowGitDirOutside = false, keepRealConfig = false } = {}) {
+  const out = { ...env };
+  if (!keepRealConfig) {
+    delete out.GIT_CONFIG_GLOBAL;
+    delete out.GIT_CONFIG_SYSTEM;
+    delete out.GIT_CONFIG_NOSYSTEM;
+  }
+  // Env che redirigono object store/common dir/index fuori dal worktree (t194-31,
+  // security): nel ramo runner non si propagano mai — GIT_DIR interno + questi
+  // puntavano git a un repo altrui leggendo ref/oggetti esterni.
+  if (!allowGitDirOutside) {
+    for (const k of ["GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_SHALLOW_FILE", "GIT_NAMESPACE"]) delete out[k];
+  }
+  // GIT_CONFIG_PARAMETERS (t194-20): git lo onora come config da riga di comando
+  // (wildcard safe.directory, core.hooksPath arbitrario) — fuori dal filtro a coppie.
+  delete out.GIT_CONFIG_PARAMETERS;
+  const base = root ? canonPath(root) : gitRootFor(cwd);
+  if (env.GIT_DIR && !allowGitDirOutside) {
+    const workRoot = base ?? gitRootFor(cwd);
+    let ok = false;
+    try {
+      let gdReal = fs.realpathSync(path.resolve(cwd ?? process.cwd(), String(env.GIT_DIR)));
+      // gitdir-file (t194-20/t194-22): un .git FILE con riga `gitdir: <path>` rinvia —
+      // ammesso se il target è dentro il worktree, oppure è il .git proprio del worktree
+      // collegato (dirname == root, basename .git) con back-reference <target>/gitdir;
+      // repo arbitrari/esterni restano 410 fail-closed.
+      const rootCanon = workRoot ? canonPath(workRoot) : null;
+      if (fs.statSync(gdReal).isFile()) {
+        const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(gdReal, "utf8"));
+        if (!m) throw new Error("gitdir-file senza riga gitdir");
+        const target = fs.realpathSync(path.resolve(path.dirname(gdReal), m[1].trim()));
+        const insideTarget = Boolean(rootCanon) && inside(target, rootCanon);
+        const own = Boolean(rootCanon) && path.basename(gdReal) === ".git" && path.dirname(gdReal) === rootCanon;
+        const backRef = own ? fs.realpathSync(fs.readFileSync(path.join(target, "gitdir"), "utf8").trim()) === gdReal : false;
+        if (!insideTarget && !backRef) throw new Error("gitdir-file non registrato per questo worktree");
+        gdReal = target;
+        ok = true;
+      } else {
+        ok = Boolean(workRoot) && inside(gdReal, rootCanon);
+      }
+      // Anche da dentro: commondir/alternates che puntano fuori non devono far leggere repo altrui.
+      // Nel ramo gitdir-file ammesso via back-reference la common dir è fuori per costruzione
+      // (worktree collegato): lì la prova è la registrazione stessa, non il puntatore.
+      if (ok && rootCanon && !fs.statSync(gdReal).isFile()) {
+        const viaBackRef = env.GIT_DIR && (() => { try { const f = fs.realpathSync(path.resolve(cwd ?? process.cwd(), String(env.GIT_DIR))); return fs.statSync(f).isFile() && !inside(gdReal, rootCanon); } catch { return false; } })();
+        if (!viaBackRef && redirectOutside(gdReal, rootCanon)) ok = false;
+      }
+    } catch { ok = false; }
+    if (!ok) throw Object.assign(new Error(`GIT_DIR fuori worktree rifiutato: ${env.GIT_DIR}`), { code: 410 });
+  }
+  // Ricostruisce le coppie complete benigne in slot compatti: incomplete, ostili e VALUE
+  // orfani (senza KEY corrispondente) spariscono.
+  for (const k of Object.keys(out)) if (/^GIT_CONFIG_VALUE_\d+$/.test(k)) delete out[k];
+  const pairs = [];
+  for (const k of Object.keys(out)) {
+    const m = /^GIT_CONFIG_KEY_(\d+)$/.exec(k);
+    if (!m) continue;
+    const slot = m[1];
+    const valueKey = `GIT_CONFIG_VALUE_${slot}`;
+    const key = String(out[k]);
+    const value = env[valueKey];
+    delete out[k];
+    delete out[valueKey];
+    if (value === undefined) continue;
+    if (HOSTILE_PAIR.test(key.trim().toLowerCase())) continue;
+    pairs.push([key, String(value)]);
+  }
+  delete out.GIT_CONFIG_COUNT;
+  pairs.forEach(([key, value], i) => { out[`GIT_CONFIG_KEY_${i}`] = key; out[`GIT_CONFIG_VALUE_${i}`] = value; });
+  const target = root ?? base;
+  if (!target) { out.GIT_CONFIG_COUNT = String(pairs.length); return out; }
+  const canon = root ? canonPath(root) : target;
+  out[`GIT_CONFIG_KEY_${pairs.length}`] = "safe.directory";
+  out[`GIT_CONFIG_VALUE_${pairs.length}`] = canon;
+  out.GIT_CONFIG_COUNT = String(pairs.length + 1);
+  return out;
+}
+
 // Anche i figli di git ricevono le sedi standard quando il launcher ha un PATH limitato.
 // git() gira sull'host fidato (repo del motore): NON neutralizzare qui (hooksPath/sshCommand
 // spenti romperebbero hook e push legittimi) e ripulire le GIT_CONFIG_* ereditate dall'env
 // dell'agente (altrimenti la neutralizzazione rientra dalla finestra). La neutralizzazione
 // piena (neutralGitEnv) sta dove gira git con le credenziali dell'agente: agentCommand e
 // worktreeGit in container.
-const gitEnv = () => { const env = { ...process.env, PATH: [process.env.PATH, "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(path.delimiter) }; for (const k of Object.keys(env)) if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(k)) delete env[k]; return env; };
+// Sul launcher host un GIT_DIR esplicito dell'ambiente (aggiornamento/jail del processo che
+// chiama) è la sorgente voluta della lettura: il rifiuto 410 resta solo nei runner fresh.
+const gitEnv = (cwd) => { const env = { ...process.env, PATH: [process.env.PATH, "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(path.delimiter) }; for (const k of Object.keys(env)) if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(k)) delete env[k]; return gitEnvWithSafe(env, cwd, { allowGitDirOutside: true, keepRealConfig: true }); };
 
-export const git = (cwd, ...args) => execFileSync(GIT, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: gitEnv() }).trim();
+export const git = (cwd, ...args) => execFileSync(GIT, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: gitEnv(cwd) }).trim();
 
 export function branchExists(cwd, name) {
   try {
@@ -107,7 +336,7 @@ export function commitFiles(worktree, files, message, wt = (...a) => git(worktre
 export const removeWorktree = (task) => git(task.root, "worktree", "remove", task.worktree);
 
 // Pacchetto di revisione: il diff può essere grande, il resto di git resta com'è.
-const rawGit = (cwd, args) => execFileSync(GIT, args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], env: gitEnv() });
+const rawGit = (cwd, args) => execFileSync(GIT, args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], env: gitEnv(cwd) });
 export const head = (repo) => git(repo, "rev-parse", "HEAD");
 // File cambiati fra due commit: serve a capire se un merge ha toccato il motore (v14, A).
 export const changedBetween = (repo, from, to) => git(repo, "diff", "--name-only", `${from}..${to}`).split("\n").filter(Boolean);

@@ -7,6 +7,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { run } from "./child.mjs";
 import { ENGINE_ROOT, baseTag, buildArgs } from "./imagetag.mjs";
+import { gitEnvWithSafe } from "./git.mjs";
 
 const MAX = 64 * 1024 * 1024;
 // L'ambiente del Mac non serve dentro: PATH, HOME e TMPDIR li decide il container.
@@ -27,8 +28,14 @@ export function mountsFor({ projectRoot, suiteDir, tmp, home }) {
 }
 
 // Esecuzione diretta sul Mac: la usa il ripiego senza docker e l'opt-out esplicito dei test.
+// L'env passa dall'helper safe.directory (stesso meccanismo del container, nessuna duplicazione):
+// la root è quella del cwd reale; un GIT_DIR esterno è rifiutato prima di lanciare.
 export function runLocal({ command, cwd, env, timeoutMs }) {
-  return run(command[0], command.slice(1), { cwd, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGTERM", maxBuffer: MAX, env });
+  let safeEnv = env;
+  try { safeEnv = gitEnvWithSafe(env ?? {}, cwd); } catch (e) {
+    return Promise.resolve({ status: 410, stdout: "", stderr: String(e?.message ?? e), error: e, signal: null, truncated: false });
+  }
+  return run(command[0], command.slice(1), { cwd, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGTERM", maxBuffer: MAX, env: safeEnv });
 }
 
 const tempDirs = () => {
@@ -61,13 +68,15 @@ export async function runIsolated({ command, projectRoot, suiteDir, engineRoot =
       if ((await run("docker", buildArgs(tag, engineRoot), { stdio: "inherit" })).status !== 0) throw new Error(`immagine della suite non costruita: ${tag}`);
     }
     const name = `yano-suite-${randomUUID().slice(0, 8)}`;
+    // La discovery è sull'host (suiteDir), il valore iniettato è esattamente /work (t194-3).
+    const containerEnv = gitEnvWithSafe(env, suiteDir, { root: "/work" });
     const args = [
       "run", "--rm", "--init", "--name", name, "--network", network(),
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "4096",
       ...(process.getuid ? ["--user", `${process.getuid()}:${process.getgid()}`] : []),
       ...mountsFor({ projectRoot, suiteDir, tmp: work.tmp, home: work.home }),
       "--workdir", "/work", "-e", "HOME=/tmp/yano-home", "-e", "TMPDIR=/tmp/yano-tmp",
-      ...Object.entries(env).filter(([k]) => !NOT_PASSED.has(k)).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+      ...Object.entries(containerEnv).filter(([k]) => !NOT_PASSED.has(k)).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
       tag, ...command,
     ];
     const r = await run("docker", args, { timeout: timeoutMs, killSignal: "SIGTERM" });
