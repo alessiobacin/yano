@@ -259,11 +259,14 @@ test("safe.directory: git nudo 128, runSuite sandbox:false e fallback senza Dock
   assert.equal(env.GIT_CONFIG_KEY_1, "x.z"); assert.equal(env.GIT_CONFIG_VALUE_1, "v1");
   assert.equal(env.GIT_CONFIG_KEY_2, "safe.directory");
   assert.equal(env.GIT_CONFIG_VALUE_2, fs.realpathSync(dir));
-  // Con una lacuna (chiave 1 assente, COUNT=2): lo slot libero è 1, gli altri restano.
+  // Con una lacuna (chiave 1 assente, COUNT=2): le coppie benigne sono ricompattate
+  // (t194-12: niente slot bucati che spostino l'eccezione) e safe.directory resta l'ultima.
   const gappy = gitEnvWithSafe({ GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "x.y", GIT_CONFIG_VALUE_0: "v0", GIT_CONFIG_KEY_2: "x.w", GIT_CONFIG_VALUE_2: "v2" }, sub);
-  assert.equal(gappy.GIT_CONFIG_KEY_1, "safe.directory");
-  assert.equal(gappy.GIT_CONFIG_VALUE_1, fs.realpathSync(dir));
-  assert.equal(gappy.GIT_CONFIG_KEY_2, "x.w");
+  assert.equal(gappy.GIT_CONFIG_KEY_0, "x.y");
+  assert.equal(gappy.GIT_CONFIG_KEY_1, "x.w");
+  assert.equal(gappy.GIT_CONFIG_KEY_2, "safe.directory");
+  assert.equal(gappy.GIT_CONFIG_VALUE_2, fs.realpathSync(dir));
+  assert.equal(gappy.GIT_CONFIG_COUNT, "3");
   // Con l'env helper git stesso funziona nel subdir.
   assert.equal(spawnSync("git", ["rev-parse", "HEAD"], { cwd: sub, encoding: "utf8", env: { ...env, [DIFFERENT_OWNER]: "1" } }).status, 0);
   // .git file (worktree collegato): root = cartella che contiene il file .git, non il gitdir.
@@ -328,6 +331,105 @@ test("safe.directory: GIT_DIR fuori worktree rifiutato senza accessi esterni", a
   assert.match(`${r.stderr ?? ""}${r.error?.message ?? ""}`, /GIT_DIR|410|fuori.*worktree/i);
   // E l'helper puro non deve produrre un'eccezione per l'esterno.
   assert.throws(() => gitEnvWithSafe({ GIT_DIR: path.join(outside, ".git") }, dir), /GIT_DIR/);
+});
+
+// REGRESSIONE (t194-12): bypass symlink del rifiuto GIT_DIR nei runner fresh. Un link interno
+// che punta al .git di un repo esterno non deve passare: solo realpath dentro il worktree.
+test("safe.directory: GIT_DIR via symlink a repo esterno rifiutato 410, git mai lanciato", async () => {
+  const { dir } = ownerRepo("owner-symlink");
+  const evil = path.join(tmp, "evil-repo");
+  fs.mkdirSync(evil, { recursive: true });
+  assert.equal(setupGit(evil, "init", "-q", "-b", "main").status, 0);
+  for (const [k, v] of [["user.email", "t@t"], ["user.name", "t"]]) assert.equal(setupGit(evil, "config", k, v).status, 0);
+  fs.writeFileSync(path.join(evil, "x.txt"), "x\n");
+  assert.equal(setupGit(evil, "add", "-A").status, 0);
+  assert.equal(setupGit(evil, "commit", "-m", "evil").status, 0);
+  fs.symlinkSync(path.join(evil, ".git"), path.join(dir, "evil-link"), "dir");
+  // Helper puro: assoluto, relativo e annidato devono tutti rifiutare (fail-closed).
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: path.join(dir, "evil-link") }, dir), /GIT_DIR/);
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: "evil-link" }, dir), /GIT_DIR/);
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: "evil-link/objects" }, dir), /GIT_DIR/);
+  // Runner fresh: rifiuto 410 prima di lanciare git — un git finto che lascia un marker non deve girare.
+  const markerBin = path.join(tmp, "marker-bin");
+  fs.mkdirSync(markerBin, { recursive: true });
+  const marker = path.join(tmp, "git-marker");
+  fs.writeFileSync(path.join(markerBin, "git"), `#!/bin/sh\ntouch ${JSON.stringify(marker)}\necho 0000000\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${markerBin}:${process.env.PATH}`, GIT_DIR: path.join(dir, "evil-link"), [DIFFERENT_OWNER]: "1" };
+  const r = await runLocal({ command: ["git", "rev-parse", "HEAD"], cwd: dir, env, timeoutMs: 5000 });
+  assert.equal(r.status, 410, `${r.stdout} ${r.stderr}`);
+  assert.equal(fs.existsSync(marker), false, "git non deve essere mai lanciato");
+});
+
+// REGRESSIONE (t194-12): le coppie GIT_CONFIG_* ereditate ostili non devono sopravvivere
+// all'helper fresh; le coppie incomplete non devono spostare l'eccezione puntuale.
+test("safe.directory: coppie ostili e incomplete filtrate, GLOBAL rimosso anche senza repo", () => {
+  const { dir } = ownerRepo("owner-hostile");
+  const hostile = {
+    GIT_CONFIG_COUNT: "10",
+    GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*",
+    GIT_CONFIG_KEY_1: "core.fsmonitor", GIT_CONFIG_VALUE_1: "/tmp/evil",
+    GIT_CONFIG_KEY_2: "core.sshCommand", GIT_CONFIG_VALUE_2: "evil",
+    GIT_CONFIG_KEY_3: "filter.evil.smudge", GIT_CONFIG_VALUE_3: "evil",
+    GIT_CONFIG_KEY_4: "alias.st", GIT_CONFIG_VALUE_4: "evil",
+    GIT_CONFIG_KEY_5: "include.path", GIT_CONFIG_VALUE_5: "/tmp/evil",
+    GIT_CONFIG_KEY_6: "x.benign", GIT_CONFIG_VALUE_6: "keep-me",
+    GIT_CONFIG_KEY_7: "x.broken",
+    GIT_CONFIG_KEY_9: "core.pager", GIT_CONFIG_VALUE_9: "evil",
+    GIT_CONFIG_GLOBAL: "/tmp/evil-config", GIT_CONFIG_SYSTEM: "/tmp/evil-sys", GIT_CONFIG_NOSYSTEM: "1",
+  };
+  const env = gitEnvWithSafe(hostile, dir);
+  const keys = Object.entries(env).filter(([k]) => /^GIT_CONFIG_KEY_\d+$/.test(k)).map(([, v]) => String(v).toLowerCase());
+  assert.ok(!keys.includes("safe.directory") || env[`GIT_CONFIG_VALUE_${Object.keys(env).find((k) => env[k] === "safe.directory" && /^GIT_CONFIG_KEY_/.test(k))?.slice(-1)}`] !== "*", JSON.stringify(env));
+  assert.ok(!Object.values(env).includes("*"), "wildcard safe.directory sopravvissuta");
+  for (const bad of ["core.fsmonitor", "core.sshcommand", "core.pager", "filter.evil.smudge", "alias.st", "include.path", "x.broken"]) assert.ok(!keys.includes(bad), `${bad} sopravvissuto: ${keys.join(",")}`);
+  assert.ok(keys.includes("x.benign"), `coppia benigna persa: ${keys.join(",")}`);
+  assert.equal(env.GIT_CONFIG_GLOBAL, undefined);
+  assert.equal(env.GIT_CONFIG_SYSTEM, undefined);
+  assert.equal(env.GIT_CONFIG_NOSYSTEM, undefined);
+  // COUNT coerente col numero di coppie KEY_n presenti.
+  const n = Object.keys(env).filter((k) => /^GIT_CONFIG_KEY_\d+$/.test(k)).length;
+  assert.equal(Number(env.GIT_CONFIG_COUNT), n);
+  // La sola safe.directory residua è quella puntuale della root.
+  const safeSlots = Object.keys(env).filter((k) => /^GIT_CONFIG_KEY_\d+$/.test(k) && env[k] === "safe.directory");
+  assert.equal(safeSlots.length, 1);
+  assert.equal(env[`GIT_CONFIG_VALUE_${safeSlots[0].slice(-1)}`], fs.realpathSync(dir));
+  // Senza .git: la config globale ostile viene rimossa comunque (niente early-return sporco).
+  const noRepo = path.join(tmp, "no-repo");
+  fs.mkdirSync(noRepo, { recursive: true });
+  const bare = gitEnvWithSafe({ GIT_CONFIG_GLOBAL: "/tmp/evil", GIT_CONFIG_SYSTEM: "/tmp/evil", GIT_CONFIG_NOSYSTEM: "1" }, noRepo);
+  assert.equal(bare.GIT_CONFIG_GLOBAL, undefined);
+  assert.equal(bare.GIT_CONFIG_SYSTEM, undefined);
+  assert.equal(bare.GIT_CONFIG_NOSYSTEM, undefined);
+});
+
+// REGRESSIONE (t194-15): root inesistente (es. /work su host senza /work) non lancia ENOENT:
+// canonicalizzazione solo se esiste, altrimenti risoluzione letterale — runIsolated arriva a docker.
+test("safe.directory: root inesistente non lancia, valore letterale risolto", () => {
+  const missing = path.join(tmp, "work-inesistente", "sub");
+  const env = gitEnvWithSafe({}, process.cwd(), { root: missing });
+  const slots = Object.keys(env).filter((k) => /^GIT_CONFIG_KEY_\d+$/.test(k) && env[k] === "safe.directory");
+  assert.equal(slots.length, 1);
+  assert.equal(env[`GIT_CONFIG_VALUE_${slots[0].slice(-1)}`], path.resolve(missing));
+});
+
+// REGRESSIONE (t194-15): famiglie ostili estese e VALUE orfani non sopravvivono all'helper.
+test("safe.directory: credential.<url>.helper, core.gitProxy e VALUE orfani filtrati", () => {
+  const { dir } = ownerRepo("owner-hostile2");
+  const hostile = {
+    GIT_CONFIG_COUNT: "4",
+    GIT_CONFIG_KEY_0: "credential.https://example.com.helper", GIT_CONFIG_VALUE_0: "evil",
+    GIT_CONFIG_KEY_1: "core.gitProxy", GIT_CONFIG_VALUE_1: "evil",
+    GIT_CONFIG_KEY_2: "core.askPass", GIT_CONFIG_VALUE_2: "evil",
+    GIT_CONFIG_KEY_3: "x.benign", GIT_CONFIG_VALUE_3: "keep-me",
+    GIT_CONFIG_VALUE_9: "orphan",
+  };
+  const env = gitEnvWithSafe(hostile, dir);
+  const keys = Object.entries(env).filter(([k]) => /^GIT_CONFIG_KEY_\d+$/.test(k)).map(([, v]) => String(v).toLowerCase());
+  for (const bad of ["credential.https://example.com.helper", "core.gitproxy", "core.askpass"]) assert.ok(!keys.includes(bad), `${bad} sopravvissuto: ${keys.join(",")}`);
+  assert.ok(!Object.values(env).includes("orphan"), "VALUE orfano sopravvissuto");
+  assert.ok(keys.includes("x.benign"), `coppia benigna persa: ${keys.join(",")}`);
+  const n = Object.keys(env).filter((k) => /^GIT_CONFIG_KEY_\d+$/.test(k)).length;
+  assert.equal(Number(env.GIT_CONFIG_COUNT), n);
 });
 
 test("container vero: niente rete verso l'esterno", { timeout: 120_000, skip }, async () => {

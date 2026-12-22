@@ -47,33 +47,56 @@ const inside = (child, parent) => child === parent || child.startsWith(parent + 
 
 // Eccezione puntuale safe.directory per i runner fresh (t194-3): HOME vuota/filtro
 // GIT_CONFIG_* eliminano safe.directory e git muore 128 «dubious ownership». L'helper
-// conserva tutte le coppie GIT_CONFIG_* esistenti, aggiunge safe.directory=<root canonica
-// esatta> al primo slot libero e neutralizza la config ereditata ostile (GIT_CONFIG_GLOBAL/
-// SYSTEM, GIT_CONFIG_NOSYSTEM escluso) prima della sola eccezione. Niente antenati generici,
-// wildcard o config globali reali. GIT_DIR fuori worktree: rifiutato (410), mai accesso.
+// neutralizza le sorgenti di config ereditate (GLOBAL/SYSTEM/NOSYSTEM sempre, anche senza
+// repo) e le coppie ostili (safe.directory ereditata, chiavi eseguibili filter/alias/
+// include/core.fsmonitor/sshCommand/hooksPath/pager, credential.helper) — le coppie benigne
+// complete sono conservate e ricompattate — poi aggiunge la sola safe.directory=<root
+// canonica esatta>. Niente antenati generici, wildcard o config globali reali.
+// GIT_DIR fuori worktree (realpath, fail-closed): rifiutato (410) prima di qualunque accesso.
+const HOSTILE_PAIR = /^(safe\.directory|core\.(fsmonitor|sshcommand|hookspath|pager|gitproxy|askpass|editor|worktree)|credential\..*\.helper|credential\.helper|filter\.|alias\.|include|seq.*\.editor|diff\.external|merge\..*\.(driver|recursive)|diff\..*\.(textconv|command))/;
+// Canonicalizza solo se il path esiste: root=/work su un host senza /work non deve lanciare
+// prima di docker (t194-15). Il fallback resta la risoluzione letterale, mai improvvisato.
+const canonPath = (p) => { const r = path.resolve(String(p)); try { return fs.realpathSync(r); } catch { return r; } };
 export function gitEnvWithSafe(env = {}, cwd, { root, allowGitDirOutside = false } = {}) {
   const out = { ...env };
-  const base = root ? fs.realpathSync(path.resolve(root)) : gitRootFor(cwd);
-  if (env.GIT_DIR && !allowGitDirOutside) {
-    const gd = path.resolve(cwd ?? process.cwd(), String(env.GIT_DIR));
-    let gdReal = gd;
-    try { gdReal = fs.realpathSync(gd); } catch {}
-    const workRoot = base ?? gitRootFor(cwd);
-    const ok = workRoot && (inside(gdReal, workRoot) || inside(gd, workRoot));
-    if (!ok) throw Object.assign(new Error(`GIT_DIR fuori worktree rifiutato: ${env.GIT_DIR}`), { code: 410 });
-  }
-  const target = root ?? base;
-  if (!target) return out;
-  const canon = root ? fs.realpathSync(path.resolve(root)) : target;
-  const count = Number.parseInt(String(out.GIT_CONFIG_COUNT ?? "0"), 10) || 0;
-  let slot = 0;
-  while (out[`GIT_CONFIG_KEY_${slot}`] !== undefined || out[`GIT_CONFIG_VALUE_${slot}`] !== undefined) slot++;
-  out[`GIT_CONFIG_KEY_${slot}`] = "safe.directory";
-  out[`GIT_CONFIG_VALUE_${slot}`] = canon;
-  out.GIT_CONFIG_COUNT = String(Math.max(count, slot + 1));
   delete out.GIT_CONFIG_GLOBAL;
   delete out.GIT_CONFIG_SYSTEM;
   delete out.GIT_CONFIG_NOSYSTEM;
+  const base = root ? canonPath(root) : gitRootFor(cwd);
+  if (env.GIT_DIR && !allowGitDirOutside) {
+    const workRoot = base ?? gitRootFor(cwd);
+    let ok = false;
+    try {
+      const gdReal = fs.realpathSync(path.resolve(cwd ?? process.cwd(), String(env.GIT_DIR)));
+      ok = Boolean(workRoot) && inside(gdReal, canonPath(workRoot));
+    } catch { ok = false; }
+    if (!ok) throw Object.assign(new Error(`GIT_DIR fuori worktree rifiutato: ${env.GIT_DIR}`), { code: 410 });
+  }
+  // Ricostruisce le coppie complete benigne in slot compatti: incomplete, ostili e VALUE
+  // orfani (senza KEY corrispondente) spariscono.
+  for (const k of Object.keys(out)) if (/^GIT_CONFIG_VALUE_\d+$/.test(k)) delete out[k];
+  const pairs = [];
+  for (const k of Object.keys(out)) {
+    const m = /^GIT_CONFIG_KEY_(\d+)$/.exec(k);
+    if (!m) continue;
+    const slot = m[1];
+    const valueKey = `GIT_CONFIG_VALUE_${slot}`;
+    const key = String(out[k]);
+    const value = env[valueKey];
+    delete out[k];
+    delete out[valueKey];
+    if (value === undefined) continue;
+    if (HOSTILE_PAIR.test(key.trim().toLowerCase())) continue;
+    pairs.push([key, String(value)]);
+  }
+  delete out.GIT_CONFIG_COUNT;
+  pairs.forEach(([key, value], i) => { out[`GIT_CONFIG_KEY_${i}`] = key; out[`GIT_CONFIG_VALUE_${i}`] = value; });
+  const target = root ?? base;
+  if (!target) { out.GIT_CONFIG_COUNT = String(pairs.length); return out; }
+  const canon = root ? canonPath(root) : target;
+  out[`GIT_CONFIG_KEY_${pairs.length}`] = "safe.directory";
+  out[`GIT_CONFIG_VALUE_${pairs.length}`] = canon;
+  out.GIT_CONFIG_COUNT = String(pairs.length + 1);
   return out;
 }
 

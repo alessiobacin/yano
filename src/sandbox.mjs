@@ -7,7 +7,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { run } from "./child.mjs";
 import { ENGINE_ROOT, baseTag, buildArgs } from "./imagetag.mjs";
-import { gitEnvWithSafe, gitRootFor } from "./git.mjs";
+import { gitEnvWithSafe } from "./git.mjs";
 
 const MAX = 64 * 1024 * 1024;
 // L'ambiente del Mac non serve dentro: PATH, HOME e TMPDIR li decide il container.
