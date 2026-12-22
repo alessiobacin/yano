@@ -12,7 +12,8 @@
   },
   "scripts": {
     "test": "node --import ./test/scrub-env.mjs --test --test-force-exit --test-timeout=60000 --test-concurrency=6 test/*.test.mjs",
-    "bootstrap": "node bin/gen-bootstrap.mjs"
+    "bootstrap": "node bin/gen-bootstrap.mjs",
+    "test:vault-e2e": "E2E_STRICT=1 node --import ./test/scrub-env.mjs --test --test-force-exit --test-timeout=900000 test/box-real.test.mjs"
   },
   "dependencies": {
     "@dietrichgebert/ponytail": "5.3.3",

@@ -134,7 +134,8 @@ const timeout = (ms) => AbortSignal.timeout(ms);
 // Le scritture restano in coda (si ritentano) e le letture rispondono subito vuote, senza attendere ogni volta il timeout.
 export const BREAKER_FAILS = 3;
 export const BREAKER_MS = 10 * 60_000;
-const breaker = { fails: 0, until: 0 };
+export const BREAKER_PROBE_MS = 60_000;
+const breaker = { fails: 0, until: 0, probing: false };
 const breakerOn = () => process.env.YANO_MEMORY_BREAKER !== "off";
 export const breakerState = () => ({ ...breaker, open: Date.now() < breaker.until });
 export const breakerReset = () => { breaker.fails = 0; breaker.until = 0; };
@@ -149,7 +150,29 @@ async function http(method, url, body, timeoutMs = 3000) {
   }
   const key = team || apiKey();
   const probe = /\/health$|\/profile$/.test(url);
-  if (!probe && breakerOn() && Date.now() < breaker.until) return { ok: false, status: 0, data: {}, error: "rete: servizio fermo (interruttore aperto)" };
+  if (!probe && breakerOn() && Date.now() < breaker.until) {
+    // Half-open: uno solo fra le chiamate reali prova la strada dopo BREAKER_MS/10, così un om
+    // tornato su viene scoperto entro un minuto invece di restare "fermo" per 10 minuti.
+    if (!breaker.probing && Date.now() >= breaker.until - BREAKER_MS + BREAKER_PROBE_MS) {
+      breaker.probing = true;
+      try {
+        const res = await fetch(url, {
+          method,
+          headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: timeout(Math.min(timeoutMs, 5000)),
+        });
+        const raw = await res.text();
+        let data = {};
+        try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
+        if (res.ok) { breaker.fails = 0; breaker.until = 0; return { ok: true, status: res.status, data }; }
+        return { ok: false, status: res.status, data, error: `HTTP ${res.status}` };
+      } catch {
+        return { ok: false, status: 0, data: {}, error: "rete: servizio fermo (interruttore aperto)" };
+      } finally { breaker.probing = false; }
+    }
+    return { ok: false, status: 0, data: {}, error: "rete: servizio fermo (interruttore aperto)" };
+  }
   try {
     const res = await fetch(url, {
       method,

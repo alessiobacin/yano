@@ -21,6 +21,9 @@ import * as notify from "../src/notify.mjs";
 import * as whatsapp from "../src/whatsapp.mjs";
 import * as mcp from "../src/mcp.mjs";
 import * as pendingApi from "../src/pending.mjs";
+import * as supervisionApi from "../src/supervision.mjs";
+import * as mcptoolsApi from "../src/mcptools.mjs";
+import * as apitoolsApi from "../src/apitools.mjs";
 import * as statuspage from "../src/statuspage.mjs";
 import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
@@ -59,6 +62,7 @@ yano release                 versione di ogni ambiente, app per app
 yano release approve <task>  promuove in production la versione provata in staging
 yano release reject <task> --note "…"   rimanda indietro il lavoro (la produzione non si tocca)
 yano release rollback <app> [--to <backup>]   riporta production all'ultimo backup (o a quello indicato)
+yano gc [--apply] [--keep-hours N]   toglie i worktree dei task annullati/conclusi (prova se manca --apply; i rami restano)
 yano queue [list] [--all]    coda dei task: cosa aspetta di partire (--all: anche le concluse)
 yano chat send "testo" | read [--after N] [--wait S] [--json]   parla con l'orchestratore e legge le sue risposte
 yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--dev veloce|medio|approfondito] [--design '<json>'] [--replaces qN]
@@ -148,11 +152,11 @@ yano projects                cartelle che l'orchestratore può leggere (yano pro
 yano vault list              nomi, destinazioni, usabilità e team autorizzati
 yano vault edit <nome> [opzioni] [--password-stdin]   modifica destinazione o credenziale
 yano vault rm <nome>         elimina
-yano vault allow <team|team/ruolo> <segreto…|*>  concede (crea il token se manca; un segreto
+yano vault allow <team>/<agente> <segreto…|*>  concede (crea il token se manca; un segreto
                                              mcp.agentOnly va solo a team/ruolo)
-yano vault deny <team|team/ruolo> <segreto…|*>   revoca
+yano vault deny <team>/<agente> <segreto…|*>   revoca
 yano vault web <team> on|off                 concede o nega il login web
-yano vault token <team|team/ruolo> | --host | --rotate  mostra una volta il token del container
+yano vault token <team>/<agente> | --host | --rotate  mostra una volta il token del container
 yano vault hostkey add <host[:porta]>        host key da stdin (formato known_hosts)
 yano server add <nome> [--host …] [--user …] [--auth key|password] [--key-file …] [--sudo password|nopasswd]
                              prepara il server per gli agenti: utente deploy, chiave, sudo chiuso
@@ -166,6 +170,9 @@ yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
 yano mcp key add <nome> [--team <team>] | yano mcp key rm <nome>
 yano code-mcp                server MCP stdio del grafo del codice (omni-memory, sola lettura)
 yano pending [--json] [--telegram]   cosa aspetta te, con il comando da lanciare
+yano supervisione [--json]           situazione dei team in una riga, con blocchi e cause (senza modello)
+yano api add <segreto> <openapi.json> [--team t] | list [--team t] [--json] | search <testo> [--team t] [--limit n]   API come catalogo per gli agenti (specifica OpenAPI 3 in JSON)
+yano mcptools [--json] [--since ore] modalità MCP e profili per agente, uso degli strumenti MCP (default ultime 24 ore)
 yano page                    pagina di stato: accesa/spenta, indirizzo, chiavi
 yano page key add <nome> | yano page key rm <nome>
 yano page serve [--port N] [--host 127.0.0.1]   primo piano (QA e prove)
@@ -463,6 +470,21 @@ async function down() {
   await health.stopVault();
   spawnSync("docker", ["stop", "yano-mqtt"]);
   console.log("yano fermato. Le tab dei task in corso restano; `yano close <task>` a motore attivo le chiude.");
+}
+
+// Pulizia dei worktree dei task conclusi: `yano gc` mostra cosa toglierebbe, `yano gc --apply` lo toglie.
+async function gcCommand(...args) {
+  const { gcTeam, DEFAULT_KEEP_HOURS } = await import("../src/gc.mjs");
+  const apply = args.includes("--apply");
+  const i = args.indexOf("--keep-hours");
+  const keepHours = i >= 0 ? Number(args[i + 1]) : DEFAULT_KEEP_HOURS;
+  if (!Number.isFinite(keepHours) || keepHours < 0) throw new Error("--keep-hours vuole un numero di ore (0 o più)");
+  const tasks = await engine({ op: "status" }, { print: false });
+  for (const team of box.boxTeams()) {
+    const r = await gcTeam({ team, tasks, apply, keepHours, log: console.log });
+    console.log(`${team}: ${r.plan.remove.length} da togliere, ${r.plan.keep.length} restano${apply ? `, tolti ${r.removed.length}` : " (prova: aggiungi --apply)"}`);
+    for (const x of r.plan.remove) console.log(`  ${x.name} (${x.status})`);
+  }
 }
 
 async function engine(msg, { print = true, timeout } = {}) {
@@ -1505,6 +1527,7 @@ function projectsCommand(sub, ...rest) {
 }
 
 async function vaultCommand(sub, ...rest) {
+  if (sub === "--help" || sub === "-h" || rest.includes("--help") || rest.includes("-h")) { console.log(USAGE); return; }
   if (sub === "init") {
     const pass = rest.includes("--passphrase") ? await readSecret("Passphrase della cassaforte (non viene mostrata)") : undefined;
     const r = vault.init({ secret: pass });
@@ -1518,8 +1541,9 @@ async function vaultCommand(sub, ...rest) {
     console.log(`permessi: ${path.join(vault.dir, "policy.json")}`);
     if (!vault.initialized()) return;
     const policy = vault.loadPolicy(vault.dir);
-    for (const [team, rules] of Object.entries(policy.teams)) console.log(`  ${team.padEnd(16)} segreti: ${rules.secrets.join(", ") || "-"}${rules.web ? " · login web" : ""}`);
-    if (policy.orchestrator) console.log(`  ${"orchestrator".padEnd(16)} segreti: ${policy.orchestrator.secrets.join(", ") || "-"} (niente web)`);
+    for (const warning of vault.legacyWarnings(policy)) console.log(`  attenzione: ${warning}`);
+    for (const [agent, rules] of Object.entries(policy.agents)) console.log(`  ${agent.padEnd(24)} segreti: ${rules.secrets.join(", ") || "-"}${rules.web ? " · login web" : ""}`);
+    if (policy.orchestrator) console.log(`  ${"orchestrator".padEnd(24)} segreti: ${policy.orchestrator.secrets.join(", ") || "-"} (niente web)`);
     return;
   }
   if (sub === "add") {
@@ -1529,7 +1553,7 @@ async function vaultCommand(sub, ...rest) {
     const def = await secretDef(f);
     await vault.checkApiTarget(name, def);
     vault.addSecret(name, def);
-    console.log(`${name} salvato. Concedilo a un team: yano vault allow <team> ${name}`);
+    console.log(`${name} salvato. Concedilo a un agente: yano vault allow <team>/<agente> ${name}`);
     return;
   }
   if (sub === "use") {
@@ -1552,7 +1576,7 @@ async function vaultCommand(sub, ...rest) {
   if (sub === "list") {
     const items = vault.list();
     if (!items.length) return console.log("nessun segreto: yano vault add <nome>");
-    for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(7)} ${s.target.padEnd(38)} agents: ${s.agents ? "sì" : "no"}   team: ${s.teams.join(", ") || "-"}${s.roles?.length ? `   ruoli: ${s.roles.join(", ")}` : ""}${s.agentOnly ? "   (solo ruoli)" : ""}`);
+    for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(7)} ${s.target.padEnd(38)} agents: ${s.agents ? "sì" : "no"}   usata da: ${s.usedBy.join(", ") || "-"}${s.agentOnly ? "   (solo per nome)" : ""}`);
     console.log(`\nCassaforte: ${vault.home} (i valori non vengono mai mostrati)`);
     return;
   }
@@ -1609,34 +1633,12 @@ async function vaultCommand(sub, ...rest) {
   }
   if (sub === "allow" || sub === "deny") {
     const [who, ...names] = rest;
-    if (!who || !names.length) throw new Error(`uso: yano vault ${sub} <team|team/ruolo> <segreto…|*>`);
+    if (!who || !names.length) throw new Error(`uso: yano vault ${sub} <team>/<agente> <segreto…|*>`);
     const items = vault.list();
     const existing = new Set(items.map((s) => s.name));
     for (const name of names) if (name !== "*" && !existing.has(name)) throw new Error(`segreto sconosciuto: ${name} (yano vault list)`);
-    const agentOnly = new Set(items.filter((s) => s.agentOnly).map((s) => s.name));
-    const [maybeTeam, role] = who.split("/");
-    // Permesso al singolo ruolo: è l'unico che apre un segreto riservato agli agenti.
-    if (role) {
-      const agent = roleOrThrow(maybeTeam, role);
-      if (sub === "allow") {
-        const policy = vault.grantAgent(vault.dir, agent, names);
-        console.log(`${agent}: ${policy.agents[agent].secrets.join(", ")}`);
-        if (!vault.agentToken(vault.dir, agent)) {
-          const { token } = vault.addAgentToken(vault.dir, agent);
-          console.log(`token di ${agent} (mostrato una volta, va al suo processo):\n\n  ${token}\n`);
-          console.log("Riavvia l'agente perché lo riceva (yano down e up).");
-        } else console.log("Il processo dell'agente riceve il permesso al prossimo avvio.");
-      } else {
-        const policy = vault.revokeAgent(vault.dir, agent, names);
-        console.log(`${agent}: ${policy.agents?.[agent]?.secrets.join(", ") || "-"}`);
-      }
-      return;
-    }
-    const team = teamOrThrow(who);
-    // Il team intero non apre un segreto riservato: serve il ruolo esplicito.
-    if (sub === "allow") for (const name of names) if (agentOnly.has(name)) throw new Error(`${name} è riservato ai singoli ruoli: yano vault allow ${team}/<ruolo> ${name}`);
-    // L'orchestratore ha permessi propri, non quelli di un team.
-    if (team === "orchestrator") {
+    // L'orchestratore resta un'identità speciale, sul Mac: permessi propri.
+    if (who === "orchestrator") {
       if (sub === "allow") {
         const policy = vault.grantOrchestrator(vault.dir, names);
         console.log(`orchestrator: ${policy.orchestrator.secrets.join(", ")}`);
@@ -1650,25 +1652,32 @@ async function vaultCommand(sub, ...rest) {
       }
       return;
     }
+    // Nessun permesso all'intero team: solo la coppia <team>/<agente>.
+    if (!who.includes("/")) throw new Error(`il permesso è dell'agente: usa yano vault ${sub} ${who}/<agente> ${names.join(" ")}`);
+    const [maybeTeam, role] = who.split("/");
+    const agent = roleOrThrow(maybeTeam, role);
     if (sub === "allow") {
-      const policy = vault.grant(vault.dir, team, names);
-      console.log(`${team}: ${policy.teams[team].secrets.join(", ")}`);
-      if (!vault.agentToken(vault.dir, team)) {
-        const { token } = vault.addTeamToken(vault.dir, team);
-        console.log(`token del team ${team} (mostrato una volta, finisce nel container da solo):\n\n  ${token}\n`);
-        console.log("Riavvia il container del team (yano down e up) perché lo riceva.");
-      } else console.log("Il container riceve il permesso al prossimo avvio.");
+      const policy = vault.grant(vault.dir, agent, names);
+      console.log(`${agent}: ${policy.agents[agent].secrets.join(", ")}`);
+      if (!vault.agentToken(vault.dir, agent)) {
+        const { token } = vault.addAgentToken(vault.dir, agent);
+        console.log(`token di ${agent} (mostrato una volta, va al suo processo):\n\n  ${token}\n`);
+        console.log("Riavvia l'agente perché lo riceva (yano down e up).");
+      } else console.log("L'agente riceve il permesso al prossimo avvio.");
     } else {
-      const policy = vault.revoke(vault.dir, team, names);
-      console.log(`${team}: ${policy.teams[team]?.secrets.join(", ") || "-"}`);
+      const policy = vault.revoke(vault.dir, agent, names);
+      console.log(`${agent}: ${policy.agents?.[agent]?.secrets.join(", ") || "-"}`);
     }
     return;
   }
   if (sub === "web") {
-    const [team, value] = rest;
-    if (!/^(on|off)$/.test(value ?? "")) throw new Error("uso: yano vault web <team> on|off");
-    vault.setWeb(vault.dir, teamOrThrow(team), value === "on");
-    console.log(`${team}: login web ${value === "on" ? "concesso" : "negato"}`);
+    const [who, value] = rest;
+    if (!/^(on|off)$/.test(value ?? "")) throw new Error("uso: yano vault web <team>/<agente> on|off");
+    if (!who?.includes("/")) throw new Error("il login web si concede all'agente: yano vault web <team>/<agente> on|off");
+    const [maybeTeam, role] = who.split("/");
+    const agent = roleOrThrow(maybeTeam, role);
+    vault.setWeb(vault.dir, agent, value === "on");
+    console.log(`${agent}: login web ${value === "on" ? "concesso" : "negato"}`);
     return;
   }
   if (sub === "token") {
@@ -1682,7 +1691,7 @@ async function vaultCommand(sub, ...rest) {
     }
     const f = { rotate: flags.includes("--rotate") };
     const who = rest.find((a) => !a.startsWith("--"));
-    // Token del singolo ruolo: identità diversa da quella del team.
+    // Token della coppia <team>/<agente>: è l'identità che il broker usa per i permessi.
     const [maybeTeam, role] = String(who ?? "").split("/");
     if (role) {
       const agent = roleOrThrow(maybeTeam, role);
@@ -1698,10 +1707,7 @@ async function vaultCommand(sub, ...rest) {
       console.log(`token dell'orchestratore (mostrato una volta sola):\n\n  ${token}\n\nRiavvia l'orchestratore (yano down e up).`);
       return;
     }
-    if (vault.agentToken(vault.dir, team) && !f.rotate) throw new Error(`il token di ${team} esiste già: per cambiarlo usa --rotate (il container va riavviato)`);
-    const { token } = vault.addTeamToken(vault.dir, team);
-    console.log(`token di ${team} (mostrato una volta sola):\n\n  ${token}\n\nRiavvia il container del team (yano down e up).`);
-    return;
+    throw new Error("il token è dell'agente: yano vault token <team>/<agente>");
   }
   if (sub === "hostkey") {
     if (rest[0] !== "add" || !rest[1]) throw new Error("uso: ssh-keyscan -p 22 host | yano vault hostkey add <host[:porta]>");
@@ -1807,6 +1813,64 @@ function pageArgs(list) {
   const port = values["--port"] === undefined ? statuspage.PORT : Number(values["--port"]);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("porta non valida");
   return { port, host: values["--host"] };
+}
+
+function apiCommand(...rest) {
+  const { values, positional } = splitArgs(rest, SPECS.api);
+  const [sub, a, b] = positional;
+  const team = values["--team"] ?? "dev";
+  if (!existsTeam(team)) throw new Error(`team sconosciuto: ${team}`);
+  const dir = path.join(teamDir(team), "apis");
+  if (sub === "add") {
+    if (!a || !b) throw new Error("uso: yano api add <segreto> <openapi.json> [--team t]");
+    if (!/^[A-Za-z0-9_-]+$/.test(a)) throw new Error("il nome del segreto ha solo lettere, cifre, - e _");
+    const spec = JSON.parse(fs.readFileSync(b, "utf8"));
+    const { ops, hash } = apitoolsApi.operationsFrom(spec, a);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${a}.json`), JSON.stringify(spec));
+    console.log(`${a}: ${ops.length} operazioni (impronta ${hash}) in ${path.join(dir, a + ".json")}\nIl segreto "${a}" deve esistere in cassaforte, di tipo api e concesso al team (yano server).`);
+    return;
+  }
+  const cat = apitoolsApi.loadCatalog(dir);
+  if (sub === "list") {
+    if (values["--json"]) return console.log(JSON.stringify({ team, apis: cat.bySecret, problems: cat.problems }, null, 2));
+    for (const [k, v] of Object.entries(cat.bySecret)) console.log(`  ${k.padEnd(20)} ${String(v.operations).padStart(5)} operazioni  ${v.hash}`);
+    for (const p of cat.problems) console.log(`  ! ${p}`);
+    if (!Object.keys(cat.bySecret).length) console.log(`Nessuna API nel team ${team}. Aggiungi: yano api add <segreto> <openapi.json>`);
+    return;
+  }
+  if (sub === "search") {
+    if (!a) throw new Error("uso: yano api search <testo> [--team t] [--limit n]");
+    const hits = apitoolsApi.search(cat.ops, a, { limit: Number(values["--limit"] ?? 5) });
+    return console.log(hits.length ? hits.map(apitoolsApi.line).join("\n") : "Nessuna operazione trovata.");
+  }
+  throw new Error("uso: yano api add|list|search");
+}
+
+function mcptoolsCommand(...rest) {
+  const { values } = splitArgs(rest, SPECS.mcptools);
+  const hours = Number(values["--since"] ?? 24);
+  if (!Number.isFinite(hours) || hours <= 0) throw new Error("--since: un numero di ore maggiore di zero");
+  const agents = [];
+  for (const team of listTeams().map((t) => t.name)) {
+    for (const [role, a] of Object.entries(loadTeam(team).agents ?? {})) {
+      const policy = mcptoolsApi.normalizePolicy(a.mcpPolicy);
+      agents.push({ agent: `${team}/${role}`, mode: mcptoolsApi.normalizeMode(a.mcpMode ?? process.env.YANO_MCP_MODE), servers: Object.keys(a.mcp ?? {}), policy: policy ? { allow: policy.allow.length, deny: policy.deny.length, approve: policy.approve.length } : null });
+    }
+  }
+  const usage = mcptoolsApi.summarize(mcptoolsApi.readUsage(mcptoolsApi.USAGE_FILE(HOME), { since: Date.now() - hours * 3_600_000 }));
+  if (values["--json"]) return console.log(JSON.stringify({ since: `${hours}h`, note: "token = stima locale (caratteri/4), non token fatturati", agents, usage }, null, 2));
+  console.log("Agenti con MCP (modalità: classic = tutti gli schemi nel prompt, progressive = tool_search, code = codemode)");
+  for (const a of agents.filter((x) => x.servers.length)) console.log(`  ${a.agent.padEnd(28)} ${a.mode.padEnd(12)} ${a.servers.join(", ")}${a.policy ? `  profilo: consentiti ${a.policy.allow}, vietati ${a.policy.deny}, con approvazione ${a.policy.approve}` : ""}`);
+  console.log(`\nUso nelle ultime ${hours} ore: ${usage.calls} chiamate, ~${usage.tokensEst} token restituiti al modello (stima locale)`);
+  for (const [k, v] of Object.entries(usage.byServer)) console.log(`  server ${k.padEnd(16)} ${String(v.calls).padStart(5)} chiamate  ${v.errors} errori  ${v.denied} negate  ${v.avgMs} ms medi  ~${v.tokensEst} token`);
+  for (const [k, v] of Object.entries(usage.byAgent)) console.log(`  agente ${k.padEnd(18)} ${String(v.calls).padStart(5)} chiamate  ${v.viaCode} da codemode  ~${v.tokensEst} token`);
+}
+
+function supervisioneCommand(...rest) {
+  const { values } = splitArgs(rest, SPECS.supervisione);
+  const d = supervisionApi.digest(supervisionApi.loadTasks(), { now: Date.now() });
+  console.log(values["--json"] ? JSON.stringify(d, null, 2) : supervisionApi.render(d));
 }
 
 function pendingCommand(...rest) {
@@ -1999,6 +2063,9 @@ try {
   else if (cmd === "parity") await parityCommand(...args);
   else if (cmd === "mcp") mcpCommand(...args);
   else if (cmd === "pending") await pendingCommand(...args);
+  else if (cmd === "supervisione") supervisioneCommand(...args);
+  else if (cmd === "mcptools") mcptoolsCommand(...args);
+  else if (cmd === "api") apiCommand(...args);
   else if (cmd === "page") await pageCommand(...args);
   else if (cmd === "memory") await memoryCommand(...args);
   else if (cmd === "code-mcp") startCodeMcp();
@@ -2014,6 +2081,7 @@ try {
   else if (cmd === "model") await modelCommand(...args);
   else if (cmd === "shots") console.log(shots(...args).join("\n"));
   else if (cmd === "limits") await limitsCommand(...args);
+  else if (cmd === "gc") await gcCommand(...args);
   else if (cmd === "status") await engine({ op: "status", taskId: a });
   else if (cmd === "queue") await queueCommand(...args);
   else if (cmd === "chat") await chatCommand(...args);

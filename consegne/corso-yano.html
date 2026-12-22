@@ -1,0 +1,897 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%231d4ed8%27/%3E%3Cpath d=%27M9 8l5 7 5-7h4l-7 10v6h-4v-6L5 8z%27 fill=%27white%27/%3E%3C/svg%3E">
+<title>Corso yano — dal primo avvio all'uso avanzato</title>
+<style>
+:root{--bg:#f4f1ea;--paper:#fffdf8;--ink:#1c1917;--mut:#57534e;--line:#d6d0c4;--acc:#1d4ed8;--ok:#15803d;--warn:#b45309;--bad:#b91c1c;--code:#1c1917;--cbg:#292524}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+a{color:var(--acc)}
+header{position:sticky;top:0;z-index:20;background:var(--paper);border-bottom:1px solid var(--line)}
+.bar{max-width:920px;margin:0 auto;padding:8px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bar b{font-size:15px}
+.prog{flex:1 1 120px;height:10px;background:#e7e5e4;border:1px solid var(--line);border-radius:99px;overflow:hidden;min-width:90px}
+.prog i{display:block;height:100%;background:var(--acc);width:0%}
+button{font:inherit;font-weight:600;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:10px 14px;cursor:pointer;min-height:44px}
+button:hover{border-color:var(--acc)}
+button.primary{background:var(--acc);color:#fff;border-color:var(--acc)}
+button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+main{max-width:920px;margin:0 auto;padding:16px 12px 170px}
+section.slide{display:none;background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:22px 18px;min-height:60vh}
+section.slide.on{display:block}
+.kick{font-size:13px;color:var(--warn);font-weight:700;margin:0 0 4px}
+h1{font-size:30px;line-height:1.15;margin:6px 0 10px}
+h2{font-size:24px;line-height:1.2;margin:4px 0 12px}
+h3{font-size:17px;margin:18px 0 6px}
+p,li{max-width:68ch}
+.mut{color:var(--mut)}
+pre.cmd{background:var(--cbg);color:#f5f5f4;border-radius:10px;padding:12px;overflow-x:auto;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre}
+pre.cmd code{white-space:pre}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.box{border:1px solid var(--line);border-radius:10px;padding:12px;margin:12px 0;background:#fff}
+.exp{border-left:5px solid var(--ok)}
+.ex{border-left:5px solid var(--warn)}
+.out{border-left:5px solid var(--acc)}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{border:1px solid var(--line);padding:8px;text-align:left;vertical-align:top}
+th{background:#fafaf9}
+nav.dots{max-width:920px;margin:0 auto;padding:8px 12px;display:flex;gap:6px;flex-wrap:wrap}
+nav.dots a{font-size:13px;padding:10px 14px;border:1px solid var(--line);border-radius:99px;background:#fff;text-decoration:none;color:var(--ink);min-height:44px;display:inline-flex;align-items:center}
+nav.dots a[aria-current="true"]{background:var(--ink);color:#fff}
+.toc li{margin:6px 0}
+footer{position:fixed;left:0;right:0;bottom:0;background:var(--paper);border-top:1px solid var(--line);z-index:30}
+footbar{position:fixed;left:0;right:0;bottom:0;background:var(--paper);border-top:1px solid var(--line);z-index:20}
+.footin{max-width:920px;margin:0 auto;padding:8px 12px;display:flex;gap:8px;align-items:center}
+.footin .where{flex:1;text-align:center;font-size:13px;color:var(--mut)}
+kbd{background:#e7e5e4;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;font-family:inherit}
+.small{font-size:13px}
+@media (max-width:640px){h1{font-size:24px}h2{font-size:20px}section.slide{padding:16px 12px}nav.dots{display:none}nav.dots.open{display:flex;max-height:46vh;overflow-y:auto}}
+@media (prefers-color-scheme:dark){
+:root{--bg:#1c1917;--paper:#292524;--ink:#f5f5f4;--mut:#d6d3d1;--line:#57534e;--cbg:#0c0a09}
+button{background:#44403c;color:#f5f5f4}.box{background:#1c1917}th{background:#44403c}nav.dots a{background:#44403c;color:#f5f5f4}}
+</style>
+</head>
+<body>
+<header>
+<div class="bar"><b>Corso yano</b><span class="prog" aria-hidden="true"><i id="pfill"></i></span><span id="pcount" class="small mut">0/0</span>
+<button id="btoc" type="button">Indice</button><button id="btoggle" type="button" aria-expanded="false" aria-controls="dots">Moduli</button><button id="bprev" type="button">← Indietro</button><button id="bnext" type="button" class="primary">Avanti →</button></div>
+<nav class="dots" id="dots" aria-label="Moduli"></nav>
+</header>
+<main id="main">
+<section class="slide" data-mod="Copertina">
+<p class="kick">Corso completo · slide HTML · funziona offline</p>
+<h1>Imparare a usare yano</h1>
+<p>Dal primo avvio all'uso avanzato: concetti, installazione, configurazione, primo task, intervista, playbook, team, segreti e server, deploy e ambienti, sicurezza, contesto e costi, remediation, refactoring, avvisi e task ricorrenti, import team, risoluzione problemi, riferimento comandi.</p>
+<p>Navigazione: <kbd>→</kbd> / <kbd>←</kbd> oppure <kbd>Spazio</kbd>, pulsanti in basso, tocchi sullo smartphone. L'indice è in alto: «Indice». L'avanzamento è salvato nel browser (<code>localStorage</code>): chiudi e riapri, ritrovi il punto.</p>
+<div class="box exp"><b>Come usare le slide.</b> Ogni slide ha <b>un solo comando pronto da copiare</b> (pulsante «Copia comando»). Tutti i comandi di prova sono verificati e sicuri: cartella e home temporanee (<code>/work/tmp/t166/…</code> nelle prove del corso; nel tuo computer usa una cartella di prova), segreti finti, nessun host reale. Dove un comando chiede un valore di nascosto, la slide lo dice e mostra l'alternativa con pipe.</div>
+<p class="mut small">Nessun segreto vero, nessun indirizzo reale in questo corso. I nomi finti (es. <code>server.example.com</code>, <code>PROVA_SSH</code>) servono solo per provare in sicurezza.</p>
+</section>
+
+<section class="slide" data-mod="Indice">
+<p class="kick">Mappa</p><h2>Indice dei moduli</h2>
+<p class="mut small">Apri un modulo:</p><div id="toclist"></div>
+<p class="mut">Scegli un modulo qui sopra, oppure usa Avanti/Indietro. Ogni modulo ha esempi, comando sicuro, risultato atteso ed esercizio.</p>
+</section>
+
+<section class="slide" data-mod="1 · Concetti">
+<p class="kick">Modulo 1 · Concetti</p><h2>Cos'è yano: motore, team, task, passi</h2>
+<p>yano è un orchestratore sul tuo Mac (o sulla tua macchina): un <b>motore</b> unico decide chi lavora, con quali limiti di token e di tempo. I <b>team</b> sono gruppi di agenti con ruoli (es. <code>dev</code>: cto, backend, frontend, reviewer, qa, security). Ogni lavoro è un <b>task</b> dentro un progetto; ogni task segue un <b>playbook</b>: una sequenza di <b>passi</b> (piano → backend/frontend → controlli → merge). Gli agenti girano in container isolati: non leggono i tuoi segreti, li usano tramite un intermediario (il <i>broker</i>).</p>
+<pre class="cmd"><code>node bin/yano.mjs team</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Elenco dei team installati con agenti e playbook, es.:
+<pre class="cmd">dev                              6 agenti — repo
+    playbook: feature
+remediation                      3 agenti, su richiesta, importato — repo
+    playbook: incident
+team-and-agent-builder           5 agenti, su richiesta — repo
+    playbook: build</pre>
+(Verificato in home finta: `YANO_HOME=/work/tmp/t166/prova-home`.)</div>
+<div class="box ex"><b>Esercizio.</b> Ripeti il comando e annota: quanti agenti ha <code>dev</code>? Quale playbook usa <code>remediation</code>? Prova anche <code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs team list teams/dev</code>: il team è «✓ dev — 6 agenti».</div>
+</section>
+
+<section class="slide" data-mod="1 · Concetti">
+<p class="kick">Modulo 1 · Concetti</p><h2>Chi fa cosa: orchestratore, manager, agenti</h2>
+<p>L'<b>orchestratore</b> (ruolo <code>orchestrator</code>) riceve la tua richiesta in chat e la trasforma in task. Il <b>manager</b> di team (<code>cto</code> in dev) pianifica e passa il lavoro ai ruoli. <b>Worker</b> (backend, frontend, reviewer, qa, security) eseguono i passi. I <b>controllori</b> sono modelli più forti che correggono gli <b>autori</b>: se il modello di un ruolo è in conflitto con il suo controllore, il task si ferma e chiede un cambio esplicito (<code>yano model task</code>). L'<b>advisor</b> entra quando un task non si chiude.</p>
+<pre class="cmd"><code>node bin/yano.mjs model</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Output di esempio troncato; valori non verificati in questa slide. Livelli e modelli per team, es. (valori di partenza, nessun file):
+<pre class="cmd">livelli: valori di partenza, nessun file
+  orchestrator …
+  manager      …
+  workers      … (controllori), … (autori)
+  advisor      …
+team dev:
+  cto          manager   …
+  backend      worker    …
+  frontend     worker    …</pre>
+</div>
+<div class="box ex"><b>Esercizio.</b> Trova nella lista il ruolo <code>frontend</code> del team <code>dev</code> e il modello assegnato. Se hai già configurato modelli veri, i nomi saranno i tuoi: l'esercizio è leggere la tabella, non cambiare nulla.</div>
+</section>
+
+<section class="slide" data-mod="2 · Installazione">
+<p class="kick">Modulo 2 · Installazione</p><h2>Requisiti: cosa serve sul sistema</h2>
+<p>Prima di installare pacchetti, chiedi a yano cosa manca. <code>requirements</code> è <b>solo lettura</b>: non installa niente. Ti dice sistema, cosa c'è (✓) e cosa manca con il comando per installarlo.</p>
+<pre class="cmd"><code>node bin/yano.mjs requirements</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Output di esempio troncato; valori non verificati in questa slide. Una riga per requisito, es.:
+<pre class="cmd">Debian GNU/Linux 12 · arm64 · debian-arm64
+✓ brew  non applicabile
+✓ git 2.39.5
+✓ node 24.24.0
+… (docker/herdr possono risultare mancanti:
+    il corso non li installa da solo)</pre>
+</div>
+<div class="box ex"><b>Esercizio.</b> Esegui il comando. Quali requisiti sono ✓ e quali mancano? Non installare ancora niente: al modulo corretto vediamo l'installazione guidata con conferma.</div>
+</section>
+
+<section class="slide" data-mod="2 · Installazione">
+<p class="kick">Modulo 2 · Installazione</p><h2>Installare i pacchetti mancanti, uno alla volta</h2>
+<p><code>yano install</code> installa i pacchetti mancanti chiedendo <b>una conferma per ognuno</b>. Con <code>--check</code> non tocca niente: mostra solo cosa farebbe.</p>
+<pre class="cmd"><code>node bin/yano.mjs install --check</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Elenco dei pacchetti mancanti (o «niente da installare» se è tutto presente). Prova sicura: con <code>--check</code> nessun file viene modificato. Per installare davvero: <code>node bin/yano.mjs install</code> e rispondi alle conferme una per una.</div>
+<div class="box ex"><b>Esercizio.</b> Confronta l'elenco di <code>install --check</code> con l'elenco dei ✗ di <code>requirements</code>: coincidono? Se un pacchetto ti serve davvero, installalo con <code>install</code> (senza <code>--check</code>) e conferma solo quel pacchetto.</div>
+</section>
+
+<section class="slide" data-mod="2 · Installazione">
+<p class="kick">Modulo 2 · Installazione</p><h2>Avviare e fermare i servizi</h2>
+<p><code>yano up</code> controlla i servizi e avvia broker, motore e orchestratore. <code>yano down</code> li ferma. <code>yano health</code> controlla davvero tutti i servizi e dice <b>ok</b> o <b>GUASTO</b> con il motivo (es. «motore non attivo», «docker non installato»). Questo corso non avvia servizi veri: tutte le prove usano home e cartelle finte.</p>
+<pre class="cmd"><code>node bin/yano.mjs health</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Righe <code>ok</code> / <code>GUASTO + motivo</code> per herdr, gateway, segreti, mqtt, llmproxy, memoria, requisiti… Es. verificato senza motore acceso:
+<pre class="cmd">GUASTO segreti  (non è in esecuzione (yano up))
+ok     requisito node  (…)
+GUASTO requisito docker  (non installato)</pre>
+I GUASTO attesi (servizi spenti) non sono errori del corso: sono lo stato reale della macchina di prova.</div>
+<div class="box ex"><b>Esercizio.</b> Esegui <code>health</code> e conta gli <code>ok</code>. Se hai yano acceso, molti servizi saranno <code>ok</code>; se è spento, vedrai i GUASTO «non è in esecuzione»: è normale. Per accendere: <code>node bin/yano.mjs up</code>; per spegnere: <code>node bin/yano.mjs down</code>.</div>
+</section>
+
+<section class="slide" data-mod="3 · Configurazione">
+<p class="kick">Modulo 3 · Configurazione</p><h2>Prima configurazione guidata (<code>setup</code>)</h2>
+<p><code>yano setup</code> è la prima configurazione guidata: chiede i dati in un terminale interattivo. Senza terminale (pipe, script) rifiuta e suggerisce l'alternativa non interattiva. Non avviarla qui: usa la prossima slide, che non tocca il tuo vero <code>~/.yano</code>.</p>
+<pre class="cmd"><code>node bin/yano.mjs setup</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (in terminale).</b> Domande guidate passo passo. <b>Verificato senza terminale</b> (pipe <code>printf 'n\n' | … setup</code>):
+<pre class="cmd">yano: va eseguito in un terminale (oppure: compila il file e usa yano setup --yes)</pre>
+Quindi: o apri un terminale vero e segui le domande, o compila <code>~/.yano/.env</code> a mano (prossima slide) e poi <code>yano setup --yes</code>.</div>
+<div class="box ex"><b>Esercizio.</b> Prova il comando in un terminale vero: la procedura guidata parte. Fermati alla prima domanda: hai visto il comportamento reale. Per completare, il percorso sicuro è il file <code>.env</code> della slide seguente.</div>
+</section>
+
+<section class="slide" data-mod="3 · Configurazione">
+<p class="kick">Modulo 3 · Configurazione</p><h2>Il file delle variabili: <code>env init</code> in una home di prova</h2>
+<p>Tutte le variabili di yano vivono in <b>un solo file</b>: <code>~/.yano/.env</code>, leggibile solo da te, mai nel repository. <code>yano env init</code> lo crea con tutte le variabili note, commentate, da compilare. <code>yano env</code> elenca cosa c'è, cosa manca e chi usa ogni variabile — <b>i valori non si vedono mai</b>.</p>
+<p>Prova sicura con home finta (sostituisci il percorso con una cartella tua di prova):</p>
+<pre class="cmd"><code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs env init</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b>
+<pre class="cmd">/work/tmp/t166/prova-home/.env pronto con 9 variabili. Compilalo e poi: yano env apply</pre>
+Il file creato contiene 9 variabili vuote: <code>YANO_OWNER</code>, <code>LLMPROXY_BASE_URL</code>, <code>LLMPROXY_API_KEY</code>, <code>TELEGRAM_BOT_TOKEN</code>, <code>CELERIS_API_KEY</code>, <code>CELERIS_BASE_URL</code>, <code>OMNI_YANO_SCOPE</code>, <code>TAVILY_API_KEY</code>, <code>BRAVE_API_KEY</code>. Poi <code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs env</code> mostra la tabella (✓ = impostata) senza mostrare nessun valore.</div>
+<div class="box ex"><b>Esercizio.</b> Esegui <code>env init</code> nella home di prova, apri il file <code>.env</code> creato e conta le variabili. Poi esegui <code>env</code>: conferma che i valori (vuoti) non compaiono mai — compaiono solo nomi, ✓/manca e chi li usa.</div>
+</section>
+
+<section class="slide" data-mod="3 · Configurazione">
+<p class="kick">Modulo 3 · Configurazione</p><h2>Impostare un valore senza scriverlo nel comando</h2>
+<p>Il valore di una variabile <b>non va mai scritto nel comando</b>: resterebbe nella storia della shell. <code>yano env set NOME</code> te lo chiede <b>di nascosto</b> (inserimento senza eco). In alternativa, per le prove automatiche: <code>printf 'valore\n' | … env set NOME</code>.</p>
+<pre class="cmd"><code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs env set YANO_OWNER</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Digita il valore (non si vede mentre scrivi), poi:
+<pre class="cmd">YANO_OWNER salvata. Vale per gli agenti avviati da ora (orchestratore: yano down e up).</pre>
+Verificato anche il rifiuto corretto: <code>env set YANO_OWNER valore-in-argv</code> risponde <code>yano: il valore non va scritto nel comando: te lo chiede yano (opzione: --team dev)</code>. Per concedere una variabile a un team che non la dichiara: <code>yano env set NOME --team dev</code>. Per togliere: <code>yano env rm NOME</code>. Dopo modifiche a mano al file: <code>yano env apply</code>.</div>
+<div class="box ex"><b>Esercizio.</b> Nella home di prova, imposta <code>YANO_OWNER</code> con un nome finto (es. «Aula»). Poi esegui <code>env</code>: la riga deve risultare impostata (✓), senza che il valore compaia a schermo.</div>
+</section>
+
+<section class="slide" data-mod="3 · Configurazione">
+<p class="kick">Modulo 3 · Configurazione</p><h2>Variabili d'ambiente: cosa serve a cosa</h2>
+<p>Ogni team riceve solo le variabili che dichiara. La tabella essenziale:</p>
+<table>
+<tr><th>Variabile</th><th>A cosa serve</th></tr>
+<tr><td><code>YANO_OWNER</code></td><td>Il tuo nome: così gli agenti si rivolgono a te.</td></tr>
+<tr><td><code>LLMPROXY_BASE_URL</code>, <code>LLMPROXY_API_KEY</code></td><td>I modelli (la chiave viene provata e scritta in <code>~/.pi/agent/models.json</code>).</td></tr>
+<tr><td><code>TELEGRAM_BOT_TOKEN</code></td><td>Facoltativa: avvisi e risposte dal telefono.</td></tr>
+<tr><td><code>CELERIS_API_KEY</code>, <code>CELERIS_BASE_URL</code></td><td>Facoltative: decisioni veloci del motore (solo motore).</td></tr>
+<tr><td><code>TAVILY_API_KEY</code>, <code>BRAVE_API_KEY</code></td><td>Facoltative: ricerca web del team builder.</td></tr>
+<tr><td><code>OMNI_YANO_SCOPE</code></td><td>Facoltativa: scope del progetto in omni-memory.</td></tr>
+</table>
+<pre class="cmd"><code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs env</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Tabella con ✓/manca per ogni variabile, chi la usa (yano / team) e l'avviso finale: se una variabile «sembra un segreto» (chiavi API, token), yano suggerisce di spostarla nella cassaforte con <code>yano vault import-env NOME</code>. I valori non vengono mai mostrati.</div>
+<div class="box ex"><b>Esercizio.</b> Nella home di prova, individua quali variabili sono «di yano» e quali «del team-and-agent-builder». Poi leggi il messaggio finale: perché yano ti suggerisce <code>vault import-env</code> per le chiavi?</div>
+</section>
+
+<section class="slide" data-mod="4 · Primo task">
+<p class="kick">Modulo 4 · Primo task</p><h2>Creare un task: <code>yano task</code></h2>
+<p>Un task nasce in un progetto (cartella) con un titolo e, facoltativamente, descrizione, team e playbook:</p>
+<pre class="cmd"><code>node bin/yano.mjs task &lt;progetto|-&gt; "titolo" ["descrizione"] [team] [playbook] [--dev veloce|medio|approfondito] [--credentials A,B]</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Il task viene creato e parte secondo il playbook scelto (default: team <code>dev</code>, playbook <i>feature</i>: piano → backend/frontend in parallelo → controlli → merge). Con <code>-</code> al posto del progetto, il task non è legato a una cartella. <b>Nota per le prove:</b> senza motore acceso (<code>yano up</code>) il task non parte davvero: in questo corso la prova sicura è la coda (prossima slide) e la lettura dello stato.</div>
+<div class="box ex"><b>Esercizio.</b> Prepara una cartella di prova vuota e crea un task di prova con titolo «prova corso» puntando a quella cartella. Osserva l'id assegnato (es. <code>tNNN</code>): ti servirà per <code>status</code>, <code>log</code>, <code>approve</code> e gli altri comandi del corso.</div>
+</section>
+
+<section class="slide" data-mod="4 · Primo task">
+<p class="kick">Modulo 4 · Primo task</p><h2>Coda dei task: vedere cosa aspetta di partire</h2>
+<p><code>yano queue</code> elenca i task in attesa e quelli in esecuzione; con <code>--all</code> anche quelli conclusi. Puoi aggiungere voci con <code>queue add</code> (con dipendenze <code>--after qN,qN</code>, <code>--parallel</code>, <code>--needs-user</code>), toglierle con <code>queue remove</code>, ricollegarle con <code>queue after</code>, sbloccarle con <code>queue start</code>, e impostare quanti task girano insieme con <code>queue max [n]</code> (1–32, default 8).</p>
+<pre class="cmd"><code>node bin/yano.mjs queue</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (vero, verificato).</b> Attenzione: se hai un team «attivo» sbagliato, yano rifiuta con un messaggio chiaro:
+<pre class="cmd">yano: il team dev non può eseguire queue</pre>
+È il controllo di ruolo: <code>queue</code> si usa dall'ambiente orchestratore, non dentro un task del team dev. Con il motore fermo, aggiunte e partenze restano in attesa finché non avvii <code>yano up</code>.</div>
+<div class="box ex"><b>Esercizio.</b> Prova <code>queue</code> e leggi l'eventuale rifiuto: quale team è attivo nel tuo terminale? Poi prova <code>queue max</code> (senza numero: mostra il valore corrente) e verifica che sia tra 1 e 32.</div>
+</section>
+
+<section class="slide" data-mod="4 · Primo task">
+<p class="kick">Modulo 4 · Primo task</p><h2>Stato, diario e decisioni sul task</h2>
+<pre class="cmd"><code>node bin/yano.mjs status</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Stato dei task (o del singolo con <code>status &lt;task&gt;</code>). Come <code>queue</code>, anche <code>status</code> rifiuta se il team attivo non può eseguirlo: verificato <code>yano: il team dev non può eseguire status</code>. Gli altri comandi-chiave sul task:</div>
+<table>
+<tr><th>Comando</th><th>Cosa fa</th></tr>
+<tr><td><code>log &lt;task&gt;</code> / <code>log &lt;progetto&gt;</code></td><td>Diario di cosa è successo.</td></tr>
+<tr><td><code>pending [--json] [--telegram]</code></td><td>Cosa aspetta te, con il comando da lanciare.</td></tr>
+<tr><td><code>approve &lt;task&gt; [--no] [--decide bug=copy|fix] [--unfreeze "motivo"]</code></td><td>Autorizza, decide un bug, sblocca file congelati.</td></tr>
+<tr><td><code>no &lt;task&gt; "cosa cambiare"</code> · <code>resume &lt;task&gt; [ruolo] "nota"</code></td><td>Rifiuta / riesuma un agente o il team.</td></tr>
+<tr><td><code>retry &lt;task&gt; ["nota"]</code> · <code>extend &lt;task&gt; &lt;NM&gt; "motivo"</code></td><td>Riprende i passi bloccati / proroga il tetto token.</td></tr>
+<tr><td><code>ok &lt;task&gt; [difetti N] ["nota"]</code> · <code>close &lt;task&gt;</code></td><td>Conferma la verifica e chiude / chiude gli agenti.</td></tr>
+<tr><td><code>solo &lt;task&gt; "motivo"</code> · <code>waive &lt;task&gt; "motivo"</code></td><td>Salta il controllo di indipendenza / rinuncia alla QA visuale bloccata.</td></tr>
+</table>
+<div class="box ex"><b>Esercizio.</b> Esegui <code>pending</code> (comando sicuro, solo lettura): deve rispondere «niente in attesa» oppure elencare cosa aspetta te con il comando da lanciare. Poi leggi la riga di <code>ok</code> nella tabella: cosa significa il parametro «difetti N»?</div>
+</section>
+
+<section class="slide" data-mod="5 · Intervista">
+<p class="kick">Modulo 5 · Intervista</p><h2>Parlare con l'orchestratore: <code>chat</code></h2>
+<p>La chat è il modo naturale per dare lavoro: <code>chat send "testo"</code> invia un messaggio all'orchestratore; <code>chat read [--after N] [--wait S] [--json]</code> legge le risposte.</p>
+<pre class="cmd"><code>node bin/yano.mjs chat read</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Le risposte dell'orchestratore (in JSON con <code>--json</code>). <b>Verificato:</b> con il team attivo sbagliato, <code>chat read</code> rifiuta: <code>yano: il team dev non può eseguire replies</code> — <code>replies</code> è il nome interno dell'operazione che legge le risposte (quello che <code>chat read</code> chiede al motore), non un comando da digitare. Stessa regola di <code>queue</code> e <code>status</code>: la chat vive lato orchestratore. Con il motore spento, <code>chat send</code> resta in attesa finché non avvii <code>yano up</code>.</div>
+<div class="box ex"><b>Esercizio.</b> Con yano acceso, invia «ciao, che task sono in corso?» con <code>chat send</code> e leggi la risposta con <code>chat read --wait 30</code>. Nota quanto tempo impiega la risposta: è il giro dell'orchestratore.</div>
+</section>
+
+<section class="slide" data-mod="5 · Intervista">
+<p class="kick">Modulo 5 · Intervista</p><h2>L'intervista del piano: domande, risposte, contratto</h2>
+<p>Nei task con piano, il team può farti <b>domande</b> (intervista) prima di scrivere codice: le risposte entrano nel piano. Tu rispondi dal diario del task o dai comandi di decisione (<code>approve</code>, <code>no</code>, <code>resume</code>). Se un passo si blocca in attesa di te, <code>pending</code> te lo dice con il comando esatto da lanciare — anche su Telegram, se configurato.</p>
+<pre class="cmd"><code>node bin/yano.mjs pending</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">niente in attesa: tutto va avanti da solo</pre>
+oppure l'elenco delle attese con il comando da lanciare per ciascuna. È il comando da controllare ogni mattina: se dice «niente», nessun task aspetta te.</div>
+<div class="box ex"><b>Esercizio.</b> Esegui <code>pending</code> e poi <code>pending --json</code>: confronta i due formati. Il JSON serve a script e automazioni; il testo normale serve a te.</div>
+</section>
+
+<section class="slide" data-mod="6 · Playbook">
+<p class="kick">Modulo 6 · Playbook</p><h2>Cos'è un playbook: la sequenza dei passi</h2>
+<p>Un playbook è un file JSON con i passi di un task: id, ruolo, obiettivo, limiti di tempo, chi rivede chi, e i gate (QA, sicurezza, merge). Il playbook <code>feature</code> del team dev, ad esempio:</p>
+<table>
+<tr><th>Passo</th><th>Ruolo</th><th>Scopo</th></tr>
+<tr><td><code>plan</code></td><td>backend</td><td>Piano, contratto API in <code>docs/api-contract.md</code>, criteri verificabili. Revisore: cto.</td></tr>
+<tr><td><code>backend</code></td><td>backend</td><td>Implementa in TDD (test che fallisce → codice). Revisore: reviewer.</td></tr>
+<tr><td><code>frontend</code></td><td>frontend</td><td>Interfaccia dal contratto, in parallelo al backend. Revisore: reviewer.</td></tr>
+<tr><td><code>visual</code></td><td>—</td><td>Screenshot desktop + telefono/tablet in emulazione touch.</td></tr>
+<tr><td><code>qa</code></td><td>qa</td><td>Prova ogni criterio dal browser. Gate.</td></tr>
+<tr><td><code>scan</code></td><td>—</td><td>Scansione deterministica (segreti, dipendenze).</td></tr>
+<tr><td><code>security</code></td><td>security</td><td>Revisione di sicurezza. Gate.</td></tr>
+<tr><td><code>merge</code></td><td>—</td><td>Merge finale. Revisore: backend.</td></tr>
+</table>
+<pre class="cmd"><code>node -e "console.log(JSON.stringify(JSON.parse(require('fs').readFileSync('playbooks/feature.json','utf8')).steps.map(s=>s.id)))"</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Solo lettura, nessun effetto sul sistema:
+<pre class="cmd">["plan","backend","frontend","visual","qa","scan","security","merge"]</pre>
+</div>
+<div class="box ex"><b>Esercizio.</b> Apri <code>playbooks/feature.json</code> e trova il passo <code>frontend</code>: quale campo ne definisce l'obiettivo? Quale revisore lo controlla? Poi confronta con <code>playbooks/refactoring.json</code>: i passi sono <code>inventory, proposal, baseline, stability, rewrite, blockqa, parity, scan, security, migration, merge</code>.</div>
+</section>
+
+<section class="slide" data-mod="6 · Playbook">
+<p class="kick">Modulo 6 · Playbook</p><h2>Scegliere team e playbook per un task</h2>
+<p>Alla creazione del task puoi indicare team e playbook in fondo alla riga: <code>yano task &lt;progetto&gt; "titolo" "descrizione" [team] [playbook]</code>. Esempi reali: team <code>dev</code> + playbook <code>feature</code> (nuove funzioni), team <code>remediation</code> + playbook <code>incident</code> o <code>incident-code</code> (guasti), team <code>team-and-agent-builder</code> + playbook <code>build</code> (nuovi team/agenti).</p>
+<pre class="cmd"><code>node bin/yano.mjs team list teams/dev</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">✓ dev                               6 agenti  Sviluppo software web: piano e contratto, backend in TDD e frontend in parallelo, code rev…</pre>
+<code>team list &lt;cartella&gt;</code> mostra i team disponibili in una cartella o pacchetto <b>prima</b> di importarli: è la prova sicura, non installa niente.</div>
+<div class="box ex"><b>Esercizio.</b> Esegui <code>team list teams/remediation</code> e <code>team list teams/team-and-agent-builder</code>: per ciascuno, qual è la descrizione in una riga? Quale playbook useresti per «il sito è giù» e quale per «crea un team che scrive post»?</div>
+</section>
+
+<section class="slide" data-mod="7 · Team">
+<p class="kick">Modulo 7 · Team</p><h2>Team installati e loro agenti</h2>
+<p><code>yano team</code> elenca i team installati (da repo o importati); <code>yano team list [sorgente]</code> esplora una cartella o un pacchetto senza installare. Ogni team dichiara agenti, playbook, variabili richieste e, nel caso dev, il tipo di design per frontend <code>app</code>/<code>vetrina</code>/<code>rifacimento</code>.</p>
+<pre class="cmd"><code>node bin/yano.mjs team</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Vedi slide «Cos'è yano»: <code>dev</code> (6 agenti, playbook feature), <code>remediation</code> (3 agenti, su richiesta, playbook incident), <code>team-and-agent-builder</code> (5 agenti, su richiesta, playbook build). «Su richiesta» = il team non viene avviato da chat generica: lo scegli tu alla creazione del task.</div>
+<div class="box ex"><b>Esercizio.</b> Esegui entrambi i comandi: <code>team</code> (installati) e <code>team list teams/dev</code> (disponibili). La differenza: il secondo funziona anche su team non ancora importati.</div>
+</section>
+
+<section class="slide" data-mod="7 · Team">
+<p class="kick">Modulo 7 · Team</p><h2>Team <code>dev</code>: ruoli e passi</h2>
+<p>Il team <code>dev</code> ha 6 agenti: <code>cto</code> (manager: piano e delega), <code>backend</code> e <code>frontend</code> (autori), <code>reviewer</code>, <code>qa</code>, <code>security</code> (controllori) e l'<code>advisor</code> di livello. Lavora col playbook <code>feature</code>: prima il piano con contratto API in <code>docs/api-contract.md</code>, poi backend e frontend <b>in parallelo</b> sullo stesso contratto, poi QA visuale, QA end-to-end, scansione, sicurezza e merge.</p>
+<pre class="cmd"><code>node -e "const d=JSON.parse(require('fs').readFileSync('teams/dev/team.json','utf8'));console.log(Object.keys(d.agents).join(', '))"</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b>
+<pre class="cmd">cto, backend, frontend, reviewer, qa, security</pre>
+(L'<code>advisor</code> non è un agente del team: è un livello configurabile con <code>yano model set … advisor</code>.)</div>
+<div class="box ex"><b>Esercizio.</b> Apri <code>teams/dev/team.json</code>: trova <code>"design"</code> e leggi i tipi <code>app</code>, <code>vetrina</code>, <code>rifacimento</code> con la skill associata e la riserva. Poi trova <code>"variables"</code>: quale variabile dichiara il team dev?</div>
+</section>
+
+<section class="slide" data-mod="7 · Team">
+<p class="kick">Modulo 7 · Team</p><h2>Team <code>team-and-agent-builder</code></h2>
+<p>Questo team su richiesta fa ricerca e crea un team intero oppure un singolo agente: consegna <b>un file unico</b> che si installa con <code>yano team import</code>. Ha 5 agenti e il playbook <code>build</code> (<code>teams/team-and-agent-builder/playbooks/build.json</code>). Può usare la ricerca web (variabili <code>TAVILY_API_KEY</code> / <code>BRAVE_API_KEY</code>, facoltative) e dichiara <code>OMNI_YANO_SCOPE</code>.</p>
+<pre class="cmd"><code>node bin/yano.mjs design list</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">marchi (commit fcc70284932276d085f01ef9f83edde90b1258cb): airbnb, apple, linear.app, stripe, vercel, zapier
+tipi: app=shadcn, vetrina=design-taste-frontend, rifacimento=unslop; riserva impeccable
+estrattore: dembrandt 0.43.0</pre>
+<code>design list</code> mostra i marchi ammessi per i riferimenti visivi del frontend e le skill per tipo di lavoro. Non installa niente.</div>
+<div class="box ex"><b>Esercizio.</b> Esegui <code>design list</code> e annota le tre skill per tipo (<code>app</code>, <code>vetrina</code>, <code>rifacimento</code>) e la riserva. Poi apri <code>teams/team-and-agent-builder/team.json</code>: quali variabili dichiara questo team?</div>
+</section>
+
+<section class="slide" data-mod="8 · Segreti e server">
+<p class="kick">Modulo 8 · Segreti e server</p><h2>La cassaforte: inizializzare e aggiungere un segreto finto</h2>
+<p>Gli agenti <b>usano</b> chiavi e password senza poterle leggere: un servizio sul Mac (il broker) apre la cassaforte cifrata ed esegue comandi, restituendo solo l'output redatto. Prima prova — tutto in una home finta, segreto inventato:</p>
+<pre class="cmd"><code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs vault init</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">cassaforte creata: /work/tmp/t166/prova-home/secrets/vault.enc
+chiave del servizio (0600): /work/tmp/t166/prova-home/broker/vault.key
+Ora: yano vault add PROVA_SSH --kind ssh --host … --user …</pre>
+Poi aggiungi un segreto <b>finto</b> senza scriverlo nel comando (lo legge da stdin):
+<pre class="cmd">printf 'segreto-finto-aula\n' | YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs vault add PROVA_SSH --kind ssh --host server.example.com --user deploy --auth password --password-stdin</pre>
+Risposta: <code>PROVA_SSH salvato. Concedilo a un team: yano vault allow &lt;team&gt; PROVA_SSH</code>. In alternativa interattiva: <code>vault add NOME [--kind ssh|web|api|db|generic|totp …]</code> chiede il valore di nascosto.</div>
+<div class="box ex"><b>Esercizio.</b> Nella home di prova: <code>vault init</code>, poi aggiungi <code>PROVA_GEN</code> di tipo <code>generic</code> con un valore finto via stdin. Esegui <code>vault list</code>: compaiono solo nomi, destinazioni e team autorizzati — mai i valori.</div>
+</section>
+
+<section class="slide" data-mod="8 · Segreti e server">
+<p class="kick">Modulo 8 · Segreti e server</p><h2>Elencare, concedere, negare: <code>vault list/allow/deny</code></h2>
+<pre class="cmd"><code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs vault list</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">PROVA_SSH            ssh     deploy@server.example.com:22           agents: sì   team: -
+PROVA_GEN            generic (custodito)                            agents: no   team: -  (creata dall'esercizio della slide precedente: se non l'hai ancora creata, qui vedi solo PROVA_SSH)
+Cassaforte: /work/tmp/t166/prova-home/secrets (i valori non vengono mai mostrati)</pre>
+Concedi con <code>vault allow &lt;team|team/ruolo&gt; &lt;segreto…|*&gt;</code>: al primo permesso, yano crea il token del team e lo mostra <b>una sola volta</b> (finisce nel container da solo; riavvia con <code>yano down</code> e <code>up</code> perché lo riceva). Negare: <code>vault deny &lt;team&gt; &lt;segreto&gt;</code>. Un segreto <code>mcp.agentOnly</code> va solo a <code>team/ruolo</code>. Altri comandi: <code>vault edit</code>, <code>vault rm</code>, <code>vault web &lt;team&gt; on|off</code>, <code>vault token</code> (o <code>--rotate</code>), <code>vault mfa</code>, <code>vault use</code>, <code>vault audit [n]</code>, <code>vault hostkey add</code>.</div>
+<div class="box ex"><b>Esercizio.</b> Concedi <code>PROVA_SSH</code> al team dev (<code>vault allow dev PROVA_SSH</code>), riguardalo in <code>vault list</code> (colonna team: dev), poi toglilo con <code>vault deny dev PROVA_SSH</code>. Nota il token mostrato una sola volta: non copiarlo in nessun file.</div>
+</section>
+
+<section class="slide" data-mod="8 · Segreti e server">
+<p class="kick">Modulo 8 · Segreti e server</p><h2>Tipi di segreto: ssh, web, api, db, generic, totp</h2>
+<table>
+<tr><th>Tipo</th><th>Esempio di comando</th><th>Note verificate</th></tr>
+<tr><td><code>ssh</code></td><td><code>vault add NOME --kind ssh --host H --user U</code></td><td>Gli agenti lo usano tramite broker; la colonna «agents» è «sì».</td></tr>
+<tr><td><code>web</code></td><td><code>vault add NOME --kind web …</code></td><td>Login ai siti; <code>vault web &lt;team&gt; on|off</code> concede il login web.</td></tr>
+<tr><td><code>api</code></td><td><code>vault add NOME --kind api --origin https://api.example.com</code></td><td>L'origine deve risolvere: <code>api.example.com</code> viene rifiutato («nome non risolvibile»).</td></tr>
+<tr><td><code>db</code></td><td><code>vault add NOME --kind db …</code></td><td>Accesso ai database.</td></tr>
+<tr><td><code>generic</code></td><td><code>vault use NOME --program … --env VAR</code></td><td>Dichiara come usarlo (mcp|exec): diventa «agents: sì».</td></tr>
+<tr><td><code>totp</code></td><td><code>vault mfa &lt;servizio&gt; totp|email|sms|push</code></td><td>Dichiara il secondo fattore del servizio (<code>--clear</code> per toglierlo).</td></tr>
+</table>
+<pre class="cmd"><code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs vault use PROVA_GEN --program /bin/true --env PROVA_GEN</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">PROVA_GEN: uso dichiarato (mcp); gli agenti lo usano tramite il broker, mai il valore.</pre>
+In <code>vault list</code> la colonna «agents» passa da «no» a «sì» solo quando dichiari l'uso. Per spostare una variabile da <code>.env</code> alla cassaforte <b>senza mostrarla</b>: <code>yano vault import-env NOME</code>.</div>
+<div class="box ex"><b>Esercizio.</b> Prova ad aggiungere un segreto <code>api</code> finto con origine <code>https://api.example.com</code>: yano deve rifiutare («nome non risolvibile»). Spiega a voce perché è giusto: un'origine che non esiste non può essere un endpoint reale.</div>
+</section>
+
+<section class="slide" data-mod="8 · Segreti e server">
+<p class="kick">Modulo 8 · Segreti e server</p><h2>Preparare un server per gli agenti (<code>server add/check</code>)</h2>
+<p><code>yano server add &lt;nome&gt; [--host …] [--user …] [--auth key|password] [--key-file …] [--sudo password|nopasswd]</code> prepara il server: utente deploy, chiave, sudo chiuso. <code>yano server check &lt;nome&gt;</code> ripara e controlla in modo ripetibile (mostra le differenze, chiede conferma). Con un segreto finto e host finto, il controllo si ferma subito e in sicurezza:</p>
+<pre class="cmd"><code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs server check PROVA_SSH</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato, nessuna modifica).</b>
+<pre class="cmd">PROVA_SSH: manca sudo (nessuna modifica fatta) — yano server check PROVA_SSH --sudo</pre>
+Nessuna connessione reale avviene con un host inesistente: il controllo si ferma alla prima differenza. Sul serio, <code>server check</code> eseguirebbe le riparazioni solo dopo la tua conferma.</div>
+<div class="box ex"><b>Esercizio.</b> Esegui il comando nella home di prova e conferma che non succede niente di esterno: l'output dice «nessuna modifica fatta». Questo è il comportamento voluto quando manca un pezzo della configurazione.</div>
+</section>
+
+<section class="slide" data-mod="9 · Deploy e ambienti">
+<p class="kick">Modulo 9 · Deploy e ambienti</p><h2>Ambienti obbligatori: sviluppo, staging, production</h2>
+<p>Ogni app configurata in yano ha <b>tre ambienti obbligatori</b>: <code>development</code> (sul tuo computer o in un ambiente di prova), <code>staging</code> (privato: tailnet o autenticazione, integrazioni sandbox/off, job schedulati spenti, dati finti) e <code>production</code> (in linea solo quando dichiarata live). La configurazione è un file JSON validato campo per campo: <b>niente default silenziosi</b>. Esempio minimo completo (dal contratto dei test):</p>
+<pre class="cmd"><code>node bin/yano.mjs app list</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">nessuna app: yano app add &lt;nome&gt; &lt;progetto&gt; --config &lt;file.json&gt;</pre>
+La configurazione completa richiede, tra l'altro: <code>deploy.kind</code> (files|docker), target di production (server e indirizzo), <code>staging.access</code> privato, <code>staging.env</code>, <code>staging.egressAllow</code>, <code>production.live</code> esplicito, integrazioni tutte <code>off</code> o sandbox, <code>scheduledJobs</code> off in staging, i due segreti del database, classificazione dei dati personali (<code>personal.tables</code>) e il comando dei dati finti (<code>seed</code>). Con un file incompleto, <code>app add</code> elenca <b>tutti</b> gli errori in una volta (verificato: 14 righe di errore per un file con solo <code>name</code>).</div>
+<div class="box ex"><b>Esercizio.</b> Crea un file JSON con solo <code>{"name":"app-finta"}</code> in una cartella di prova ed esegui <code>app add app-finta &lt;cartella&gt; --config &lt;file&gt;</code>: conta gli errori e leggi perché ognuno è necessario (es. «staging deve essere privato»).</div>
+</section>
+
+<section class="slide" data-mod="9 · Deploy e ambienti">
+<p class="kick">Modulo 9 · Deploy e ambienti</p><h2>Release: promuovere, rifiutare, tornare indietro</h2>
+<pre class="cmd"><code>node bin/yano.mjs release</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato, nessuna app).</b>
+<pre class="cmd">nessuna app: yano app add &lt;nome&gt; &lt;progetto&gt; --config &lt;file.json&gt;</pre>
+Con app configurate, <code>release</code> mostra la versione di ogni ambiente, app per app. Le mosse principali:</div>
+<table>
+<tr><th>Comando</th><th>Cosa fa</th></tr>
+<tr><td><code>app add &lt;nome&gt; &lt;progetto&gt; --config &lt;file.json&gt;</code></td><td>Configura sviluppo, staging e production.</td></tr>
+<tr><td><code>app env &lt;nome&gt; --live|--no-live --label v1.4.2</code></td><td>Dichiara che production è già in linea (o che non lo è).</td></tr>
+<tr><td><code>release approve &lt;task&gt;</code></td><td>Promuove in production la versione provata in staging.</td></tr>
+<tr><td><code>release reject &lt;task&gt; --note "…"</code></td><td>Rimanda indietro il lavoro (la produzione non si tocca).</td></tr>
+<tr><td><code>release rollback &lt;app&gt; [--to &lt;backup&gt;]</code></td><td>Riporta production all'ultimo backup (o a quello indicato).</td></tr>
+<tr><td><code>app &lt;task&gt; [--remove] -- &lt;comando…&gt;</code></td><td>Comando di avvio per la QA visuale quando mancano gli script npm.</td></tr>
+</table>
+<div class="box ex"><b>Esercizio.</b> Leggi la tabella e rispondi: per promuovere una versione provata in staging usi <code>approve</code> o <code>reject</code>? E per tornare indietro dopo un deploy sbagliato? (Risposte: approve; rollback.)</div>
+</section>
+
+<section class="slide" data-mod="10 · Sicurezza">
+<p class="kick">Modulo 10 · Sicurezza</p><h2>Scansione deterministica (<code>scan</code>)</h2>
+<p><code>yano scan &lt;cartella&gt; [--json] [--tools &lt;file&gt;]</code> cerca segreti, dipendenze vulnerabili e problemi statici nei file. È deterministica: stessi file, stesso referto. Prova su un'app di esempio del progetto, in sola lettura:</p>
+<pre class="cmd"><code>node bin/yano.mjs scan examples/notes-app</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b> Referto con severità e strumenti usati, es.:
+<pre class="cmd">Scansione GRAVE: 13 segnalazioni, 0 soppresse
+Strumenti: gitleaks ok (13), npm skipped, osv-scanner skipped, semgrep ok
+Severità: high 13
+- gitleaks generic-api-key test/celeris-uses.test.mjs:98 (grave)
+…</pre>
+Le segnalazioni sono sui <b>test</b> del repository yano (chiavi finte nei casi di prova): la scansione le elenca comunque — sta a te decidere se sono veri segreti. Le soppressioni motivated si registrano dal giudizio della scansione, mai «a mano» nel codice.</div>
+<div class="box ex"><b>Esercizio.</b> Esegui la scansione su <code>examples/notes-app</code> e leggi la prima riga: quante segnalazioni, di quale severità? Poi ripeti con <code>--json</code> e conferma che il contenuto è lo stesso in formato macchina.</div>
+</section>
+
+<section class="slide" data-mod="10 · Sicurezza">
+<p class="kick">Modulo 10 · Sicurezza</p><h2>Regole d'oro: segreti, permessi, registri</h2>
+<ul>
+<li><b>Mai valori a schermo.</b> <code>env</code>, <code>vault list</code>, <code>config</code> e <code>scan</code> mostrano nomi e destinazioni, mai i valori.</li>
+<li><b>Mai valori nel comando.</b> <code>env set</code> rifiuta il valore in argv; <code>vault add</code> lo chiede di nascosto o da stdin (<code>--password-stdin</code>).</li>
+<li><b>Permessi minimi.</b> Ogni team riceve solo le variabili che dichiara; i segreti si concedono con <code>vault allow</code> per team o team/ruolo, si tolgono con <code>vault deny</code>. <code>vault audit</code> mostra le ultime righe del registro del broker.</li>
+<li><b>Token mostrati una volta.</b> Il token di un team (da <code>vault allow</code>) non viene mai ripetuto: è già nel container.</li>
+<li><b>Host sconosciuti.</b> Le chiavi host si registrano con <code>vault hostkey add</code> (formato known_hosts da stdin), mai accettate alla cieca.</li>
+</ul>
+<pre class="cmd"><code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs vault audit 5</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">registro vuoto</pre>
+Finché il broker non gira (<code>yano up</code>) il registro è vuoto. Quando gira, ogni uso di segreto viene registrato: <code>vault audit [n]</code> mostra le ultime <code>n</code> righe.</div>
+<div class="box ex"><b>Esercizio.</b> Con yano acceso, esegui <code>vault audit 10</code> dopo un'operazione di un team: dovresti vedere righe del broker. Confronta con l'output senza motore: «registro vuoto».</div>
+</section>
+
+<section class="slide" data-mod="11 · Contesto e costi">
+<p class="kick">Modulo 11 · Contesto e costi</p><h2>Contesto: soglia di compattazione e sessioni</h2>
+<p>Gli agenti lavorano in sessioni lunghe: quando il contesto supera la soglia, viene <b>compattato</b> (riassunto) per continuare. <code>yano context [--probe]</code> mostra la soglia, le sessioni per passo e prova la cache dei prompt.</p>
+<pre class="cmd"><code>node bin/yano.mjs context</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">soglia di compattazione: 50000 token (YANO_CONTEXT_TOKENS)
+modelli: nessuno in ~/.pi/agent/models.json (llmProxy non è configurato qui)
+sessioni: yano-&lt;task&gt;-&lt;role&gt;-&lt;step&gt;, una per passo e la stessa nei giri di correzione
+cache dei prompt: mai provata (yano context --probe)</pre>
+La soglia si cambia con la variabile <code>YANO_CONTEXT_TOKENS</code>. <code>--probe</code> fa una prova reale della cache (solo lettura).</div>
+<div class="box ex"><b>Esercizio.</b> Esegui <code>context</code> e leggi la soglia. Poi chiediti: se alzi la soglia, cosa risparmi e cosa rischi? (Meno compattazioni, ma sessioni più lunghe e più costose.)</div>
+</section>
+
+<section class="slide" data-mod="11 · Contesto e costi">
+<p class="kick">Modulo 11 · Contesto e costi</p><h2>Costi: <code>usage</code>, <code>scheda</code>, <code>limits</code></h2>
+<pre class="cmd"><code>node bin/yano.mjs usage</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">soglia di compattazione 50 000 token · task considerati: 0 (ultimi 7 giorni)
+ruolo          consegne  inferenze   letti/inferenza   cache   output
+nessun problema aperto</pre>
+Altri strumenti dei costi e dei limiti:</div>
+<table>
+<tr><th>Comando</th><th>Cosa fa</th></tr>
+<tr><td><code>usage [--days N] [--all] [--json] [--check]</code></td><td>Consumi per ruolo; <code>--check</code> esce con 1 se una soglia è superata.</td></tr>
+<tr><td><code>scheda [--days N] [--json]</code></td><td>Costo e qualità per task (token, costo, tempi, giri, difetti).</td></tr>
+<tr><td><code>limits show [--json]</code></td><td>Soglie e parallelismo configurabili.</td></tr>
+<tr><td><code>limits set &lt;campo&gt; &lt;valore&gt; [--level L0|L1|L2|L3] [--round 0|1|2|3] [--role …] [--team …]</code></td><td>Imposta una soglia (contextTokens, compactions, stepInferences, stepTokens, taskTokens, planInferences; paralleli: maxParallelGlobal/SameProject/Overlapping, overlapPolicy).</td></tr>
+<tr><td><code>limits grant &lt;task&gt; &lt;campo&gt; (--to|--amount n) --why "…"</code></td><td>Concede margine via motore.</td></tr>
+<tr><td><code>limits answer &lt;task&gt; resume|grant|split|postpone|cancel …</code></td><td>Risponde a una richiesta di margine.</td></tr>
+<tr><td><code>queue max [n]</code></td><td>Quanti task alla volta (1–32, default 8).</td></tr>
+</table>
+<div class="box ex"><b>Esercizio.</b> Esegui <code>limits show</code> e trova <code>taskTokens</code> e <code>maxParallelGlobal</code>: qual è il tetto di token per task e quanti task girano insieme? Poi <code>scheda --days 7</code>: se non hai task, deve dire «nessun task negli ultimi giorni».</div>
+</section>
+
+<section class="slide" data-mod="12 · Remediation">
+<p class="kick">Modulo 12 · Remediation</p><h2>Team remediation: riparare i guasti</h2>
+<p>Il team <code>remediation</code> (3 agenti, su richiesta) ripara guasti su server, progetti e repository: <b>diagnosi senza modifiche → riparazione → verifica</b>. I playbook sono <code>incident</code> (guasto su server/progetto/repo) e <code>incident-code</code> (guasto nel codice di un'app, con staging e produzione). Autonomia: riavvii, pacchetti, modifiche di configurazione (con copia) e firewall li decide il team; serve il tuo permesso solo quando si possono perdere dati — lo strumento ferma da solo quei comandi e il team consegna con <code>needs_user</code>.</p>
+<pre class="cmd"><code>node bin/yano.mjs team list teams/remediation</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">✓ remediation                       3 agenti  Ripara guasti su server, progetti e repository: diagnosi, riparazione, verifica. I server …</pre>
+Per un task di riparazione: <code>yano task &lt;progetto&gt; "titolo" "descrizione" remediation incident</code> (o <code>incident-code</code>). I server si raggiungono solo tramite segreti concessi in cassaforte: vedi il modulo 8.</div>
+<div class="box ex"><b>Esercizio.</b> Apri <code>teams/remediation/playbooks/incident-code.json</code> e leggi i passi: chi diagnostica, chi ripara, chi verifica? Confronta con <code>incident.json</code>: qual è la differenza di scopo?</div>
+</section>
+
+<section class="slide" data-mod="12 · Remediation">
+<p class="kick">Modulo 12 · Remediation</p><h2>Server per la riparazione: preparazione ripetibile</h2>
+<p>Prima di riparare un server, va preparato: <code>server add</code> crea l'utente deploy, la chiave e chiude sudo; <code>server check</code> ripete il controllo in modo idempotente (mostra le differenze, chiede conferma prima di modificare). Per importare segreti, MCP e permessi da Paperclip in cassaforte: <code>yano import paperclip --source &lt;segreto-ssh&gt; [--team &lt;team&gt;] [--apply] [--apply-permissions]</code> (solo host).</p>
+<pre class="cmd"><code>node bin/yano.mjs server check PROVA_SSH</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (sicuro).</b> Nel modulo 8 hai verificato: con segreto finto e host inesistente, <code>server check</code> si ferma alla prima differenza («manca sudo — nessuna modifica fatta»). Sul serio, con un server vero, il comando mostra cosa cambierebbe e chiede conferma prima di toccare qualsiasi cosa.</div>
+<div class="box ex"><b>Esercizio.</b> Leggi la firma completa: <code>node bin/yano.mjs server add</code> (senza argomenti) deve rispondere con l'uso corretto. Quali opzioni controllano autenticazione e sudo?</div>
+</section>
+
+<section class="slide" data-mod="13 · Refactoring">
+<p class="kick">Modulo 13 · Refactoring</p><h2>Rifacimento completo: inventario, proposta, parità</h2>
+<p>Il playbook <code>refactoring</code> serve a riscrivere un'app esistente senza perdere comportamenti: <b>inventario</b> deterministico del progetto → <b>proposta</b> approvata da te → suite e2e scritta sulla <b>vecchia</b> app → riscrittura a blocchi → <b>gate di parità</b> → piano di migrazione e rollback. Strumenti:</p>
+<pre class="cmd"><code>node bin/yano.mjs inventory examples/notes-app --json</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b> JSON deterministico (exit 2 se incompleto):
+<pre class="cmd">{ "version": 1, "project": "notes-app", "at": "…", "complete": true, "hash": "…",
+  "entries": [ { "id": "api:DELETE /api/notes/[id]", "kind": "api", … }, … ] }</pre>
+Ogni voce dell'inventario (API, pagine, tabelle…) va in esattamente un blocco della riscrittura. Il referto del gate: <code>yano parity &lt;task&gt; [--json]</code> (verificato: con team attivo sbagliato rifiuta con «il team dev non può eseguire parity», è il controllo di ruolo).</div>
+<div class="box ex"><b>Esercizio.</b> Esegui <code>inventory --json</code> su <code>examples/notes-app</code> e conta le voci <code>api:…</code>. Poi apri <code>playbooks/refactoring.json</code>: qual è il primo passo e chi lo rivede?</div>
+</section>
+
+<section class="slide" data-mod="13 · Refactoring">
+<p class="kick">Modulo 13 · Refactoring</p><h2>App di prova con errori (<code>demo</code>) e migrazione</h2>
+<p>Per provare il ciclo completo senza rischiare progetti veri, <code>yano demo &lt;cartella&gt;</code> crea un'app di prova con errori voluti: è il bersaglio sicuro per task, QA e refactoring. La migrazione dati e il rollback si pianificano <b>prima</b> di eseguire: il playbook refactoring prevede i documenti <code>consegne/refactoring/migrazione.md</code> e <code>rollback.md</code> (passi, verifica, come tornare indietro) — la migrazione non si esegue durante la scrittura del piano.</p>
+<pre class="cmd"><code>mkdir -p /work/tmp/t166/prova-work/app-finta</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Cartella di prova creata (nessun output). Da qui puoi creare un progetto finto, per esempio con un <code>package.json</code> minimo, e usarlo per le prove dei moduli successivi. Per l'app di prova ufficiale: <code>node bin/yano.mjs demo &lt;cartella&gt;</code>.</div>
+<div class="box ex"><b>Esercizio.</b> Crea l'app di prova con <code>demo</code> in una cartella vuota, poi esegui <code>inventory &lt;cartella&gt; --json</code>: il campo <code>complete</code> è <code>true</code>? Se è <code>false</code> (exit 2), leggi quali voci mancano: l'inventario deve essere completo prima di ripartire il lavoro.</div>
+</section>
+
+<section class="slide" data-mod="14 · Avvisi e ricorrenze">
+<p class="kick">Modulo 14 · Avvisi e ricorrenze</p><h2>Telegram: avvisi e risposte dal telefono</h2>
+<p>Con <code>TELEGRAM_BOT_TOKEN</code> in <code>~/.yano/.env</code>, yano può avvisarti e ricevere risposte quando non sei al Mac: <code>telegram setup|status|test|off|after &lt;minuti&gt;</code>. Lo stato si legge senza inviare niente:</p>
+<pre class="cmd"><code>node bin/yano.mjs telegram status</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">Telegram: non configurato (yano telegram setup)
+adesso: al Mac (fermo da 0s)</pre>
+«Adesso: al Mac» indica da quanto non sei attivo al computer: dopo <code>after</code> minuti, gli avvisi partono sul telefono. <code>test</code> invia un messaggio di prova; <code>off</code> spegne gli avvisi.</div>
+<div class="box ex"><b>Esercizio.</b> Esegui <code>telegram status</code>: è configurato? Se non lo è, configura il token (modulo 3) e fai <code>telegram setup</code> poi <code>telegram test</code>. Se lo è già, verifica che il messaggio di prova arrivi.</div>
+</section>
+
+<section class="slide" data-mod="14 · Avvisi e ricorrenze">
+<p class="kick">Modulo 14 · Avvisi e ricorrenze</p><h2>Task ricorrenti (<code>cron</code>) e WhatsApp</h2>
+<p><code>yano cron add "&lt;quando&gt;" "&lt;testo&gt;"</code> crea una richiesta ricorrente all'orchestratore: quando è <code>"HH:MM"</code> (quotidiano a quell'ora) oppure un cron, es. <code>"0 9 * * 1"</code> (lunedì ore 9). Si elencano con <code>cron</code>, si modificano con <code>cron edit &lt;id&gt; [--when "…"] [--text "…"] [--on|--off]</code>, si eliminano con <code>cron rm &lt;id&gt;</code>, si eseguono subito con <code>cron run &lt;id&gt;</code>.</p>
+<pre class="cmd"><code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs cron add "09:00" "prova corso"</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato, home finta).</b>
+<pre class="cmd">&lt;id&gt;  0 9 * * *      prossima: &lt;data e ora di domani alle 09:00&gt;
+    prova corso
+(yano è fermo: yano up)</pre>
+Con <code>cron</code> rileggi l'elenco: l'id assegnato alla tua voce (es. <code>r1</code>, <code>r2</code>…) serve per edit/rm/run: usalo subito, nella stessa home di prova. <b>WhatsApp</b> (modulo avvisi): <code>whatsapp setup &lt;progetto&gt; --channel evolution|cloud --secret &lt;nome&gt;</code>, <code>status|list</code>, <code>consent/optout</code> (consenso obbligatorio prima dell'invio), <code>send</code>, <code>approve</code> (il codice arriva su Telegram), <code>cancel|off</code>.</div>
+<div class="box ex"><b>Esercizio.</b> Nella home di prova aggiungi «09:00 — riepilogo mattina», rileggi con <code>cron</code>, poi spegnila con <code>cron edit &lt;id appena creato&gt; --off</code> e riaccendila con <code>cron edit &lt;id appena creato&gt; --on</code>. Infine eliminala con <code>cron rm &lt;id appena creato&gt;</code>.</div>
+</section>
+
+<section class="slide" data-mod="15 · Import team">
+<p class="kick">Modulo 15 · Import team</p><h2>Importare un team o un agente</h2>
+<p>Un team si distribuisce come <b>file unico</b>: lo crea il team <code>team-and-agent-builder</code> (o lo prepari tu in una cartella) e lo installi con:</p>
+<pre class="cmd"><code>node bin/yano.mjs team list teams/remediation</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b> Prima esplora senza installare:
+<pre class="cmd">✓ remediation                       3 agenti  Ripara guasti su server, progetti e repository…</pre>
+Poi installa: <code>team import &lt;file|sorgente&gt; [nome…] [--all] [--as &lt;nome&gt;] [--no-build] [--yes]</code>. Per aggiungere un singolo agente a un team: <code>team import &lt;agente&gt; --into &lt;team&gt; [--check]</code>. Per installare fuori dal repo: <code>team import &lt;team&gt; --outside</code> (in <code>~/yano-work/teams</code>). <b>Verificato:</b> importare un team già presente rifiuta con «il team remediation c'è già (… oppure importalo con un altro nome: --as)»; con <code>--as remediation-prova --no-build --yes</code> l'import riesce («remediation-prova: importato (3 agenti, 1 playbook)») e si rimuove con <code>team rm remediation-prova</code>. Il container di un team importato si accende al suo primo task.</div>
+<div class="box ex"><b>Esercizio.</b> Nella home di prova: <code>team list</code> sul pacchetto del team remediation, poi importalo con un nome di prova (<code>--as remediation-prova --no-build --yes</code>), verifica con <code>team</code> che compaia, e rimuovilo con <code>team rm remediation-prova</code>.</div>
+</section>
+
+<section class="slide" data-mod="15 · Import team">
+<p class="kick">Modulo 15 · Import team</p><h2>Pacchetti, differenze, aggiornamenti, MCP</h2>
+<table>
+<tr><th>Comando</th><th>Cosa fa</th></tr>
+<tr><td><code>team pack &lt;cartella&gt; [file]</code> · <code>agent pack &lt;cartella&gt; [file]</code></td><td>Controlla un team/agente e ne fa un file unico da importare.</td></tr>
+<tr><td><code>team diff &lt;team&gt;</code></td><td>Differenze con l'origine.</td></tr>
+<tr><td><code>team update &lt;team&gt; &lt;file…&gt;</code></td><td>Riprende dall'origine i file indicati.</td></tr>
+<tr><td><code>team enable &lt;team&gt; &lt;mcp&gt;</code></td><td>Accende un MCP importato.</td></tr>
+<tr><td><code>team rm &lt;team&gt;</code></td><td>Elimina un team importato.</td></tr>
+<tr><td><code>mcp</code> · <code>mcp key add|rm &lt;nome&gt;</code></td><td>Indirizzo e chiavi del server MCP (solo Tailscale); senza chiavi è spento.</td></tr>
+<tr><td><code>build [team]</code></td><td>Costruisce o aggiorna il container dei team.</td></tr>
+<tr><td><code>cli add &lt;team&gt; &lt;ruolo&gt; &lt;comando&gt; "a cosa serve"</code> · <code>cli list [team]</code></td><td>Strumenti CLI dichiarati per un ruolo.</td></tr>
+</table>
+<pre class="cmd"><code>node bin/yano.mjs mcp</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">MCP spento: nessuna chiave (yano mcp key add &lt;nome&gt;)</pre>
+<b>Attenzione verificata:</b> <code>team pack teams/dev</code> rifiuta il team <code>dev</code> del repo (file troppo grandi/binari nelle skill e «manca playbooks/feature.json»): i team del repository non sono pacchetti importabili così come sono. I pacchetti si fanno dai team <i>importati</i> o da cartelle preparate apposta.</div>
+<div class="box ex"><b>Esercizio.</b> Prova <code>team pack teams/dev</code> e leggi i motivi del rifiuto: capisci perché un pacchetto deve essere leggero e completo. Poi esegui <code>mcp</code>: è spento o acceso nel tuo sistema?</div>
+</section>
+
+<section class="slide" data-mod="16 · Risoluzione problemi">
+<p class="kick">Modulo 16 · Risoluzione problemi</p><h2>Diagnosi: health, logs, status, pending</h2>
+<p>Quando qualcosa non va, l'ordine giusto è: <code>health</code> (servizi ok/GUASTO con motivo), <code>logs</code> (ultime righe del motore), <code>status</code> (stato task), <code>pending</code> (cosa aspetta te, con il comando da lanciare), <code>log &lt;task|progetto&gt;</code> (diario). Il comando senza argomenti stampa <b>tutta la lista comandi</b> (137 righe verificate).</p>
+<pre class="cmd"><code>node bin/yano.mjs logs</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b> Con motore mai avviato nella home finta:
+<pre class="cmd">yano: ENOENT: no such file or directory, open '/work/tmp/t166/prova-home/engine.log'</pre>
+Significa: il registro del motore non esiste ancora perché <code>yano up</code> non è mai stato eseguito in quella home. Non è un guasto da riparare: è lo stato iniziale. Con yano acceso, <code>logs</code> mostra le ultime righe reali.</div>
+<div class="box ex"><b>Esercizio.</b> Esegui in sequenza <code>health</code>, <code>logs</code>, <code>pending</code>: per ciascuno, è un errore o uno stato atteso? Se <code>health</code> dice GUASTO su un servizio che ti serve, il motivo tra parentesi è la prima cosa da leggere.</div>
+</section>
+
+<section class="slide" data-mod="16 · Risoluzione problemi">
+<p class="kick">Modulo 16 · Risoluzione problemi</p><h2>Errori tipici e cosa significano</h2>
+<table>
+<tr><th>Messaggio</th><th>Causa e rimedio</th></tr>
+<tr><td><code>yano: comando sconosciuto: --help (yano --help)</code></td><td>yano non ha <code>--help</code>: il comando senza argomenti stampa tutta la lista.</td></tr>
+<tr><td><code>yano: il team dev non può eseguire &lt;comando&gt;</code></td><td>Stai usando un comando da orchestratore dentro un task del team. Esci dal contesto team o usa il team giusto (<code>queue</code>, <code>status</code>, <code>parity</code>, <code>replies</code>…).</td></tr>
+<tr><td><code>yano: il valore non va scritto nel comando</code></td><td><code>env set</code> con valore in argv: usa la richiesta nascosta di yano.</td></tr>
+<tr><td><code>yano: cassaforte non inizializzata</code></td><td>Esegui <code>yano vault init</code> prima di <code>vault list/add</code>.</td></tr>
+<tr><td><code>yano: nome non risolvibile: …</code></td><td>Origine/host inesistente (es. segreto <code>api</code> con <code>api.example.com</code>): correggi l'indirizzo.</td></tr>
+<tr><td><code>yano: il motore non è attivo (yano up)</code></td><td>Avvia i servizi con <code>yano up</code>.</td></tr>
+<tr><td><code>va eseguito in un terminale (… yano setup --yes)</code></td><td><code>setup</code> senza TTY: apri un terminale vero o compila <code>.env</code> e usa <code>setup --yes</code>.</td></tr>
+<tr><td><code>registro vuoto</code> / <code>nessun diario in questo progetto</code></td><td>Stato iniziale normale: broker mai avviato / nessun task ancora in quel progetto.</td></tr>
+</table>
+<pre class="cmd"><code>node bin/yano.mjs --help</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">yano: comando sconosciuto: --help (yano --help)</pre>
+Eseguendo invece <code>node bin/yano.mjs</code> senza argomenti ottieni la lista completa dei comandi (percorso più rapido per trovare la firma esatta di un comando).</div>
+<div class="box ex"><b>Esercizio.</b> Provoca due errori innocui: <code>--help</code> e <code>vault list</code> in una home finta nuova (senza <code>vault init</code>). Per ciascuno scrivi causa e rimedio in una riga.</div>
+</section>
+
+<section class="slide" data-mod="16 · Risoluzione problemi">
+<p class="kick">Modulo 16 · Risoluzione problemi</p><h2>Analista, aggiornamento, decisioni veloci</h2>
+<p> Tre strumenti di contorno utili in diagnosi e gestione:</p>
+<table>
+<tr><th>Comando</th><th>Cosa fa</th></tr>
+<tr><td><code>analyst</code> · <code>analyst run|stats|proposals|report</code> · <code>analyst accept|reject|postpone pN</code> · <code>analyst at|off|on|budget</code> · <code>analyst web</code></td><td>Analisi giornaliera dei run: prossima, spesa, proposte aperte (con tetti).</td></tr>
+<tr><td><code>update [status|retry]</code></td><td>Aggiornamento del motore: cosa è in sospeso, come riprovare.</td></tr>
+<tr><td><code>celeris [status|report …|on|off|allow|eval|clear]</code></td><td>Decisioni veloci: stato, rapporto, valutazione.</td></tr>
+<tr><td><code>autostart on|off|status</code></td><td>Avvio automatico al login.</td></tr>
+<tr><td><code>shots &lt;url&gt; [cartella]</code></td><td>Screenshot delle 9 misure (desktop, telefono e tablet touch).</td></tr>
+<tr><td><code>page</code> · <code>page key add|rm</code> · <code>page serve [--port N]</code></td><td>Pagina di stato: accesa/spenta, indirizzo, chiavi.</td></tr>
+<tr><td><code>memory</code> · <code>memory list|search|retry|rm|stats|start</code></td><td>Memoria degli agenti (namespace per ruolo/progetto/utente).</td></tr>
+</table>
+<pre class="cmd"><code>node bin/yano.mjs analyst</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso (verificato).</b>
+<pre class="cmd">analista: acceso, alle &lt;ora scelta&gt; — prossima: &lt;data e ora prossima analisi&gt;
+spesa di oggi: &lt;n&gt; token (&lt;n&gt; in / &lt;n&gt; out), tetto &lt;tetto&gt;
+ultima analisi: &lt;giorno ultima analisi oppure "mai"&gt;
+  &lt;eventuali proposte aperte, o "nessuna proposta aperta"&gt;</pre>
+E <code>update status</code> con motore spento risponde <code>yano: il motore non è attivo (yano up)</code>; <code>celeris status</code> mostra chiave assente/presente, modalità e tetti del giorno.</div>
+<div class="box ex"><b>Esercizio.</b> Esegui <code>analyst</code>, <code>update status</code> e <code>celeris status</code>: per ciascuno, lo stato è «spento/non configurato» o «attivo»? Se l'analista è acceso, a che ora gira domani?</div>
+</section>
+
+<section class="slide" data-mod="17 · Token e strumenti (MCP e API)">
+<p class="kick">Modulo 17 · Token e strumenti (MCP e API)</p><h2>Il problema: gli schemi degli strumenti pesano sul prompt</h2>
+<p>Un agente con molti strumenti (server MCP, API) si porta dietro, a ogni richiesta, la descrizione di <b>tutti</b>. Con 500 strumenti sono ~93.000 token prima ancora di cominciare. Yano toglie questo peso con un'idea sola: <b>l'agente non vede il catalogo, lo cerca quando gli serve</b>.</p>
+<table>
+<tr><th>Pezzo</th><th>Chi lo fornisce</th></tr>
+<tr><td>Client MCP, ricerca degli strumenti (<code>tool_search</code>), script in sandbox (<code>codemode</code>), tetto ai risultati</td><td>pi-bolt, già presenti: yano non ne rifà una copia.</td></tr>
+<tr><td>Modalità per agente, permessi per strumento, approvazioni, tetto ai risultati, misure, benchmark, <code>yano mcptools</code></td><td>yano (<code>src/mcptools.mjs</code> e l'estensione).</td></tr>
+<tr><td>API come catalogo (<code>yano api</code>, <code>yano_api_search/describe/call</code>)</td><td>yano (<code>src/apitools.mjs</code>), con il broker della cassaforte per le chiamate.</td></tr>
+</table>
+<div class="box out"><b>Cosa non fa.</b> Non è un proxy esterno (niente Bifrost, niente Cloudflare), non modifica pi-bolt e non promette risparmi che non ha misurato: i numeri di questo modulo sono <i>stime locali</i> (caratteri/4), non token fatturati.</div>
+<div class="box exp"><b>Per ricordare.</b> Meno schemi nel prompt = meno token a ogni giro. Lo strumento si scopre, si descrive, si usa.</div>
+</section>
+
+<section class="slide" data-mod="17 · Token e strumenti (MCP e API)">
+<p class="kick">Modulo 17 · Token e strumenti (MCP e API)</p><h2>Le tre modalità MCP, scelte per agente</h2>
+<table>
+<tr><th>Modalità</th><th>Cosa vede il modello all'inizio</th><th>Quando</th></tr>
+<tr><td><code>classic</code></td><td>Tutti gli schemi, come strumenti normali.</td><td>Server piccolo e usatissimo; massima compatibilità.</td></tr>
+<tr><td><code>progressive</code> (default)</td><td>Nessuno schema: <code>tool_search</code> trova gli strumenti e ne dichiara lo schema solo se scelti.</td><td>Quasi sempre.</td></tr>
+<tr><td><code>code</code></td><td>Nessuno schema: lo strumento <code>codemode</code> esegue uno script che chiama gli strumenti; al modello torna solo il risultato dello script.</td><td>Molti passaggi, risultati grandi da filtrare.</td></tr>
+</table>
+<p>Si sceglie in <code>team.json</code>, per agente, oppure per tutti con la variabile del motore <code>YANO_MCP_MODE</code>.</p>
+<pre class="cmd"><code>"backend": { "mcpMode": "progressive", "mcp": { "github": { "url": "https://…" } } }</code></pre>
+<h3>Code mode: un esempio</h3>
+<pre class="cmd"><code>const list = await tools.mcp__docker__list_containers({});
+const failed = list.filter((c) =&gt; c.status === "exited");
+return Promise.all(failed.map(async (c) =&gt; ({ id: c.id, logs: await tools.mcp__docker__get_logs({ containerId: c.id, tail: 50 }) })));</code></pre>
+<p class="mut small">Lo script gira in QuickJS: niente Node, file, rete, timer o credenziali. Raggiunge solo gli strumenti attivi, e ogni chiamata passa dai permessi.</p>
+<div class="box ex"><b>Esercizio.</b> Per un agente con molti server, quale modalità sceglieresti, e perché non <code>classic</code>?</div>
+</section>
+
+<section class="slide" data-mod="17 · Token e strumenti (MCP e API)">
+<p class="kick">Modulo 17 · Token e strumenti (MCP e API)</p><h2>Permessi, approvazioni, risultati e misure</h2>
+<p>Il profilo <code>mcpPolicy</code> dice cosa un agente può usare. Gli identificatori sono <code>server.strumento</code>, con <code>*</code> come jolly.</p>
+<pre class="cmd"><code>"mcpPolicy": {
+  "allow":   ["docker.get_logs", "docker.list_*", "docker.restart_container"],
+  "deny":    ["github.delete_*"],
+  "approve": ["docker.restart_container"]
+}</code></pre>
+<ol>
+<li>Vietato → negato.</li>
+<li>Se c'è un elenco di consentiti e lo strumento non c'è → negato.</li>
+<li>Con approvazione → serve l'autorizzazione di chi ha chiesto il lavoro (lo stesso meccanismo dei comandi rischiosi).</li>
+<li>Altrimenti consentito.</li>
+</ol>
+<p>Il profilo vale in due punti: <b>alla partenza</b> gli strumenti vietati non esistono nemmeno per il modello; <b>a ogni chiamata</b> il gate dell'estensione blocca o chiede l'approvazione, anche per le chiamate fatte dentro uno script <code>codemode</code> (verificato dal vivo). Il modello non può cambiare né l'identità dell'agente né il profilo.</p>
+<p><b>Risultati:</b> un risultato diretto oltre 12.000 byte (<code>YANO_MCP_MAX_OUTPUT</code>) è ridotto a inizio e fine, con un indicatore e il percorso dell'integrale. <b>Misure:</b> ogni chiamata lascia una riga in <code>~/.yano/mcp-usage.jsonl</code> (agente, server, strumento, durata, byte, token stimati, errore, via, decisione; mai argomenti né contenuti).</p>
+<pre class="cmd"><code>node bin/yano.mjs mcptools --since 24</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Una riga per ogni agente con MCP (modalità, server, profilo) e poi «Uso nelle ultime 24 ore: N chiamate, ~M token restituiti al modello (stima locale)». Nel team <code>dev</code> gli agenti hanno solo i server <code>code</code> e <code>context7</code>, già <code>deferred</code>: il vantaggio cresce quando i server aumentano.</div>
+</section>
+
+<section class="slide" data-mod="17 · Token e strumenti (MCP e API)">
+<p class="kick">Modulo 17 · Token e strumenti (MCP e API)</p><h2>Le API come catalogo: cerca, descrivi, chiama</h2>
+<p>Stessa idea degli MCP, per le API REST. Per ogni segreto <code>api</code> della cassaforte si dà a yano la specifica <b>OpenAPI 3.x in JSON</b>. Gli agenti del team ricevono tre strumenti, e nessuno schema nel prompt.</p>
+<table>
+<tr><th>Strumento</th><th>Cosa fa</th></tr>
+<tr><td><code>yano_api_search</code></td><td>Cerca per parole: una riga per operazione (<code>segreto.operazione METODO /percorso — riassunto</code>).</td></tr>
+<tr><td><code>yano_api_describe</code></td><td>Argomenti, corpo e risposte in forma compatta (i <code>$ref</code> locali sono risolti).</td></tr>
+<tr><td><code>yano_api_call</code></td><td>Chiama l'operazione con <code>id</code> e <code>args</code> (il corpo in <code>args.body</code>).</td></tr>
+</table>
+<pre class="cmd"><code>node bin/yano.mjs api add shop ./shop-openapi.json --team dev
+node bin/yano.mjs api list
+node bin/yano.mjs api search "rimborsa un pagamento"</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> <code>api add</code> controlla la specifica e dice quante operazioni ha (con un'impronta che cambia se la specifica cambia); <code>api list</code> elenca una riga per API; <code>api search</code> mostra le operazioni come le vedrebbe l'agente. Senza API: «Nessuna API nel team dev. Aggiungi: yano api add &lt;segreto&gt; &lt;openapi.json&gt;».</div>
+<h3>Sicurezza: la chiamata non passa dall'agente</h3>
+<ul>
+<li>La richiesta la costruisce yano (percorso codificato, query, corpo JSON); argomenti sconosciuti o di tipo sbagliato sono rifiutati <i>prima</i> della rete.</li>
+<li>La fa il broker della cassaforte: origine fissa, <b>chiave inserita dal broker</b> (l'agente non la vede), segreti oscurati nella risposta, indirizzi interni bloccati.</li>
+<li>Le operazioni che possono pagare o cancellare chiedono l'autorizzazione di chi ha chiesto il lavoro, come per <code>yano_http</code>.</li>
+<li>Lo stesso <code>mcpPolicy</code> governa le API: <code>"deny": ["shop.delete_*"]</code>, <code>"approve": ["shop.refund_*"]</code>. Un'operazione vietata non compare nelle ricerche; un segreto non concesso al team non si vede.</li>
+</ul>
+<div class="box ex"><b>Esercizio.</b> Scrivi un profilo per un agente che può leggere gli ordini di <code>shop</code> ma deve chiedere il permesso per i rimborsi e non può mai cancellare.</div>
+</section>
+
+<section class="slide" data-mod="17 · Token e strumenti (MCP e API)">
+<p class="kick">Modulo 17 · Token e strumenti (MCP e API)</p><h2>Quanto si risparmia davvero, limiti, skill e problemi</h2>
+<h3>Misure (stime locali, caratteri/4, schemi sintetici)</h3>
+<table>
+<tr><th>Strumenti MCP</th><th>classic</th><th>progressive</th><th>code</th></tr>
+<tr><td>50</td><td>~10.900</td><td>~2.100</td><td>~2.400</td></tr>
+<tr><td>500</td><td>~93.000</td><td>~2.100</td><td>~2.400</td></tr>
+<tr><td>2.500 · 5.000</td><td>non misurato</td><td>~2.100</td><td>~2.400</td></tr>
+</table>
+<table>
+<tr><th>Operazioni API</th><th>specifica intera nel prompt</th><th>una ricerca + una descrizione</th></tr>
+<tr><td>100</td><td>~19.000</td><td>~220</td></tr>
+<tr><td>1.000</td><td>~194.000</td><td>~220</td></tr>
+<tr><td>5.000</td><td>~977.000</td><td>~230</td></tr>
+</table>
+<p class="small">«classic» a 2.500 e 5.000 non è misurabile: pi-bolt aspetta il server 10 secondi al primo prompt. Il costo di <code>progressive</code> e <code>code</code> include i sette strumenti di base e non dipende dal numero di strumenti.</p>
+<div class="box ex"><b>Onestà.</b> Non è misurato: token fatturati, numero di giri col modello, latenza, riuscita di compiti veri, costo di una ricerca che sbaglia strumento. Il banco confronta il costo <i>iniziale</i> del catalogo, non il costo totale di un compito.</div>
+<h3>Limiti</h3>
+<ul>
+<li>I permessi sono per agente e per strumento, non per tenant (l'isolamento è quello dei container e della cassaforte).</li>
+<li>La ricerca è per parole (BM25), non semantica: descrizioni chiare nelle specifiche e nei server.</li>
+<li>Yano non impone un tetto al numero di chiamate o alla memoria di uno script <code>codemode</code>.</li>
+<li>API: solo OpenAPI 3.x JSON; i parametri <code>header</code> o <code>cookie</code> obbligatori non vengono inviati (la descrizione avvisa); corpi solo JSON; la cartella <code>apis/</code> del team deve stare sotto la radice di yano.</li>
+</ul>
+<h3>E le skill?</h3>
+<p>Nessun proxy: pi-bolt carica già le skill a richiesta (nel prompt c'è solo nome e descrizione, il testo si legge quando serve). Il guadagno sarebbe minimo e il costo una seconda copia da mantenere.</p>
+<h3>Problemi comuni</h3>
+<ul>
+<li><i>Lo strumento non si trova</i>: il profilo lo nasconde, o il server non è connesso, o mancano le sue variabili.</li>
+<li><i>«modalità MCP sconosciuta»</i>: <code>mcpMode</code> / <code>YANO_MCP_MODE</code> non è classic, progressive o code.</li>
+<li><i>Un agente non vede un server</i>: aggiungilo a <code>allowedServers</code>.</li>
+<li><i>Risultato ridotto</i>: leggi il percorso dell'integrale nell'indicatore, o alza <code>YANO_MCP_MAX_OUTPUT</code>.</li>
+<li><i>Le API non compaiono</i>: la cartella <code>teams/&lt;team&gt;/apis/</code> manca o è vuota (<code>yano api list</code>); il segreto non è concesso al team (<code>yano_servers</code>).</li>
+</ul>
+<h3>Provare tutto</h3>
+<pre class="cmd"><code>node --test test/mcptools.test.mjs test/apitools.test.mjs
+node bench/mcp-tokens/run.mjs --sizes 50,500
+node bench/mcp-tokens/api.mjs</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<p class="mut small">Documentazione completa: <code>docs/mcp-tools.md</code>.</p>
+</section>
+
+<section class="slide" data-mod="18 · Riferimento comandi">
+<p class="kick">Modulo 18 · Riferimento comandi</p><h2>Riferimento rapido (1/2): servizi, task, modelli</h2>
+<p>Il comando senza argomenti stampa questa lista in forma completa (137 righe verificate). Qui le firme essenziali, gruppo per gruppo.</p>
+<table>
+<tr><th>Gruppo</th><th>Comandi</th></tr>
+<tr><td>Servizi</td><td><code>up</code> · <code>down</code> · <code>autostart on|off|status</code> · <code>health</code> · <code>logs</code> · <code>status [task]</code> · <code>pending [--json] [--telegram]</code> · <code>update [status|retry]</code> · <code>requirements [--json]</code> · <code>install [--check]</code></td></tr>
+<tr><td>Task e coda</td><td><code>task</code> · <code>queue [list] [--all]</code> · <code>queue add/remove/after/start/max</code> · <code>retry</code> · <code>solo</code> · <code>waive</code> · <code>extend</code> · <code>ok</code> · <code>no</code> · <code>resume</code> · <code>close</code> · <code>app &lt;task&gt; -- &lt;comando&gt;</code> · <code>log</code> · <code>approve</code></td></tr>
+<tr><td>Chat</td><td><code>chat send "testo"</code> · <code>chat read [--after N] [--wait S] [--json]</code></td></tr>
+<tr><td>Modelli</td><td><code>model</code> · <code>model set orchestrator|manager|advisor &lt;modello&gt;</code> · <code>model set workers &lt;controllori&gt; [autori…]</code> · <code>model set &lt;team&gt; &lt;ruolo&gt; &lt;modello&gt;</code> · <code>model set &lt;team&gt; advisor &lt;modello|off&gt;</code> · <code>model task &lt;task&gt;</code></td></tr>
+<tr><td>Limiti e costi</td><td><code>limits show|set|grant|answer</code> · <code>usage [--days] [--all] [--json] [--check]</code> · <code>scheda [--days] [--json]</code> · <code>context [--probe]</code> · <code>analyst …</code> · <code>celeris …</code></td></tr>
+</table>
+<pre class="cmd"><code>node bin/yano.mjs</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> La lista completa (137 righe) con la descrizione di ogni comando: è la fonte esatta delle firme. Nota: <code>--help</code> non esiste (risponde «comando sconosciuto»): la lista si ottiene senza argomenti.</div>
+<div class="box ex"><b>Esercizio.</b> Trova nella lista la firma esatta di <code>limits set</code> e di <code>model set workers</code>. Quali campi soglia accetta <code>limits set</code>?</div>
+</section>
+
+<section class="slide" data-mod="18 · Riferimento comandi">
+<p class="kick">Modulo 18 · Riferimento comandi</p><h2>Riferimento rapido (2/2): segreti, team, ambienti</h2>
+<table>
+<tr><th>Gruppo</th><th>Comandi</th></tr>
+<tr><td>Configurazione</td><td><code>setup</code> · <code>env</code> · <code>env init|set|rm|apply</code> · <code>design list|brand|ref</code> · <code>projects</code> (+<code>add|rm</code>) · <code>page …</code></td></tr>
+<tr><td>Segreti e server</td><td><code>vault</code> · <code>vault init|add|edit|rm|list|allow|deny|web|token|mfa|use|import-env|hostkey add|audit</code> · <code>server add|check</code> · <code>import paperclip …</code></td></tr>
+<tr><td>Team</td><td><code>team</code> · <code>team list|import|pack|diff|update|enable|rm</code> · <code>agent pack</code> · <code>build [team]</code> · <code>cli add|list</code> · <code>mcp</code> · <code>mcp key add|rm</code> · <code>code-mcp</code></td></tr>
+<tr><td>Ambienti</td><td><code>app list|add|env</code> · <code>release</code> · <code>release approve|reject|rollback</code> · <code>inventory &lt;progetto|task&gt; [--json]</code> · <code>parity &lt;task&gt; [--json]</code></td></tr>
+<tr><td>Utile</td><td><code>mcptools [--json] [--since ore]</code> · <code>api add|list|search</code> · <code>scan &lt;cartella&gt; [--json] [--tools]</code> · <code>demo &lt;cartella&gt;</code> · <code>shots &lt;url&gt; [cartella]</code> · <code>cron add|edit|rm|run</code> · <code>telegram setup|status|test|off|after</code> · <code>whatsapp setup|status|list|consent|optout|send|approve|cancel|off</code> · <code>memory …</code></td></tr>
+</table>
+<pre class="cmd"><code>node bin/yano.mjs pending --json</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Stato delle attese in JSON (stesso contenuto del testo normale, formato macchina). In generale, molti comandi accettano <code>--json</code> (<code>requirements</code>, <code>limits show</code>, <code>inventory</code>, <code>parity</code>, <code>cron</code>…): la firma esatta è nella lista senza argomenti. <b>Alias:</b> <code>yano secret</code> e <code>yano secrets</code> sono alias di <code>yano env</code> (variabili d'ambiente) e lo dicono quando li usi; le credenziali vere stanno in <code>yano vault</code>.</div>
+<div class="box ex"><b>Esercizio.</b> Per ciascun gruppo, trova un comando che non hai mai usato e leggi la sua firma nella lista completa. Poi esegui <code>pending --json</code> e <code>pending</code>: stesso contenuto, formato diverso.</div>
+</section>
+
+<section class="slide" data-mod="19 · Esercizi finali">
+<p class="kick">Modulo 19 · Esercizi finali</p><h2>Prova completa in sicurezza (home finta)</h2>
+<p>Sequenza finale consigliata, tutta in una home e una cartella di prova — nessun segreto vero, nessun host reale:</p>
+<ol>
+<li><code>requirements</code> e <code>install --check</code> — cosa manca.</li>
+<li><code>env init</code>, imposta <code>YANO_OWNER</code> con valore finto, <code>env</code>, <code>env apply</code>.</li>
+<li><code>vault init</code>, aggiungi <code>PROVA_SSH</code> e <code>PROVA_GEN</code> finti, <code>vault list</code>, <code>vault use PROVA_GEN …</code>.</li>
+<li><code>vault allow dev PROVA_SSH</code> → <code>vault list</code> → <code>vault deny dev PROVA_SSH</code>.</li>
+<li><code>cron add "09:00" "prova corso"</code> → <code>cron</code> → <code>cron rm &lt;id appena creato&gt;</code>.</li>
+<li><code>team list teams/dev</code>, <code>team list teams/remediation</code>, <code>team list teams/team-and-agent-builder</code>.</li>
+<li><code>scan examples/notes-app</code>, <code>inventory examples/notes-app --json</code>.</li>
+<li><code>usage</code>, <code>scheda</code>, <code>limits show</code>, <code>context</code>, <code>pending</code>.</li>
+</ol>
+<pre class="cmd"><code>YANO_HOME=/work/tmp/t166/prova-home node bin/yano.mjs vault list</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b> Ogni comando risponde come descritto nelle slide dei moduli 2–16. Se un passaggio dà un errore diverso, rileggi la sezione «Errori tipici» (modulo 16): quasi sempre la causa è home non inizializzata, team attivo sbagliato o motore spento.</div>
+<div class="box ex"><b>Esercizio.</b> Esegui l'intera sequenza in una home di prova nuova e annota, per ogni comando, una parola di esito («ok», «rifiuto atteso», «stato iniziale»). Se la colonna è tutta coerente con le slide, il corso è completo.</div>
+</section>
+
+<section class="slide" data-mod="19 · Esercizi finali">
+<p class="kick">Modulo 19 · Esercizi finali</p><h2>Chiusura: cosa sai fare adesso</h2>
+<ul>
+<li>Spiegare motore, team, task e playbook; leggere <code>team</code>, <code>model</code> e <code>limits show</code>.</li>
+<li>Verificare requisiti e installare pacchetti con conferma (<code>requirements</code>, <code>install --check</code>).</li>
+<li>Configurare variabili senza mai esporre valori (<code>env init/set</code>, <code>vault init/add/allow/deny</code>).</li>
+<li>Creare e seguire task (<code>task</code>, <code>queue</code>, <code>status</code>, <code>pending</code>, <code>log</code>, <code>chat</code>).</li>
+<li>Scegliere playbook e team giusti (<code>feature</code>, <code>incident</code>, <code>refactoring</code>, <code>build</code>).</li>
+<li>Gestire ambienti e release senza toccare production per errore (<code>app add</code>, <code>release approve/rollback</code>).</li>
+<li>Diagnosticare da soli: <code>health</code>, <code>logs</code>, errori tipici, <code>scan</code>, <code>inventory</code>.</li>
+</ul>
+<pre class="cmd"><code>node bin/yano.mjs pending</code></pre>
+<div class="row"><button type="button" class="copybtn">Copia comando</button></div>
+<div class="box out"><b>Risultato atteso.</b>
+<pre class="cmd">niente in attesa: tutto va avanti da solo</pre>
+o l'elenco delle attese con i comandi da lanciare. Da qui in poi, il riferimento quotidiano è il comando senza argomenti (<code>node bin/yano.mjs</code>): 137 righe di firme esatte.</div>
+<div class="box ex"><b>Esercizio finale.</b> Senza guardare le slide: crea in una home di prova un segreto <code>generic</code> finto, dichiarane l'uso con <code>vault use</code>, concedilo a un team e poi negalo. Se sai farlo a memoria, hai finito il corso.</div>
+</section>
+
+</main>
+<footer style="position:fixed;left:0;right:0;bottom:0;background:var(--paper);border-top:1px solid var(--line);z-index:30"><div class="footin">
+<button id="fprev" type="button">← Indietro</button>
+<span class="where" id="where"></span>
+<button id="fnext" type="button" class="primary">Avanti →</button>
+</div></footer>
+
+<script>
+"use strict";
+var slides=[].slice.call(document.querySelectorAll("section.slide"));
+var mods=[],seen={};
+slides.forEach(function(s,i){var m=s.getAttribute("data-mod")||("Slide "+(i+1));if(!seen[m]){seen[m]=1;mods.push({name:m,idx:i});}});
+var dots=document.getElementById("dots"),toc=document.getElementById("toclist");
+mods.forEach(function(m){
+  var a=document.createElement("a");a.href="#";a.textContent=m.name;a.dataset.idx=m.idx;
+  a.addEventListener("click",function(ev){ev.preventDefault();go(m.idx);});
+  dots.appendChild(a);
+  var b=document.createElement("button");b.type="button";b.style.display="block";b.style.width="100%";b.style.textAlign="left";b.style.margin="6px 0";b.textContent=m.name;
+  b.addEventListener("click",function(){go(m.idx);});toc.appendChild(b);
+});
+function save(i){try{localStorage.setItem("corso-yano-pos",String(i));}catch(e){}}
+function load(){try{var v=parseInt(localStorage.getItem("corso-yano-pos")||"0",10);return isNaN(v)?0:Math.max(0,Math.min(v,slides.length-1));}catch(e){return 0;}}
+function render(i){
+  slides.forEach(function(s,j){s.classList.toggle("on",j===i);});
+  document.getElementById("pfill").style.width=(slides.length?((i+1)/slides.length*100):0)+"%";
+  document.getElementById("pcount").textContent=(i+1)+"/"+slides.length;
+  var m=slides[i].getAttribute("data-mod")||"";
+  document.getElementById("where").textContent=m+" · "+(i+1)+"/"+slides.length;
+  [].forEach.call(dots.children,function(a){a.setAttribute("aria-current",String(+a.dataset.idx===i));});
+  document.getElementById("bprev").disabled=(i===0);
+  document.getElementById("fprev").disabled=(i===0);
+  document.getElementById("bnext").disabled=(i===slides.length-1);
+  document.getElementById("fnext").disabled=(i===slides.length-1);
+  document.title="Corso yano — "+m+" ("+(i+1)+"/"+slides.length+")";
+  save(i);window.scrollTo(0,0);
+}
+function go(i){i=Math.max(0,Math.min(i,slides.length-1));render(i);try{history.replaceState(null,"","#"+(i+1));}catch(e){}}
+function goHash(){var h=parseInt((location.hash||"").replace("#",""),10);if(!isNaN(h)&&h>=1&&h<=slides.length)return h-1;return load();}
+document.getElementById("bnext").addEventListener("click",function(){go(cur+1);});
+document.getElementById("fnext").addEventListener("click",function(){go(cur+1);});
+document.getElementById("bprev").addEventListener("click",function(){go(cur-1);});
+document.getElementById("fprev").addEventListener("click",function(){go(cur-1);});
+document.getElementById("btoc").addEventListener("click",function(){go(1);});
+var _t=document.getElementById("btoggle");_t.addEventListener("click",function(){var d=document.getElementById("dots");var open=d.classList.toggle("open");_t.setAttribute("aria-expanded",String(open));});
+var cur=0;var _render=render;render=function(i){cur=i;_render(i);};
+document.addEventListener("keydown",function(ev){
+  var t=ev.target;if(t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT"))return;
+  if(ev.key==="ArrowRight"||ev.key===" "||ev.key==="PageDown"){ev.preventDefault();go(cur+1);}
+  else if(ev.key==="ArrowLeft"||ev.key==="PageUp"){ev.preventDefault();go(cur-1);}
+  else if(ev.key==="Home"){go(0);}else if(ev.key==="End"){go(slides.length-1);}
+});
+window.addEventListener("hashchange",function(){render(goHash());});
+[].forEach.call(document.querySelectorAll("pre.cmd"),function(pre){
+  var code=pre.querySelector("code");if(!code)return;
+  var nx=pre.nextElementSibling;if(nx&&nx.classList.contains("row")&&nx.querySelector("button.copybtn"))return;
+  var b=document.createElement("button");b.type="button";b.className="copybtn";b.textContent="Copia comando";
+  b.style.margin="6px 0 12px";pre.after(b);
+});
+[].forEach.call(document.querySelectorAll(".copybtn"),function(btn){
+  btn.addEventListener("click",function(){
+    var pre=btn.previousElementSibling&&btn.previousElementSibling.tagName==="PRE"?btn.previousElementSibling.querySelector("code"):btn.closest("section").querySelector("pre.cmd code");
+    var txt=pre?pre.textContent:"";
+    function done(){btn.textContent="Copiato ✓";setTimeout(function(){btn.textContent="Copia comando";},1600);}
+    if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(done,function(){fallback();});}
+    else fallback();
+    function fallback(){var ta=document.createElement("textarea");ta.value=txt;ta.style.position="fixed";ta.style.opacity="0";document.body.appendChild(ta);ta.select();try{document.execCommand("copy");done();}catch(e){btn.textContent="Seleziona e copia";}document.body.removeChild(ta);}
+  });
+});
+render(goHash());
+</script>
+</body>
+</html>

@@ -236,6 +236,1026 @@
       "reason": "Riga di commento che cita l'esempio app.listen(3000, \"0.0.0.0\") per spiegare la regola di isolamento della suite; e' un commento, nessun codice eseguibile.",
       "by": "Alessio via Telegram",
       "at": "2026-12-18T23:06:28.898Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "generic-api-key",
+      "file": "broker/node_modules.stale-1797877151998/playwright-core/lib/coreBundle.js",
+      "line": 41033,
+      "commit": null,
+      "reason": "falso positivo: stringa d'esempio Sec-WebSocket-Key (RFC 6455) nel bundle vendor playwright-core, dir stale non tracciata",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "generic-api-key",
+      "file": "broker/node_modules.stale-1797877151998/playwright-core/lib/vite/traceViewer/assets/xtermModule-Cv6bi7od.js",
+      "line": 5,
+      "commit": null,
+      "reason": "falso positivo: bundle minificato xterm vendor, riga 5 con identificatori keypad/getKey, nessuna credenziale",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/lib/protocol/constants.js",
+      "line": 16,
+      "commit": null,
+      "reason": "falso positivo: chiave Ed25519 di feature-detect upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/bad_rsa_private_key",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/https_key.pem",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/id_dsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/id_ecdsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/id_rsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/id_rsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_dsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_dsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_dsa_enc_gcm.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_dsa_enc_gcm",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_dsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_dsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_ecdsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_ecdsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_ecdsa_enc_gcm.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_ecdsa_enc_gcm",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_ecdsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_ecdsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_ed25519.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_ed25519",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_rsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_rsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_rsa_enc_gcm.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_rsa_enc_gcm",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_rsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_new_rsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_dsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_dsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_dsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_dsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_ecdsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_ecdsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_ecdsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_ecdsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_rsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_rsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_rsa_enc_aes256.result",
+      "line": 5,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_rsa_enc_aes256",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_rsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/openssh_old_rsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/ppk_dsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/ppk_rsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/keyParser/ppk_rsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/openssh_new_rsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/ssh_host_dsa_key",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/ssh_host_ecdsa_key",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/test/fixtures/ssh_host_rsa_key",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "yano",
+      "rule": "ascolto-0.0.0.0",
+      "file": "broker/node_modules.stale-1797877151998/ssh2/lib/protocol/handlers.misc.js",
+      "line": 626,
+      "commit": null,
+      "reason": "falso positivo: commento protocollo SSH tcpip-forward di upstream ssh2 che cita 0.0.0.0 d'esempio, nessuna listen",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "generic-api-key",
+      "file": "broker/node_modules.stale-1797877762803/playwright-core/lib/coreBundle.js",
+      "line": 41033,
+      "commit": null,
+      "reason": "falso positivo: stringa d'esempio Sec-WebSocket-Key (RFC 6455) nel bundle vendor playwright-core, dir stale non tracciata",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "generic-api-key",
+      "file": "broker/node_modules.stale-1797877762803/playwright-core/lib/vite/traceViewer/assets/xtermModule-Cv6bi7od.js",
+      "line": 5,
+      "commit": null,
+      "reason": "falso positivo: bundle minificato xterm vendor, riga 5 con identificatori keypad/getKey, nessuna credenziale",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/lib/protocol/constants.js",
+      "line": 16,
+      "commit": null,
+      "reason": "falso positivo: chiave Ed25519 di feature-detect upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/bad_rsa_private_key",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/https_key.pem",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/id_dsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/id_ecdsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/id_rsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/id_rsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_dsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_dsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_dsa_enc_gcm.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_dsa_enc_gcm",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_dsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_dsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_ecdsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_ecdsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_ecdsa_enc_gcm.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_ecdsa_enc_gcm",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_ecdsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_ecdsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_ed25519.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_ed25519",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_rsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_rsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_rsa_enc_gcm.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_rsa_enc_gcm",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_rsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_new_rsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_dsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_dsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_dsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_dsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_ecdsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_ecdsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_ecdsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_ecdsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_rsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_rsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_rsa_enc_aes256.result",
+      "line": 5,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_rsa_enc_aes256",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_rsa_enc",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/openssh_old_rsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/ppk_dsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/ppk_rsa.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/keyParser/ppk_rsa_enc.result",
+      "line": 6,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/openssh_new_rsa",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/ssh_host_dsa_key",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/ssh_host_ecdsa_key",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "private-key",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/test/fixtures/ssh_host_rsa_key",
+      "line": 1,
+      "commit": null,
+      "reason": "falso positivo: chiave fixture di test upstream ssh2 (npm pubblico), non segreto del progetto",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
+    },
+    {
+      "tool": "yano",
+      "rule": "ascolto-0.0.0.0",
+      "file": "broker/node_modules.stale-1797877762803/ssh2/lib/protocol/handlers.misc.js",
+      "line": 626,
+      "commit": null,
+      "reason": "falso positivo: commento protocollo SSH tcpip-forward di upstream ssh2 che cita 0.0.0.0 d'esempio, nessuna listen",
+      "by": "Alessio da terminale",
+      "at": "2026-12-21T19:41:34.505Z"
     }
   ]
 }

@@ -112,3 +112,8 @@ test("revisore: l'instradamento automatico llmproxy non è un modello da sceglie
   const r = await selectReviewer({ configured: "group:muse-ember-1.1", authorModels: ["group:muse-ember-1.1"], served: ["llmproxy"], isHealthy: async () => true });
   assert.notEqual(r.model, "llmproxy");
 });
+
+test("revisore: il router gratuito orcarouter/free@… non si sceglie (quota 402 esaurita)", async () => {
+  const r = await selectReviewer({ configured: "group:muse-ember-1.1", authorModels: ["group:muse-ember-1.1"], served: ["orcarouter/free@orcarouter-free", "kimi-k3.1-pro"], isHealthy: async () => true });
+  assert.notEqual(r.model, "orcarouter/free@orcarouter-free");
+});

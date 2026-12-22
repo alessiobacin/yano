@@ -4,4 +4,4 @@
 useDefault = true
 
 [allowlist]
-paths = ['''\.yano/''']
+paths = ['''\.yano/''', '''(^|/)node_modules(\.stale-[^/]*)?/''']

@@ -43,29 +43,34 @@ Tre file, tutti `0600`, tutti nella home del broker (`~/.yano/broker`):
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "default": "deny",
-  "teams": {
-    "remediation": { "secrets": ["prod-web", "prod-db"], "web": false },
-    "devops":      { "secrets": ["*"], "web": true }
+  "agents": {
+    "remediation/worker": { "secrets": ["prod-web", "prod-db"], "web": false },
+    "devops/runner":      { "secrets": ["*"], "web": true }
   }
 }
 ```
 
-- `secrets`: elenco dei nomi di segreto usabili dal team (o `["*"]` = tutti). Assente o `[]` = nessuno.
-- `web`: se `true` il team può chiamare `/v1/login`; se `false` (default) `403 WEB_NOT_ALLOWED`.
-- Team non presente nella policy: **negato tutto** (il suo token non vale niente).
+- `secrets`: elenco dei nomi usabili dalla **coppia `<team>/<agente>`** (o `["*"]` = tutti,
+  esclusi i segreti `mcp.agentOnly`, concedibili solo per nome a una coppia). Assente o `[]` = nessuno.
+- `web`: se `true` quella coppia può chiamare `/v1/login`; se `false` (default) `403 WEB_NOT_ALLOWED`.
+- Coppia non presente nella policy: **negato tutto**. Default deny, per tutti i tipi
+  (ssh, web, api, db, generic), per approvazioni e registro.
+- **Non esiste il permesso all'intero team**: una voce `teams` da una vecchia policy viene
+  segnalata (`legacyWarnings`: «permesso per team X non applicato: rifallo su X/<agente>»)
+  e **non applicata**. `yano vault allow <team>` senza `/agente` è un errore.
 - `default` è sempre `deny`: non esiste una modalità "tutti possono".
 - Scritto solo da `yano vault allow|deny` (codice, nessun LLM). Il broker lo rilegge a ogni richiesta
   se il file è cambiato (confronto di impronta), senza riavvio.
 
-### `tokens.json` — un token per container, più il token del Mac
+### `tokens.json` — un token per agente, più il token del Mac
 
 ```json
 {
-  "version": 1,
-  "teams": {
-    "remediation": { "hash": "<sha256 del token del container>", "createdAt": "2026-11-28T15:04:05.000Z" }
+  "version": 2,
+  "agents": {
+    "remediation/worker": { "hash": "<sha256 del token dell'agente>", "createdAt": "2026-11-28T15:04:05.000Z" }
   },
   "host": { "hash": "<solo processi yano sul Mac>", "createdAt": "…" }
 }
@@ -218,28 +223,41 @@ argomento (niente pipe né redirect). Resta la rotta a basso livello della CLI `
 Cambio v2: vale la stessa classificazione, applicata a `argv` unito con quotatura POSIX; un `argv`
 pericoloso risponde `428`/`403 APPROVAL_DENIED` con lo stesso significato.
 
-### POST /v1/login *(invariata nella forma, con permesso di team)*
+### POST /v1/login *(invariata nella forma, con permesso dell'agente)*
 
 `{ "secret", "timeoutMs" }` → `storageState` della sola origine autorizzata. In più:
 
 | Status | `error.code` | Quando |
 |---|---|---|
-| 403 | `WEB_NOT_ALLOWED` | il team non ha `web: true` nella policy |
+| 403 | `WEB_NOT_ALLOWED` | la coppia `<team>/<agente>` non ha `web: true` nella policy |
 
 Tutti gli altri errori restano quelli della v1 (`ORIGIN_MISMATCH`, `FORM_ORIGIN_MISMATCH`,
 `CAPTCHA_DETECTED`, `MFA_REQUIRED`, `ENGINE_UNAVAILABLE`, `LOGIN_FAILED`, `TIMEOUT`).
+
+### Isolamento tra agenti dello stesso container
+
+Il permesso è della coppia, ma non basta un nome dichiarato: ogni agente gira con un
+**utente di sistema distinto** nel container del team (slot 2001-2016, `agentUid` in
+`src/box.mjs`; utenti creati in `teams/base.Dockerfile`), home `0700` dedicata
+(`/home/node/agents/<team>/<agente>`, provisioning in container usa-e-getta senza
+capability aggiuntive: `--cap-drop ALL` non può fare `chown`). Il token del broker
+finisce **solo** nell'ambiente del processo del suo agente (`launchScript` /
+`agentVault`), mai nell'ambiente del container. Un agente non legge `/proc/<pid>/environ`
+né la home di un altro agente (uid diversi). Prova: `test/box-real.test.mjs` (vera su
+Mac, saltata altrove con motivo dichiarato). **Limite dichiarato**: non protegge da un
+agente già root nel container (cap-drop ALL + no-new-privileges) né da bug del kernel.
 
 ## Registro (audit)
 
 Non è un endpoint: `$YSECRET_HOME/audit.log`, JSONL `0600`, una riga per uso **anche rifiutato**:
 
 ```json
-{"ts":"2026-11-28T15:04:05.000Z","client":"team:remediation","team":"remediation","task":"t11",
+{"ts":"2026-11-28T15:04:05.000Z","client":"agent:remediation/worker","team":"remediation","agent":"remediation/worker","task":"t11",
  "secret":"prod-web","action":"exec","target":"deploy@deploy.example.com:22",
  "result":"ok","exitCode":0,"digest":"b1946ac9…"}
 ```
 
-Campi ammessi: `ts`, `client`, `team`, `task`, `secret`, `action` (`exec`|`ssh`|`login`), `target`,
+Campi ammessi: `ts`, `client` (`agent:<team>/<agente>`), `team`, `agent`, `task`, `secret`, `action` (`exec`|`ssh`|`login`), `target`,
 `result` (`ok`|`error`|`approval_required`|`denied`), `errorCode`, `exitCode`, `digest`. **Mai valori.**
 Ogni riga passa dal redattore.
 
@@ -256,14 +274,13 @@ Amministrazione: **solo da terminale del Mac**, con la chiave della cassaforte; 
 yano vault init                              crea cassaforte + chiave del servizio + policy vuota
 yano vault status                            attivo? cassaforte? policy? team?
 yano vault add <nome> [--kind ssh|web …]     aggiunge (valori chiesti di nascosto o --password-stdin)
-yano vault list                              nomi, tipo, destinazione, team autorizzati (mai valori)
+yano vault list                              nomi, tipo, destinazione, agenti autorizzati (`usedBy`: coppie <team>/<agente>) (mai valori)
 yano vault edit <nome> [opzioni]             modifica destinazione o credenziale
 yano vault rm <nome>                         elimina
-yano vault allow <team> <segreto…|*>         concede (crea il token del team se manca; un segreto
-                                             mcp.agentOnly va concesso solo a `team/ruolo`)
-yano vault deny <team> <segreto…|*>          revoca
-yano vault web <team> on|off                 concede o nega il login web
-yano vault token <team> [--rotate]           mostra una volta / ruota il token del container
+yano vault allow <team>/<agente> <segreto…|*>  concede (crea il token dell'agente se manca)
+yano vault deny <team>/<agente> <segreto…|*>   revoca
+yano vault web <team>/<agente> on|off          concede o nega il login web a quella coppia
+yano vault token <team>/<agente> [--rotate]    mostra una volta / ruota il token dell'agente
 yano vault hostkey add <host[:porta]>        host key da stdin (formato known_hosts)
 yano vault audit [n]                         ultime righe del registro del broker
 ```
@@ -13312,7 +13329,8 @@ default e un parametro esplicito non può alzare il tetto oltre quanto consentit
 - `resume`: se il consumo è ancora oltre il tetto risponde `LIMIT_STILL_EXCEEDED` senza mutazioni o
   notifiche. Se è rientrato, usa l'helper mirato per cancellare soltanto l'attesa attiva e non scrive
   grant. Se ne restano altre promuove il prossimo pending e mantiene lo stato di attesa; altrimenti
-  riporta `running`.
+  riporta `running`. Il `retry()` globale non riapre mai un passo con attesa limits aperta
+  (`blockedBy.pending` presente in `limitsPending`): lo sblocco passa solo da questa ripresa mirata.
 - `grant`: è consentito soltanto a L3, fissa `level = 3`, `round = 3` e il `by` del canale; riprende
   secondo la stessa regola delle attese multiple. Non può invocare il percorso L2 senza motivazione.
 - `split`: richiede almeno due voci `{title, description?}` con titoli non vuoti; crea i successori con

@@ -33,6 +33,13 @@ export function backendOnlyOf(files = [], pkg, { brief = "" } = {}) {
   }
   const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
   for (const d of UI_DEPS) if (deps[d]) evidence.push(`package.json: ${d}`);
+  // Progetto node con script ma senza dev/start, senza dipendenze UI e brief senza interfaccia: i file
+  // html/css trovati (es. la pagina di stato del motore) non sono un'app avviabile, la QA visuale
+  // bloccherebbe il task con «nessun comando di avvio» senza poter mai partire.
+  const scripts = pkg?.scripts ?? {};
+  if (evidence.length && Object.keys(scripts).length && !scripts.dev && !scripts.start && !UI_DEPS.some((x) => deps[x]) && !UI_BRIEF.test(String(brief))) {
+    return { backendOnly: true, evidence: [] };
+  }
   return { backendOnly: evidence.length === 0, evidence: evidence.slice(0, 5) };
 }
 
@@ -211,7 +218,9 @@ const keyOf = (found) => found.map((f) => `${f.file}|${f.line ?? ""}|${f.categor
 export function escalate(task, { paths = [], diff = "", ignore = [] } = {}) {
   const dev = developmentOf(task);
   const skip = new Set(ignore);
-  const found = [...sensitivePaths(paths, skip), ...sensitiveDiff(diff, skip)];
+  // Le dipendenze (node_modules e le copie messe da parte node_modules.stale-*) non sono diff del task: gonfiavano lo stato di centinaia di KB.
+  const vendored = (f) => /(^|\/)node_modules(\.stale-[^/]*)?\//.test(String(f.file));
+  const found = [...sensitivePaths(paths, skip), ...sensitiveDiff(diff, skip)].filter((f) => !vendored(f));
   const key = keyOf(found);
   const added = found.length ? addGates(task) : [];
   if (found.length) {

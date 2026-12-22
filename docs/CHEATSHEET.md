@@ -165,11 +165,11 @@ yano vault audit 20                    # chi ha usato cosa, dove, quando
 Permessi:
 
 ```bash
-yano vault allow remediation prod-web
-yano vault deny remediation prod-web
-yano vault web remediation on
-yano vault web remediation off
-yano vault token remediation --rotate  # nuovo token del team (poi riavvia il container)
+yano vault allow remediation/<agente> prod-web
+yano vault deny remediation/<agente> prod-web
+yano vault web remediation/<agente> on
+yano vault web remediation/<agente> off
+yano vault token remediation/<agente> --rotate  # nuovo token dell'agente (poi riavvia il container)
 yano vault token --host                # token del Mac: non copiarlo altrove
 ```
 

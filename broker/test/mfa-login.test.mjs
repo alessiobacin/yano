@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizeSecret } from '../lib/model.mjs';
 import { emptyVault, writeVault } from '../lib/vault.mjs';
-import { hashToken } from '../lib/broker/auth.mjs';
+import { setupAgents } from './helpers/agenttoken.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
 import { resolveCode } from '../lib/mfa/index.mjs';
 import { createSmsStore } from '../lib/mfa/sms.mjs';
@@ -80,8 +80,8 @@ test('broker: rotta webhook non raggiungibile su loopback né sul socket unix, b
   const data = emptyVault();
   data.secrets.BANCA = web({ method: 'sms', sms: { signingKey: ['k', 'firma', 'test'].join('-'), sender: '+390000000000', codePattern: '\\d{6}' } });
   data.secrets.TOTP_TEST = seedSecret();
-  data.tokens['agent-ci'] = { hash: hashToken(TOKEN), allow: ['*'], createdAt: new Date().toISOString() };
   writeVault(home, PASS, data);
+  setupAgents(home, { 'dev/ci': { token: TOKEN, secrets: ['*'], web: true } });
   const broker = await startBroker({ home, passphrase: PASS, port: 0, hooksBind: undefined });
   try {
     const res = await fetch(`http://127.0.0.1:${broker.port}/v1/hooks/sms/BANCA`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
@@ -119,8 +119,8 @@ test('login: la risposta non cambia forma e il registro annota il metodo usato',
   const data = emptyVault();
   data.secrets.BANCA = web({ method: 'totp', totp: { secret: 'TOTP_TEST' } });
   data.secrets.TOTP_TEST = seedSecret();
-  data.tokens['agent-ci'] = { hash: hashToken(TOKEN), allow: ['*'], createdAt: new Date().toISOString() };
   writeVault(home, PASS, data);
+  setupAgents(home, { 'dev/ci': { token: TOKEN, secrets: ['*'], web: true } });
   // motore del browser iniettato: qui interessa il contratto della risposta, non Chromium
   const login = async () => ({ origin: 'https://app.test', finalUrl: 'https://app.test/home', engine: 'obscura', storageState: { cookies: [{ name: 'sid', domain: 'app.test', value: 's' }], origins: [] }, mfa: 'totp' });
   const broker = await startBroker({ home, passphrase: PASS, port: 0, login });

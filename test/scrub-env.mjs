@@ -16,7 +16,7 @@ process.env.TMPDIR = process.env.TMP = process.env.TEMP = dir;
 // HOME finta: niente ~/.yano, ~/.ssh o .gitconfig reali. I commit dei fixture usano l'identità locale.
 const home = path.join(dir, "home");
 fs.mkdirSync(home, { recursive: true });
-fs.writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = yano-test\n\temail = yano-test@localhost\n");
+fs.writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = yano-test\n\temail = yano-test@localhost\n[safe]\n\tdirectory = *\n");
 process.env.HOME = home;
 process.env.GIT_CONFIG_GLOBAL = path.join(home, ".gitconfig");
 process.env.GIT_CONFIG_SYSTEM = "/dev/null";

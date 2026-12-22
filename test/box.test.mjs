@@ -89,7 +89,9 @@ test("un team in container consegna solo i propri task e non comanda il motore",
     await client.send(`${root}/engine/inbox`, { ...msg, reqId });
     return answer;
   };
-  const task = (await ask("yano", { op: "create", project, title: "x", team: "dev" })).data;
+  const created = await ask("yano", { op: "create", project, title: "x", team: "dev" });
+  assert.ok(created.data, `create fallita: ${created.error}`);
+  const task = created.data;
   daemon.tasks.get(task.id).box = true;
 
   assert.match((await ask("yano/teams/dev", { op: "create", project, title: "y" })).error, /non può eseguire create/);
@@ -107,4 +109,13 @@ test("un team in container consegna solo i propri task e non comanda il motore",
   await daemon.stop();
   await new Promise((r) => aedes.close(r));
   server.close();
+});
+
+test("killArgs: la pulizia gira anche come uid dell'agente, con gruppo 2000 (come node non vede i loro processi)", async () => {
+  const { killArgs } = await import("../src/box.mjs");
+  const comeNode = killArgs("dev", "t1\\.qa$");
+  assert.ok(!comeNode.includes("--user"));
+  const comeAgente = killArgs("dev", "t1\\.qa$", 2005);
+  assert.deepEqual(comeAgente.slice(0, 3), ["exec", "--user", "2005:2000"]);
+  assert.ok(comeAgente.includes("yano-dev"));
 });

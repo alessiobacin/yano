@@ -9,6 +9,7 @@ import { normalizeSecret } from '../lib/model.mjs';
 import { hashToken } from '../lib/broker/auth.mjs';
 import { readAudit } from '../lib/audit.mjs';
 import { startBroker } from '../lib/broker/server.mjs';
+import { setupAgents } from './helpers/agenttoken.mjs';
 
 const PASS = 'passphrase-di-prova';
 const VALUE = 'Fake-Program-Secret-42';
@@ -61,9 +62,11 @@ async function boot() {
     kind: 'generic', value: VALUE,
     use: { type: 'program', mode: 'mcp', command: dead, args: [], env: 'FAKE_TOKEN' },
   });
-  data.tokens['agent-prog'] = { hash: hashToken('tok-prog'), allow: ['EXEC', 'MCP', 'CUSTODITO', 'MORTO'], createdAt: new Date().toISOString() };
-  data.tokens['agent-altro'] = { hash: hashToken('tok-altro'), allow: ['EXEC'], createdAt: new Date().toISOString() };
   writeVault(home, PASS, data);
+  setupAgents(home, {
+    'dev/prog': { token: 'tok-prog', secrets: ['EXEC', 'MCP', 'CUSTODITO', 'MORTO'] },
+    'dev/altro': { token: 'tok-altro', secrets: ['EXEC'] },
+  });
   const broker = await startBroker({ home, passphrase: PASS, port: 0, socketPath: null });
   return { home, broker, url: `http://127.0.0.1:${broker.port}` };
 }

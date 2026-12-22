@@ -1,10 +1,10 @@
 // Identità del codice che questo processo sta eseguendo: lo sha di HEAD, letto una volta all'avvio.
-import { execFileSync } from "node:child_process";
 import { ROOT } from "./config.mjs";
+import { git } from "./git.mjs";
 
 const read = () => {
   try {
-    return execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+    return git(ROOT, "rev-parse", "HEAD") || null;
   } catch {
     return null; // installazione senza .git: non misurabile, non un guasto
   }

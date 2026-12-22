@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { openLimitsHold, resumeLimits } from "../src/engine.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const config = JSON.parse(fs.readFileSync(path.join(root, "config", "limits.json"), "utf8"));
@@ -322,6 +323,170 @@ test("grantTaskTokens con pending taskTokens L2: grant su quello, extraTokens in
   assert.equal(task.extraTokens ?? 0, beforeExtra, "extraTokens rimossi come canale: mai toccato");
 });
 
+test("A1 primitive: openLimitsHold/resumeLimits esportate da engine, schema limitsPending array", () => {
+  assert.equal(typeof openLimitsHold, "function");
+  assert.equal(typeof resumeLimits, "function");
+  assert.equal(typeof engine.openLimitsHold, "function");
+  assert.equal(typeof engine.resumeLimits, "function");
+  const { task } = createTask(structuredClone(playbook), { project: root, team: "dev" });
+  task.id = "t1";
+  task.steps.backend.status = "blocked"; task.steps.backend.blockedPhase = "working";
+  const r = openLimitsHold(task, "backend", { field: "stepTokens", observed: 100, from: 50, ceiling: 200, question: "q", now: "2026-01-01T00:00:00.000Z" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(Array.isArray(task.limitsPending), "limitsPending deve essere un array");
+  assert.equal(task.limitsPending.length, 1);
+  assert.equal(task.limitsPending[0].kind, "limits");
+  assert.equal(task.limitsPending[0], r.pending);
+  assert.equal(task.pending, r.pending);
+  assert.equal(task.steps.backend.blockedBy.pending, r.pending.id);
+});
+
+test("A1 primitive: openLimitsHold level clamp(stepExtra+1,1,3) e preserva blockedBy non-limits", () => {
+  for (const [extra, level] of [[undefined, 1], [0, 1], [1, 2], [1.5, 2], [2, 3], [5, 3]]) {
+    const { task } = createTask(structuredClone(playbook), { project: root, team: "dev" });
+    task.id = "t1";
+    if (extra !== undefined) task.stepExtra = { backend: extra };
+    task.steps.backend.status = "blocked"; task.steps.backend.blockedPhase = "working";
+    const r = openLimitsHold(task, "backend", { field: "stepTokens", observed: 13000000, from: 12000000, ceiling: 16000000, question: "margine?", now: "2026-01-01T00:00:00.000Z" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.pending.level, level, `stepExtra ${extra}`);
+    assert.equal(r.pending.round, level - 1);
+    assert.equal(r.pending.role, "backend");
+    assert.deepEqual(task.steps.backend.blockedBy, { kind: "limits", level, role: "backend", field: "stepTokens", pending: r.pending.id });
+    assert.equal(task.status, level >= 3 ? "waiting_user" : "waiting_decision");
+    const before = clone(task);
+    const again = openLimitsHold(task, "backend", { field: "stepTokens", now: "2026-02-02T00:00:00.000Z" });
+    assert.equal(again.ok, true); assert.equal(again.pending, r.pending);
+    assert.deepEqual(task, before, "idempotenza: nessuna mutazione, nessun duplicato");
+    assert.equal(task.limitsPending.length, 1);
+  }
+
+  const { task } = createTask(structuredClone(playbook), { project: root, team: "dev" });
+  task.id = "t1";
+  task.steps.backend.status = "blocked";
+  const foreignBlock = { kind: "independence", control: "gate", role: "reviewer", at: "2026-01-01T00:00:00.000Z" };
+  task.steps.backend.blockedBy = foreignBlock;
+  const foreignPending = { kind: "approval", step: "frontend", label: "ok umano" };
+  task.pending = foreignPending; task.status = "waiting_user"; task.limitsPending = [];
+  const before = clone(task);
+  const r = openLimitsHold(task, "backend", { field: "stepTokens", observed: 1, from: 0, ceiling: 10 });
+  assert.equal(r.ok, false); assert.equal(r.code, "LIMIT_HOLD_FOREIGN"); assert.ok(r.error); assert.deepEqual(r.effects, []);
+  assert.deepEqual(task, before, "blockedBy non-limits e attesa altrui intatti");
+
+  const other = makeTask({ level: 3, extraPending: true });
+  other.steps.backend.status = "blocked"; delete other.steps.backend.blockedBy; other.steps.backend.blockedPhase = "working";
+  const beforeOther = clone(other);
+  const hold = openLimitsHold(other, "backend", { field: "stepTokens", observed: 1, from: 0, ceiling: 10, now: "2026-01-01T00:00:00.000Z" });
+  assert.equal(hold.ok, true, JSON.stringify(hold));
+  assert.deepEqual(other.pending, beforeOther.pending, "pending altrui intatto");
+  assert.equal(other.status, beforeOther.status, "status altrui intatto");
+  assert.deepEqual(other.limitsPending.find((p) => p.id === beforeOther.pending.id), beforeOther.pending);
+});
+
+test("A1 primitive: resumeLimits riprende solo blockedBy della propria attesa e lascia pending/status altrui, attend end multiple promosse", () => {
+  const task = makeTask({ level: 3, extraPending: true });
+  const own = task.pending;
+  const p2 = task.limitsPending[1];
+  const p3 = { ...p2, id: "lim-t1-docs-stepTokens-2", step: "docs", role: "backend", level: 2, round: 1 };
+  task.playbook.steps.push({ id: "docs", role: "backend", needs: [] });
+  task.steps.docs = { status: "blocked", round: 0, escalations: 0, feedback: [], summary: "", files: [], authorModels: [], advisorModels: [], blockedPhase: "working", blockedBy: { kind: "limits", level: 2, role: "backend", field: "stepTokens", pending: p3.id } };
+  task.limitsPending = [own, p2, p3];
+  const frontendBefore = clone(task.steps.frontend);
+  const summaryKeys = Object.keys(engine.summarize(task)).sort();
+
+  const mismatch = expectError(task, () => resumeLimits(task, "lim-second-inesistente"), "LIMIT_RESUME_MISMATCH");
+  assert.ok(mismatch.error);
+  const wrongOwner = clone(task);
+  wrongOwner.steps.frontend.blockedBy.pending = "lim-altro";
+  expectError(wrongOwner, () => resumeLimits(wrongOwner, p2), "LIMIT_RESUME_MISMATCH");
+  const wrongKind = clone(task);
+  wrongKind.steps.backend.blockedBy = { kind: "independence", control: "gate", role: "reviewer" };
+  expectError(wrongKind, () => resumeLimits(wrongKind, own), "LIMIT_RESUME_MISMATCH");
+
+  const r = resumeLimits(task, own.id);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.notEqual(task.steps.backend.status, "blocked");
+  assert.equal(task.steps.backend.blockedBy, undefined);
+  assert.deepEqual(task.steps.frontend, frontendBefore, "passo di attesa altrui intatto");
+  assert.equal(task.pending, p2, "promossa la successiva");
+  assert.equal(task.status, "waiting_user");
+  assert.deepEqual(task.limitsPending, [p2, p3]);
+  assert.deepEqual(Object.keys(engine.summarize(task)).sort(), summaryKeys, "summarize invariato nella forma");
+
+  const r2 = resumeLimits(task, p2);
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  assert.equal(task.pending, p3);
+  assert.equal(task.status, "waiting_decision");
+  assert.deepEqual(task.limitsPending, [p3]);
+
+  // Attesa altrui (non-limits) in task.pending: resume della propria non la tocca.
+  const t2 = makeTask({ level: 3, extraPending: true });
+  const own2 = t2.limitsPending[0];
+  const next = t2.limitsPending[1];
+  const foreign = { kind: "approval", step: "frontend", label: "ok umano" };
+  t2.pending = foreign; t2.status = "waiting_user";
+  const nextBefore = clone(next);
+  const rr = resumeLimits(t2, own2);
+  assert.equal(rr.ok, true, JSON.stringify(rr));
+  assert.equal(t2.pending, foreign, "pending altrui intatto");
+  assert.equal(t2.status, "waiting_user", "status altrui intatto");
+  assert.deepEqual(t2.limitsPending, [next]);
+  assert.deepEqual(next, nextBefore, "altra attesa immutata");
+  assert.notEqual(t2.steps.backend.status, "blocked");
+  assert.equal(t2.steps.frontend.status, "blocked");
+});
+
+test("A1 primitive: resumeLimits e grantLimits dopo reload JSON confrontano pending per id", () => {
+  const task = makeTask({ level: 3, extraPending: true });
+  const reloaded = JSON.parse(JSON.stringify(task));
+  assert.notEqual(reloaded.pending, reloaded.limitsPending[0], "reload: cloni distinti con stesso id");
+  const ownId = reloaded.pending.id;
+  const next = reloaded.limitsPending[1];
+  const r = resumeLimits(reloaded, reloaded.pending);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(reloaded.pending, next, "promossa la successiva, non la risolta");
+  assert.deepEqual(reloaded.limitsPending, [next]);
+  assert.equal(reloaded.status, "waiting_user");
+  assert.notEqual(reloaded.steps.backend.status, "blocked");
+  assert.equal(reloaded.steps.backend.blockedBy, undefined);
+
+  const reloadedId = JSON.parse(JSON.stringify(task));
+  const nextId = reloadedId.limitsPending[1];
+  const rId = resumeLimits(reloadedId, ownId);
+  assert.equal(rId.ok, true, JSON.stringify(rId));
+  assert.equal(reloadedId.pending, nextId);
+  assert.deepEqual(reloadedId.limitsPending, [nextId]);
+
+  const reloadedGrant = JSON.parse(JSON.stringify(makeTask({ level: 2 })));
+  const g = grantLimits(reloadedGrant, { level: 2, field: "stepTokens", why: "il margine chiude e consegna il task", by: "orchestrator", closeTask: true }, { config });
+  assert.equal(g.ok, true, JSON.stringify(g));
+  assert.equal(reloadedGrant.pending, null, "nessun pending risolto promosso");
+  assert.deepEqual(reloadedGrant.limitsPending, []);
+  assert.equal(reloadedGrant.status, "running");
+});
+
+test("t196 H1: retry() non riapre attese limits aperte; grant sintetico non tocca passo di altra attesa", () => {
+  const task = makeTask({ level: 2 });
+  task.steps.frontend.status = "blocked"; task.steps.frontend.blockedPhase = "working";
+  task.steps.frontend.blockedBy = { kind: "cap" };
+  const r = engine.retry(task, "nota");
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(task.steps.backend.status, "blocked", "passo in attesa limits non riaperto da retry globale");
+  assert.equal(task.steps.backend.blockedBy.pending, task.pending.id);
+  assert.equal(task.steps.frontend.status, "queued", "passo cap-blocked ripreso come prima");
+  const onlyLimits = clone(task); onlyLimits.steps.frontend.status = "queued"; delete onlyLimits.steps.frontend.blockedBy;
+  const noLimits = engine.retry(onlyLimits, "x");
+  assert.equal(noLimits.ok, false, "nessun passo riapribile: solo attesa limits");
+  assert.equal(onlyLimits.steps.backend.status, "blocked");
+  // grant sintetico taskTokens su step con attesa limits aperta (altro campo): non risume
+  const t2 = makeTask({ level: 2 });
+  const g = engine.grantTaskTokens(t2, { tokens: 2_000_000, by: "cto", why: "chiude il task", step: "backend", config, level: 1, observed: 1_000_000 });
+  assert.equal(g.ok, true, JSON.stringify(g));
+  assert.equal(t2.steps.backend.status, "blocked", "attesa stepTokens intatta dopo grant sintetico taskTokens");
+  assert.equal(t2.steps.backend.blockedBy.pending, t2.pending.id);
+  assert.equal(t2.pending.id, "lim-t1-backend-stepTokens-1");
+});
+
 test("answerLimits postpone: un successore con titolo proposta o origine", () => {
   const created = [];
   const fn = (pb, meta) => { const c = createTask(pb, meta); created.push(c); return c; };
@@ -330,4 +495,8 @@ test("answerLimits postpone: un successore con titolo proposta o origine", () =>
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(created.length, 1); assert.equal(created[0].task.title, "Rimandato");
   assert.equal(task.status, "cancelled"); assert.equal(task.followupIds.length, 1);
+  const task2 = makeTask({ level: 2 }); task2.title = "Titolo origine";
+  const r2 = answerLimits(task2, { action: "postpone", by: "orchestrator" }, { config, createTask: fn });
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  assert.equal(created.at(-1).task.title, "Titolo origine", "senza proposalId riusa titolo origine (contratto)");
 });

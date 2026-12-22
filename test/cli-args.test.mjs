@@ -53,6 +53,9 @@ const CASES = {
   release: { argv: ["reject", "t42", "--note", "il totale e' sbagliato"], values: { "--note": "il totale e' sbagliato" }, positional: ["reject", "t42"] },
   mcp: { argv: ["key", "add", "nome", "--team", "dev"], values: { "--team": "dev" }, positional: ["key", "add", "nome"] },
   pending: { argv: ["--json", "--telegram"], values: { "--json": true, "--telegram": true }, positional: [] },
+  supervisione: { argv: ["--json"], values: { "--json": true }, positional: [] },
+  api: { argv: ["add", "stripe", "o.json", "--team", "dev"], values: { "--team": "dev" }, positional: ["add", "stripe", "o.json"] },
+  mcptools: { argv: ["--since", "6", "--json"], values: { "--since": "6", "--json": true }, positional: [] },
   page: { argv: ["serve", "--port", "3100", "--host", "127.0.0.1"], values: { "--port": "3100", "--host": "127.0.0.1" }, positional: ["serve"] },
   memory: { argv: ["search", "testo", "--ns", "utente", "--limit", "5", "--json"], values: { "--ns": "utente", "--limit": "5", "--json": true }, positional: ["search", "testo"] },
   // Le chiavi finte si compongono a pezzi: qui è solo un nome di segreto.
@@ -65,6 +68,7 @@ const CASES = {
   requirements: { argv: ["--json"], values: { "--json": true }, positional: [] },
   install: { argv: ["--check"], values: { "--check": true }, positional: [] },
   health: { argv: [], values: {}, positional: [] },
+  gc: { argv: ["--apply", "--keep-hours", "48"], values: { "--apply": true, "--keep-hours": "48" }, positional: [] },
   usage: { argv: ["--days", "3", "--check"], values: { "--days": "3", "--check": true }, positional: [] },
   doctor: { argv: [], values: {}, positional: [] },
   logs: { argv: [], values: {}, positional: [] },
@@ -323,5 +327,5 @@ test("SPECS, dispatch in bin/yano.mjs e USAGE restano allineati", () => {
   }
   // I grant e i token per ruolo sono parte del contratto: USAGE deve dirlo, non solo il codice.
   for (const cmd of ["allow", "deny", "token"])
-    assert.match(usage, new RegExp(`yano vault ${cmd} <team\\|team/ruolo>`), `yano vault ${cmd} documenta il ruolo`);
+    assert.match(usage, new RegExp(`yano vault ${cmd} <team>/<agente>`), `yano vault ${cmd} documenta il ruolo`);
 });

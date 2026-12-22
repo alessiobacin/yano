@@ -19,6 +19,10 @@ test("normalizeType: default medio, tipi validi, valore ignoto rifiutato", () =>
 });
 
 test("backendOnlyOf: solo backend dai file, interfaccia dai file e dalle dipendenze", () => {
+  // Script senza dev/start, nessuna dipendenza UI, brief neutro: html/css non sono un'app avviabile.
+  assert.deepEqual(dev.backendOnlyOf(["src/engine.mjs", "src/statuspage/page.html", "src/statuspage/page.css"], { scripts: { test: "node --test" } }, { brief: "Cassaforte: prove post-merge" }), { backendOnly: true, evidence: [] });
+  assert.equal(dev.backendOnlyOf(["src/statuspage/page.html"], { scripts: { test: "x" } }, { brief: "ritocca la pagina" }).backendOnly, false);
+  assert.equal(dev.backendOnlyOf(["src/statuspage/page.html"], { scripts: { test: "x", dev: "vite" } }, { brief: "x" }).backendOnly, false);
   assert.deepEqual(dev.backendOnlyOf(["src/engine.mjs", "bin/yano.mjs"], { dependencies: { mqtt: "5" } }), { backendOnly: true, evidence: [] });
   const ui = dev.backendOnlyOf(["src/engine.mjs", "app/page.tsx", "src/index.css"], {});
   assert.equal(ui.backendOnly, false);
@@ -361,4 +365,11 @@ test("escalate: una scansione già partita (scanning) torna da rifare invece di 
   assert.deepEqual(r.added, ["reviewer", "security"]);
   assert.equal(r.reset, true);
   assert.equal(task.steps.scan.status, "pending", "la scansione non resta in scanning mentre reviewer e security aspettano");
+});
+
+test("escalate: node_modules e node_modules.stale-* non contano come diff sensibile", () => {
+  const task = { playbook: pb(), steps: {}, development: undefined };
+  const r = dev.escalate(task, { paths: ["broker/node_modules.stale-1797879159955/ssh2/lib/protocol/crypto.js", "broker/node_modules/ssh2/lib/auth.js"], diff: "" });
+  assert.equal(r.sensitive, false);
+  assert.deepEqual(r.locations, []);
 });

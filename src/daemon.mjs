@@ -10,6 +10,8 @@ import { inventory } from "./inventory.mjs";
 import * as parityApi from "./parity.mjs";
 import { connect, T, teamTopics } from "./bus.mjs";
 import * as boxApi from "./box.mjs";
+import * as supervision from "./supervision.mjs";
+import * as mcptools from "./mcptools.mjs";
 import * as designApi from "./design.mjs";
 import { ensureSecrets, secretsFile } from "./secrets.mjs";
 import * as recurring from "./recurring.mjs";
@@ -36,6 +38,7 @@ const prorogheConcesse = (task) => Math.max(0, Number(task?.extraTokens) || 0) +
 import * as oversight from "./oversight.mjs";
 import { askAdvisor } from "./advisor.mjs";
 import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
+import { gcTeam } from "./gc.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
 import { ensureReport, cachedReport, firstFailure, reportPath, readReport, writeReport, labelTriage, suiteBlocking, runChecks, targetedTests, runTargeted, timeoutMs, redact, suiteEnv, runDeclared } from "./tests.mjs";
@@ -96,7 +99,7 @@ export const TEAM_OPS = new Set(["submit", "consult", "consulted", "guard", "pro
 export async function commitStep(task, step, files, { log = () => {}, onError, boxes = boxApi, commit = commitFiles, reindex = reindexCode } = {}) {
   let committed = false;
   try {
-    committed = commit(task.worktree, files, `yano(${step}): ${task.title}`, task.box ? boxes.worktreeGit(task.team, task.worktree) : undefined);
+    committed = commit(task.worktree, files, `yano(${step}): ${task.title}`, task.box ? boxes.worktreeGit(task.team, task.worktree, task.agentUid ?? null) : undefined);
   } catch (err) {
     if (onError) await onError({ event: "commit_failed", step, reason: err.message });
     else throw err;
@@ -459,7 +462,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (!Object.keys(task.pendingModels).length) delete task.pendingModels;
       try { await relaunch(agentId(task, role)); save(task); return; }
       catch (err) {
-        task.pendingModels[role] = parked;
+        // Il marker è stato tolto sopra (e l'oggetto con lui se era l'ultimo): va ricreato, altrimenti TypeError e failover perso.
+        (task.pendingModels ??= {})[role] = parked;
         save(task);
         log(`[${task.id}] ${role} non riavviato col modello nuovo: ${err.message}`);
         return;
@@ -1184,6 +1188,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // Un rosso in cache sullo stesso commit non si riusa quando il gate chiede una prova nuova (reuseFailed: false).
     const cached = cachedReport(task.root, sha, { startedAt, reuseFailed });
     if (cached.cached) return cached;
+    // La suite gira come node: il worktree di un agente (uid proprio, 2755) non gli permette di creare node_modules
+    // (npm ci EACCES, suite rossa per sempre senza colpa del diff, t185/t186). I permessi si riparano prima di ogni prova.
+    try { await boxes.repairPermissions?.(task.team, task.id); } catch {}
     // Il TMPDIR del task vale là dove gira la suite: dentro il container è il suo /work/tmp/<id>.
     const env = task.tmp === boxes.tmpDir(task.id) ? ["env", `TMPDIR=${task.tmp}`] : [];
     const out = JSON.parse(await boxes.exec(task.team, [...env, "node", path.join(boxes.APP, "src", "tests.mjs"), dir, "--json"]));
@@ -1673,7 +1680,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     let where = { cwd: task.worktree, promptFile };
     if (task.box) {
       await boxes.ensureBox(task.team, { log, build: false, busy: () => teamBusy(task.team) });
-      where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: boxes.AGENT_DIR } };
+      // Un utente di sistema per agente. Il token del broker arriva solo al suo exec.
+      const identity = boxes.agentIdentity?.(task.team, role) ?? { uid: 0, home: boxes.AGENT_DIR, agentDir: boxes.AGENT_DIR, gitConfig: "/home/node/agents/.gitconfig" };
+      if (!identity) throw new Error(`ruolo ${role} non è nel team ${task.team}`);
+      where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: identity.agentDir, home: identity.home, user: identity.uid, gitConfig: identity.gitConfig } };
+      // t171: a ogni cambio agente l'ownership del worktree passa al suo uid (prima era del
+      // gruppo agents: chiunque poteva riscrivere .git/config e rubare il token al git della vittima).
+      await boxes.chownBoxWorktree?.(task.team, task.worktree, identity.uid);
+      task.agentUid = identity.uid;
       await boxes.writeFile(task.team, where.promptFile, prompt);
     } else fs.writeFileSync(promptFile, prompt);
     // I nomi di production non arrivano all'agente nemmeno se concessi (t67, G1).
@@ -1739,6 +1753,28 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return h.digest("hex").slice(0, 16);
   }
   let orchIdleSince = 0;
+  // Sentinella della catena del motore: se un'operazione la tiene ferma (docker, git, una QA) oltre la
+  // soglia, lo si dice subito con cosa sta aspettando, invece di scoprirlo ore dopo.
+  let chainAt = Date.now();
+  let stallAlerted = false;
+  const STALL_MS = Number(process.env.YANO_STALL_MS || 20 * 60_000);
+  function chainStallCheck(now = Date.now()) {
+    const idleMs = now - chainAt;
+    if (idleMs < STALL_MS) {
+      if (stallAlerted) { stallAlerted = false; log("motore di nuovo in movimento"); notifier.clear("engine:stall"); }
+      return;
+    }
+    if (stallAlerted) return;
+    stallAlerted = true;
+    let waiting = "";
+    try {
+      const out = execFileSync("ps", ["-o", "etime=,command=", "-g", String(process.pid)], { encoding: "utf8", timeout: 5000 });
+      waiting = out.split("\n").map((l) => l.trim()).filter((l) => l && !l.includes("daemon.mjs") && !l.includes("gateway.mjs") && !l.startsWith("ps ")).slice(0, 3).map((l) => l.slice(0, 160)).join(" | ");
+    } catch { /* nessun dettaglio */ }
+    const text = `yano: il motore è fermo da ${Math.round(idleMs / 60_000)} minuti (la catena dei task non avanza)${waiting ? `; sta aspettando: ${waiting}` : ""}.`;
+    log(text);
+    notifier.raise("engine:stall", text);
+  }
   async function refreshStaleOrchestrator(now = Date.now()) {
     if (!online.has(ORCH) || fs.existsSync(path.join(HOME, "orchestrator-off"))) { orchIdleSince = 0; return; }
     let saved = {};
@@ -1787,7 +1823,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const offFile = path.join(HOME, "orchestrator-off");
     if (fs.existsSync(offFile) && Date.now() - fs.statSync(offFile).mtimeMs > 3600000) { try { fs.unlinkSync(offFile); log("orchestratore: finito il periodo di pausa, riparte"); } catch {} }
     const wanted = fs.existsSync(offFile) ? [] : [ORCH];
-    for (const t of tasks.values()) if (t.status === "running") wanted.push(...Object.keys(t.assignments).map((role) => agentId(t, role)));
+    // Un task fermo per sovrapposizione (t.paused) non ha nessuno al lavoro: rilanciare i suoi agenti li fa girare a vuoto e manda avvisi di instabilità.
+    for (const t of tasks.values()) if (t.status === "running" && !t.paused) wanted.push(...Object.keys(t.assignments).map((role) => agentId(t, role)));
     const now = Date.now();
     for (const id of wanted) {
       if (online.has(id)) {
@@ -2018,10 +2055,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         const action = watchdog.observeBlocked(key);
         if (action === "renotify") {
           // Dopo il margine di 10 minuti senza che il manager lo abbia sbloccato, l'orchestratore lo sa: una volta sola.
+          const cls = supervision.classify(step.blockReason, step.blockedBy);
+          if (step.cause !== cls.cause) { step.cause = cls.cause; save(task); }
+          if (cls.infra && cls.repair && (repairsTried.get(`${key}.${cls.cause}`) ?? 0) < REPAIRS_MAX) continue; // lo ripara il motore (superviseInfra)
           if (!step.orchNotified) {
             step.orchNotified = true;
             save(task);
-            await notifyOrch(task, { event: "task_blocked", step: stepId, reason: `il passo ${stepId} è bloccato da oltre 10 minuti e il manager non l'ha sbloccato: ${step.blockReason ?? ""}` });
+            const infraNote = cls.infra ? ` [CAUSA DI INFRASTRUTTURA (${cls.label}): riparazione automatica già tentata senza esito. NON creare task per questo: serve un intervento umano]` : "";
+            if (cls.infra) notifier.raise(`infra:${key}`, `yano: ${task.id}.${stepId} bloccato per ${cls.label} e la riparazione automatica non è bastata. ${step.blockReason ?? ""}`.slice(0, 400));
+            await notifyOrch(task, { event: "task_blocked", step: stepId, reason: `il passo ${stepId} è bloccato da oltre 10 minuti e il manager non l'ha sbloccato (${cls.label}): ${step.blockReason ?? ""}${infraNote}` });
           } else await notify(task, { event: "still_blocked", step: stepId, reason: step.blockReason });
         }
         else if (action === "alert") {
@@ -2295,8 +2337,76 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       void memory.flush(task, { save: () => save(task), onError: () => {} });
     }
   };
+  // Supervisione deterministica (20/12): registro a tre livelli, riparazioni di infrastruttura, riga oraria all'orchestratore.
+  // Nessun modello nel giro normale: i modelli si svegliano solo per un'anomalia che dura e che il codice non sa riparare.
+  const repairsTried = new Map();
+  const REPAIRS_MAX = 2;
+  const SUP_FILE = path.join(HOME, "supervision.json");
+  let supBusy = false;
+  let supDupAt = 0;
+  let supLastWrite = 0;
+  let supLastHour = 0;
+  let supPrev = new Set();
+  let supImageBuild = null;
+  async function repairDuplicates() {
+    for (const team of new Set([...tasks.values()].filter((t) => t.box && t.status === "running").map((t) => t.team))) {
+      const procs = await boxes.agentProcs?.(team);
+      if (!procs?.length) continue;
+      const stop = supervision.duplicatePids(procs);
+      for (const uid of new Set(stop.map((p) => p.uid))) {
+        const mine = stop.filter((p) => p.uid === uid);
+        log(`supervisione: ${mine.length} copie duplicate di ${[...new Set(mine.map((p) => p.agent))].join(", ")}: le fermo`);
+        await boxes.stopProcs(team, uid, mine.map((p) => p.pid));
+      }
+    }
+  }
+  async function superviseInfra(now = Date.now()) {
+    if (supBusy) return;
+    supBusy = true;
+    try {
+      if (now - supDupAt >= 5 * 60_000) { supDupAt = now; await repairDuplicates().catch((err) => log(`supervisione: duplicati: ${err.message}`)); }
+      const d = supervision.digest(tasks.values(), { now });
+      if (now - supLastWrite >= 60_000) {
+        supLastWrite = now;
+        try { fs.writeFileSync(SUP_FILE, JSON.stringify(d, null, 1)); } catch { /* sola lettura per la CLI */ }
+      }
+      // Riparazioni di infrastruttura, al massimo REPAIRS_MAX tentativi per passo e causa.
+      for (const a of d.anomalies.filter((x) => x.infra && x.repair && x.step)) {
+        const task = tasks.get(a.task);
+        if (!task || (a.minutes ?? 0) < 2) continue;
+        const k = `${a.task}.${a.step}.${a.cause}`;
+        const tried = repairsTried.get(k) ?? 0;
+        if (tried >= REPAIRS_MAX) continue;
+        repairsTried.set(k, tried + 1);
+        log(`supervisione: ${a.task}.${a.step} bloccato per ${a.cause}: riparo (tentativo ${tried + 1}/${REPAIRS_MAX})`);
+        try {
+          if (a.repair === "permessi" && task.box) await boxes.repairPermissions?.(task.team, task.id);
+          else if (a.repair === "immagine") {
+            if (!supImageBuild) supImageBuild = (async () => { for (const team of boxes.boxTeams()) if (!(await boxes.hasImage(team))) await boxes.buildImage(team, { log }); })().catch((err) => log(`supervisione: immagine: ${err.message}`)).finally(() => { supImageBuild = null; });
+            continue; // al ritorno della costruzione il prossimo giro riprova il passo
+          }
+          await ops.retry({ taskId: task.id, note: `Riparato dal motore (${a.cause}): riprendi dal punto in cui eri.` });
+        } catch (err) { log(`supervisione: riparazione ${a.repair}: ${err.message}`); }
+      }
+      // Riga oraria all'orchestratore: solo se ci sono anomalie che durano da più di un giro e non sono riparabili dal motore.
+      if (now - supLastHour >= 60 * 60_000) {
+        supLastHour = now;
+        const stay = supervision.persistent(d.anomalies, supPrev);
+        supPrev = new Set(d.anomalies.map((x) => x.key));
+        log(`supervisione: ${d.line}`);
+        const up = supervision.forOrchestrator(stay, { repairsLeft: (x) => (x.step ? REPAIRS_MAX - (repairsTried.get(`${x.task}.${x.step}.${x.cause}`) ?? 0) : 0) });
+        if (up.length) {
+          const text = up.map((x) => x.text).join("; ");
+          try { await client.send(inbox(ORCH), { type: "notify", event: "supervision", taskId: null, title: "supervisione", reason: text }); } catch { /* l'orchestratore può non esserci */ }
+        }
+      }
+      for (const k of [...repairsTried.keys()]) { const [t, s] = k.split("."); if (!tasks.get(t) || tasks.get(t).steps?.[s]?.status !== "blocked") repairsTried.delete(k); }
+    } finally { supBusy = false; }
+  }
   const liveTick = async () => {
     retryMemory();
+    await superviseInfra().catch((err) => log(`supervisione: ${err.message}`));
+    try { chainStallCheck(); } catch (err) { log(`motore fermo: ${err.message}`); }
     await refreshStaleOrchestrator().catch((err) => log(`orchestratore: ${err.message}`));
     await liveFailures();
     await probeTaskModels();
@@ -2344,9 +2454,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     Object.assign(task, draft);
   };
   // Apre (o lascia stare) il pending limits di un passo bloccato per tetto.
-  // Livello = primo gradino che supera l'osservato; una notifica per livello:
-  // la chiave include il livello e il notifier la deduplica finché non scade
-  // il pending con un grant.
+  // Delega alla primitiva engine.openLimitsHold: level (clamp da stepExtra),
+  // blockedBy, idempotenza e limitsPending ARRAY sono del motore; qui restano
+  // solo metadati del tetto effettivo, persistenza e notifica per livello.
   const openLimits = (task, stepId) => {
     const step = task?.steps?.[stepId];
     if (!step || step.status !== "blocked") return false;
@@ -2355,55 +2465,68 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if ((task.limitsPending ?? []).some((p) => p.kind === "limits" && p.step === stepId)) return false;
     let cfg;
     try { cfg = limitsConfigSafe(); } catch (err) { log(`limits: ${err.message}`); return false; }
-    // Tetti effettivi per ruolo/team (override da config): un passo architect a 13M non deve
-    // aprire pending col tetto base L0=8M quando il suo tetto effettivo è 16M.
+    // Tetti effettivi per ruolo/team (override da config): servono solo come
+    // metadati (from/ceiling) del gradino che la primitiva apre; mai per
+    // ricavare il livello, che appartiene al motore.
     const role = task.playbook?.steps?.find((s) => s.id === stepId)?.role;
     const eff = (levelName) => {
       try { return limitsEffectiveFn({ level: levelName, role, team: task.team, config: cfg, env: {} }); } catch { return null; }
     };
     const observed = consumption.weightedTokens(step.usage ?? {});
-    // taskTokens GROUP: somma di tutti i passi; il livello è il primo gradino che supera il totale.
     let total = 0;
     for (const st of Object.values(task.steps ?? {})) if (st?.usage) total += consumption.weightedTokens(st.usage);
-    const pickLevel = (field, value) => {
-      const l0 = eff("L0")?.[field];
-      if (!Number.isFinite(l0) || value <= l0) return 0;
-      for (const [i, name] of ["L1", "L2", "L3"].entries()) {
-        const v = eff(name)?.[field];
-        if (Number.isFinite(v) && value < v) return i + 1;
-      }
-      return 3;
-    };
-    const stepLevel = pickLevel("stepTokens", observed);
-    const taskLevel = pickLevel("taskTokens", total);
-    // GROUP (taskTokens) vince sul passo quando è più urgente: stesso livello o superiore.
-    const useTask = taskLevel > 0 && taskLevel >= stepLevel;
+    // Level appartiene alla primitiva: si chiama per leggerlo da r.pending, poi
+    // si ripristina lo snapshot e si decide gate/metadati dal suo livello.
+    // cap va azzerato prima (la primitiva rifiuta blockedBy estraneo al limits);
+    // su gate chiuso o !ok si ripristina prevBlockedBy per OGNI kind: mai perdere
+    // il blocco in memoria (cap o limits) — assegnare null distruggerebbe limits.
+    const prevBlockedBy = step.blockedBy;
+    if (kind === "cap") delete step.blockedBy;
+    const prevPending = task.pending;
+    const prevStatus = task.status;
+    const hadPending = "pending" in task, hadLimits = "limitsPending" in task, prevLimits = task.limitsPending;
+    const probe = engine.openLimitsHold(task, stepId, { field: "stepTokens", observed });
+    if (!probe.ok) {
+      if (prevBlockedBy === undefined) delete step.blockedBy; else step.blockedBy = prevBlockedBy;
+      log(`limits: ${probe.code}: ${probe.error}`); return false;
+    }
+    const level = probe.pending.level;
+    // Gate (non policy di livello): la primitiva apre sempre, quindi il daemon
+    // non conferma finché l'osservato non ha superato il tetto EFFETTIVO del
+    // gradino precedente (override ruolo/team). Il livello resta del motore.
+    const fromStep = eff(`L${level - 1}`)?.stepTokens;
+    const fromTask = eff(`L${level - 1}`)?.taskTokens;
+    const over = (v, n) => Number.isFinite(n) && v > n;
+    // Ripristina snapshot: annulla la probe (pending/blockedBy/status mutati).
+    delete step.blockedBy;
+    if (hadLimits) task.limitsPending = prevLimits; else delete task.limitsPending;
+    if (hadPending) task.pending = prevPending; else delete task.pending;
+    task.status = prevStatus;
+    if (prevBlockedBy === undefined) delete step.blockedBy; else step.blockedBy = prevBlockedBy;
+    if (!over(observed, fromStep) && !over(total, fromTask)) return false;
+    const useTask = over(total, fromTask);
     const field = useTask ? "taskTokens" : "stepTokens";
-    const level = useTask ? taskLevel : stepLevel;
-    if (!level) return false;
     const fromV = eff(`L${level - 1}`)?.[field];
     const ceilV = eff(`L${level}`)?.[field];
     if (!Number.isFinite(fromV) || !Number.isFinite(ceilV)) return false;
-    const pending = {
-      id: `lim-${task.id}-${stepId}-${field}-${level}`, kind: "limits", field, role, step: stepId,
-      level, round: level - 1, observed: useTask ? total : observed, from: fromV, ceiling: ceilV,
+    if (kind === "cap") delete step.blockedBy;
+    const r = engine.openLimitsHold(task, stepId, {
+      field, observed: useTask ? total : observed, from: fromV, ceiling: ceilV,
       question: `Il passo ${stepId} ha superato il tetto ${field === "taskTokens" ? "del task" : "di token"} (livello L${level}): concedere il margine successivo?`,
-      createdAt: new Date().toISOString(),
       proposals: [
         { id: "grant", action: "grant", level, field, to: ceilV, amount: ceilV - fromV, why: "Margine configurato", closeTask: false },
         { id: "split", action: "split", tasks: [{ title: "Parte uno" }, { title: "Parte due" }] },
         { id: "postpone", action: "postpone", task: { title: "Rimandato" } },
         { id: "cancel", action: "cancel" },
       ],
-    };
-    task.limitsPending = [...(task.limitsPending ?? []).filter((p) => p.step !== stepId), pending];
-    if (!task.pending || task.pending.kind === "limits") {
-      task.pending = pending;
-      task.status = level >= 3 ? "waiting_user" : "waiting_decision";
+    });
+    if (!r.ok) {
+      if (prevBlockedBy === undefined) delete step.blockedBy; else step.blockedBy = prevBlockedBy;
+      log(`limits: ${r.code}: ${r.error}`); return false;
     }
-    step.blockedBy = { kind: "limits", level, role, field, pending: pending.id };
+    const pending = r.pending;
     save(task);
-    notifier?.raise(`limits:${task.id}:${stepId}:L${level}`, `yano: ${task.id} passo ${stepId} ha superato il tetto ${field} (livello L${level}), serve una decisione.`);
+    notifier?.raise(`limits:${task.id}:${stepId}:L${pending.level}`, `yano: ${task.id} passo ${stepId} ha superato il tetto ${pending.field} (livello L${pending.level}), serve una decisione.`);
     return true;
   };
 
@@ -2985,6 +3108,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   const ops = {
     async create({ project, title, description, team: teamName = "dev", playbook: wanted, images = [], design, requestedBy = "orchestratore", id: wantedId, queueId, credentials: declared, parallel = false, development, replaces, overflow }) {
+      // Supervisione: l'orchestratore non apre doppioni né task per cause di infrastruttura che il motore ripara da solo.
+      {
+        const blocked = supervision.createGuard({ title, description, requestedBy: queueId || overflow !== "queue" ? "altro" : requestedBy, replaces }, [...tasks.values()], supervision.digest(tasks.values()).anomalies);
+        if (blocked) { log(`create rifiutato: ${blocked}`); throw new Error(blocked); }
+      }
       // Dall'orchestratore (pezzi, seguiti): oltre il massimo di task in parallelo non si parte subito,
       // si va in coda. Senza questo i pezzi partivano tutti insieme (6 task, Mac a carico 36).
       if (overflow === "queue" && !queueId) {
@@ -3208,6 +3336,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     },
     // Un comando rischioso passa solo se chi ha chiesto il lavoro lo ha autorizzato, identico.
     // La richiesta si valida prima di toccare il task (t57): senza comando non c'è niente da autorizzare.
+    // Metrica di una chiamata MCP: solo misure, mai argomenti o contenuti. L'agente lo stabilisce il topic.
+    async mcpUsage({ record, agent }) {
+      mcptools.appendUsage(mcptools.cleanRecord(record, agent), path.join(HOME, "mcp-usage.jsonl"));
+      return { ok: true };
+    },
     async guard({ taskId, role, server, command, why, missing }) {
       const task = need(taskId);
       if (typeof role !== "string" || !role.trim()) throw new Error("richiesta non valida: role deve essere una stringa non vuota");
@@ -3315,13 +3448,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         await run(task, r.effects);
         return { kind, decided: !!ok };
       }
-      const { label, server, command } = task.pending;
+      const { label, server, command, role: pendingRole } = task.pending;
       (task.approvals ??= []).push({ command: label, server, raw: command, ok: !!ok, by, at: new Date().toISOString() });
       try { remember(task, memory.entries.decision(task, { what: ok ? "autorizzato" : "negato", text: label })); } catch { /* la memoria non ferma la decisione */ }
       delete task.pending;
       // La decisione arriva al broker, che è l'unico a eseguire sui server: senza, il comando non parte.
       // Solo per i server veri: 'locale' è un comando sul Mac, il broker non c'entra.
-      if (server && server !== "locale" && command) vault.recordApproval({ secret: server, command, ok: !!ok, by, taskId });
+      if (server && server !== "locale" && command) vault.recordApproval({ secret: server, command, ok: !!ok, by, taskId, agent: pendingRole ? `${task.team}/${pendingRole}` : null });
       const note = ok ? `Autorizzato da ${by}: puoi eseguire esattamente \`${label}\`.` : `${by} NON autorizza \`${label}\`: trova una strada senza perdita di dati, oppure chiudi spiegando cosa resta da fare.`;
       const r = engine.retry(task, note);
       if (r.ok) await run(task, r.effects);
@@ -4025,12 +4158,19 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // Coda, request e replies non passano dalla catena dei task: la coda sono transazioni brevi
     // su queue.json (contratto t64, B); replies aspetta senza tenere fermo il motore, altrimenti
     // un messaggio in arrivo non potrebbe essere scritto nell'outbox mentre si aspetta.
+    let early;
     if (kind !== "presence") {
-      let early;
       try { early = JSON.parse(payload); } catch { /* lo dice il ramo normale */ }
       // Anche lo stato (sola lettura) dall'host risponde subito: dietro un merge o una QA lunga
       // la CLI andava in timeout ("il motore non risponde") pur con il motore vivo.
       const readOnly = !team && (early?.op === "status" || (early?.op === "selfUpdate" && (early.action ?? "status") === "status"));
+      if (early?.op === "mcpUsage" && team && id) {
+        (async () => {
+          try { await ops.mcpUsage({ record: early.record, agent: id }); } catch (err) { log(`mcp metrica: ${err.message}`); }
+          if (early.reqId) await client.send(T.reply(early.reqId, teamTopics(team)), { ok: true });
+        })().catch((err) => log(`errore: ${err.stack}`));
+        return;
+      }
       if (early?.op === "queue" || early?.op === "request" || early?.op === "replies" || readOnly) {
         (async () => {
           let reply;
@@ -4044,6 +4184,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         })().catch((err) => log(`errore: ${err.stack}`));
         return;
       }
+    }
+    // Autorizzazioni e verifiche dall'host passano dalla catena dietro suite e merge lunghi: la CLI e lo studio
+    // andavano in timeout pur con la richiesta ancora valida (e l'utente cliccava di nuovo). Se la catena non
+    // arriva in ACK_SLOW_MS si risponde "accodata"; l'operazione resta in coda e si esegue appena tocca a lei.
+    const ACK_SLOW_OPS = new Set(["approve", "ok", "reject"]);
+    const slowAck = { sent: false, timer: null };
+    if (!team && kind !== "presence" && early?.reqId && ACK_SLOW_OPS.has(early.op)) {
+      slowAck.timer = setTimeout(() => {
+        slowAck.sent = true;
+        client.send(T.reply(early.reqId, "yano"), { ok: true, data: { queued: true, message: "In coda: il motore sta finendo un lavoro lungo, l'operazione parte appena tocca a lei." } }).catch(() => {});
+      }, Number(process.env.YANO_ACK_SLOW_MS) || 8000);
+      slowAck.timer.unref?.();
     }
     chain = chain.then(async () => {
       if (kind === "presence") {
@@ -4068,6 +4220,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } catch (err) {
         reply = { ok: false, error: err.message, ...(err.code ? { code: err.code } : {}) };
       }
+      clearTimeout(slowAck.timer);
+      if (slowAck.sent) { if (!reply.ok) log(`${msg.op} accodata e poi fallita: ${reply.error}`); return; }
       if (msg.reqId) await client.send(T.reply(msg.reqId, team ? teamTopics(team) : "yano"), reply);
     }).catch((err) => log(`errore: ${err.stack}`));
   });
@@ -4099,7 +4253,22 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(() => unfreezeTick()).then(() => stuckTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(() => { chainAt = Date.now(); }).then(() => unfreezeTick()).then(() => stuckTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  // Pulizia oraria dei worktree dei task conclusi da oltre 24 h (solo avviso; YANO_GC=apply la esegue da sola, YANO_GC=0 la spegne, YANO_GC_KEEP_HOURS la regola).
+  if (tickMs && process.env.YANO_GC !== "0") {
+    const sweep = async () => {
+      for (const team of boxApi.boxTeams()) {
+        try {
+          const r = await gcTeam({ team, tasks: [...tasks.values()], apply: process.env.YANO_GC === "apply", keepHours: Number(process.env.YANO_GC_KEEP_HOURS) || undefined, log });
+          if (r.removed.length) log(`pulizia ${team}: tolti i worktree di ${r.removed.join(", ")}`);
+          else if (r.plan.remove.length && process.env.YANO_GC !== "apply") log(`pulizia ${team}: ${r.plan.remove.length} worktree di task conclusi si possono togliere (yano gc --apply, o YANO_GC=apply per farlo da solo ogni ora)`);
+        } catch (err) { log(`pulizia ${team}: ${err.message}`); }
+      }
+    };
+    const first = setTimeout(sweep, 5 * 60_000); first.unref?.();
+    const every = setInterval(sweep, 60 * 60_000); every.unref?.();
+    timers.push(first, every);
+  }
   client.on("error", (err) => log(`mqtt: ${err.message}`));
   return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, failoverTasks, consumptionTick, analystTick, whatsappTick, pyramid, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }

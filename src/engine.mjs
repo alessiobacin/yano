@@ -1937,7 +1937,8 @@ export function escalateBlocked(task, id, why) {
 }
 
 export function retry(task, note, { auto = false } = {}) {
-  const blocked = Object.entries(task.steps).filter(([, s]) => s.status === "blocked" && !(auto && HOLD_KINDS.has(s.blockedBy?.kind)));
+  // shortcut: retry globale non riapre mai una attesa limits aperta (t196 H1); upgrade se serve sblocco mirato -> resumeLimits.
+  const blocked = Object.entries(task.steps).filter(([, s]) => s.status === "blocked" && !(auto && HOLD_KINDS.has(s.blockedBy?.kind)) && !(s.blockedBy?.kind === "limits" && (task.limitsPending ?? []).some((p) => p.kind === "limits" && p.id === s.blockedBy.pending)));
   if (!blocked.length) return { ok: false, error: "nessun passo bloccato", effects: [] };
   // O tutti o niente: un conflitto ancora aperto non tocca nemmeno gli altri passi bloccati.
   for (const [id] of blocked) {
@@ -2003,12 +2004,13 @@ function promoteLimits(task) {
   }
 }
 // Ripresa mirata di un solo passo blockedBy limits: mai retry() globale.
+// Confronto per id: dopo un reload JSON task.pending e limitsPending[0] sono cloni distinti.
 function resumeLimitsStep(task, pending) {
   const active = [pending];
-  task.limitsPending = (task.limitsPending ?? []).filter((p) => p !== pending);
-  if (task.pending === pending) task.pending = null;
+  task.limitsPending = (task.limitsPending ?? []).filter((p) => !(p?.kind === "limits" && p.id === pending.id));
+  if (task.pending?.kind === "limits" && task.pending.id === pending.id) task.pending = null;
   const step = task.steps[pending.step];
-  if (step?.status === "blocked" && step.blockedBy?.kind === "limits") {
+  if (step?.status === "blocked" && step.blockedBy?.kind === "limits" && step.blockedBy.pending === pending.id) {
     const phase = step.blockedPhase;
     const resumed = phase === "review" ? "review_queued" : phase === "escalation" ? "escalate_queued" : phase === "judgment" ? "judgment_queued" : "queued";
     const d = def(task, pending.step);
@@ -2022,6 +2024,44 @@ function resumeLimitsStep(task, pending) {
 }
 
 export const findOpenLimits = (task) => limitsPendingOf(task);
+
+export function openLimitsHold(task, stepId, input = {}) {
+  const step = task.steps?.[stepId];
+  const d = def(task, stepId);
+  if (!step || !d || step.status !== "blocked") return limitErr("LIMIT_HOLD_INVALID", "passo inesistente o non bloccato");
+  if (step.blockedBy && step.blockedBy.kind !== "limits") return limitErr("LIMIT_HOLD_FOREIGN", "il passo è bloccato da un'altra attesa");
+  const existing = [...(task.limitsPending ?? []), ...(task.pending ? [task.pending] : [])].find((p) => p?.kind === "limits" && p.step === stepId);
+  if (existing) return { ok: true, pending: existing, effects: [] };
+  const { field = "stepTokens", observed = 0, from, ceiling, question, proposals = [], now } = input ?? {};
+  const role = d.role;
+  const level = Math.min(3, Math.max(1, Math.trunc(Number(task.stepExtra?.[role]) || 0) + 1));
+  const pending = {
+    id: `lim-${task.id}-${stepId}-${field}-${level}`, kind: "limits", field, role, step: stepId, level, round: level - 1,
+    observed, from, ceiling, question, createdAt: now ?? new Date().toISOString(), proposals,
+  };
+  task.limitsPending = [...(task.limitsPending ?? []).filter((p) => !(p?.kind === "limits" && p.step === stepId)), pending];
+  step.blockedBy = { kind: "limits", level, role, field, pending: pending.id };
+  if (!task.pending || (task.pending.kind === "limits" && task.pending.step === stepId)) {
+    task.pending = pending;
+    task.status = level >= 3 ? "waiting_user" : "waiting_decision";
+  }
+  return { ok: true, pending, effects: [] };
+}
+
+export function resumeLimits(task, pendingRef) {
+  const list = [...(task.limitsPending ?? []), ...(task.pending ? [task.pending] : [])];
+  const refId = typeof pendingRef === "string" ? pendingRef : pendingRef?.id;
+  const pending = refId === undefined ? null : list.find((p) => p?.id === refId) ?? null;
+  const step = pending && task.steps?.[pending.step];
+  if (!pending || pending.kind !== "limits" || !step || step.status !== "blocked" || step.blockedBy?.kind !== "limits" || step.blockedBy?.pending !== pending.id) {
+    return limitErr("LIMIT_RESUME_MISMATCH", "l'attesa non corrisponde al blocco del passo");
+  }
+  const foreign = task.pending && task.pending.id !== pending.id ? task.pending : null;
+  const foreignStatus = foreign ? task.status : null;
+  const effects = resumeLimitsStep(task, pending);
+  if (foreign) { task.pending = foreign; task.status = foreignStatus; }
+  return { ok: true, effects };
+}
 
 // Normalizzazione alias legacy: tokens->amount, reason->why (un punto solo).
 // to XOR amount, amount XOR tokens: entrambi presenti = errore, mai coercizione silenziosa.

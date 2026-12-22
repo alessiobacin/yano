@@ -8,10 +8,11 @@ import path from "node:path";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-celeris-uses-"));
 process.env.YANO_HOME = path.join(tmp, "home");
-// Determinismo git: nel gate la repo puo' avere owner diverso da chi esegue (dubious
-// ownership -> git rev-parse --show-toplevel fallisce -> project_off). Fiducia solo
-// nella HOME temporanea del test, mai su ~/.yano o ~/.ssh reali. ROOT va calcolata qui:
-// src/config.mjs non e' ancora importato.
+// Merge t175-91 (conflict): tenuta versione branch, più stretta di main (`directory = *`
+// trusta qualsiasi repo). Determinismo git: nel gate la repo puo' avere owner diverso da
+// chi esegue (dubious ownership -> git rev-parse --show-toplevel fallisce -> project_off).
+// Fiducia solo nella HOME temporanea del test, mai su ~/.yano o ~/.ssh reali. ROOT va
+// calcolata qui: src/config.mjs non e' ancora importato.
 const TEST_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 process.env.HOME = path.join(tmp, "git-home");
 fs.mkdirSync(process.env.HOME, { recursive: true });

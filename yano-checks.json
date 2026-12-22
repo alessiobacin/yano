@@ -1,6 +1,18 @@
 {
   "checks": [
     {
+      "id": "celeris-uses-shadow",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/celeris-uses.test.mjs"
+      ],
+      "reason": "Difetto t173/t175: gate senza scrub-env, git dubious ownership (owner worktree diverso dall'esecutore) → rev-parse fallisce → src/celeris.mjs projectAllowed false → righe shadow fallback project_off, shadowOn non appende mai step.celeris → 4-5 test rossi. Fix nel setup del test (safe.directory solo HOME finta, mai reali) + scrub-env safe=* in HOME temporanea. Se setup rimosso o safe sparisce, celeris-uses.test.mjs torna rosso sotto ownership diversa. Ripristinata (reviewer t175): il gate fallisce se i 4 test ombra Celeris tornano rossi per dubious ownership (git rev-parse --show-toplevel fallisce -> projectAllowed false -> fallback project_off -> shadowOn non appende id). Il test imposta safe.directory per la root reale SOLO nella HOME temporanea del test (mai ~/.yano/~/.ssh reali): deterministico in qualsiasi ambiente. Attese esplicite sulla riga con fallback=null lasciate per-test (waitRows/waitFor), nessun timeout alzato, nessun test saltato/rimosso. Merge t175-91: versione branch (safe.directory stretto) tenuta contro `directory = *` di main in test/celeris-uses.test.mjs."
+    },
+    {
       "id": "git-senza-path",
       "command": [
         "node",
@@ -283,7 +295,7 @@
         "broker/test/policy.test.mjs",
         "test/box.test.mjs"
       ],
-      "reason": "Baseline t175: policy+box verdi solo con isolamento env (scrub-env/TMPDIR task). Senza scrub-env, le YANO_* dell'agente contaminano il daemon di test: box.test.mjs fallisce TypeError reading 'id' (13 pass/1 fail) — documentato in consegne/t175-1-security.md, non difetto di codice. Con scrub-env: 14 pass/0 fail. Il check fallisce se la baseline si rompe. Riconciliare con merge gemello t149 (conflitto yano-checks.json gia unico noto)."
+      "reason": "Baseline t175: policy+box verdi solo con isolamento env (scrub-env/TMPDIR task). Senza scrub-env, le YANO_* dell'agente contaminano il daemon di test: box.test.mjs fallisce TypeError reading 'id' (13 pass/1 fail) — documentato in consegne/t175-1-security.md, non difetto di codice. Con scrub-env: 14 pass/0 fail. Il check fallisce se la baseline si rompe. Merge t175-91: riconciliato con i check vault di main (vault-r3-r4, t149, t171, t170, t166), nessun check perso."
     },
     {
       "id": "t175-f5-t171-doc",
@@ -296,16 +308,62 @@
       "reason": "F5 post-merge (t175-37): fallisce se t171/6172f995c/SANITIZE_CFG/ancestor-di-main spariscono da consegne/t175-1-security.md. Vecchia formulazione NON-MERGE rimossa: t149+t171 gia' ancestor di main fba46bdeb, SANITIZE_CFG in src/box.mjs:318 su main."
     },
     {
-      "id": "celeris-uses-shadow",
+      "id": "vault-r3-r4-ritocchi",
       "command": [
         "node",
         "--import",
         "./test/scrub-env.mjs",
         "--test",
         "--test-force-exit",
-        "test/celeris-uses.test.mjs"
+        "test/vault.test.mjs",
+        "test/vault-cli.test.mjs",
+        "test/cli-args.test.mjs"
       ],
-      "reason": "Ripristinata (reviewer t175): il gate fallisce se i 4 test ombra Celeris tornano rossi per dubious ownership (git rev-parse --show-toplevel fallisce -> projectAllowed false -> fallback project_off -> shadowOn non appende id). Il test imposta safe.directory per la root reale SOLO nella HOME temporanea del test (mai ~/.yano/~/.ssh reali): deterministico in qualsiasi ambiente. Attese esplicite sulla riga con fallback=null lasciate per-test (waitRows/waitFor), nessun timeout alzato, nessun test saltato/rimosso."
+      "reason": "t167 pezzo 4 (R3/R4): list().usedBy senza coppia con solo '*' per segreti mcp.agentOnly (nome esatto invariato); help vault allow/deny/token con '<team>/<agente>' anche su 'vault allow --help', senza forma <team|team/ruolo>. Se uno dei due difetti torna, vault.test.mjs, vault-cli.test.mjs o cli-args.test.mjs diventano rossi."
+    },
+    {
+      "id": "t149-vault-isolation-regressione",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "test/vault-isolation.test.mjs",
+        "test/suite-sandbox.test.mjs"
+      ],
+      "reason": "Regressione t149-7: repo/worktree creati dopo il provisioning devono essere scrivibili dal gruppo (logs/objects/refs, config/hooks chiusi), grant paperclip solo per coppia team/ruolo, e2e box-real ripetibile con cleanup. Include la suite sandbox di main (ex test/sandbox.test.mjs)."
+    },
+    {
+      "id": "t171-vault-isolation-worktree",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "test/vault-isolation.test.mjs",
+        "test/daemon-box.test.mjs"
+      ],
+      "reason": "Difetto t171: worktree group-writable via repoLockScript/find 2775 e config git manomessa eseguita dal git della vittima (fsmonitor/pager/sshCommand). Il controllo fallisce se il worktree torna group-writable o la neutralizzazione git sparisce da agentCommand/worktreeGit/daemon. Box-real e2e richiede Mac con Docker vero: escluso qui, coperto da test:vault-e2e."
+    },
+    {
+      "id": "t170-vault-e2e-script",
+      "command": [
+        "node",
+        "--import",
+        "./test/scrub-env.mjs",
+        "--test",
+        "--test-force-exit",
+        "test/toolguard.test.mjs"
+      ],
+      "reason": "Regressione t170-4: lo script test:vault-e2e (box-real, Docker vero) dichiara --test-timeout=900000; il controllo script nei package.json deve accettarlo solo per box-real e tenere 60000 per gli altri script test, con --test-force-exit ovunque. Se timeout strozzato o force-exit rimosso, toolguard.test.mjs diventa rosso."
+    },
+    {
+      "id": "t166-corso-mobile-header-e-contenuti",
+      "command": [
+        "node",
+        "consegne/t166-verifica.mjs"
+      ],
+      "reason": "Regressione t166-12: su telefono l'header sticky con nav.dots sempre visibile occupava il 78% (360x740) e intercettava i tap su indice e «Copia comando» (Playwright: timeout tap, nav#dots/header subtree intercepts pointer events); inoltre schedule inesistente al posto di cron, id/data fissi in cron e analyst, «13 messaggi» app add (reali 14 righe), replies op interna non spiegata, printf|vault add senza bottone Copia, PROVA_GEN in vault list senza provenienza. Se uno torna, node consegne/t166-verifica.mjs stampa FAIL. Misura live: header <=170px a 360x740 e tap indice/copia OK via server-corso (vedi summary t166-12)."
     }
   ]
 }
