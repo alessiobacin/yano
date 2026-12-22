@@ -51,10 +51,10 @@ const inside = (child, parent) => child === parent || child.startsWith(parent + 
 // esatta> al primo slot libero e neutralizza la config ereditata ostile (GIT_CONFIG_GLOBAL/
 // SYSTEM, GIT_CONFIG_NOSYSTEM escluso) prima della sola eccezione. Niente antenati generici,
 // wildcard o config globali reali. GIT_DIR fuori worktree: rifiutato (410), mai accesso.
-export function gitEnvWithSafe(env = {}, cwd, { root } = {}) {
+export function gitEnvWithSafe(env = {}, cwd, { root, allowGitDirOutside = false } = {}) {
   const out = { ...env };
   const base = root ? fs.realpathSync(path.resolve(root)) : gitRootFor(cwd);
-  if (env.GIT_DIR) {
+  if (env.GIT_DIR && !allowGitDirOutside) {
     const gd = path.resolve(cwd ?? process.cwd(), String(env.GIT_DIR));
     let gdReal = gd;
     try { gdReal = fs.realpathSync(gd); } catch {}
@@ -83,7 +83,9 @@ export function gitEnvWithSafe(env = {}, cwd, { root } = {}) {
 // dell'agente (altrimenti la neutralizzazione rientra dalla finestra). La neutralizzazione
 // piena (neutralGitEnv) sta dove gira git con le credenziali dell'agente: agentCommand e
 // worktreeGit in container.
-const gitEnv = (cwd) => { const env = { ...process.env, PATH: [process.env.PATH, "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(path.delimiter) }; for (const k of Object.keys(env)) if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(k)) delete env[k]; return gitEnvWithSafe(env, cwd); };
+// Sul launcher host un GIT_DIR esplicito dell'ambiente (aggiornamento/jail del processo che
+// chiama) è la sorgente voluta della lettura: il rifiuto 410 resta solo nei runner fresh.
+const gitEnv = (cwd) => { const env = { ...process.env, PATH: [process.env.PATH, "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(path.delimiter) }; for (const k of Object.keys(env)) if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(k)) delete env[k]; return gitEnvWithSafe(env, cwd, { allowGitDirOutside: true }); };
 
 export const git = (cwd, ...args) => execFileSync(GIT, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: gitEnv(cwd) }).trim();
 
