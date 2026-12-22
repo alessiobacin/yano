@@ -9,6 +9,20 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+// Autonomia senza preload (t194-3): HOME/YANO_HOME/TMPDIR temporanei sotto /tmp predisposti
+// qui, prima di qualunque import del prodotto, così `node --test test/suite-isolation.test.mjs`
+// passa anche senza scrub-env. Le asserzioni restano identiche: cambia solo chi li predispone.
+const bootTmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-suite-isolation-"));
+if (!process.env.HOME?.startsWith(os.tmpdir() + path.sep)) {
+  process.env.TMPDIR = process.env.TMP = process.env.TEMP = bootTmp;
+  process.env.HOME = path.join(bootTmp, "home");
+  process.env.YANO_HOME = path.join(bootTmp, "home-yano");
+  process.env.YANO_WORK = path.join(bootTmp, "work");
+  process.env.GIT_CONFIG_GLOBAL = path.join(process.env.HOME, ".gitconfig");
+  process.env.GIT_CONFIG_SYSTEM = "/dev/null";
+  for (const d of [process.env.HOME, process.env.YANO_HOME, process.env.YANO_WORK]) fs.mkdirSync(d, { recursive: true });
+}
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(HERE);
 const PRELOAD = path.join(HERE, "scrub-env.mjs");

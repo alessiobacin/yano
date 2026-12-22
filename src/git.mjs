@@ -28,15 +28,64 @@ export const NEUTRAL_GIT_CONFIG = [
 export const neutralGitEnv = () => Object.assign({ GIT_CONFIG_COUNT: String(NEUTRAL_GIT_CONFIG.length) },
   Object.fromEntries(NEUTRAL_GIT_CONFIG.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])));
 
+// Root del worktree dal .git più vicino alla cwd (directory o file di worktree collegato),
+// canonicalizzata. Nessun `git rev-parse` per scoprirla: fallirebbe prima dell'eccezione.
+// Un GIT_DIR che punta fuori dal worktree viene rifiutato qui, prima di qualunque accesso.
+export function gitRootFor(cwd) {
+  const start = path.resolve(String(cwd ?? "."));
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    const dot = path.join(dir, ".git");
+    let st;
+    try { st = fs.statSync(dot); } catch { st = null; }
+    if (st) return fs.realpathSync(dir);
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+  }
+}
+
+const inside = (child, parent) => child === parent || child.startsWith(parent + path.sep);
+
+// Eccezione puntuale safe.directory per i runner fresh (t194-3): HOME vuota/filtro
+// GIT_CONFIG_* eliminano safe.directory e git muore 128 «dubious ownership». L'helper
+// conserva tutte le coppie GIT_CONFIG_* esistenti, aggiunge safe.directory=<root canonica
+// esatta> al primo slot libero e neutralizza la config ereditata ostile (GIT_CONFIG_GLOBAL/
+// SYSTEM, GIT_CONFIG_NOSYSTEM escluso) prima della sola eccezione. Niente antenati generici,
+// wildcard o config globali reali. GIT_DIR fuori worktree: rifiutato (410), mai accesso.
+export function gitEnvWithSafe(env = {}, cwd, { root } = {}) {
+  const out = { ...env };
+  const base = root ? fs.realpathSync(path.resolve(root)) : gitRootFor(cwd);
+  if (env.GIT_DIR) {
+    const gd = path.resolve(cwd ?? process.cwd(), String(env.GIT_DIR));
+    let gdReal = gd;
+    try { gdReal = fs.realpathSync(gd); } catch {}
+    const workRoot = base ?? gitRootFor(cwd);
+    const ok = workRoot && (inside(gdReal, workRoot) || inside(gd, workRoot));
+    if (!ok) throw Object.assign(new Error(`GIT_DIR fuori worktree rifiutato: ${env.GIT_DIR}`), { code: 410 });
+  }
+  const target = root ?? base;
+  if (!target) return out;
+  const canon = root ? fs.realpathSync(path.resolve(root)) : target;
+  const count = Number.parseInt(String(out.GIT_CONFIG_COUNT ?? "0"), 10) || 0;
+  let slot = 0;
+  while (out[`GIT_CONFIG_KEY_${slot}`] !== undefined || out[`GIT_CONFIG_VALUE_${slot}`] !== undefined) slot++;
+  out[`GIT_CONFIG_KEY_${slot}`] = "safe.directory";
+  out[`GIT_CONFIG_VALUE_${slot}`] = canon;
+  out.GIT_CONFIG_COUNT = String(Math.max(count, slot + 1));
+  delete out.GIT_CONFIG_GLOBAL;
+  delete out.GIT_CONFIG_SYSTEM;
+  delete out.GIT_CONFIG_NOSYSTEM;
+  return out;
+}
+
 // Anche i figli di git ricevono le sedi standard quando il launcher ha un PATH limitato.
 // git() gira sull'host fidato (repo del motore): NON neutralizzare qui (hooksPath/sshCommand
 // spenti romperebbero hook e push legittimi) e ripulire le GIT_CONFIG_* ereditate dall'env
 // dell'agente (altrimenti la neutralizzazione rientra dalla finestra). La neutralizzazione
 // piena (neutralGitEnv) sta dove gira git con le credenziali dell'agente: agentCommand e
 // worktreeGit in container.
-const gitEnv = () => { const env = { ...process.env, PATH: [process.env.PATH, "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(path.delimiter) }; for (const k of Object.keys(env)) if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(k)) delete env[k]; return env; };
+const gitEnv = (cwd) => { const env = { ...process.env, PATH: [process.env.PATH, "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(path.delimiter) }; for (const k of Object.keys(env)) if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(k)) delete env[k]; return gitEnvWithSafe(env, cwd); };
 
-export const git = (cwd, ...args) => execFileSync(GIT, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: gitEnv() }).trim();
+export const git = (cwd, ...args) => execFileSync(GIT, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: gitEnv(cwd) }).trim();
 
 export function branchExists(cwd, name) {
   try {
@@ -107,7 +156,7 @@ export function commitFiles(worktree, files, message, wt = (...a) => git(worktre
 export const removeWorktree = (task) => git(task.root, "worktree", "remove", task.worktree);
 
 // Pacchetto di revisione: il diff può essere grande, il resto di git resta com'è.
-const rawGit = (cwd, args) => execFileSync(GIT, args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], env: gitEnv() });
+const rawGit = (cwd, args) => execFileSync(GIT, args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], env: gitEnv(cwd) });
 export const head = (repo) => git(repo, "rev-parse", "HEAD");
 // File cambiati fra due commit: serve a capire se un merge ha toccato il motore (v14, A).
 export const changedBetween = (repo, from, to) => git(repo, "diff", "--name-only", `${from}..${to}`).split("\n").filter(Boolean);

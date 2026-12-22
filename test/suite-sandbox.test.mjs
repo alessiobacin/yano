@@ -9,7 +9,19 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-suite-sandbox-"));
+const ROOT_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+
+// HOME/YANO_HOME/TMPDIR temporanei sotto /tmp PRIMA degli import del prodotto: il file
+// deve passare senza preload scrub-env (che li predisporrebbe al posto suo).
+const bootTmp = process.env.TMPDIR && process.env.TMPDIR.startsWith("/tmp") ? process.env.TMPDIR : "/tmp";
+const tmp = fs.mkdtempSync(path.join(bootTmp, "yano-suite-sandbox-"));
+process.env.TMPDIR = process.env.TMP = process.env.TEMP = tmp;
+process.env.HOME = path.join(tmp, "home");
+process.env.YANO_HOME = path.join(tmp, "yano-home");
+fs.mkdirSync(process.env.HOME, { recursive: true });
+fs.mkdirSync(process.env.YANO_HOME, { recursive: true });
+process.env.GIT_CONFIG_GLOBAL = path.join(process.env.HOME, ".gitconfig");
+process.env.GIT_CONFIG_SYSTEM = "/dev/null";
 const fakeBin = path.join(tmp, "bin");
 const log = path.join(tmp, "docker.log");
 fs.mkdirSync(fakeBin);
@@ -27,12 +39,14 @@ exit 0
 fs.writeFileSync(path.join(fakeBin, "docker"), FAKE, { mode: 0o755 });
 fs.writeFileSync(path.join(tmp, "run-exit"), "0");
 // HOME vera intoccata: la suite resta chiusa fuori da tutto ciò che non è il progetto.
+// (Ora è la HOME finta predisposta qui sopra: confrontare con quella, mai con ~/.yano reale.)
 const realHome = process.env.HOME;
 process.env.PATH = `${fakeBin}:${process.env.PATH}`;
 
 const { ENGINE_ROOT, baseTag, buildArgs } = await import("../src/imagetag.mjs");
-const { runIsolated, mountsFor } = await import("../src/sandbox.mjs");
+const { runIsolated, mountsFor, runLocal } = await import("../src/sandbox.mjs");
 const { runSuite, ensureReport } = await import("../src/tests.mjs");
+const { gitEnvWithSafe, gitRootFor } = await import("../src/git.mjs");
 
 const git = (dir, ...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" }).trim();
 const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : []);
@@ -200,6 +214,120 @@ console.log("# pass 1\\n# fail 0");
   assert.equal(r.report.isolation.mode, "container");
   assert.equal(r.report.isolation.network, "none");
   assert.equal(fs.existsSync(path.join(dir, ".yano", "tests", `${head(dir)}.json`)), true);
+});
+
+// --- safe.directory puntuale (t194-3): il runner fresh non muore più con 128 dubious ownership ---
+// La probe è reale e propria: ogni invocazione di git sul fixture porta
+// GIT_TEST_ASSUME_DIFFERENT_OWNER=1 e HOME/TMPDIR temporanei sotto /tmp, così il Git
+// nudo fallisce come in produzione (HOME vuota + filtro GIT_CONFIG_*).
+const DIFFERENT_OWNER = "GIT_TEST_ASSUME_DIFFERENT_OWNER";
+// Env nudo esplicito: niente GIT_CONFIG_GLOBAL del preload (punterebbe alla HOME del file e
+// maschererebbe proprio il 128), solo HOME vuota temporanea + owner diverso simulato.
+const bareHome = path.join(tmp, "bare-home");
+fs.mkdirSync(bareHome, { recursive: true });
+const bareGitEnv = { PATH: process.env.PATH, HOME: bareHome, TMPDIR: tmp, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", [DIFFERENT_OWNER]: "1" };
+const bareGit = (dir, ...a) => spawnSync("git", a, { cwd: dir, encoding: "utf8", env: bareGitEnv });
+// Setup del fixture senza owner simulato: con DIFFERENT_OWNER già `config`/`add` muoiono 128.
+const setupGit = (dir, ...a) => spawnSync("git", a, { cwd: dir, encoding: "utf8", env: Object.fromEntries(Object.entries(bareGitEnv).filter(([k]) => k !== DIFFERENT_OWNER)) });
+const ownerRepo = (name) => {
+  const dir = path.join(tmp, name);
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  const sub = path.join(dir, "sub");
+  fs.mkdirSync(sub, { recursive: true });
+  const init = setupGit(dir, "init", "-q", "-b", "main");
+  assert.equal(init.status, 0, (init.stderr ?? "") + " init");
+  for (const [k, v] of [["user.email", "t@t"], ["user.name", "t"]]) assert.equal(setupGit(dir, "config", k, v).status, 0);
+  fs.writeFileSync(path.join(dir, "a.txt"), "a\n");
+  assert.equal(setupGit(dir, "add", "-A").status, 0);
+  assert.equal(setupGit(dir, "commit", "-m", "init").status, 0);
+  return { dir, sub };
+};
+
+test("safe.directory: git nudo 128, runSuite sandbox:false e fallback senza Docker passano", async () => {
+  const { dir, sub } = ownerRepo("owner1");
+  // Git nudo (senza helper): dubious ownership, proprio come HOME vuota nei runner fresh.
+  const naked = bareGit(sub, "rev-parse", "--show-toplevel");
+  assert.equal(naked.status, 128);
+  assert.match(`${naked.stderr}`, /dubious ownership/);
+  // La root scoperta è quella esatta del worktree (canonica), mai un antenato generico.
+  assert.equal(gitRootFor(sub), fs.realpathSync(dir));
+  // Helper puro: conserva le coppie preesistenti e aggiunge safe.directory al primo slot libero.
+  const base = { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "x.y", GIT_CONFIG_VALUE_0: "v0", GIT_CONFIG_KEY_1: "x.z", GIT_CONFIG_VALUE_1: "v1" };
+  const env = gitEnvWithSafe(base, sub);
+  assert.equal(env.GIT_CONFIG_COUNT, "3");
+  assert.equal(env.GIT_CONFIG_KEY_0, "x.y"); assert.equal(env.GIT_CONFIG_VALUE_0, "v0");
+  assert.equal(env.GIT_CONFIG_KEY_1, "x.z"); assert.equal(env.GIT_CONFIG_VALUE_1, "v1");
+  assert.equal(env.GIT_CONFIG_KEY_2, "safe.directory");
+  assert.equal(env.GIT_CONFIG_VALUE_2, fs.realpathSync(dir));
+  // Con una lacuna (chiave 1 assente, COUNT=2): lo slot libero è 1, gli altri restano.
+  const gappy = gitEnvWithSafe({ GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "x.y", GIT_CONFIG_VALUE_0: "v0", GIT_CONFIG_KEY_2: "x.w", GIT_CONFIG_VALUE_2: "v2" }, sub);
+  assert.equal(gappy.GIT_CONFIG_KEY_1, "safe.directory");
+  assert.equal(gappy.GIT_CONFIG_VALUE_1, fs.realpathSync(dir));
+  assert.equal(gappy.GIT_CONFIG_KEY_2, "x.w");
+  // Con l'env helper git stesso funziona nel subdir.
+  assert.equal(spawnSync("git", ["rev-parse", "HEAD"], { cwd: sub, encoding: "utf8", env: { ...env, [DIFFERENT_OWNER]: "1" } }).status, 0);
+  // .git file (worktree collegato): root = cartella che contiene il file .git, non il gitdir.
+  const linked = path.join(tmp, "owner1-linked");
+  assert.equal(setupGit(dir, "worktree", "add", "-q", "-b", "linked1", linked).status, 0);
+  assert.ok(fs.lstatSync(path.join(linked, ".git")).isFile());
+  assert.equal(gitRootFor(linked), fs.realpathSync(linked));
+  const linkedEnv = gitEnvWithSafe({}, linked);
+  assert.equal(linkedEnv.GIT_CONFIG_KEY_0, "safe.directory");
+  assert.equal(linkedEnv.GIT_CONFIG_VALUE_0, fs.realpathSync(linked));
+  // La suite dentro il repo: il comando npm test gira git e non deve morire col 128.
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "owner1", version: "0.0.0", scripts: { test: "node suite.mjs" } }));
+  fs.writeFileSync(path.join(dir, "suite.mjs"), `import { execFileSync } from "node:child_process"; console.log(execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim()); console.log("# pass 1\\n# fail 0");\n`);
+  assert.equal(setupGit(dir, "add", "-A").status, 0);
+  assert.equal(setupGit(dir, "commit", "-m", "suite").status, 0);
+  const saved = { ...process.env };
+  Object.assign(process.env, { [DIFFERENT_OWNER]: "1" });
+  try {
+    const off = await runSuite(dir, { timeoutMs: 5000, sandbox: false });
+    assert.equal(off.status, "passed", off.errors);
+    const fallback = await runSuite(dir, { timeoutMs: 5000 });
+    assert.equal(fallback.status, fallback.isolation.mode === "container" ? "passed" : "passed", fallback.errors);
+    assert.ok(!/dubious ownership/.test(fallback.errors), fallback.errors);
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test("safe.directory: Docker finto riceve solo /work, nessuna wildcard nel prodotto", async () => {
+  reset();
+  const dir = project("owner-docker");
+  const out = await runIsolated({ command: ["node", "suite.mjs"], projectRoot: dir, suiteDir: dir, timeoutMs: 5000, env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "x.y", GIT_CONFIG_VALUE_0: "v0" } });
+  assert.equal(out.isolation.mode, "container");
+  const args = calls().find((c) => c.startsWith("run "));
+  assert.ok(args, calls().join("\n"));
+  // Coppia preesistente conservata + la sola eccezione puntuale, esattamente /work.
+  assert.match(args, /-e GIT_CONFIG_COUNT=2/);
+  assert.match(args, /-e GIT_CONFIG_KEY_0=x\.y/);
+  assert.match(args, /-e GIT_CONFIG_VALUE_0=v0/);
+  assert.match(args, /-e GIT_CONFIG_KEY_1=safe\.directory/);
+  assert.match(args, /-e GIT_CONFIG_VALUE_1=\/work(?:\s|$)/);
+  assert.ok(!args.includes("safe.directory=*"), args);
+  // Nessuna wildcard nel prodotto: il meccanismo non deve mai autorizzare antenati generici.
+  for (const f of ["src/git.mjs", "src/sandbox.mjs", "src/tests.mjs", "src/rev.mjs"]) {
+    const src = fs.readFileSync(path.join(ROOT_DIR, f), "utf8");
+    assert.ok(!/safe\.directory\s*=\s*\*/.test(src), `${f} contiene una wildcard`);
+    assert.ok(!src.includes("safe.directory=*"), f);
+  }
+});
+
+test("safe.directory: GIT_DIR fuori worktree rifiutato senza accessi esterni", async () => {
+  const { dir } = ownerRepo("owner-gitdir");
+  const outside = path.join(tmp, "outside-git");
+  fs.mkdirSync(path.join(outside, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(outside, ".git", "HEAD"), "ref: refs/heads/main\n");
+  fs.writeFileSync(path.join(outside, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
+  const env = { ...process.env, GIT_DIR: path.join(outside, ".git"), [DIFFERENT_OWNER]: "1" };
+  // runLocal deve rifiutare prima di lanciare git: nessun accesso al repo esterno.
+  const r = await runLocal({ command: ["git", "rev-parse", "HEAD"], cwd: dir, env, timeoutMs: 5000 });
+  assert.notEqual(r.status, 0);
+  assert.match(`${r.stderr ?? ""}${r.error?.message ?? ""}`, /GIT_DIR|410|fuori.*worktree/i);
+  // E l'helper puro non deve produrre un'eccezione per l'esterno.
+  assert.throws(() => gitEnvWithSafe({ GIT_DIR: path.join(outside, ".git") }, dir), /GIT_DIR/);
 });
 
 test("container vero: niente rete verso l'esterno", { timeout: 120_000, skip }, async () => {
