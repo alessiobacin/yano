@@ -299,7 +299,7 @@ export const repoLockScript = (repo, worktree = null, uid = null) => [
   // t171: il worktree NON va aperto al gruppo (era il vettore di furto token via .git/config):
   // con uid va dell'agente (worktree + gitdir collegata), le sottocartelle restano 755/644.
   // gd dal file .git (scrivibile dall'agente): validare il prefisso prima di ogni chown -R da root.
-  worktree && uid ? `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); case "$gd" in /work/repos/*/worktrees/*) chown -R ${uid}:agents "${worktree}" "$gd" ;; *) echo "gitdir non valida: $gd" >&2; exit 1;; esac` : null,
+  worktree && uid ? `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); gd=$(readlink -f -- "$gd" 2>/dev/null || echo "?"); case "$gd" in /work/repos/*/worktrees/*) chown -R ${uid}:agents "${worktree}" "$gd" ;; *) echo "gitdir non valida: $gd" >&2; exit 1;; esac` : null,
   `chmod 2775 "${repo}/logs/refs/heads"`,
   `chmod 644 "${repo}/config"`,
   // hooks: mai rm -rf cieco (un entry hooks piantato da un agente potrebbe essere un symlink a entry altrui):
@@ -334,7 +334,7 @@ const SANITIZE_GIT = `common=$(cat "$gd/commondir" 2>/dev/null || echo "$gd"); c
 export const chownBoxWorktree = (team, worktree, uid) => docker(["run", "--rm", "--user", "0",
   "-v", `${boxName(team)}-work:/work`, imageTag(team), "sh", "-c",
   // gd viene dal file .git (scrivibile dall'agente precedente): validare il prefisso prima di chown -R da root.
-  `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); case "$gd" in /work/repos/*/worktrees/*) ${SANITIZE_GIT} ;; *) echo "gitdir non valida: $gd" >&2; exit 1 ;; esac; chown -R ${uid}:agents "${worktree}" "${worktree}/.git" "$gd"`]);
+  `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); gd=$(readlink -f -- "$gd" 2>/dev/null || echo "?"); case "$gd" in /work/repos/*/worktrees/*) ${SANITIZE_GIT} ;; *) echo "gitdir non valida: $gd" >&2; exit 1 ;; esac; chown -R ${uid}:agents "${worktree}" "${worktree}/.git" "$gd"`]);
 
 // Un branch del Mac entra nel container (la base all'avvio, il branch del task quando si riesuma).
 async function syncBranch(task, branch) {
@@ -400,7 +400,7 @@ export async function createBoxWorktree(team, project, id) {
 // Prima di rimuovere un worktree dell'agente, l'ownership torna a node: da solo non
 // potrebbe cancellare file dentro directory 755 di un altro uid (t171).
 const releaseWorktree = async (team, worktree) => {
-  await tryDocker(["run", "--rm", "--user", "0", "-v", `${boxName(team)}-work:/work`, imageTag(team), "sh", "-c", `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); case "$gd" in /work/repos/*/worktrees/*) chown -R node:agents "${worktree}" "$gd" ;; *) echo "gitdir non valida: $gd" >&2; exit 1;; esac`]);
+  await tryDocker(["run", "--rm", "--user", "0", "-v", `${boxName(team)}-work:/work`, imageTag(team), "sh", "-c", `gd=$(sed -n 's/^gitdir: //p' "${worktree}/.git" 2>/dev/null | head -1); gd=$(readlink -f -- "$gd" 2>/dev/null || echo "?"); case "$gd" in /work/repos/*/worktrees/*) chown -R node:agents "${worktree}" "$gd" ;; *) echo "gitdir non valida: $gd" >&2; exit 1;; esac`]);
 };
 export const removeBoxWorktree = async (task) => { await releaseWorktree(task.team, task.worktree); return exec(task.team, ["git", "-C", repoDir(task.root), "worktree", "remove", task.worktree]); };
 

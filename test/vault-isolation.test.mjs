@@ -254,3 +254,12 @@ test("e2e reale ripetibile: nome worktree unico per giro e cleanup in finally", 
   assert.match(src, /finally/, "cleanup obbligatorio in finally");
   assert.match(src, /randomUUID|Date\.now/, "id worktree unico per giro");
 });
+
+test("gitdir canonico prima della whitelist: `..` e symlink non escono da /work/repos/*/worktrees/*", () => {
+  const src = read("src/box.mjs");
+  const re = /gd=\$\(sed -n 's\/\^gitdir: \/\/p'[^;]*;\s*gd=\$\(readlink -f -- "\$gd" 2>\/dev\/null \|\| echo "\?"\);/g;
+  assert.equal((src.match(re) ?? []).length, 3, "repoLockScript, releaseWorktree e chownBoxWorktree canonicalizzano gd");
+  // Il comportamento della shell: un percorso con `..` canonicalizzato non passa più il case.
+  const sh = `gd=/work/repos/x/worktrees/../../../etc; gd=$(readlink -f -- "$gd" 2>/dev/null || echo "?"); case "$gd" in /work/repos/*/worktrees/*) echo OK ;; *) echo NO ;; esac`;
+  assert.equal(execFileSync("sh", ["-c", sh], { encoding: "utf8" }).trim(), "NO");
+});

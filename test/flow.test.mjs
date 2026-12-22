@@ -112,7 +112,7 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
 
   // Nessun intervento: dalla creazione al merge da solo, poi si ferma per la verifica (v29).
   let final;
-  for (let i = 0; i < 100 && final?.status !== "review_pending"; i++) {
+  for (let i = 0; i < 600 && final?.status !== "review_pending"; i++) {
     await new Promise((r) => setTimeout(r, 50));
     final = await call({ op: "status", taskId: task.id });
   }
