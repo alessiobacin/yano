@@ -109,12 +109,12 @@ test("avvisi: Telegram giù, una riga sola e una alla ripresa", async () => {
   await n.flush();
   // due tick falliti: una riga sola, avviso non perso
   assert.deepEqual(n.pending(), ["k"]);
-  assert.equal(logs.filter((l) => l.includes("guasto (")).length, 1, logs.join("\n"));
+  assert.equal(logs.filter((l) => l.includes("failure (")).length, 1, logs.join("\n"));
   fail = false;
   await n.flush();
   assert.deepEqual(n.pending(), []);
   assert.deepEqual(got, ["uno"]);
-  assert.equal(logs.filter((l) => l.includes("di nuovo raggiungibile dopo 60s")).length, 1, logs.join("\n"));
+  assert.equal(logs.filter((l) => l.includes("reachable again after 60s")).length, 1, logs.join("\n"));
 });
 
 test("riconoscere una domanda", () => {
