@@ -611,7 +611,7 @@ Significa: il registro del motore non esiste ancora perché <code>yano up</code>
 <p class="kick">Modulo 16 · Risoluzione problemi</p><h2>Errori tipici e cosa significano</h2>
 <table>
 <tr><th>Messaggio</th><th>Causa e rimedio</th></tr>
-<tr><td><code>yano: comando sconosciuto: --help (yano --help)</code></td><td>yano non ha <code>--help</code>: il comando senza argomenti stampa tutta la lista.</td></tr>
+<tr><td><code>yano: unknown command: …</code></td><td><code>yano help &lt;comando&gt;</code> (oppure <code>--help</code>) mostra descrizione ed esempi di un comando.</td></tr>
 <tr><td><code>yano: il team dev non può eseguire &lt;comando&gt;</code></td><td>Succede solo dentro il container di un agente: lì i comandi che decidono (<code>queue</code>, <code>status</code>, <code>chat read</code>…) sono vietati apposta. Dal terminale del tuo computer funzionano.</td></tr>
 <tr><td><code>yano: il valore non va scritto nel comando</code></td><td><code>env set</code> con valore in argv: usa la richiesta nascosta di yano.</td></tr>
 <tr><td><code>yano: cassaforte non inizializzata</code></td><td>Esegui <code>yano vault init</code> prima di <code>vault list/add</code>.</td></tr>
@@ -627,7 +627,7 @@ Significa: il registro del motore non esiste ancora perché <code>yano up</code>
 Help on one command, with examples: yano help &lt;command&gt;  (or yano &lt;command&gt; --help)
 …</pre>
 Eseguendo invece <code>yano</code> senza argomenti ottieni la lista completa dei comandi (percorso più rapido per trovare la firma esatta di un comando).</div>
-<div class="box ex"><b>Esercizio.</b> Provoca due errori innocui: <code>--help</code> e <code>vault list</code> in una home finta nuova (senza <code>vault init</code>). Per ciascuno scrivi causa e rimedio in una riga.</div>
+<div class="box ex"><b>Esercizio.</b> Provoca due errori innocui: <code>env set NOME valore</code> e <code>vault list</code> in una home finta nuova (senza <code>vault init</code>). Per ciascuno scrivi causa e rimedio in una riga.</div>
 </section>
 
 <section class="slide" data-mod="16 · Risoluzione problemi">
@@ -876,7 +876,7 @@ node bench/mcp-tokens/api.mjs</code></pre>
 memories: …
 saved: … · waiting: 0 · failed: 0</pre>
 <code>progetto_…</code> raccoglie i fatti di un progetto, <code>ruolo_…</code> il mestiere di un ruolo, valido per tutti i progetti.</div>
-<p><b>Come arriva alla memoria.</b> Gli agenti parlano solo con il motore, sul tuo computer (<code>127.0.0.1:6767</code>). Il motore inoltra le richieste al server di <b>omni-memory</b>, di cui è l'unico a conoscere la chiave. Il nome «supermemory» che trovi ancora in qualche messaggio è quello del sistema usato in precedenza.</p>
+<p><b>Come arriva alla memoria.</b> Gli agenti parlano solo con il motore, sul tuo computer (<code>127.0.0.1:6767</code>). Il motore inoltra le richieste al server di <b>omni-memory</b>, di cui è l'unico a conoscere la chiave.</p>
 <table>
 <tr><th>Comando</th><th>Cosa fa</th></tr>
 <tr><td><code>memory search "testo"</code></td><td>Cerca davvero, come farebbe un agente.</td></tr>
@@ -915,7 +915,7 @@ saved: … · waiting: 0 · failed: 0</pre>
 </table>
 <pre class="cmd"><code>yano</code></pre>
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
-<div class="box out"><b>Risultato atteso.</b> La lista completa (137 righe) con la descrizione di ogni comando: è la fonte esatta delle firme. Nota: <code>--help</code> non esiste (risponde «comando sconosciuto»): la lista si ottiene senza argomenti.</div>
+<div class="box out"><b>Risultato atteso.</b> La lista completa (137 righe) con la descrizione di ogni comando: è la fonte esatta delle firme. Per il dettaglio di un comando: <code>yano help &lt;comando&gt;</code>.</div>
 <div class="box ex"><b>Esercizio.</b> Trova nella lista la firma esatta di <code>limits set</code> e di <code>model set workers</code>. Quali campi soglia accetta <code>limits set</code>?</div>
 </section>
 
