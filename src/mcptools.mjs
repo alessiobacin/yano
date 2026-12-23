@@ -178,7 +178,8 @@ export function readUsage(file = USAGE_FILE(), { since = 0 } = {}) {
 }
 
 /** Aggregati per agente e per server: chiamate, errori, latenza, byte e token (stima) restituiti al modello. */
-export function summarize(rows) {
+export function summarize(all) {
+  const rows = all.filter((r) => r.via !== "session"); // le righe di sessione servono alle statistiche, non sono chiamate
   const by = (key) => {
     const m = new Map();
     for (const r of rows) {
@@ -196,5 +197,6 @@ export function summarize(rows) {
 export function cleanRecord(raw, agent) {
   const num = (v, max = 1e9) => (Number.isFinite(Number(v)) ? Math.min(Math.max(Math.round(Number(v)), 0), max) : 0);
   const str = (v, n) => String(v ?? "").replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, n);
+  if (raw?.via === "session") return { at: Date.now(), agent: str(agent, 64), server: null, tool: "session", via: "session", ms: 0, bytes: 0, tokensEst: 0, isError: false, decision: "allow", servers: [].concat(raw.servers ?? []).slice(0, 30).map((s) => str(s, 64)), apiTokens: num(raw.apiTokens) };
   return { at: Date.now(), agent: str(agent, 64), server: raw?.server ? str(raw.server, 64) : null, tool: str(raw?.tool, 120), ms: num(raw?.ms, 3.6e6), bytes: num(raw?.bytes), tokensEst: num(raw?.tokensEst), isError: raw?.isError === true, via: raw?.via === "code" ? "code" : raw?.via === "api" ? "api" : "direct", decision: raw?.decision === "deny" ? "deny" : "allow" };
 }

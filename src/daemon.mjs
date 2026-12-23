@@ -23,6 +23,7 @@ import * as appsApi from "./apps.mjs";
 import { recordDecision } from "../broker/lib/broker/release.mjs";
 import * as diary from "./diary.mjs";
 import * as memory from "./memory.mjs";
+import { applyOverlay } from "./mcpmanage.mjs";
 import { startOmShim, omConfig, yanoScope } from "./omshim.mjs";
 import { PORT as GATEWAY_PORT } from "./gateway.mjs";
 import { startMcp } from "./mcp.mjs";
@@ -1701,7 +1702,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const step = assignment?.step;
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
     const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url(), role);
-    const command = herdr.agentCommand({ id, role, step, session: assignment?.kind === "review" ? assignment.id : undefined, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, { ...secrets, ...codeEnv }, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
+    const command = herdr.agentCommand({ id, role, step, session: assignment?.kind === "review" ? assignment.id : undefined, team: task.team, spec: ((s) => ({ ...s, mcp: herdrApi.usableMcp(s.mcp, { ...secrets, ...codeEnv }, { vault: vaultInfo }) }))(applyOverlay(spec, task.team, role)), extensions: team.extensions, ...where });
     // L'agente non vede la HOME del motore: una chiave di memoria del Mac non è
     // raggiungibile per costruzione, non per una blacklist di comandi. Il container ha già la sua.
     const agentHome = !task.box ? sanitizedHome(task) : null;
@@ -3233,7 +3234,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         // Il tipo e la forma si congelano qui: un cambio di playbook non tocca i task già creati.
         development: { type: devType, backendOnly: shape.backendOnly, evidence: shape.evidence, sensitive: false, escalatedAt: null, chosenBy: developmentApi.chosenByOf(development) },
         // I modelli si congelano qui: un cambio di livello vale per i task nuovi, non per questo (v32, B-bis).
-        models: snapshotModels(team, potential, levels), manager: { role: active.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...(target ? { app: target.name, project } : {}), ...(appConfigured ? { enforceApp: true } : {}), ...wt });
+        models: snapshotModels(team, potential, levels), manager: { role: active.escalateTo, model: view.manager }, images: attached, port, tmp, memory: memoryState, ...(parallel ? { parallel: true } : {}), box: inBox, onDemand: !!team.onDemand, ...(queueId ? { queueId } : {}), ...(chosen ? { design: chosen } : {}), ...(creds.length ? { credentials: creds } : {}), ...(target ? { app: target.name, project, ...(target.app.disabled?.length ? { disabledEnvs: target.app.disabled } : {}) } : {}), ...(appConfigured ? { enforceApp: true } : {}), ...wt });
       // Preflight deterministico, prima di qualunque agente: sonde a costo zero e baseline della suite.
       task.preflight = await preflight({ root: task.root, worktree: task.worktree ?? project, task, scripts: readPackage(project)?.scripts ?? {}, heavy: (info, fn) => heavy.run({ ...info, kind: "suite", onWait: heavyWait(task, "baseline", "baseline") }, fn) });
       for (const c of task.preflight.checks) {

@@ -20,6 +20,8 @@ import { limitsShow, setLimit, setParallelLimit, PARALLEL_FIELDS, PARALLEL_RANGE
 import * as notify from "../src/notify.mjs";
 import * as whatsapp from "../src/whatsapp.mjs";
 import * as mcp from "../src/mcp.mjs";
+import { mcpCommand } from "../src/mcpcli.mjs";
+import * as mcpManage from "../src/mcpmanage.mjs";
 import * as pendingApi from "../src/pending.mjs";
 import * as supervisionApi from "../src/supervision.mjs";
 import * as mcptoolsApi from "../src/mcptools.mjs";
@@ -1100,7 +1102,7 @@ const parseOpts = (list) => {
     const a = list[i];
     if (a === "--live") out.live = true;
     else if (a === "--no-live") out.live = false;
-    else if (["--config", "--label", "--note", "--to"].includes(a) && list[i + 1] !== undefined) out[a.slice(2)] = list[++i];
+    else if (["--config", "--label", "--note", "--to", "--without", "--with"].includes(a) && list[i + 1] !== undefined) out[a.slice(2)] = list[++i];
     else if (a.startsWith("--")) throw new Error(`opzione non valida: ${a}`);
     else out._.push(a);
   }
@@ -1144,7 +1146,23 @@ async function appCommand(sub = "list", name, ...rest) {
   }
   const app = state.apps[name];
   if (!app) throw new Error(`app sconosciuta: ${name}`);
-  if (opts.live === undefined) throw new Error("serve --live o --no-live: yano app env <nome> --live --label v1.4.2");
+  if (opts.without || opts.with) {
+    const env = String(opts.without ?? opts.with);
+    if (env === "development") throw new Error("development cannot be removed: it is the working copy of each task");
+    if (!appsApi.OPTIONAL_ENVS.includes(env)) throw new Error(`unknown environment: ${env} (${appsApi.OPTIONAL_ENVS.join(", ")})`);
+    const disabled = new Set(app.disabled ?? []);
+    if (opts.without) disabled.add(env);
+    else disabled.delete(env);
+    app.disabled = [...disabled];
+    const errors = appsApi.validate(name, app, { servers: appServers(), state });
+    if (errors.length) throw new Error(errors.join("\n"));
+    appsApi.save(state);
+    console.log(`app ${name}: environments are now ${appsApi.enabledEnvs(app).join(", ")} (applies to new tasks)`);
+    if (disabled.has("staging")) console.log("Without staging yano releases nothing automatically: production only receives what was tried in staging. Tasks are merged and wait for yano ok.");
+    else if (disabled.has("production")) console.log("Without production the release stops in staging: check it there, then yano ok <task>.");
+    return;
+  }
+  if (opts.live === undefined) throw new Error(`app ${name}: environments ${appsApi.enabledEnvs(app).join(", ")}. Change them with --without staging|production or --with; if production is already online: --live --label v1.4.2 (or --no-live)`);
   app.production = { ...app.production, live: opts.live, ...(opts.label ? { label: opts.label } : {}) };
   const errors = appsApi.validate(name, app, { servers: appServers(), state });
   if (errors.length) throw new Error(errors.join("\n"));
@@ -1790,23 +1808,6 @@ async function telegramCommand(sub = "status", value) {
   }
 }
 
-function mcpCommand(sub, action, name, ...rest) {
-  if (sub === "key" && action === "add") {
-    const { team } = flags(rest);
-    const key = mcp.addKey(name, team);
-    console.log(`Chiave "${name}" (${team ? `team ${team}` : "orchestratore"}). La vedi solo ora:\n\n  ${key}\n`);
-    console.log(`Indirizzo: http://${mcp.tailscaleAddress() ?? "<ip-tailscale>"}:${mcp.PORT}/mcp${team ? `/team/${team}` : ""}\nIntestazione: Authorization: Bearer <chiave>`);
-  } else if (sub === "key" && action === "rm") {
-    mcp.removeKey(name);
-    console.log(`chiave "${name}" revocata`);
-  } else if (!sub) {
-    const { keys } = mcp.readConfig();
-    const host = mcp.tailscaleAddress();
-    console.log(!keys.length ? "MCP spento: nessuna chiave (yano mcp key add <nome>)" : host ? `MCP: http://${host}:${mcp.PORT}/mcp` : "MCP in attesa: Tailscale non è attivo");
-    for (const k of keys) console.log(`  ${k.name.padEnd(20)} ${k.scope}  (${k.createdAt.slice(0, 10)})`);
-  } else throw new Error("uso: yano mcp  |  yano mcp key add <nome> [--team <team>]  |  yano mcp key rm <nome>");
-}
-
 function pageArgs(list) {
   const { values } = splitArgs(list, SPECS.page);
   const port = values["--port"] === undefined ? statuspage.PORT : Number(values["--port"]);
@@ -1817,6 +1818,10 @@ function pageArgs(list) {
 function apiCommand(...rest) {
   const { values, positional } = splitArgs(rest, SPECS.api);
   const [sub, a, b] = positional;
+  if (sub === "mode") {
+    if (a) mcpManage.setApiMode(a);
+    return console.log(`API mode: ${mcpManage.apiMode()}${a ? " (applies to the next agent started)" : " (progressive: the agent searches the catalogue; classic: every operation listed in the prompt)"}`);
+  }
   const team = values["--team"] ?? "dev";
   if (!existsTeam(team)) throw new Error(`team sconosciuto: ${team}`);
   const dir = path.join(teamDir(team), "apis");
@@ -2000,13 +2005,30 @@ async function parityCommand(...rest) {
   else console.log(`parità: ${data.verdict} — copertura ${data.coverage?.covered ?? 0}/${data.coverage?.entries ?? 0}${(data.coverage?.missing ?? []).length ? ` (mancanti: ${data.coverage.missing.join(", ")})` : ""}`);
 }
 
+/** Le cose che `yano scan` sa trovare per nome: app configurate e progetti autorizzati. */
+function scanTargets() {
+  const apps = Object.entries(appsApi.load().apps).map(([name, app]) => ({ kind: "app", name, dir: app.project }));
+  const dirs = projectsApi.load().dirs.map((dir) => ({ kind: "project", name: path.basename(dir), dir }));
+  return [...apps, ...dirs];
+}
+
 function scanCommand(...rest) {
+  if (rest[0] === "--list") {
+    const all = scanTargets();
+    return console.log(all.length ? all.map((t) => `${t.kind.padEnd(8)} ${t.name.padEnd(28)} ${t.dir}`).join("\n") : "no apps or projects registered: pass a folder");
+  }
   const { target, json, tools: toolsFile } = parseScan(rest);
-  const dir = path.resolve(target);
+  let dir = path.resolve(target);
+  // Una cartella esistente vince; altrimenti è il nome di un'app o di un progetto.
   if (!fs.existsSync(dir)) {
-    console.error(`yano: cartella inesistente: ${dir}`);
-    process.exitCode = 2;
-    return;
+    const found = scanTargets().filter((t) => t.name === target);
+    const dirs = [...new Set(found.map((t) => t.dir))];
+    if (dirs.length === 1) dir = dirs[0];
+    else {
+      console.error(dirs.length ? `yano: "${target}" matches more than one folder: ${dirs.join(", ")}` : `yano: no folder, app or project called "${target}" (yano scan --list)`);
+      process.exitCode = 2;
+      return;
+    }
   }
   const tools = toolsFile ? readTools(toolsFile) : undefined;
   const result = scan(dir, tools ? { tools } : {});
@@ -2060,7 +2082,7 @@ try {
   }
   else if (cmd === "inventory") inventoryCommand(...args);
   else if (cmd === "parity") await parityCommand(...args);
-  else if (cmd === "mcp") mcpCommand(...args);
+  else if (cmd === "mcp") await mcpCommand(args, { setSecret: (name) => envCommand("set", name) });
   else if (cmd === "pending") await pendingCommand(...args);
   else if (cmd === "supervisione") supervisioneCommand(...args);
   else if (cmd === "mcptools") mcptoolsCommand(...args);

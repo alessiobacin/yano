@@ -377,7 +377,7 @@ export const SPECS = {
   approve: { flags: { "--no": false, "--decide": true, "--unfreeze": true } },
   inventory: { flags: { "--json": false } },
   parity: { flags: { "--json": false } },
-  mcp: { flags: { "--team": true } },
+  mcp: { flags: { "--team": true, "--role": true, "--url": true, "--env": true, "--days": true, "--json": false } },
   pending: { flags: { "--json": false, "--telegram": false } },
   supervisione: { flags: { "--json": false } },
   mcptools: { flags: { "--json": false, "--since": true } },

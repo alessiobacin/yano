@@ -149,3 +149,12 @@ test("consegna all'umano: URL, checklist e i due comandi, senza segreti", () => 
   }
   assert.ok(!/PRIVATE KEY|password/i.test(text));
 });
+
+test("ambienti tolti: senza production ci si ferma allo staging, senza staging non si rilascia", async () => {
+  const { withRelease, enabledEnvs } = await import("../src/apps.mjs");
+  const playbook = { app: true, steps: [{ id: "backend", fixes: ["backend"] }, { id: "merge", type: "merge" }] };
+  const ids = (p) => p.steps.map((s) => s.id);
+  assert.deepEqual(ids(withRelease(playbook, ["production"])), ["backend", "merge", "staging"]);
+  assert.deepEqual(ids(withRelease(playbook, ["staging"])), ["backend", "merge"]);
+  assert.deepEqual(enabledEnvs({ disabled: ["staging"] }), ["development", "production"]);
+});

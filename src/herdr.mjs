@@ -7,6 +7,7 @@ import { agentSettings, readModels } from "./context.mjs";
 import { toolTimeoutMs, testTimeoutMs } from "./procs.mjs";
 import { neutralGitEnv } from "./git.mjs";
 import * as mcptools from "./mcptools.mjs";
+import { apiMode } from "./mcpmanage.mjs";
 
 const herdr = (...args) => {
   const out = execFileSync("herdr", args, { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -126,7 +127,7 @@ export function agentCommand({ id, role, cwd, team, spec, promptFile, step, sess
   const apiSpecs = apiDir && fs.existsSync(apiDir) && !(box && path.relative(ROOT, apiDir).startsWith("..")) ? inside(apiDir) : null;
   if (spec.excludeTools?.length) args.push("--exclude-tools", spec.excludeTools.join(","));
   args.push("--provider", "llmproxy", "--model", spec.model);
-  const env = { PI_CODING_AGENT_DIR: box?.agentDir ?? agentDir, PONYTAIL_DEFAULT_MODE: "full", YANO_AGENT: id, YANO_ROLE: role, ...(team ? { YANO_TEAM: team } : {}), YANO_ROOT: root, ...(apiSpecs ? { YANO_API_SPECS: apiSpecs } : {}), YANO_MCP: JSON.stringify(mcptools.shape(spec.mcp ?? {}, { mode: spec.mcpMode ?? process.env.YANO_MCP_MODE, policy: spec.mcpPolicy })), ...(mcptools.normalizePolicy(spec.mcpPolicy) ? { YANO_MCP_POLICY: JSON.stringify(mcptools.normalizePolicy(spec.mcpPolicy)) } : {}), YANO_BASH_TIMEOUT_MS: String(toolTimeoutMs()), YANO_TEST_TIMEOUT_MS: String(testTimeoutMs()) };
+  const env = { PI_CODING_AGENT_DIR: box?.agentDir ?? agentDir, PONYTAIL_DEFAULT_MODE: "full", YANO_AGENT: id, YANO_ROLE: role, ...(team ? { YANO_TEAM: team } : {}), YANO_ROOT: root, ...(apiSpecs ? { YANO_API_SPECS: apiSpecs, YANO_API_MODE: apiMode() } : {}), YANO_MCP: JSON.stringify(mcptools.shape(spec.mcp ?? {}, { mode: spec.mcpMode ?? process.env.YANO_MCP_MODE, policy: spec.mcpPolicy })), ...(mcptools.normalizePolicy(spec.mcpPolicy) ? { YANO_MCP_POLICY: JSON.stringify(mcptools.normalizePolicy(spec.mcpPolicy)) } : {}), YANO_BASH_TIMEOUT_MS: String(toolTimeoutMs()), YANO_TEST_TIMEOUT_MS: String(testTimeoutMs()) };
   // git non esegue hook: un hook scritto da un altro agente del container girerebbe con l'ambiente
   // della vittima (quindi col suo token). GIT_CONFIG_* vale più di qualsiasi config di repo.
   Object.assign(env, neutralGitEnv());

@@ -84,14 +84,23 @@ export function releaseSteps(playbook) {
   ];
 }
 
-/** Il playbook che rilascia: `app: true` e un merge, e almeno un passo correggibile. */
-export function withRelease(playbook) {
-  if (!playbook?.app) return playbook;
+/** Ambienti che l'utente può togliere: development è il worktree e c'è sempre. */
+export const OPTIONAL_ENVS = ["staging", "production"];
+export const enabledEnvs = (app) => ["development", ...OPTIONAL_ENVS.filter((e) => !(app?.disabled ?? []).includes(e))];
+
+/**
+ * Il playbook che rilascia: `app: true` e un merge, e almeno un passo correggibile.
+ * Senza staging non si rilascia niente (production riceve solo ciò che è stato provato in staging);
+ * senza production ci si ferma allo staging. In entrambi i casi il task si chiude con `yano ok`.
+ */
+export function withRelease(playbook, disabled = []) {
+  if (!playbook?.app || disabled.includes("staging")) return playbook;
   if (!playbook.steps.some((s) => s.type === "merge")) throw new Error("playbook app senza merge");
   if (!releaseFixes(playbook).length) throw new Error("playbook app senza passi correggibili: nessun gate dice a chi tornare");
   const ids = new Set(playbook.steps.map((s) => s.id));
   for (const s of releaseSteps(playbook)) if (ids.has(s.id)) throw new Error(`playbook app con passo "${s.id}": il rilascio lo aggiunge il motore`);
-  return { ...playbook, steps: [...playbook.steps, ...releaseSteps(playbook)] };
+  const added = releaseSteps(playbook).filter((s) => s.id === "staging" || !disabled.includes("production"));
+  return { ...playbook, steps: [...playbook.steps, ...added] };
 }
 
 export const TRANSFORMS = ["email", "phone", "name", "address", "iban", "id", "date", "freeText"];
@@ -107,16 +116,17 @@ export function validate(name, app, { servers = [], state = empty() } = {}) {
   const other = Object.entries(state.apps).find(([n, a]) => n !== name && a?.project && app?.project && real(a.project) === real(app.project));
   if (other) errors.push(`progetto già associato all'app ${other[0]}`);
   if (!["files", "docker"].includes(app?.deploy?.kind)) errors.push(`serve deploy.kind (files o docker)`);
-  for (const env of ["staging", "production"]) {
+  const on = OPTIONAL_ENVS.filter((e) => enabledEnvs(app).includes(e));
+  for (const env of on) {
     if (!has(app?.[env]?.server)) errors.push(`serve il target di production (dove gira: server e indirizzo)`);
   }
   const serverNames = new Set(servers);
-  for (const env of ["staging", "production"]) {
+  for (const env of on) {
     const s = app?.[env]?.server;
     if (has(s) && servers.length && !serverNames.has(s)) errors.push(`server non registrato: ${s} (yano server add …)`);
   }
   if (has(app?.staging?.server) && app.staging.server === app?.production?.server) errors.push("staging e production non possono stare sullo stesso server");
-  for (const env of ["staging", "production"]) {
+  for (const env of on) {
     const u = app?.[env]?.url;
     if (!has(u)) errors.push(`serve il target di production (dove gira: server e indirizzo)`);
     else if (!isUrl(u)) errors.push(`${env}.url deve essere https e non localhost`);

@@ -35,9 +35,14 @@ export default async function (pi: ExtensionAPI) {
   const owner = process.env.YANO_OWNER || "l'utente";
   let consulting = false;
 
-  for (const [name, config] of Object.entries(JSON.parse(process.env.YANO_MCP || "{}"))) {
+  const mcpServers: Record<string, any> = JSON.parse(process.env.YANO_MCP || "{}");
+  for (const [name, config] of Object.entries(mcpServers)) {
     pi.registerMcpServer(name, config as any);
   }
+  // "classic" = schemi nel prompt: nessun risparmio da contare.
+  const mcpMode = Object.values(mcpServers).every((c: any) => c.exposure === "direct") && Object.keys(mcpServers).length ? "classic" : "progressive";
+  let apiTokens = 0;
+  let sessionRecorded = false;
 
   let client: any;
   let current: { id: string; taskId: string; reminders: number } | null = null;
@@ -293,6 +298,12 @@ export default async function (pi: ExtensionAPI) {
         await client.send(T.presence(me), { online: true }, { retain: true });
       } catch { /* si ricollegherà */ }
       beat({}, true);
+      // Una riga per sessione: quali cataloghi l'agente ha a disposizione senza averli nel prompt (stima del risparmio).
+      const servers = mcpMode === "classic" ? [] : Object.keys(mcpServers);
+      if (!sessionRecorded && (servers.length || apiTokens)) {
+        sessionRecorded = true;
+        call({ op: "mcpUsage", record: { via: "session", servers, apiTokens } }).catch(() => {});
+      }
     });
     client.on("message", (topic: string, payload: Buffer) => {
       if (topic !== T.inbox(me)) return;
@@ -645,6 +656,8 @@ export default async function (pi: ExtensionAPI) {
       const apitools = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "apitools.mjs")).href);
       const catalog = apitools.loadCatalog(process.env.YANO_API_SPECS);
       if (catalog.ops.length) {
+        const classicApi = process.env.YANO_API_MODE === "classic";
+        if (!classicApi) apiTokens = mcptools.estimateTokens(catalog.ops.map((o: any) => apitools.describe(o)).join("\n"));
         const tools = apitools.createApiTools({
           catalog,
           policy: mcpPolicy,
@@ -684,7 +697,7 @@ export default async function (pi: ExtensionAPI) {
         pi.registerTool({
           name: "yano_api_call",
           label: "yano api call",
-          description: "Chiama un'operazione già descritta. args ha i nomi degli argomenti, il corpo sta in args.body. Le operazioni che possono pagare o cancellare richiedono l'autorizzazione di chi ha chiesto il lavoro",
+          description: "Chiama un'operazione già descritta. args ha i nomi degli argomenti, il corpo sta in args.body. Le operazioni che possono pagare o cancellare richiedono l'autorizzazione di chi ha chiesto il lavoro" + (classicApi ? `\nOperazioni disponibili:\n${catalog.ops.map((o: any) => apitools.line(o)).join("\n")}` : ""),
           parameters: Type.Object({
             id: Type.String({ description: "identificatore segreto.operazione" }),
             args: Type.Optional(Type.Object({}, { additionalProperties: true, description: "oggetto con gli argomenti descritti" })),

@@ -37,7 +37,7 @@ export function createTask(playbook, meta) {
   if (meta.app && playbook.app !== true && (playbook.steps ?? []).some((s) => s.type === "merge")) {
     throw new Error(`il progetto ${meta.project ?? "?"} è l'app ${meta.app}: usa un playbook che rilascia (app: true)`);
   }
-  if (meta.app) playbook = withRelease(playbook);
+  if (meta.app) playbook = withRelease(playbook, meta.disabledEnvs);
   const steps = {};
   for (const def of playbook.steps) {
     steps[def.id] = { status: "pending", round: 0, escalations: 0, feedback: [], summary: "", files: [], authorModels: [], advisorModels: [] };
@@ -1667,7 +1667,8 @@ export function merged(task, stepId, { ok, kind, detail = "", commit = null }) {
     log(task, "merge completato");
     record(task, { type: "merge", step: stepId, text: `Lavoro unito al branch ${task.base ?? ""} del progetto.` });
     // In modalità rilascio il merge è intermedio: la versione va in staging, non "da verificare".
-    if (task.app) {
+    // Senza staging (ambiente tolto) non c'è niente da rilasciare: vale la verifica dell'utente.
+    if (task.app && def(task, "staging")) {
       // Il piano di migrazione e rollback precede lo staging: senza, la versione non parte (t68, I2).
       if (def(task, "migration")) {
         const missing = ["consegne/refactoring/migrazione.md", "consegne/refactoring/rollback.md"].filter((f) => !(task.steps.migration?.files ?? []).includes(f));
@@ -1798,6 +1799,14 @@ export function stagingDone(task, { commit, digest = null, stagingUrl = null, da
   task.release = { ...(task.release ?? {}), commit, digest, stagingUrl, dataMode, protections };
   log(task, `staging pronto: ${commit} (dati ${dataMode})`);
   record(task, { type: "release_staging", step: "staging", text: `Staging pronto: ${commit}, dati ${dataMode}.` });
+  // App senza production: lo staging è l'ultimo ambiente e l'utente verifica lì.
+  if (!def(task, "release")) {
+    const since = new Date().toISOString();
+    task.status = "review_pending";
+    task.review = { since, dueAt: reviewDueAt(since), suspended: null };
+    record(task, { type: "review_pending", step: "staging", text: "In staging: aspetta la verifica dell'utente." });
+    return { ok: true, effects: [{ type: "notify", event: "task_review", step: "staging" }] };
+  }
   return { ok: true, effects: schedule(task) };
 }
 
@@ -1829,7 +1838,7 @@ export function promoteDone(task, { commit, digest = null, backup = null } = {})
 /** L'utente conferma: da qui il task è chiuso, come prima della v29. */
 export function okReview(task, { by = "utente", defects, note } = {}) {
   // In modalità rilascio la verifica è il rilascio: non si chiude dal terminale.
-  if (task.app) return { ok: false, error: `il task ${task.id} si verifica in staging: usa yano release approve|reject`, effects: [] };
+  if (task.app && def(task, "release")) return { ok: false, error: `il task ${task.id} si verifica in staging: usa yano release approve|reject`, effects: [] };
   if (task.status !== "review_pending") return { ok: false, error: `il task ${task.id} non è da verificare`, effects: [] };
   task.status = "done";
   task.approved = { by, at: new Date().toISOString(), ...(Number.isInteger(defects) && defects >= 0 ? { defects } : {}), ...(note ? { note: String(note).slice(0, 500) } : {}) };
