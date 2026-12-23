@@ -13441,3 +13441,37 @@ per ogni grant della card, con tutti i campi e `why` intero (non troncato). Ness
 
 Lista vuota: testo `nessun task negli ultimi giorni`, JSON `[]`. Exit code `0` in entrambi i casi e per
 ogni esecuzione riuscita; nessun exit code o errore nuovo per la scheda.
+
+## Riproduzione suite su 9f788b0 (t205, solo riproduzione)
+
+Commit esatto provato: `9f788b0dc676bc625304d9b79406dc37a39466d7` (branch `repro-9f788b0`, clone temporaneo, mai detached; distinto da HEAD/main corrente).
+Comando dichiarato (`package.json:14`, dopo `npm ci` in radice e in `broker/`):
+`node --import ./test/scrub-env.mjs --test --test-force-exit --test-timeout=60000 --test-concurrency=6 test/*.test.mjs`
+con `HOME`/`TMPDIR` temporanei.
+Esito: exit 0, tests 1736, pass 1733, fail 0, skipped 3, cancelled 0 (inizio 2026-12-23T19:08:33Z, fine 2026-12-23T19:09:52Z, comando completo sopra con `HOME=/tmp/t205-repro-9f788b0/home TMPDIR=/tmp/t205-repro-9f788b0/tmp`; clone in `/tmp/t205-repro-9f788b0/repo` perché `/work/tmp` non è scrivibile dall'agente fuori da `/work/tmp/t205` già popolata dalla suite). Primo test fallito: nessuno. Su 9f788b0 non serve alcun fix; correzione va nei task counts/EN solo per rossi post-9f788b0 su HEAD.
+Senza `npm ci` in `broker/` la stessa base dà 143 fail con primo errore `ERR_MODULE_NOT_FOUND: Cannot find package 'ssh2'` da `broker/lib/model.mjs`: prerequisito ambientale, non difetto di 9f788b0.
+Su HEAD corrente i tre test `daemon-design`/`daemon-limits`/`daemon-memory` erano rossi per asserzioni in italiano su messaggi passati in inglese (classe EN post-9f788b0) e, per `daemon-limits`, per `createWorktree` sul repo reale del task (bare in `/work/repos/...`, `refs/heads/yano` 2755 di `node`, scrittura negata all'agente): correzioni solo nei test, nessun fix in `src/`.
+
+### Merge t205 (giro 2): chiarimento scope e rerun su HEAD/main
+
+"Nessun fix in `src/`" (riga sopra) vale **vs HEAD del branch** `yano/t205` (a5979186): il diff del
+branch non tocca `src/`. Il diff **vs main** (e210c7ba) include invece l'EN di main stesso
+(`design.mjs` brand/url is missing, `engine.mjs` app not started, `queue.mjs`, `memory.mjs`
+rete/network, `daemon.mjs`, `diary.mjs`, `pack.mjs` + test allineati), già risolto in
+f40996e5/cf06e529 per t204: al merge si tiene il lato EN di main, mai le stringhe IT del branch
+(`test/daemon-design.test.mjs:54-55` "mancante" → "is missing" da main).
+Rerun suite dichiarata (stesso comando, `HOME`/`TMPDIR` temporanei in `/tmp/t205-rerun/`,
+`node_modules` già presenti, nessun `npm ci` nuovo):
+- pre-merge (HEAD a5979186 + 4 file del branch non committati), 2026-12-23T19:43:32Z→19:44:50Z:
+  exit 1, tests 1745, pass 1710, fail 32, skipped 3, cancelled 0.
+- base main (e210c7ba, branch pulito via stash), 2026-12-23T19:45:05Z→19:46:31Z:
+  exit 1, tests 1745, pass 1703, fail 39, skipped 3, cancelled 0.
+Delta: i 4 file del branch correggono 7 rossi (1× daemon-design, 5× daemon-limits, 1× daemon-memory),
+zero rossi nuovi introdotti nei file toccati. Restano 32 rossi fuori perimetro t205, identici prima/dopo:
+primo `test/daemon-merge-report.test.mjs:161` ("condizione non raggiunta in tempo", timeout prova),
+poi classe EN residua (`test/daemon-parallel.test.mjs:410` blocked vs queued/working,
+`test/vault-cli.test.mjs:259,292` token `<team>/<agente>` vs EN) e gli altri elencati nel log di rerun.
+Questi rossi NON sono di t205: vanno ai task counts/EN/corso separati (followup q167 in coda);
+non si allarga t205. Commit dei 4 file nel worktree non eseguibile dall'agente (bare in
+`/work/repos/d0fc8d92b3d7.git` di proprietà `node`, lock negato): commit/merge li fa yano sui file
+elencati in consegna.
