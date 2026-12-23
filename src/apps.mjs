@@ -132,7 +132,7 @@ export function validate(name, app, { servers = [], state = empty() } = {}) {
     else if (!isUrl(u)) errors.push(`${env}.url must be https and not localhost`);
   }
   if (has(app?.staging?.url) && app.staging.url === app?.production?.url) errors.push("staging and production cannot have the same address");
-  if (!["tailnet", "auth"].includes(app?.staging?.access)) errors.push("staging deve essere privato (tailnet o auth)");
+  if (!["tailnet", "auth"].includes(app?.staging?.access)) errors.push("staging must be private (tailnet or auth)");
   if (!app?.staging?.env || typeof app.staging.env !== "object") errors.push("staging.env is required (variables of the staging environment)");
   else for (const k of Object.keys(app.staging.env)) if (!ENV_NAME.test(k)) errors.push(`invalid variable name: ${String(k).slice(0, 40)}`);
   if (!Array.isArray(app?.staging?.egressAllow)) errors.push("the list of allowed external destinations is required (staging.egressAllow)");
@@ -143,7 +143,7 @@ export function validate(name, app, { servers = [], state = empty() } = {}) {
     if (!["off", "sandbox"].includes(value)) errors.push(`integration ${key} is not off|sandbox`);
   }
   if (!app?.integrations || !Object.keys(app.integrations).length) errors.push("the integrations are required (all off or sandbox)");
-  if (app?.scheduledJobs !== "off") errors.push("i job schedulati di staging devono essere off (scheduledJobs)");
+  if (app?.scheduledJobs !== "off") errors.push("scheduled jobs of staging must be off (scheduledJobs)");
   if (!has(app?.database?.stagingSecret) || !has(app?.database?.productionSecret)) errors.push("the two database secrets are required (database.stagingSecret, database.productionSecret)");
   if (has(app?.database?.stagingSecret) && app.database.stagingSecret === app.database.productionSecret) errors.push("staging and production cannot use the same database secret");
   if (app?.database?.engine !== "postgres") errors.push("data copy is supported only with database.engine: postgres");

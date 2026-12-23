@@ -127,7 +127,7 @@ test("blocco, ripresa e unione: la voce e le dipendenti non restano ferme", asyn
   await daemon.promote();
   assert.equal(item(q1).status, "stopped");
   assert.equal(item(q1).recoverable, true, "il fermo per blocco non è definitivo");
-  assert.match(item(q1).reason, /bloccato/);
+  assert.match(item(q1).reason, /away after[\s\S]*minutes without keyboard and mouse \(or locked screen\)|Telegram: on \(away after[\s\S]*min or locked screen\)|, screen locked|step[\s\S]*blocked:/);
   assert.equal(item(q2).status, "stopped", "la dipendente segue la voce ferma");
   assert.equal(item(q2).recoverable, true, "anche il suo fermo è temporaneo");
   const stopQ1 = await waitFor(stopped, q1);

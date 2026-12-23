@@ -47,10 +47,10 @@ export function checkAssignment(a, now = Date.now(), { margin = marginMs(), answ
   const limit = assignmentDue(a) + margin;
   if (a.askedAt) {
     if (a.progress && a.progress.at >= a.askedAt) {
-      if (a.askedPercent != null && a.progress.percent <= a.askedPercent) return { action: "stalled", reason: `avanzamento fermo al ${a.progress.percent}% dopo due richieste` };
+      if (a.askedPercent != null && a.progress.percent <= a.askedPercent) return { action: "stalled", reason: `progress stuck at ${a.progress.percent}% after two requests` };
       return now > limit ? { action: "ask", overdueMin: Math.round((now - assignmentDue(a)) / 60_000) } : { action: "answered" };
     }
-    return now - a.askedAt >= answer ? { action: "silent", reason: `nessuna risposta alla richiesta di avanzamento entro ${Math.round(answer / 60_000)} min` } : { action: "none" };
+    return now - a.askedAt >= answer ? { action: "silent", reason: `no answer to the progress request within ${Math.round(answer / 60_000)} min` } : { action: "none" };
   }
   return now > limit ? { action: "ask", overdueMin: Math.round((now - assignmentDue(a)) / 60_000) } : { action: "none" };
 }
@@ -71,9 +71,9 @@ export function checkTask(task, now = Date.now(), { margin = marginMs(), renotif
 export function taskSummary(task) {
   const steps = Object.entries(task.steps ?? {}).map(([id, s]) => `${id}:${s.status}`).join(" ");
   const live = Object.values(task.assignments ?? {})
-    .map((a) => `${a.role} sul passo ${a.step}${a.progress ? ` ${a.progress.percent}%, mancano ${a.progress.remainingMin} min` : ""}`)
+    .map((a) => `${a.role} on step ${a.step}${a.progress ? ` ${a.progress.percent}%, ${a.progress.remainingMin} min left` : ""}`)
     .join("; ");
-  return `${steps}${live ? ` | al lavoro: ${live}` : ""}`;
+  return `${steps}${live ? ` | at work: ${live}` : ""}`;
 }
 
 /** Elenco compatto dei task vivi per l'orchestratore: una riga ciascuno, niente diario né consumi. */
@@ -90,6 +90,6 @@ export function liveSummary(tasks) {
         ...(blocked.length ? { bloccato: blocked.map(([id, s]) => `${id}: ${String(s.reason ?? s.blockedReason ?? s.feedback?.at?.(-1) ?? "").replace(/\s+/g, " ").slice(0, 160)}`) } : {}),
       };
     }),
-    nota: "elenco compatto: per un solo task usa yano_status con taskId",
+    nota: "compact list: for a single task use yano_status with taskId",
   };
 }

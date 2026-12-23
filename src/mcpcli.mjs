@@ -38,6 +38,7 @@ export async function mcpCommand(args, { setSecret }) {
   const json = values["--json"] === true;
   if (!sub) {
     list(values);
+    if (json) return;
     console.log("");
     return serverStatus();
   }

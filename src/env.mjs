@@ -106,7 +106,7 @@ export function writeTemplate(extra = []) {
     "",
   ];
   for (const v of known) {
-    lines.push(`# ${v.description ?? "usata dagli MCP"} [${v.teams.slice(0, 6).join(", ")}${v.teams.length > 6 ? ", …" : ""}]`, `${v.name}=${format(values[v.name] ?? "")}`, "");
+    lines.push(`# ${v.description ?? "used by the MCP servers"} [${v.teams.slice(0, 6).join(", ")}${v.teams.length > 6 ? ", …" : ""}]`, `${v.name}=${format(values[v.name] ?? "")}`, "");
   }
   const others = Object.keys(values).filter((k) => !known.some((v) => v.name === k));
   if (others.length) lines.push("# Added by you", ...others.map((k) => `${k}=${format(values[k])}`), "");

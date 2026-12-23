@@ -100,7 +100,7 @@ async function trustHost(secret, io) {
   const answer = await io.ask('Do you recognize it? [y/N] ');
   if (!isYes(answer)) throw new Error('cancelled: the host key was not confirmed (nothing was written)');
   vault.addHostKey(hostPart(secret.host, secret.port), `${hostPart(secret.host, secret.port)} ${scanned.type} ${scanned.blob.toString('base64')}`);
-  io.log(`host key salvata per ${hostPart(secret.host, secret.port)}`);
+  io.log(`host key saved for ${hostPart(secret.host, secret.port)}`);
   return { added: true, fingerprint: scanned.fingerprint };
 }
 
@@ -111,7 +111,7 @@ async function confirmPlan(plan, flags, io, { name, state }) {
     io.log('niente da fare');
     return false;
   }
-  io.log('farò esattamente questo:');
+  io.log('this is exactly what I will do:');
   for (const action of plan.actions) io.log(`  - ${action.describe}`);
   if (flags.yes) return true;
   if (!io.tty()) throw new Error(`confirmation required: add --yes or run it again from a terminal (yano server check ${name})`);
@@ -128,7 +128,7 @@ function assertHostKeyKnown(secret) {
 
 async function probeSudo(secret, admin, io) {
   if (!secret.sudo) {
-    io.log('sudo: non configurato (i comandi con sudo non partono)');
+    io.log('sudo: not configured (commands with sudo will not run)');
     return;
   }
   let probe;
@@ -191,15 +191,15 @@ export async function addCommand(name, argv, io = defaultIo()) {
   } else if (authMode === 'password') {
     const password = flags['password-stdin'] ? await stdinValue() : await io.ask('ssh password (not shown): ', { secret: true });
     auth = { type: 'password', password };
-  } else throw new Error('accesso amministratore: key o password');
+  } else throw new Error('administrator access: key or password');
 
-  const sudoMode = flags.sudo ?? (await io.ask('sudo: password, nopasswd o nessuno [password]: ') || 'password');
+  const sudoMode = flags.sudo ?? (await io.ask('sudo: password, nopasswd or none [password]: ') || 'password');
   let sudo;
   if (sudoMode === 'password') {
     const password = flags['sudo-password-stdin'] ? await stdinValue() : await io.ask('sudo password (not shown): ', { secret: true });
     sudo = { mode: 'password', password };
   } else if (sudoMode === 'nopasswd') sudo = { mode: 'nopasswd' };
-  else if (sudoMode !== 'nessuno' && sudoMode !== 'none') throw new Error('sudo: password, nopasswd o nessuno');
+  else if (sudoMode !== 'nessuno' && sudoMode !== 'none') throw new Error('sudo: password, nopasswd or none');
 
   const appDir = flags.appDir ?? (await io.ask('Applications folder [/var/www]: ') || '/var/www');
   let docker = !!flags.docker;
@@ -225,7 +225,7 @@ export async function addCommand(name, argv, io = defaultIo()) {
     // si prova sudo PRIMA di salvare: un segreto a metà, con credenziali sbagliate, bloccherebbe il nome
     await probeSudo(def, admin, io);
     vault.addSecret(name, def);
-    io.log(`segreto ${name} salvato (nessun valore mostrato)`);
+    io.log(`secret ${name} saved (no value shown)`);
     const observed = await observeDeploy(asRun(admin), profileOf(def));
     const plan = planDeploy(observed, profileOf(def, key.publicKey));
     if (plan.state === 'unknown') throw new Error(`server state not readable: no change made (yano server check ${name})`);
@@ -236,7 +236,7 @@ export async function addCommand(name, argv, io = defaultIo()) {
     admin.close();
   }
   io.log(summary(def, after, name));
-  if (trust.added) io.log('  host key: aggiunta dopo la tua conferma');
+  if (trust.added) io.log('  host key: added after your confirmation');
   // solo ready è un successo: unknown, differs o absent escono 1
   return state === 'ready' ? 0 : 1;
 }
@@ -251,7 +251,7 @@ async function sudoFromFlags(flags, io) {
   }
   if (mode === 'nopasswd') return { mode: 'nopasswd' };
   if (mode === 'nessuno' || mode === 'none') return null;
-  throw new Error('sudo: password, nopasswd o nessuno');
+  throw new Error('sudo: password, nopasswd or none');
 }
 
 export async function checkCommand(name, argv, io = defaultIo()) {
@@ -262,7 +262,7 @@ export async function checkCommand(name, argv, io = defaultIo()) {
   if (secret.kind !== 'ssh') throw new Error(`${name} is not an ssh server (kind ${secret.kind})`);
   // Un segreto vecchio (v2) non si tocca: senza sudo non si può leggere né preparare nulla.
   if (!secret.sudo && !flags.sudo) {
-    io.log(`${name}: manca sudo (nessuna modifica fatta) — yano server check ${name} --sudo`);
+    io.log(`${name}: sudo missing (nothing changed) — yano server check ${name} --sudo`);
     return 1;
   }
   if (flags.sudo) {
@@ -271,7 +271,7 @@ export async function checkCommand(name, argv, io = defaultIo()) {
       // togliere la credenziale di amministrazione è una modifica: serve la conferma esplicita
       const answer = flags.yes ? 'y' : await io.ask(`Remove sudo from ${name}? The server will no longer be preparable or checkable. [y/N] `);
       if (!isYes(answer)) {
-        io.log(`annullato: sudo di ${name} non è stato toccato`);
+        io.log(`cancelled: sudo of ${name} was not touched`);
         return 1;
       }
       vault.editSecret(name, { sudo: null });
@@ -289,7 +289,7 @@ export async function checkCommand(name, argv, io = defaultIo()) {
     }
     vault.editSecret(name, patch);
     secret = vault.secret(name);
-    io.log(`sudo salvato per ${name}${patch.deploy ? ' (profilo deploy creato)' : ''} (nessun valore mostrato)`);
+    io.log(`sudo saved for ${name}${patch.deploy ? ' (deploy profile created)' : ''} (no value shown)`);
   }
   assertHostKeyKnown(secret);
   const admin = await open(secret, 'admin');

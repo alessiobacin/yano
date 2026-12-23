@@ -57,7 +57,7 @@ export function connect(options = {}) {
   const client = mqtt.connect(BROKER, { reconnectPeriod: 2000, ...credentials(), ...options });
   client.send = (topic, msg, opts = {}) => {
     const { json, cut } = fitMessage(msg);
-    if (cut) console.log(`${new Date().toISOString()} mqtt: messaggio per ${topic} accorciato di ${cut} byte (limite del broker)`);
+    if (cut) console.log(`${new Date().toISOString()} mqtt: message for ${topic} shortened by ${cut} bytes (broker limit)`);
     return client.publishAsync(topic, json, { qos: 1, ...opts });
   };
   return client;
@@ -76,7 +76,7 @@ export async function request(client, msg, timeoutMs = 60_000) {
       fn(v);
     };
     const onMessage = (t, payload) => t === topic && done(resolve, JSON.parse(payload));
-    const timer = setTimeout(() => done(reject, new Error("il motore yano non risponde: è avviato? (yano up)")), timeoutMs);
+    const timer = setTimeout(() => done(reject, new Error("the yano engine does not answer: is it started? (yano up)")), timeoutMs);
     client.on("message", onMessage);
     client.send(T.engine, { ...msg, reqId }).catch((e) => done(reject, e));
   });

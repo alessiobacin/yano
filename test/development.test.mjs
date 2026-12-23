@@ -12,8 +12,8 @@ test("normalizeType: default medio, tipi validi, valore ignoto rifiutato", () =>
   assert.equal(dev.normalizeType(null), "medio");
   assert.equal(dev.normalizeType(""), "medio");
   for (const t of dev.TYPES) assert.equal(dev.normalizeType(t), t);
-  assert.throws(() => dev.normalizeType("lento"), /tipo di sviluppo non valido: lento \(veloce, medio, approfondito\)/);
-  assert.throws(() => dev.normalizeType("Medio"), /tipo di sviluppo non valido/);
+  assert.throws(() => dev.normalizeType("lento"), /invalid development type: lento \(veloce, medio, approfondito\)/);
+  assert.throws(() => dev.normalizeType("Medio"), /invalid development type: Medio \(veloce, medio, approfondito\)/);
   assert.equal(dev.chosenByOf(undefined), "predefinito");
   assert.equal(dev.chosenByOf("veloce"), "utente");
 });

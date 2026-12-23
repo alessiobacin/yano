@@ -128,7 +128,7 @@ test("eccezione con motivo sopprime; senza motivo è un errore segnalato", () =>
   assert.equal(r.suppressed.length, 0);
   assert.equal(r.findings.some((f) => f.tool === "gitleaks"), true);
   assert.equal(r.clean, false);
-  assert.ok(r.errors.some((e) => /motivo/.test(e)), r.errors.join("\n"));
+  assert.ok(r.errors.some((e) => /reason/.test(e)), r.errors.join("\n"));
 });
 
 test("controlli propri: permessi larghi, ascolto su 0.0.0.0, CORS aperto", () => {

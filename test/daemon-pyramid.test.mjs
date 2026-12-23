@@ -120,7 +120,7 @@ test("ramo vero della visuale attende il risultato anche quando non è applicabi
   const senzaVisuale = { ...task, playbook: { ...task.playbook, steps: task.playbook.steps.filter((s) => s.id !== "visual") } };
   const result = await daemon.pyramid(senzaVisuale, "visual", {}, assignment);
   assert.equal(result.ok, true, JSON.stringify(senzaVisuale.pyramid.checks));
-  assert.equal(senzaVisuale.pyramid.checks[0].detail, "QA visuale non applicabile");
+  assert.equal(senzaVisuale.pyramid.checks[0].detail, "visual QA not applicable");
 });
 
 test("visuale ancora pending non blocca la consegna del lavoro", { timeout: 30_000 }, async () => {
@@ -136,7 +136,7 @@ test("visuale ancora pending non blocca la consegna del lavoro", { timeout: 30_0
   };
   const result = await daemon.pyramid(conFrontend, "visual", {}, assignment);
   assert.equal(result.ok, true, JSON.stringify(conFrontend.pyramid.checks));
-  assert.match(conFrontend.pyramid.checks[0].detail, /in attesa del passo dedicato/);
+  assert.match(conFrontend.pyramid.checks[0].detail, /visual QA waiting for its own step \(/);
 });
 
 test("tappa statica usa lo stage di yano-checks.json, non tutti i controlli", { timeout: 30_000 }, async () => {
@@ -237,7 +237,7 @@ test("merge fermo se la suite è in timeout", { timeout: 30_000 }, async () => {
   // Il merge gira come effetto asincrono del submit: attendo che finisca, senza alzare timeout.
   for (let i = 0; i < 400 && task.steps.merge.status === "pending"; i++) await new Promise((r) => setTimeout(r, 25));
   assert.equal(task.steps.merge.status, "blocked");
-  assert.equal(task.history.some((h) => /la suite è in timeout/.test(h.text ?? "")), true);
+  assert.equal(task.history.some((h) => /the suite (is )?timed out/.test(h.text ?? "")), true);
 });
 
 test("ordine delle tappe e baseline rossa preesistente non bloccante", { timeout: 30_000 }, async () => {

@@ -79,7 +79,7 @@ test("Ubuntu senza docker e node: cosa manca e il comando esatto per quel sistem
   assert.equal(docker.privileged, "sudo");
   // brew non esiste su Ubuntu: non applicabile, non rosso
   const brew = out.requirements.find((r) => r.id === "brew");
-  assert.deepEqual([brew.ok, brew.detail], [true, "non applicabile"]);
+  assert.deepEqual([brew.ok, brew.detail], [true, "not applicable"]);
 });
 
 test("Windows senza pi-bolt: istruzioni winget, versione del sistema, herdr solo x64", () => {

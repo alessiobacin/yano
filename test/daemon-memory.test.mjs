@@ -488,7 +488,7 @@ test("yano_memory (estensione vera): spazi vuoti → rifiuto esplicito, memoria 
     const tool = empty.get("yano_memory");
     assert.ok(tool, "lo strumento deve esistere anche senza spazi");
     const refused = toolText(await tool.execute("c1", { query: "x", namespace: "ruolo_dev_backend" }));
-    assert.match(refused, /namespace non consentito: ruolo_dev_backend \(ammessi: nessuno\)/);
+    assert.match(refused, /namespace not allowed: ruolo_dev_backend \(allowed: none\)/);
 
     // 2. Con gli spazi: la ricerca vera passa dal servizio di memoria finto e formatta i ricordi.
     setEnv({ YANO_MEMORY_SPACES: "utente,progetto-x" });
@@ -498,7 +498,7 @@ test("yano_memory (estensione vera): spazi vuoti → rifiuto esplicito, memoria 
     assert.match(asked, /\[decisione · t1\] \[decisione\] usa i test prima del codice/);
     // Namespace fuori elenco: rifiuto con l'elenco ammesso, nessuna richiesta.
     const outside = toolText(await withSpaces.get("yano_memory").execute("c3", { query: "test", namespace: "ruolo_altro_qa" }));
-    assert.match(outside, /namespace non consentito: ruolo_altro_qa \(ammessi: utente, progetto-x\)/);
+    assert.match(outside, /namespace not allowed: ruolo_altro_qa \(allowed: utente, progetto-x\)/);
 
     // 3. YANO_MEMORY=off: l'unico caso in cui lo strumento non viene registrato.
     setEnv({ YANO_MEMORY: "off", YANO_MEMORY_SPACES: "utente" });

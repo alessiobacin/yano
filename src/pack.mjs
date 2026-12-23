@@ -170,7 +170,7 @@ export function validateTeam(dir) {
   // Valori scritti dove ci va ${NOME}: sarebbero segreti dentro il file.
   for (const [role, a] of roles) {
     for (const [name, m] of Object.entries(a.mcp ?? {})) {
-      for (const [k, v] of Object.entries({ ...m.env, ...m.headers })) if (/KEY|TOKEN|SECRET|PASS|AUTH|CRED/i.test(k) && !/\$\{\w+\}/.test(String(v))) fail(`${role}/${name}: ${k} deve richiamare una variabile con \${NOME}`);
+      for (const [k, v] of Object.entries({ ...m.env, ...m.headers })) if (/KEY|TOKEN|SECRET|PASS|AUTH|CRED/i.test(k) && !/\$\{\w+\}/.test(String(v))) fail(`${role}/${name}: ${k} must reference a variable with \${NAME}`);
     }
   }
   const names = team.playbooks ?? [team.playbook];
@@ -272,7 +272,7 @@ export function validateAgent(pkg) {
   if (agent.model && agent.model !== AUTO_MODEL && !validModelId(agent.model)) fail(`${role}: invalid model: ${agent.model}`);
   for (const [name, m] of Object.entries(agent.mcp ?? {})) {
     if (!m.command && !m.url) fail(`${role}: MCP ${name} has neither command nor url`);
-    for (const [k, v] of Object.entries({ ...m.env, ...m.headers })) if (/KEY|TOKEN|SECRET|PASS|AUTH|CRED/i.test(k) && !/\$\{\w+\}/.test(String(v))) fail(`${role}/${name}: ${k} deve richiamare una variabile con \${NOME}`);
+    for (const [k, v] of Object.entries({ ...m.env, ...m.headers })) if (/KEY|TOKEN|SECRET|PASS|AUTH|CRED/i.test(k) && !/\$\{\w+\}/.test(String(v))) fail(`${role}/${name}: ${k} must reference a variable with \${NAME}`);
   }
   for (const v of pkg?.variables ?? []) {
     try {

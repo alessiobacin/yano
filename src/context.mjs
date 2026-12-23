@@ -14,9 +14,9 @@ const LIMITS_TEMPLATE = new URL("../config/limits.json", import.meta.url);
 // Il selettore ammette solo role/team/round: niente env, config o level iniettati da chi chiama.
 function selectorOptions(selector) {
   if (selector === undefined) return {};
-  if (selector === null || typeof selector !== "object" || Array.isArray(selector)) throw new Error("compactTokens: selettore non valido, oggetto atteso");
+  if (selector === null || typeof selector !== "object" || Array.isArray(selector)) throw new Error("compactTokens: invalid selector, object expected");
   const proto = Object.getPrototypeOf(selector);
-  if (proto !== Object.prototype && proto !== null) throw new Error("compactTokens: selettore non valido, oggetto atteso");
+  if (proto !== Object.prototype && proto !== null) throw new Error("compactTokens: invalid selector, object expected");
   const opts = {};
   for (const key of Object.keys(selector)) {
     if (!SELECTOR_KEYS.includes(key)) throw new Error(`compactTokens: opzione sconosciuta ${key}`);
@@ -57,7 +57,7 @@ export function compactTokens(value, selector = {}) {
   if (usableThreshold(fromConfig)) return fromConfig;
   const config = JSON.parse(fs.readFileSync(LIMITS_TEMPLATE, "utf8"));
   const fromTemplate = effectiveLimits({ ...opts, env, config }).contextTokens;
-  if (!usableThreshold(fromTemplate)) throw new Error("compactTokens: soglia configurata oltre la finestra (" + fromTemplate + "), correggi config/limits.json");
+  if (!usableThreshold(fromTemplate)) throw new Error("compactTokens: threshold set above the window (" + fromTemplate + "), fix config/limits.json");
   return fromTemplate;
 }
 

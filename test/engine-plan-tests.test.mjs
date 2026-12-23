@@ -49,13 +49,13 @@ test("prove fuori dal piano e voci non valide", () => {
   const reviewer = t2.assignments.cto;
   r = engine.submit(t2, "cto", { assignmentId: reviewer.id, verdict: "approved", summary: "s", models: ["controllore"], tests: [] });
   assert.equal(r.ok, false);
-  assert.match(r.error, /tests vale solo quando consegni il piano/);
+  assert.match(r.error, /tests is accepted only when you deliver the plan/);
   const cases = [
-    [{ step: "backend", command: "node --test a.mjs" }, /servono step, command e expected/],
-    [proof("nope"), /passo sconosciuto/],
-    [proof("plan"), /passo sconosciuto/],
-    [{ step: "backend", command: "node --test a.mjs && node --test b.mjs", expected: "exit 0: tutto passa" }, /comando non valido/],
-    [{ step: "backend", command: "npm test", expected: "ok" }, /expected non valido/],
+    [{ step: "backend", command: "node --test a.mjs" }, /step, command and expected are required/],
+    [proof("nope"), /unknown step/],
+    [proof("plan"), /unknown step/],
+    [{ step: "backend", command: "node --test a.mjs && node --test b.mjs", expected: "exit 0: tutto passa" }, /invalid command/],
+    [{ step: "backend", command: "npm test", expected: "ok" }, /invalid expected/],
   ];
   for (const [entry, re] of cases) {
     const x = staged();
@@ -77,7 +77,7 @@ test("prove fuori dal piano e voci non valide", () => {
 
 test("gate e passi automatici non chiedono prove", () => {
   const t = staged([{ id: "qa", kind: "gate", role: "qa", needs: ["backend"], goal: "q" }]);
-  assert.match(send(t, "backend", "done", { tests: [proof(), proof("qa")] }).error, /passo sconosciuto/);
+  assert.match(send(t, "backend", "done", { tests: [proof(), proof("qa")] }).error, /invalid proof for[\s\S]*: unknown step|unknown step:/);
   assert.ok(send(t, "backend", "done", { tests: [proof()] }).ok);
   assert.ok(send(t, "cto", "approved").ok);
 });
@@ -89,7 +89,7 @@ test("comandi ammessi: node, npm, curl senza concatenazione", () => {
   }
   const t = staged();
   const r = send(t, "backend", "done", { tests: [{ ...proof(), command: "sh -c 'node --test a.mjs'" }] });
-  assert.match(r.error, /comando non valido/);
+  assert.match(r.error, /invalid proof for backend: invalid command/);
 });
 
 test("yano_submit da solo lascia il passo in waiting_proof: serve il rapporto del motore", () => {

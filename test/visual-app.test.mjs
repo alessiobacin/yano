@@ -120,7 +120,7 @@ test("migrazione: il comando storico in app diventa appCommand; il nome app non 
   assert.deepEqual(old.appCommand.argv, argv);
   assert.equal(old.app, undefined);
   assert.deepEqual(summarize(old).appCommand.argv, argv);
-  assert.ok(old.history.some((h) => h.type === "app" && /migrato/i.test(h.text)));
+  assert.ok(old.history.some((h) => h.type === "app" && /start command moved to appCommand:|Old start command moved from app to appCommand/i.test(h.text)));
   assert.equal(migrateStartCommand(old), false, "la migrazione è idempotente");
   const both = { id: "t66b", app: argv, appCommand: { argv: ["npm", "start"] }, log: [], history: [], playbook: { steps: [] }, steps: {} };
   assert.equal(migrateStartCommand(both), true, "anche un doppio campo storico perde app");

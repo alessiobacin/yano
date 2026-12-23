@@ -177,7 +177,7 @@ test("suppressions valide per le 5: pending.kind scan in attesa dell'utente, nes
   const suppressions = EXPECTED.map((e, i) => ({ ...e, reason: `falso positivo dimostrato numero ${i + 1}` }));
   // Una soppressione non corrispondente o ripetuta è rifiutata con l'errore esistente.
   let bad = judge(t, { suppressions: [{ ...suppressions[0], rule: "altra-regola", reason: "x" }] });
-  assert.equal(bad.error, "suppressione 1 non corrisponde a una segnalazione grave: yano altra-regola src/scan.mjs:184");
+  assert.equal(bad.error, "suppression 1 does not match a severe report: yano altra-regola src/scan.mjs:184");
   bad = judge(t, { suppressions: [suppressions[0], suppressions[0]] });
   assert.equal(bad.error, "suppressione 2 ripetuta: yano cors-aperto src/scan.mjs:184");
   assert.equal(t.steps.scan.status, "judging");

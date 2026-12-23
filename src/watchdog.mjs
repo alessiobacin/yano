@@ -85,7 +85,7 @@ export function createWatchdog({ now = Date.now, cfg = {} } = {}) {
     last: { status: "unknown", kind: "ok", idleForMs: 0, action: "none", reason: "" },
   });
 
-  const summary = (s) => `${plural(s.totalNudges, "richiamo", "richiami")} e ${plural(s.restarts, "riavvio", "riavvii")} senza esito`;
+  const summary = (s) => `${plural(s.totalNudges, "reminder", "reminders")} and ${plural(s.restarts, "restart", "restarts")} without result`;
 
   function observe(key, o) {
     const t = now();
@@ -143,7 +143,7 @@ export function createWatchdog({ now = Date.now, cfg = {} } = {}) {
       s.workingSince ??= t;
       if (s.nudges > 0 && t - s.workingSince >= c.workedResetMs && s.lastActivity > (s.lastNudgeAt ?? 0)) s.nudges = 0;
       if (activityAge >= c.frozenMs) {
-        const why = `risulta al lavoro ma nessuna attività da ${mins(activityAge)}`;
+        const why = `shown as working but no activity for ${mins(activityAge)}`;
         return s.restarts < c.maxRestarts ? restart(s, t, done, why) : done("block", "frozen", `${why} (${summary(s)})`, activityAge);
       }
       return done("none", "ok", "", 0);
@@ -171,7 +171,7 @@ export function createWatchdog({ now = Date.now, cfg = {} } = {}) {
     if (waitingInput) {
       return done("block", "waiting_input", `l'agente è in attesa di input da ${mins(idleFor)}: serve una decisione, non un richiamo`, idleFor);
     }
-    const reason = `fermo con l'incarico aperto da ${mins(idleFor)}`;
+    const reason = `idle with the assignment open for ${mins(idleFor)}`;
     if (s.nudges < c.maxNudges) {
       if (s.lastNudgeAt !== null && t - s.lastNudgeAt < c.nudgeEveryMs) return done("none", "idle", reason, idleFor);
       s.nudges += 1;

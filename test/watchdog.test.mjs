@@ -24,7 +24,7 @@ test("fermo con incarico aperto: richiamo dopo idleMs, poi a cadenza, poi riavvi
   assert.equal(step(50).action, "none");
   const first = step(100);
   assert.equal(first.action, "nudge");
-  assert.match(first.reason, /fermo/);
+  assert.match(first.reason, /idle with the assignment open for 0 s: richiamo 1\/2/);
   assert.equal(step(150).action, "none", "troppo presto per il secondo richiamo");
   assert.equal(step(200).action, "nudge");
   assert.equal(step(300).action, "restart");
@@ -32,8 +32,8 @@ test("fermo con incarico aperto: richiamo dopo idleMs, poi a cadenza, poi riavvi
   assert.equal(step(700).action, "none", "ancora in grazia");
   const last = step(2000);
   assert.equal(last.action, "block");
-  assert.match(last.reason, /2 richiami/);
-  assert.match(last.reason, /1 riavvio/);
+  assert.match(last.reason, /idle with the assignment open for 1 s \(2 reminders and 1 restart witho/);
+  assert.match(last.reason, /idle with the assignment open for 1 s \(2 reminders and 1 restart witho/);
 });
 
 test("se dopo il richiamo l'agente lavora a lungo, il conto dei richiami riparte", () => {
@@ -55,7 +55,7 @@ test("working ma senza alcuna attività oltre frozenMs: si riavvia", () => {
   at(1100);
   const r = wd.observe("k", obs({ status: "working", activityAt: 10_000 }));
   assert.equal(r.action, "restart");
-  assert.match(r.reason, /congelato|nessuna attività/);
+  assert.match(r.reason, /shown as working but no activity for 1 s: riavvio 1\/1/);
 });
 
 test("senza data di attività si usa l'hash dello schermo", () => {

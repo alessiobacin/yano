@@ -32,7 +32,7 @@ export function managerUse(task) {
 // La riga che si legge in `yano status` e nel diario: nessun giudizio, solo il numero.
 export function managerLine(task) {
   const { role, model, calls, usage } = managerUse(task);
-  const name = `${role ?? "capo"} (${model ?? "modello non dichiarato"})`;
+  const name = `${role ?? "lead"} (${model ?? "model not declared"})`;
   if (!calls) return `manager: ${name} — non interpellato`;
   return `manager: ${name} — ${calls} interventi, ${formatTokens(usage.input)} token in, ${formatTokens(usage.output)} out`;
 }

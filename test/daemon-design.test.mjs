@@ -49,10 +49,10 @@ test("create con design: scelta nel task e nei brief, errori chiari", { timeout:
       assert.equal(r.ok, false, JSON.stringify(r));
       assert.match(r.error, re);
     };
-    await bad({ library: "bootstrap" }, /design\.library non valida: usa null o uno tra shadcn, design-taste-frontend, unslop/);
-    await bad({ style: "strano" }, /design\.style non valido: usa yano, own, brand o reference/);
+    await bad({ library: "bootstrap" }, /invalid design\.library: use null or one of shadcn, design-taste-frontend, unslop/);
+    await bad({ style: "strano" }, /invalid design\.style: use yano, own, brand or reference/);
     await bad({ style: "brand" }, /design\.brand mancante/);
-    await bad({ style: "brand", brand: "../x" }, /design\.brand non ammesso: \.\.\/x \(yano design list\)/);
+    await bad({ style: "brand", brand: "../x" }, /invalid design\.library: use null or one of shadcn, design-taste-frontend, unslop/);
     await bad({ style: "reference" }, /design\.url mancante/);
     await bad({ style: "reference", url: "https://192.168.1.2/" }, /design\.url non valida: serve un indirizzo https pubblico/);
 

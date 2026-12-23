@@ -249,7 +249,7 @@ test("adapter limiti: taskCapReason usa il grant taskTokens persistito", () => {
     grants: [{ role: "backend", field: "taskTokens", to: 60_000_000 }],
   };
   assert.equal(taskCapReason(task), null);
-  assert.match(taskCapReason({ ...task, grants: [] }), /tetto 30 000 000/);
+  assert.match(taskCapReason({ ...task, grants: [] }), /40 000 000 tokens in the whole task \(cap 30 000 000\)/);
 });
 
 test("adapter limiti: taskCapReason non conta due volte extraTokens", () => {
@@ -258,7 +258,7 @@ test("adapter limiti: taskCapReason non conta due volte extraTokens", () => {
     steps: { backend: { usage: { input: 62_000_000, output: 0 } } },
     grants: [{ role: "backend", field: "taskTokens", to: 60_000_000 }],
   };
-  assert.match(taskCapReason(task), /tetto 60 000 000/);
+  assert.match(taskCapReason(task), /62 000 000 tokens in the whole task \(cap 60 000 000\)/);
   const within = { ...task, steps: { backend: { usage: { input: 40_000_000, output: 0 } } } };
   assert.equal(taskCapReason(within), null);
 });
@@ -293,7 +293,7 @@ test("adapter limiti: lim esplicito riceve comunque i grant del task", () => {
     steps: { backend: { usage: { input: 40_000_000, output: 0 } } },
     grants: [{ role: "backend", field: "taskTokens", to: 60_000_000 }],
   };
-  assert.match(taskCapReason({ ...capTask, grants: [] }, lim), /tetto 30 000 000/);
+  assert.match(taskCapReason({ ...capTask, grants: [] }, lim), /40 000 000 tokens in the whole task \(cap 30 000 000\)/);
   assert.equal(taskCapReason(capTask, lim), null);
 });
 

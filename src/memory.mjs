@@ -99,7 +99,7 @@ export const toolQuery = (exposed = [], requested) => {
 
 /** L'unico avviso quando la memoria di un agente resta spenta, con il motivo se c'è. */
 export const agentWarning = (team, reason = "") =>
-  `memoria: nessun token per il team ${team}: l'agente parte senza memoria${reason ? ` (${reason})` : ""}`;
+  `memory: no token for team ${team}: the agent starts without memory${reason ? ` (${reason})` : ""}`;
 
 export const nsBase = () => {
   const base = baseUrl();

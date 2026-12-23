@@ -67,7 +67,7 @@ test("chat: argomenti non validi rifiutati prima di parlare col motore", async (
   for (const args of cases) {
     const err = await chatFails(...args);
     assert.equal(err.code, 1, `doveva uscire 1: ${args.join(" ")}`);
-    assert.match(err.stderr, /yano: uso: /, args.join(" "));
+    assert.match(err.stderr, /yano: usage: /, args.join(" "));
   }
   assert.equal(seen.length, 0, "nessun messaggio al motore");
 });

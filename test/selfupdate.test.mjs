@@ -117,7 +117,7 @@ test("le transizioni ammesse sono solo quelle della tabella", () => {
   assert.equal(selfUpdate.retry(selfUpdate.testsFailed(pending, "x")).phase, "pending");
   assert.equal(selfUpdate.retry(state({ phase: "broken" })).phase, "pending");
   assert.equal(selfUpdate.retry(state({ phase: "broken" })).attempts, 0);
-  for (const phase of ["idle", "pending", "restarting"]) assert.throws(() => selfUpdate.retry(state({ phase })), /nessun aggiornamento da riprovare/, phase);
+  for (const phase of ["idle", "pending", "restarting"]) assert.throws(() => selfUpdate.retry(state({ phase })), /no update to retry/, phase);
 });
 
 test("guardie del rollback: tutte obbligatorie, altrimenti nessun comando git", () => {
@@ -208,7 +208,7 @@ test("retry sullo stesso commit: la suite riesegue e con esito verde si esce da 
   const restart = async () => {};
   const first = await selfUpdate.execute(pending, { root: m.dir, deps, restart, notify: () => {} });
   assert.equal(first.phase, "tests_failed");
-  assert.match(first.reason, /non passa \(failed\)/);
+  assert.match(first.reason, /does not pass \(failed\)/);
   assert.equal(m.runs(), "x", "la suite è partita una volta");
   assert.match(m.report().errors, /primo: atteso 1, ricevuto 2/);
 
@@ -452,7 +452,7 @@ test("servizi non riavviati: tests_failed, il motore non riparte", async () => {
     restart: async () => order.push("restart"),
   });
   assert.equal(next.phase, "tests_failed");
-  assert.match(next.reason, /servizi non riavviati/);
+  assert.match(next.reason, /services not restarted/);
   assert.match(next.reason, /gestore segreti/);
   assert.deepEqual(order, ["suite"], "restart non chiamato");
 });

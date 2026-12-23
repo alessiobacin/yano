@@ -75,7 +75,7 @@ test("--check non installa niente, nemmeno con tutto presente", async () => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-test("sistema non supportato: si ferma con zero comandi, zero rete, zero scritture", async () => {
+test("unsupported system: si ferma con zero comandi, zero rete, zero scritture", async () => {
   const home = tmp("yano-unsup-");
   const bin = path.join(home, "bin");
   const machine = host();
@@ -83,7 +83,7 @@ test("sistema non supportato: si ferma con zero comandi, zero rete, zero scrittu
   const out = [];
   const code = await runInstall({ system: systemFor("fedora", "x64"), bin, dir: path.join(home, "app"), home, yes: true, run: machine.run, ...fake, log: (l) => out.push(l), env: env() });
   assert.equal(code, 1);
-  assert.ok(out.join("\n").includes("sistema non supportato"));
+  assert.ok(out.join("\n").includes("unsupported system"));
   assert.equal(fake.downloads.length, 0);
   assert.equal(fake.extracts.length, 0);
   assert.equal(machine.log.every((c) => ["git --version", "node --version", "herdr --version", "pi-bolt --version", "tailscale version", "docker info", "brew --version"].includes(c.line)), true);

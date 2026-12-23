@@ -141,8 +141,8 @@ test("aggiornamento in attesa: il rilancio di un agente è rinviato e non conta 
   for (let i = 0; i < 4; i++) await daemon.supervise();
   assert.equal(tabs.length, before, "nessuna tab aperta");
   assert.equal(scripts().length, scriptsBefore, "nessuno script scritto");
-  const refused = logs.filter((l) => l.startsWith(`${task.id}.backend non avviato`)).at(-1) ?? "";
-  assert.match(refused, /aggiornamento/, `log del rifiuto: ${logs.join(" | ")}`);
+  const refused = logs.filter((l) => l.startsWith(`${task.id}.backend not started`)).at(-1) ?? "";
+  assert.match(refused, /engine update waiting/, `log del rifiuto: ${logs.join(" | ")}`);
   // Quattro giri non sono "3 riavvii": l'incarico resta aperto e nessuno lo blocca.
   assert.ok(task.assignments.backend, "incarico ancora aperto");
   assert.notEqual(task.steps.backend.status, "blocked");
@@ -156,8 +156,8 @@ test("aggiornamento in attesa: orchestratore rifiutato con motivo, nessuno scrip
   const before = tabs.length;
   const refused = await request(boss, { op: "service", action: "restart", name: "orchestrator" }, 10_000);
   assert.equal(refused.ok, false, "il riavvio è rifiutato");
-  assert.match(refused.error, /aggiornamento/);
-  assert.match(refused.error, /rimandat/i);
+  assert.match(refused.error, /engine update waiting for a restart: launch of orchestrator postponed/);
+  assert.match(refused.error, /postponed/i);
   assert.equal(tabs.length, before, "nessuna tab, nessuno script");
   assert.equal(fs.existsSync(path.join(HOME, "run", "orchestrator.sh")), false);
   idle();
@@ -173,7 +173,7 @@ test("ruolo senza modello nello snapshot: lancio rifiutato e passo bloccato col 
   assert.equal(task.steps.backend.status, "blocked", "il passo è bloccato, non riprovato in ciclo");
   assert.ok(!task.assignments.backend, "l'incarico è chiuso");
   const blocked = task.history.filter((h) => h.type === "blocked").at(-1);
-  assert.match(blocked.text, /nessun modello per il ruolo backend/);
+  assert.match(blocked.text, /no model for role backend/);
   assert.ok(alerts.some((a) => /bloccato/.test(a.title)));
   daemon.tasks.delete(task.id);
 });

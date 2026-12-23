@@ -96,14 +96,14 @@ export async function askAdvisor({ model, text, images = [], agentDir, command =
       // llmProxy può rispondere con un altro modello a un nome che non conosce: non è una consulenza.
       const served = reply?.responseModel || reply?.model;
       const wrongModel = !!advice && !isRouterModel(model) && bareModel(served) !== bareModel(model);
-      const why = reply?.errorMessage || (wrongModel ? `chiesto ${model} ma ha risposto ${served}` : "") || stderrLines(r.stderr).at(-1) || "nessuna risposta";
+      const why = reply?.errorMessage || (wrongModel ? `chiesto ${model} ma ha risposto ${served}` : "") || stderrLines(r.stderr).at(-1) || "no answer";
       if (advice && !wrongModel) return { advice: cut(advice, 8000), served, usage: { input: reply.usage?.input ?? 0, output: reply.usage?.output ?? 0 }, attempts: n, ms: Date.now() - start };
       // Nessuna message_end, uscita ≠ 0, processo ucciso dal limite o testo vuoto: può succedere di nuovo.
       const retry = !hopeless.test(reply?.errorMessage ?? "") && (r.error?.signal || r.error?.code !== undefined || !reply || wrongModel || !advice || transient.test(reply?.errorMessage ?? ""));
       if (n === attempts || !retry) {
-        const code = `uscita ${r.error?.signal ? `segnale ${r.error.signal}` : (r.error?.code ?? 0)}`;
+        const code = `exit ${r.error?.signal ? `signal ${r.error.signal}` : (r.error?.code ?? 0)}`;
         const secs = ((Date.now() - start) / 1000).toFixed(1).replace(".", ",");
-        throw new Error(`${why} (${code}, ${n} ${n === 1 ? "tentativo" : "tentativi"}, ${secs} s)`);
+        throw new Error(`${why} (${code}, ${n} ${n === 1 ? "attempt" : "attempts"}, ${secs} s)`);
       }
       await sleep(retryDelayMs);
     }

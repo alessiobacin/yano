@@ -42,7 +42,7 @@ after(async () => {
 
 const yano = (...args) => run(process.execPath, ["bin/yano.mjs", ...args], { cwd: path.join(import.meta.dirname, ".."), env: process.env });
 const list = (items, extra = {}) => (payload = { max: 2, items, update: null, blocked: null, ...extra });
-const doneLine = (n) => `${n} concluse: yano queue list --all`;
+const doneLine = (n) => `${n} done: yano queue list --all`;
 // La stampa non deve mai scrivere sulla coda: si confronta il file prima e dopo.
 const queueFile = path.join(process.env.YANO_HOME, "queue.json");
 const snap = () => (fs.existsSync(queueFile) ? fs.readFileSync(queueFile, "utf8") : null);
@@ -81,13 +81,13 @@ test("riga: id, stato, titolo prima di percorso e dettagli", () => {
   const [row] = queue.listing([item("q1", "waiting", { waiting: { reason: "progetto occupato", by: "t1" } })]).lines;
   assert.ok(row.startsWith("q1   "), row);
   assert.ok(/^q1\s+waiting\s+le note non si salvano — \/tmp\/app \(dev\/feature, t2\)/.test(row), row);
-  assert.ok(row.endsWith("— fermo: progetto occupato da t1"), row);
+  assert.ok(row.endsWith("— waiting: project busy with t1"), row);
 
   const cases = [
-    [item("q2", "waiting", { waiting: { reason: "dichiarazione mancante", by: "t3" } }), "fermo: t3 non ha ancora chiuso il piano (dichiarazione mancante)"],
-    [item("q3", "waiting", { waiting: { reason: "sovrapposizione", by: "t4", paths: ["a.js", "b.js"] } }), "fermo: sovrapposizione con t4 (a.js, b.js)"],
-    [item("q4", "waiting_after", { after: ["q1"] }), "dopo q1"],
-    [item("q5", "waiting_user"), "aspetta te"],
+    [item("q2", "waiting", { waiting: { reason: "dichiarazione mancante", by: "t3" } }), "waiting: t3 has not finished its plan yet (missing declaration)"],
+    [item("q3", "waiting", { waiting: { reason: "sovrapposizione", by: "t4", paths: ["a.js", "b.js"] } }), "waiting: sovrapposizione with t4 (a.js, b.js)"],
+    [item("q4", "waiting_after", { after: ["q1"] }), "after q1"],
+    [item("q5", "waiting_user"), "waiting for you"],
     [item("q6", "stopped", { reason: "task t6 annullato" }), "task t6 annullato"],
   ];
   for (const [it, detail] of cases) assert.ok(queue.listing([it]).lines[0].endsWith(`— ${detail}`), queue.listing([it]).lines[0]);
@@ -110,16 +110,16 @@ test("queue list --all e queue --all mostrano tutto senza riga finale", async ()
     const { stdout } = await yano(...args);
     assert.ok(stdout.includes("q3   done"), stdout);
     assert.ok(stdout.includes("q4   done"), stdout);
-    assert.ok(!stdout.includes("concluse:"), stdout);
+    assert.ok(!stdout.includes("done:"), stdout);
   }
 });
 
 test("coda vuota e coda di sole concluse", async () => {
   list([]);
-  assert.ok((await yano("queue", "list")).stdout.includes("la coda è vuota"));
+  assert.ok((await yano("queue", "list")).stdout.includes("the queue is empty"));
   list([item("q1", "done")]);
   const { stdout } = await yano("queue", "list");
-  assert.ok(!stdout.includes("la coda è vuota"), stdout);
+  assert.ok(!stdout.includes("the queue is empty"), stdout);
   assert.ok(stdout.trimEnd().endsWith(doneLine(1)), stdout);
 });
 
@@ -127,7 +127,7 @@ test("intestazioni esistenti restano, motivo del fermo intero", async () => {
   const reason = "llmproxy non risponde (HTTP 503)\nseconda riga del motivo";
   list([item("q1", "pending")], { update: { phase: "tests_failed", reason: "suite rossa" }, blocked: { reason } });
   const { stdout } = await yano("queue", "list");
-  assert.ok(stdout.includes("massimo 2 task alla volta"), stdout);
-  assert.ok(stdout.includes("aggiornamento di yano: tests_failed — suite rossa"), stdout);
-  assert.ok(stdout.includes(`coda ferma: ${reason}`), stdout);
+  assert.ok(stdout.includes("at most 2 tasks at a time"), stdout);
+  assert.ok(stdout.includes("yano update: tests_failed — suite rossa"), stdout);
+  assert.ok(stdout.includes(`queue stopped: ${reason}`), stdout);
 });

@@ -43,7 +43,7 @@ export function listing(items, { all = false } = {}) {
   const visible = all ? items : items.filter((i) => !CONCLUDED.has(i.status));
   const lines = visible.map((i) => {
     const where = `${i.team}/${i.playbook}${i.taskId ? `, ${i.taskId}` : ""}`;
-    const detail = i.status === "waiting_after" ? `dopo ${i.after.join(", ")}` : i.status === "waiting_user" ? "aspetta te" : i.waiting ? waitingText(i.waiting) : i.reason ? i.reason : null;
+    const detail = i.status === "waiting_after" ? `after ${i.after.join(", ")}` : i.status === "waiting_user" ? "waiting for you" : i.waiting ? waitingText(i.waiting) : i.reason ? i.reason : null;
     return `${i.id.padEnd(5)}${String(i.status).padEnd(15)}${i.title} — ${i.project} (${where})${detail ? ` — ${detail}` : ""}`;
   });
   return { lines, concluded: items.filter((i) => CONCLUDED.has(i.status)).length };
@@ -178,7 +178,7 @@ export function setMax(state, value) {
 // Più passate perché una voce ferma deve fermare anche chi aspettava lei.
 // Il fermo per dipendenza è recuperabile (v15): vale con `recoverable` e senza task suo.
 const MOVING = new Set(["pending", "waiting_after", "waiting_user"]);
-const movable = (item) => MOVING.has(item.status) || (item.status === "stopped" && !item.taskId && (item.recoverable || /^dopo fermato o rimosso/.test(item.reason ?? "")));
+const movable = (item) => MOVING.has(item.status) || (item.status === "stopped" && !item.taskId && (item.recoverable || /^(dopo fermato o rimosso|after a stopped or removed)/.test(item.reason ?? "")));
 export function refresh(state) {
   let changed = false;
   for (let pass = 0; pass <= state.items.length; pass++) {
@@ -199,13 +199,13 @@ export function refresh(state) {
       const soft = deps.filter((d) => known.get(d)?.status === "stopped" && known.get(d).recoverable);
       const waiting = deps.filter((d) => !done.has(d));
       const [status, reason, recoverable] = gone.length
-        ? ["stopped", `dopo fermato o rimosso: ${gone.join(", ")}`, false]
+        ? ["stopped", `after a stopped or removed entry: ${gone.join(", ")}`, false]
         : soft.length
-          ? ["stopped", `dopo fermato: ${soft.join(", ")}`, true]
+          ? ["stopped", `after a stopped entry: ${soft.join(", ")}`, true]
           : waiting.length
-            ? ["waiting_after", `dopo ${waiting.join(", ")}`, false]
+            ? ["waiting_after", `after ${waiting.join(", ")}`, false]
             : item.needsUser
-              ? ["waiting_user", `aspetta te: yano queue start ${item.id}`, false]
+              ? ["waiting_user", `waiting for you: yano queue start ${item.id}`, false]
               : ["pending", null, false];
       if (item.status !== status || item.reason !== reason || item.recoverable !== recoverable) {
         item.status = status;
@@ -225,7 +225,7 @@ export function refresh(state) {
 export function idleStalled(state, occupants = []) {
   if (occupants.some((o) => !o.paused)) return [];
   if (state.items.some((i) => ["pending", "starting", "started"].includes(i.status))) return [];
-  return state.items.filter((i) => i.status === "stopped" && !i.taskId && /^dopo fermato o rimosso/.test(i.reason ?? ""));
+  return state.items.filter((i) => i.status === "stopped" && !i.taskId && /^(dopo fermato o rimosso|after a stopped or removed)/.test(i.reason ?? ""));
 }
 
 // Ricollega una voce non ancora partita a nuove dipendenze (anche nessuna): riparte da sola se può.
@@ -358,8 +358,8 @@ export function reconcile(state, { taskOf, branchOf }) {
     let next = null;
     if (item.status === "starting") {
       if (task) next = ["started", null, false];
-      else if (branchOf(item)) next = ["stopped", `avvio interrotto dal riavvio; il branch yano/${item.taskId} resta nel progetto`, false];
-    } else if (!task) next = ["stopped", `task ${item.taskId} non trovato`, false];
+      else if (branchOf(item)) next = ["stopped", `start interrupted by the restart; branch yano/${item.taskId} stays in the project`, false];
+    } else if (!task) next = ["stopped", `task ${item.taskId} not found`, false];
     // Da verificare: unito come un task finito, la voce non resta ferma (contratto v29, H).
     else if (task.status === "done" || task.status === "review_pending") next = ["done", null, false];
     else if (task.status === "cancelled") next = ["stopped", `task ${item.taskId} annullato`, false];

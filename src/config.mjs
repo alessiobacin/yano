@@ -303,7 +303,7 @@ export async function setModel(args, { listModels, probeModel, levels = loadDecl
   // Un'eccezione tocca un team solo: si controllano le regole di quel team con i livelli di adesso.
   rules(teamRuleErrors(candidate, levels));
   writeJson(path.join(teamDir(what), "team.json"), candidate);
-  return `${what}/${role} -> ${role === "advisor" ? candidate.advisor?.model ?? "spento" : candidate.agents[role].model}`;
+  return `${what}/${role} -> ${role === "advisor" ? candidate.advisor?.model ?? "off" : candidate.agents[role].model}`;
 }
 
 // Installazione: valori di partenza solo se il file non c'è e solo con i modelli che llmProxy serve (v32, F).

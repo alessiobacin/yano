@@ -55,7 +55,7 @@ test("ricorrenti: aggiungi, scade una volta sola, modifica, sospendi, elimina", 
   assert.equal(recurring.add("10:00", "altra").id, "r2");
   recurring.remove("r1");
   assert.deepEqual(recurring.list().map((x) => x.id), ["r2"]);
-  assert.throws(() => recurring.remove("r9"), /sconosciuta/);
+  assert.throws(() => recurring.remove("r9"), /unknown/);
   recurring.remove("r2");
 });
 

@@ -48,7 +48,7 @@ test('parte, risponde davvero, non parte due volte, si ferma', async () => {
 
   // health controlla la risposta, non solo che ci sia un processo
   const again = await vault.start();
-  assert.deepEqual(again, { started: false, reason: 'già attivo' });
+  assert.deepEqual(again, { started: false, reason: 'already running' });
 
   assert.deepEqual(await vault.stop(), { stopped: true });
   assert.equal(vault.pid(), null);

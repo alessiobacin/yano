@@ -71,7 +71,7 @@ test("skipped: passo saltato; senza interfaccia anche il QA si salta, nessun inc
   const r = engine.visualResult(t, "visual", { status: "skipped" });
   assert.ok(r.ok, r.error);
   assert.deepEqual([t.steps.visual.status, t.steps.visual.skipped], ["done", true]);
-  assert.match(t.steps.visual.summary, /non applicabile/);
+  assert.match(t.steps.visual.summary, /visual QA not applicable: no frontend work/);
   assert.deepEqual([t.steps.qa.status, t.steps.qa.skipped], ["done", true]);
   assert.equal(t.assignments.qa, undefined);
   assert.equal((t.history ?? []).find((h) => h.kind === "visual")?.verdict, "skipped");
@@ -156,11 +156,11 @@ test("un rilievo vero non può arrivare con passed; con defects torna ai fixes",
   const verdicts = [{ id: "f1", verdict: "true", reason: "esce dallo schermo" }];
   const passed = engine.submit(t, "qa", { assignmentId: qa.id, verdict: "passed", summary: "s", models: ["controllore"], visual: verdicts });
   assert.equal(passed.ok, false);
-  assert.match(passed.error, /rilievo vero/);
+  assert.match(passed.error, /a true finding is a defect: passed cannot be delivered|a true finding must also be listed in defects/);
   // Un vero senza difetti indicati è rifiutato anche con failed.
   const noDefects = engine.submit(t, "qa", { assignmentId: qa.id, verdict: "failed", summary: "s", models: ["controllore"], visual: verdicts, defects: [] });
   assert.equal(noDefects.ok, false);
-  assert.match(noDefects.error, /difetto|defects/);
+  assert.match(noDefects.error, /every defect must have a step among: backend, frontend/);
   // Con failed e defects verso i fixes: accettato, il lavoro torna indietro.
   const failed = engine.submit(t, "qa", { assignmentId: qa.id, verdict: "failed", summary: "s", models: ["controllore"], visual: verdicts, defects: [{ step: "frontend", text: "header fuori schermo" }] });
   assert.ok(failed.ok, failed.error);
@@ -263,6 +263,6 @@ test("waiveVisual: chiude il passo visuale bloccato come NON ESEGUITA, con chi e
   const r = engine.waiveVisual(t, { by: "Alessio", reason: "app senza interfaccia utile" });
   assert.ok(r.ok, r.error);
   assert.equal(t.steps.visual.status, "done");
-  assert.match(t.steps.visual.summary, /NON ESEGUITA: rinuncia di Alessio/);
+  assert.match(t.steps.visual.summary, /visual QA NOT RUN: waived by Alessio: app senza interfaccia utile/);
   assert.equal(engine.waiveVisual(t, { by: "x", reason: "y" }).ok, false);
 });

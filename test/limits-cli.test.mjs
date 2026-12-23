@@ -347,7 +347,7 @@ test("CLI scheda lista vuota: messaggio testo e [] JSON, exit 0", () => {
   const env = { ...process.env, HOME: home, TMPDIR: tmp, TMP: tmp, TEMP: tmp, YANO_HOME: empty, YANO_WORK: path.join(tmp, "work") };
   const text = spawnSync(process.execPath, [path.join(root, "bin", "yano.mjs"), "scheda"], { cwd: root, encoding: "utf8", timeout: 30000, env });
   assert.equal(text.status, 0, text.stderr);
-  assert.match(text.stdout, /nessun task negli ultimi giorni/);
+  assert.match(text.stdout, /no task in the last days/);
   const json = spawnSync(process.execPath, [path.join(root, "bin", "yano.mjs"), "scheda", "--json"], { cwd: root, encoding: "utf8", timeout: 30000, env });
   assert.equal(json.status, 0, json.stderr);
   assert.deepEqual(JSON.parse(json.stdout), []);

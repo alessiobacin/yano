@@ -27,7 +27,7 @@ test("piano senza tipo del frontend rifiutato; con tipo valido accettato e regis
   assert.equal(r.error, "il piano deve dichiarare il tipo del frontend in frontend: app, vetrina, rifacimento o nessuna");
   const bad = submitPlan(t, plan("qualsiasi"));
   assert.equal(bad.ok, false);
-  assert.equal(bad.error, "tipo frontend non valido: qualsiasi (app, vetrina, rifacimento, nessuna)");
+  assert.equal(bad.error, "invalid frontend type: qualsiasi (app, vetrina, rifacimento, nessuna)");
   assert.equal(submitPlan(t, plan("vetrina")).ok, true);
   assert.equal(t.steps.plan.frontendKind, "vetrina");
   // Chi controlla il piano verifica la scelta: tipo e skill nel suo brief.
@@ -115,7 +115,7 @@ test("frontend fuori dal piano rifiutato; skip del passo implica nessuna", () =>
   approve(t, "cto", "plan");
   const r = engine.submit(t, "backend", { assignmentId: t.assignments.backend.id, verdict: "done", summary: "fatto", models: ["a"], frontend: "app" });
   assert.equal(r.ok, false);
-  assert.equal(r.error, "frontend vale solo quando consegni il piano");
+  assert.equal(r.error, "frontend is accepted only when you deliver the plan");
   // skip:["frontend"] ⇒ nessuna, registrato comunque.
   const t2 = make(taskDesign("dev", cfg(), {}));
   assert.equal(submitPlan(t2, plan("app", { skip: ["frontend"] })).ok, true);

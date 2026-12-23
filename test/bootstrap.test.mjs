@@ -113,12 +113,12 @@ test("bootstrap con node vecchio si ferma: serve la 22", () => {
   fs.rmSync(r.home, { recursive: true, force: true });
 });
 
-test("bootstrap su un Mac Intel: sistema non supportato, esce 1 con il motivo", () => {
+test("bootstrap su un Mac Intel: unsupported system, esce 1 con il motivo", () => {
   const fake = fakePath({ sys: "Darwin", machine: "x86_64" });
   const r = runBootstrap(fake);
   assert.equal(r.status, 1);
-  assert.match(r.stdout + r.stderr, /sistema non supportato/);
-  assert.match(r.stdout + r.stderr, /pi-bolt non pubblica un asset darwin-x64/);
+  assert.match(r.stdout + r.stderr, /unsupported system/);
+  assert.match(r.stdout + r.stderr, /pi-bolt does not publish a darwin-x64 asset/);
   fs.rmSync(fake, { recursive: true, force: true });
   fs.rmSync(r.home, { recursive: true, force: true });
 });

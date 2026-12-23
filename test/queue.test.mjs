@@ -43,19 +43,19 @@ test("add: gli input invalidi non scrivono niente", () => {
     assert.throws(() => queue.add(state, { ...base, ...extra }), re);
     assert.equal(JSON.stringify(state), before, "una voce non valida non tocca lo stato");
   };
-  err({ project: undefined }, /serve il percorso assoluto del progetto/);
-  err({ project: "-" }, /la coda vuole il percorso del progetto \(non "-"\)/);
-  err({ project: "app" }, /serve il percorso assoluto del progetto/);
-  err({ project: path.join(tmp, "non-esiste") }, /progetto non trovato/);
-  err({ title: "  " }, /serve un titolo/);
-  err({ team: "nope" }, /team sconosciuto: nope/);
-  err({ playbook: "nope" }, /il team dev non ha il playbook nope \(feature\)/);
-  err({ playbook: "design" }, /il team dev non ha il playbook design/);
-  err({ title: "x", after: ["q9"] }, /dopo sconosciuto: q9/);
-  err({ title: "x", images: [path.join(tmp, "manca.png")] }, /immagine non trovata o di tipo non supportato/);
+  err({ project: undefined }, /the absolute path of the project is required/);
+  err({ project: "-" }, /the queue wants the project path \(not "-"\)/);
+  err({ project: "app" }, /absolute path of the project is required/);
+  err({ project: path.join(tmp, "non-esiste") }, /project not allowed: it does not exist/);
+  err({ title: "  " }, /a title is required/);
+  err({ team: "nope" }, /unknown team: nope/);
+  err({ playbook: "nope" }, /team dev has no playbook nope \(feature\)/);
+  err({ playbook: "design" }, /team dev has no playbook design \(feature\)/);
+  err({ title: "x", after: ["q9"] }, /unknown dependency: q9/);
+  err({ title: "x", images: [path.join(tmp, "manca.png")] }, /image not found or of unsupported type:/);
   const txt = path.join(tmp, "nota.txt");
   fs.writeFileSync(txt, "x");
-  err({ title: "x", images: [txt] }, /immagine non trovata o di tipo non supportato/);
+  err({ title: "x", images: [txt] }, /image not found or of unsupported type/);
   assert.equal(state.items.length, 0);
 });
 
@@ -78,7 +78,7 @@ test("development: salvato sulla voce, tipo ignoto rifiutato, assente resta asse
   assert.equal(item.development, "veloce");
   assert.equal(queue.add(state, { ...base, title: "senza tipo" }).development, undefined, "la voce senza campo lo applica dopo, alla creazione");
   const before = JSON.stringify(state);
-  assert.throws(() => queue.add(state, { ...base, title: "sbagliata", development: "lento" }), /tipo di sviluppo non valido: lento/);
+  assert.throws(() => queue.add(state, { ...base, title: "sbagliata", development: "lento" }), /invalid development type: lento/);
   assert.equal(JSON.stringify(state), before, "nessuna scrittura");
 });
 
@@ -102,8 +102,8 @@ test("remove toglie le voci senza task vivo", () => {
   queue.add(state, { ...base, title: "unita" }); // q3
   Object.assign(state.items[1], { status: "started", taskId: "t5" });
   Object.assign(state.items[2], { status: "done", taskId: "t6" });
-  assert.throws(() => queue.remove(state, "q9"), /voce sconosciuta: q9/);
-  assert.throws(() => queue.remove(state, "q2"), /la voce q2 ha già un task \(t5\): chiudilo con "yano close t5"/);
+  assert.throws(() => queue.remove(state, "q9"), /unknown entry: q9/);
+  assert.throws(() => queue.remove(state, "q2"), /entry q2 already has a task \(t5\): close it with "yano close t5"/);
   // Chiuso il task, la voce si toglie: il messaggio d'errore dice una cosa che funziona davvero.
   Object.assign(state.items[1], { status: "stopped", reason: "task t5 annullato" });
   assert.equal(queue.remove(state, "q2"), "q2");
@@ -117,7 +117,7 @@ test("start rilascia una voce che aspetta l'utente (o una pending senza task: ok
   const state = queue.empty();
   queue.add(state, base);
   queue.add(state, { ...base, title: "aspetta te", needsUser: true });
-  assert.throws(() => queue.release(state, "q9"), /voce sconosciuta: q9/);
+  assert.throws(() => queue.release(state, "q9"), /unknown entry: q9/);
   // t165: una pending senza task si rilascia come ok esplicito all'overlap atteso.
   assert.equal(queue.release(state, "q1").overlapApproved, true);
   queue.refresh(state);
@@ -137,7 +137,7 @@ test("max fra 1 e 32 (scala limits), e si legge senza valore", () => {
   assert.equal(queue.setMax(state, 3), 3);
   assert.equal(queue.setMax(state, 16), 16, "la scorciatoia copre gli stessi valori di limits set");
   assert.equal(queue.setMax(state), 16);
-  for (const v of [0, 33, "abc", 2.5]) assert.throws(() => queue.setMax(state, v), /massimo non valido: serve un intero tra 1 e 32/);
+  for (const v of [0, 33, "abc", 2.5]) assert.throws(() => queue.setMax(state, v), /invalid maximum: an integer between 1 and 32 is required/);
   assert.equal(state.max, 16);
 });
 
@@ -274,12 +274,12 @@ test("reconcile: riavvio senza perdere voci né avviarne due", () => {
   assert.equal(item("q2").status, "starting", "senza task e senza branch si ritenta con lo stesso id");
   assert.equal(item("q2").taskId, "t2");
   assert.equal(item("q3").status, "stopped");
-  assert.match(item("q3").reason, /branch yano\/t3 resta nel progetto/);
+  assert.match(item("q3").reason, /branch yano\/t3 stays in the project/);
   assert.equal(item("q4").status, "done");
   assert.equal(item("q5").status, "stopped");
   assert.match(item("q5").reason, /annullato/);
   assert.equal(item("q6").status, "stopped", "task bloccato: non si rilancia");
-  assert.match(item("q6").reason, /bloccato/);
+  assert.match(item("q6").reason, /away after[\s\S]*minutes without keyboard and mouse \(or locked screen\)|Telegram: on \(away after[\s\S]*min or locked screen\)|, screen locked|step[\s\S]*blocked:/);
   assert.equal(queue.reconcile(state, { taskOf: (id) => disk[id], branchOf: () => false }), false, "niente da cambiare la seconda volta");
   assert.equal(state.items.length, 6, "nessuna voce cancellata");
 });
@@ -291,7 +291,7 @@ test("reconcile: un task sparito ferma la voce", () => {
   queue.reconcile(state, { taskOf: () => undefined, branchOf: () => false });
   assert.equal(state.items[0].status, "stopped");
   assert.equal(state.items[0].recoverable, false, "task sparito: fermo definitivo");
-  assert.match(state.items[0].reason, /task t7 non trovato/);
+  assert.match(state.items[0].reason, /task t7 not found/);
 });
 
 test("un task da verificare libera la voce, il posto e il progetto: la coda va avanti (v29)", () => {
@@ -325,13 +325,13 @@ test("reconcile: la voce ferma dice cosa aspetta davvero", () => {
 
   queue.reconcile(state, { taskOf: () => task({ kind: "command", label: "[web1] comando A" }), branchOf: () => true });
   assert.equal(item.status, "stopped");
-  assert.equal(item.reason, "in attesa della tua autorizzazione: [web1] comando A");
+  assert.equal(item.reason, "waiting for your authorization: [web1] comando A");
 
   queue.reconcile(state, { taskOf: () => task({ kind: "credentials", label: "servono credenziali: API_KEY" }), branchOf: () => true });
-  assert.match(item.reason, /^in attesa delle credenziali: servono credenziali: API_KEY/);
+  assert.match(item.reason, /waiting for credentials: servono credenziali: API_KEY/);
 
   queue.reconcile(state, { taskOf: () => task({ kind: "scan", label: "eccezioni alla scansione: 2 segnalazioni" }), branchOf: () => true });
-  assert.match(item.reason, /^in attesa della tua decisione sulle eccezioni alla scansione: eccezioni alla scansione/);
+  assert.match(item.reason, /waiting for your decision on the scan exceptions: eccezioni alla scans/);
 });
 
 test("reconcile: il fermo per blocco è temporaneo e segue il task", () => {
@@ -345,7 +345,7 @@ test("reconcile: il fermo per blocco è temporaneo e segue il task", () => {
   assert.equal(queue.reconcile(state, { taskOf: () => blocked, branchOf: () => true }), true);
   assert.equal(item.status, "stopped");
   assert.equal(item.recoverable, true, "il fermo per blocco non è definitivo");
-  assert.match(item.reason, /bloccato/);
+  assert.match(item.reason, /away after[\s\S]*minutes without keyboard and mouse \(or locked screen\)|Telegram: on \(away after[\s\S]*min or locked screen\)|, screen locked|step[\s\S]*blocked:/);
 
   // Il task viene ripreso: la voce segue il task, non resta ferma.
   assert.equal(queue.reconcile(state, { taskOf: () => running, branchOf: () => true }), true);
@@ -382,7 +382,7 @@ test("reconcile: annullamento e scomparsa chiudono il fermo per sempre", () => {
   queue.reconcile(state, { taskOf: () => undefined, branchOf: () => true });
   assert.equal(item.status, "stopped");
   assert.equal(item.recoverable, false, "task sparito: fermo definitivo");
-  assert.match(item.reason, /non trovato/);
+  assert.match(item.reason, /not found/);
 });
 
 test("refresh: il dipendente di una voce bloccata si sblocca da solo", () => {
@@ -463,7 +463,7 @@ test("idleWaiting: solo voci che aspettano te, quando non gira niente", () => {
   state.items[1].status = "pending";
   queue.remove(state, "q2");
   queue.remove(state, "q1");
-  assert.deepEqual(queue.idleWaiting(state, []), [], "coda vuota");
+  assert.deepEqual(queue.idleWaiting(state, []), [], "empty queue");
 });
 
 test("notifiedIdle: scritto da add, letto anche da un file vecchio senza il campo", () => {
@@ -533,7 +533,7 @@ test("divisione: una voce fermata e sostituita (replaces) non ferma a cascata ch
   Object.assign(st("q5"), { status: "done" });
   queue.refresh(state);
   assert.equal(st("q2").status, "pending", "pezzi finiti: parte");
-  assert.throws(() => queue.add(state, { ...base, replaces: "q99" }), /sconosciuta/);
+  assert.throws(() => queue.add(state, { ...base, replaces: "q99" }), /unknown/);
 });
 
 test("rewire: ricollega una voce ferma; idleStalled la segnala solo con niente in corso", () => {
@@ -550,9 +550,9 @@ test("rewire: ricollega una voce ferma; idleStalled la segnala solo con niente i
   const item = queue.rewire(state, "q2", ["q3"]);
   assert.equal(item.status, "pending");
   assert.deepEqual(queue.idleStalled(state, []), []);
-  assert.throws(() => queue.rewire(state, "q2", ["q2"]), /se stessa/);
-  assert.throws(() => queue.rewire(state, "q2", ["q77"]), /sconosciuto/);
-  assert.throws(() => queue.rewire(state, "q3", []), /già partita/);
+  assert.throws(() => queue.rewire(state, "q2", ["q2"]), /an entry cannot wait for itself/);
+  assert.throws(() => queue.rewire(state, "q2", ["q77"]), /unknown/);
+  assert.throws(() => queue.rewire(state, "q3", []), /already started/);
 });
 
 test("task diviso (replacedBy): la voce segue i pezzi, finisce quando finiscono tutti", () => {
@@ -590,7 +590,7 @@ test("pick t165: overlap atteso con wait blocca prima del piano; start-and-revie
   assert.deepEqual(queue.pick(two, [], { ...limWait, overlapPolicy: "start-and-review" }).map((i) => i.id), ["q1", "q2"], "start-and-review: entrambi partono");
   const ask = { ...limWait, overlapPolicy: "ask" };
   assert.deepEqual(queue.pick(two, [], ask).map((i) => i.id), ["q1"], "ask senza ok: secondo fermo in pick");
-  assert.equal(queue.whyWaiting(two.items[1], [{ taskId: "t1", root: app, paths: ["src/a.mjs"] }], ask).reason, "sovrapposizione: serve il tuo ok");
+  assert.equal(queue.whyWaiting(two.items[1], [{ taskId: "t1", root: app, paths: ["src/a.mjs"] }], ask).reason, "overlap: needs your ok");
   queue.release(two, "q2");
   assert.deepEqual(queue.pick(two, [], ask).map((i) => i.id), ["q1", "q2"], "dopo yano queue start (release) il secondo parte");
   const cap2 = queue.empty();
@@ -621,7 +621,7 @@ test("pick t165: overlap vs occupante vivo/paused in whyWaiting e listing", () =
   assert.deepEqual(queue.pick(state, paused, limWait).map((i) => i.id), [], "occupante paused sui touched: conta");
   assert.equal(queue.whyWaiting(state.items[0], paused, limWait).reason, "sovrapposizione");
   const line = queue.listing([{ ...state.items[0], waiting: queue.whyWaiting(state.items[0], live, limWait) }]).lines[0];
-  assert.match(line, /fermo: sovrapposizione con t1 \(src\/a\.mjs\)/, "listing mostra chi e file");
+  assert.match(line, /waiting: sovrapposizione with t1 \(src\/a\.mjs\)/, "listing mostra chi e file");
 });
 
 test("pick t146: tetti globale e stesso progetto; la sovrapposizione non si guarda qui (D4)", () => {

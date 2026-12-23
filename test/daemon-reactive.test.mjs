@@ -173,7 +173,7 @@ after(async () => {
 });
 
 test("(d) la sezione critica della coda rifiuta una funzione asincrona", async () => {
-  await assert.rejects(daemon.withQueue(() => Promise.resolve({ changed: false })), /sezione critica della coda asincrona/);
+  await assert.rejects(daemon.withQueue(() => Promise.resolve({ changed: false })), /critical section of the queue is asynchronous: no await inside/);
   // Una transazione sincrona passa e salva solo quando lo dice.
   const before = items().length;
   await daemon.withQueue((state) => ({ changed: false, value: state.items.length }));

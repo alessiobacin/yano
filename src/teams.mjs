@@ -283,10 +283,10 @@ export function describe(pkg) {
   for (const a of Object.values(team.agents)) for (const [n, m] of Object.entries(a.mcp ?? {})) mcp.set(n, m.url ?? [m.command, ...(m.args ?? [])].join(" "));
   return [
     `${team.name}: ${team.description}`,
-    `  agenti: ${Object.entries(team.agents).map(([r, a]) => `${r} (${a.model ? a.model : `livello ${a.level ?? "inferito"}`})`).join(", ")}`,
-    `  pacchetti nel container: ${describeDeps(team.dependencies)}`,
-    `  server MCP: ${[...mcp].map(([n, c]) => `${n} → ${c}`).join("; ") || "nessuno"}`,
-    `  variabili: ${(team.variables ?? []).map((v) => `${v.name}${v.required ? " (necessaria)" : ""}`).join(", ") || "nessuna"}`,
+    `  agents: ${Object.entries(team.agents).map(([r, a]) => `${r} (${a.model ? a.model : `level ${a.level ?? "inferred"}`})`).join(", ")}`,
+    `  packages in the container: ${describeDeps(team.dependencies)}`,
+    `  MCP servers: ${[...mcp].map(([n, c]) => `${n} → ${c}`).join("; ") || "none"}`,
+    `  variables: ${(team.variables ?? []).map((v) => `${v.name}${v.required ? " (required)" : ""}`).join(", ") || "none"}`,
   ].join("\n");
 }
 
@@ -296,11 +296,11 @@ export function describeAgent(pkg) {
   for (const [n, m] of Object.entries(pkg.agent?.mcp ?? {})) mcp.set(n, m.url ?? [m.command, ...(m.args ?? [])].join(" "));
   return [
     `${pkg.role}: ${pkg.description ?? ""}`,
-    `  modello: ${pkg.agent?.model ?? `livello ${pkg.agent?.level ?? "inferito"}`}`,
-    `  pacchetti nel container: ${describeDeps(pkg.dependencies)}`,
-    `  server MCP: ${[...mcp].map(([n, c]) => `${n} → ${c}`).join("; ") || "nessuno"}`,
-    `  variabili: ${(pkg.variables ?? []).map((v) => v.name).join(", ") || "nessuna"}`,
-    `  estensioni: ${(pkg.extensions ?? []).join(", ") || "nessuna"}`,
+    `  model: ${pkg.agent?.model ?? `level ${pkg.agent?.level ?? "inferred"}`}`,
+    `  packages in the container: ${describeDeps(pkg.dependencies)}`,
+    `  MCP servers: ${[...mcp].map(([n, c]) => `${n} → ${c}`).join("; ") || "none"}`,
+    `  variables: ${(pkg.variables ?? []).map((v) => v.name).join(", ") || "none"}`,
+    `  extensions: ${(pkg.extensions ?? []).join(", ") || "none"}`,
   ].join("\n");
 }
 

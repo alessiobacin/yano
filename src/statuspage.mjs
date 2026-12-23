@@ -77,7 +77,7 @@ const duration = (ms) => {
 const usageLine = (u) => `${formatTokens(u.input)} in / ${formatTokens(u.output)} out · ${u.inferences} chiamate`;
 
 function waitingList(waiting) {
-  if (!waiting.length) return `<p class="empty">niente in attesa</p>`;
+  if (!waiting.length) return `<p class="empty">nothing waiting</p>`;
   return `<ul class="waiting">${waiting.map((w) => `<li class="waiting ${esc(w.kind)}">
         <span class="kind">${esc(KIND_LABEL[w.kind] ?? w.kind)}</span>
         <span class="who">${esc(w.task ?? w.queue)}</span>

@@ -61,7 +61,7 @@ const text = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
 /** Operazioni di una descrizione OpenAPI. `secret` è il segreto api della cassaforte che le serve. */
 export function operationsFrom(spec, secret) {
   if (!spec || typeof spec !== "object" || !spec.paths || typeof spec.openapi !== "string" || !spec.openapi.startsWith("3.")) {
-    throw new Error("serve una descrizione OpenAPI 3.x in JSON (campo openapi e paths)");
+    throw new Error("an OpenAPI 3.x description in JSON is required (openapi and paths fields)");
   }
   const ops = [];
   const used = new Set();
@@ -185,23 +185,23 @@ export function buildRequest(o, args = {}) {
   if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("args deve essere un oggetto");
   const known = new Set([...o.params.map((p) => p.arg), ...(o.hasBody ? ["body"] : [])]);
   const stray = Object.keys(args).filter((k) => !known.has(k));
-  if (stray.length) throw new Error(`argomenti sconosciuti per ${o.id}: ${stray.join(", ")} (ammessi: ${[...known].join(", ") || "nessuno"})`);
+  if (stray.length) throw new Error(`unknown arguments for ${o.id}: ${stray.join(", ")} (allowed: ${[...known].join(", ") || "none"})`);
   const missing = o.params.filter((p) => p.required && args[p.arg] === undefined).map((p) => p.arg);
   if (o.hasBody && o.bodyRequired && args.body === undefined) missing.push("body");
-  if (missing.length) throw new Error(`mancano gli argomenti obbligatori di ${o.id}: ${missing.join(", ")}`);
+  if (missing.length) throw new Error(`missing required arguments of ${o.id}: ${missing.join(", ")}`);
   const query = {};
   let route = o.path;
   for (const p of o.params) {
     const v = args[p.arg];
     if (v === undefined) continue;
-    if (!checkType(p.schema, v)) throw new Error(`${p.arg}: atteso ${compact(p.schema)}`);
+    if (!checkType(p.schema, v)) throw new Error(`${p.arg}: expected ${compact(p.schema)}`);
     const s = Array.isArray(v) ? v.join(",") : String(v);
     if (p.in === "path") {
-      if (s === "" || s === "." || s === "..") throw new Error(`${p.arg}: valore non ammesso nel percorso`);
+      if (s === "" || s === "." || s === "..") throw new Error(`${p.arg}: value not allowed in the path`);
       route = route.replace(`{${p.name}}`, encodeURIComponent(s));
     } else query[p.name] = s;
   }
-  if (/\{[^}]+\}/.test(route)) throw new Error(`percorso con parametri non risolti: ${route}`);
+  if (/\{[^}]+\}/.test(route)) throw new Error(`path with unresolved parameters: ${route}`);
   const req = { method: o.method, path: route, query, headers: { accept: "application/json" } };
   if (o.hasBody && args.body !== undefined) {
     req.body = typeof args.body === "string" ? args.body : JSON.stringify(args.body);

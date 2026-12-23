@@ -27,7 +27,7 @@ export function effectiveLevels(levels, up, rules = () => [], fit = null) {
 }
 
 function degraded(levels, live, rules, fit) {
-  const text = (lv) => [["orchestrator", lv.orchestrator], ["manager", lv.manager], ["advisor", lv.advisor ?? "(spento)"]];
+  const text = (lv) => [["orchestrator", lv.orchestrator], ["manager", lv.manager], ["advisor", lv.advisor ?? "(off)"]];
   const swapsOf = (lv) => [...text(lv).filter(([k, v]) => v !== levels[k]).map(([k, v]) => ({ level: k, from: levels[k], to: v })),
     ...lv.workers.map((w, i) => ({ level: `workers[${i}]`, from: levels.workers?.[i], to: w })).filter((s) => s.from !== s.to)];
   if (live.length === 1) {
@@ -52,7 +52,7 @@ function full(levels, up, rules, fit) {
   const down = slots.filter((s) => !up(get(levels, s)));
   if (!down.length) return { levels, swaps: [], mode: null, error: null };
   const pool = candidates(levels).filter(up);
-  if (!pool.length) return { levels, swaps: [], error: "nessun modello dei livelli risponde" };
+  if (!pool.length) return { levels, swaps: [], error: "no model of the levels answers" };
   // Si cambiano prima solo i posti giù; se le regole non passano si permette di cambiare un posto in
   // più (es. advisor che coinciderebbe con il nuovo controllore), poi due. Vince il minor numero di cambi.
   const found = [];
@@ -76,7 +76,7 @@ function full(levels, up, rules, fit) {
       return { ...found[0], options: found.slice(0, 4) };
     }
   }
-  return { levels, swaps: [], error: `nessuna sostituzione rispetta le regole (giù: ${down.map((s) => get(levels, s)).join(", ")})` };
+  return { levels, swaps: [], error: `no substitution respects the rules (down: ${down.map((s) => get(levels, s)).join(", ")})` };
 }
 
 function* combos(list, n, start = 0, acc = []) {

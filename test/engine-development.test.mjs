@@ -40,7 +40,7 @@ test("skip: rifiutato quando lascia zero passi di sviluppo", () => {
   const proofs = (task, skip) => task.playbook.steps.filter((x) => !x.type && x.kind !== "gate" && !x.allowSkip && task.steps[x.id] && !skip.includes(x.id)).map((x) => ({ step: x.id, command: "node --test test/a.test.mjs", expected: "exit 0: i test passano" }));
   const r = engine.submit(be, "cto", { assignmentId: a.id, verdict: "done", summary: "piano", models: ["m1"], paths: ["src/"], frontend: "nessuna", skip: ["backend"], tests: proofs(be, ["backend"]) });
   assert.equal(r.ok, false);
-  assert.match(r.error, /almeno un passo di sviluppo/);
+  assert.match(r.error, /after the skips at least one development step must stay active/);
   // Con due passi di sviluppo saltarne uno resta valido.
   const ui = start("medio", false);
   const b = ui.assignments.cto;

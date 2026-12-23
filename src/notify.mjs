@@ -41,7 +41,7 @@ export async function telegram(token, method, body, { fetcher = fetch, timeoutMs
   } catch (err) {
     const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
     const code = err?.cause?.code ?? err?.name ?? "sconosciuto";
-    throw telegramError(method, timedOut ? `timeout dopo ${Math.round(timeoutMs / 1000)}s` : `rete: ${code}`, token, { code });
+    throw telegramError(method, timedOut ? `timeout after ${Math.round(timeoutMs / 1000)}s` : `rete: ${code}`, token, { code });
   }
   const data = await r.json().catch(() => ({}));
   if (data.ok) return data.result;
@@ -55,7 +55,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function send(text, { config = readConfig, fetcher, baseUrl, pause = sleep } = {}) {
   const current = config();
-  if (!current) throw new Error("Telegram non configurato (yano telegram setup)");
+  if (!current) throw new Error("Telegram not configured (yano telegram setup)");
   // Telegram taglia a 4096 caratteri: splitText spezza senza perdere niente e senza tetto complessivo.
   for (const block of splitText(text)) {
     for (let attempt = 1; ; attempt++) {
@@ -114,7 +114,7 @@ export function createOutageLog(log, now = Date.now) {
       if (since === null) return;
       const ms = now() - since;
       since = null;
-      log(`telegram: di nuovo raggiungibile dopo ${Math.round(ms / 1000)}s`);
+      log(`telegram: reachable again after ${Math.round(ms / 1000)}s`);
     },
   };
 }

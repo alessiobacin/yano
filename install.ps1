@@ -22,12 +22,12 @@ function ShowDocker($required, $text) {
     else { Write-Host "  ! docker : manca o il demone non risponde, facoltativo — $text" }
 }
 function NotApplicable($id) { Write-Host "  ✓ $id  non applicabile" }
-function Unsupported($why) { Write-Host ""; Write-Host "sistema non supportato: $why"; exit 1 }
+function Unsupported($why) { Write-Host ""; Write-Host "unsupported system: $why"; exit 1 }
 
 $build = [Environment]::OSVersion.Version.Build
 $version = if ($build -ge 22000) { "11" } else { "10" }
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "AMD64") { "x64" } else { $env:PROCESSOR_ARCHITECTURE }
-if ($arch -ne "x64") { Unsupported "herdr pubblica solo windows-x86_64 e pi-bolt solo win32-x64: Windows ARM non ha una build verificata" }
+if ($arch -ne "x64") { Unsupported "herdr publishes only windows-x86_64 and pi-bolt only win32-x64: Windows ARM has no verified build" }
 
 Write-Host ""
 Write-Host "Windows $version · x64 · windows-x64"

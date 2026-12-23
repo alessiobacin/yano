@@ -62,7 +62,7 @@ test("inventario: un costrutto non riconosciuto ⇒ incompleto, hash null", () =
   assert.equal(inv.hash, null);
   assert.ok(inv.unrecognized.length >= 1);
   assert.match(inv.unrecognized[0].source, /^src\/bad\.mjs:\d+$/);
-  assert.match(inv.unrecognized[0].reason, /percorso letterale/);
+  assert.match(inv.unrecognized[0].reason, /route[\s\S]*without a literal path/);
 });
 
 test("inventario: le esclusioni dichiarate contano e tolgono dal perimetro", () => {
@@ -76,5 +76,5 @@ test("inventario: le esclusioni dichiarate contano e tolgono dal perimetro", () 
 test("inventario: un percorso che non è un progetto è un errore", () => {
   const dir = path.join(tmp, "vuoto");
   fs.mkdirSync(dir, { recursive: true });
-  assert.throws(() => inventory(dir), /non è un progetto \(manca package\.json\)/);
+  assert.throws(() => inventory(dir), /is not a project \(package\.json is missing\)/);
 });

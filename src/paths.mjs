@@ -22,7 +22,7 @@ export function canonical(raw) {
 // Duplicati tolti e ordine fisso: due giri danno lo stesso insieme, e il confronto è riproducibile.
 export function normalizeMany(list) {
   if (!Array.isArray(list) || list.length === 0) throw new Error(NO_DECLARATION);
-  if (list.length > MAX_PATHS) throw new Error(`paths non valido: ${list.length} voci (massimo ${MAX_PATHS})`);
+  if (list.length > MAX_PATHS) throw new Error(`invalid paths: ${list.length} entries (maximum ${MAX_PATHS})`);
   const out = new Set();
   for (const raw of list) {
     const rawText = String(raw ?? "").trim();

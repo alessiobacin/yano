@@ -114,7 +114,7 @@ test("apply: solo lo snapshot del task, una voce di diario per ruolo e il marker
   const entry = t.history.filter((h) => h.type === "models");
   assert.equal(entry.length, 1);
   assert.equal(entry[0].role, "reviewer");
-  assert.match(entry[0].text, /reviewer: opencode-go:muse-spark-1.3-contributor -> group:kimi-k3.1-pro \(solo questo task, richiesto da coordinatore\)/);
+  assert.match(entry[0].text, /reviewer: opencode-go:muse-spark-1.3-contributor -> group:kimi-k3.1-pro \(this task only, asked by coordinatore\)/);
   assert.deepEqual({ model: t.pendingModels.reviewer.model, step: t.pendingModels.reviewer.step, by: t.pendingModels.reviewer.by }, { model: KIMI, step: "backend", by: "coordinatore" });
   assert.deepEqual(t.steps.backend.authorModels, [MUSE, DEEP], "la storia degli autori non si riscrive");
 });
@@ -142,10 +142,10 @@ test("#9: un autore solo fuori dai checks del ruolo è rifiutato da entrambe le 
   const t = fixture({ mergeAuthors: [MUSE, ALTRO] });
   const perRole = engine.modelTaskCheck(t, { role: "reviewer", model: ALTRO, managers: MANAGERS });
   assert.equal(perRole.ok, false);
-  assert.match(perRole.error, /ha lavorato in questo task \(merge\)/);
+  assert.match(perRole.error, /has worked on this task \(merge\)/);
   const bulk = engine.modelTaskCheck(t, { model: ALTRO, managers: MANAGERS });
   assert.equal(bulk.ok, false);
-  assert.match(bulk.error, /ha lavorato in questo task \(merge\)/);
+  assert.match(bulk.error, /has worked on this task \(merge\)/);
   const r = engine.modelTaskReport(t, { managers: MANAGERS, served: [KIMI, ALTRO] });
   assert.deepEqual(r.candidates.map((c) => c.model), [KIMI], "l'autore fuori dai checks non è candidato");
   // Nessuna scrittura in nessuna delle due forme.
@@ -157,23 +157,23 @@ test("#9: un autore solo fuori dai checks del ruolo è rifiutato da entrambe le 
 
 test("errori di §C.1: stato, ruolo non di controllo, ruolo senza conflitto, nessun conflitto, :free su manager", () => {
   const t = fixture();
-  assert.match(engine.modelTaskCheck({ ...t, status: "review_pending" }, { model: KIMI, managers: MANAGERS }).error, /il task t59 non è in corso \(stato: review_pending\)/);
-  assert.match(engine.modelTaskCheck(t, { role: "frontend", model: KIMI, managers: MANAGERS }).error, /ruolo non di controllo: frontend \(controllori: cto, reviewer, qa, security, backend\)/);
-  assert.match(engine.modelTaskCheck(t, { role: "backend", model: ALTRO, managers: MANAGERS }).error, /ruolo backend non è in conflitto su t59: niente da cambiare/);
+  assert.match(engine.modelTaskCheck({ ...t, status: "review_pending" }, { model: KIMI, managers: MANAGERS }).error, /task t59 is not running \(status: review_pending\)/);
+  assert.match(engine.modelTaskCheck(t, { role: "frontend", model: KIMI, managers: MANAGERS }).error, /not a checking role: frontend \(reviewers: cto, reviewer, qa, security, backend\)/);
+  assert.match(engine.modelTaskCheck(t, { role: "backend", model: ALTRO, managers: MANAGERS }).error, /role backend is not in conflict on t59: nothing to change/);
 
   const libero = fixture({ planAuthors: [KIMI] }); // solo cto è in conflitto
-  assert.deepEqual(engine.modelTaskCheck(libero, { role: "cto", model: FREE, managers: MANAGERS }), { ok: false, error: `il modello ${FREE} è gratuito: orchestratore, manager e advisor vogliono un modello più capace` });
+  assert.deepEqual(engine.modelTaskCheck(libero, { role: "cto", model: FREE, managers: MANAGERS }), { ok: false, error: `model ${FREE} is free: orchestrator, manager and advisor need a more capable model` });
 
   const senza = fixture({ planAuthors: [ALTRO], backendAdvisors: [] });
   senza.models.agents = { ...senza.models.agents, reviewer: KIMI, qa: KIMI, security: KIMI };
-  assert.match(engine.modelTaskCheck(senza, { model: ALTRO, managers: MANAGERS }).error, /nessun controllo in conflitto su t59: niente da cambiare/);
+  assert.match(engine.modelTaskCheck(senza, { model: ALTRO, managers: MANAGERS }).error, /no check in conflict on t59: nothing to change/);
 });
 
 test("#12: dopo il cambio un controllo resterebbe non indipendente (advisor nella storia)", () => {
   const t = fixture({ backendAdvisors: [KIMI] });
   const check = engine.modelTaskCheck(t, { role: "reviewer", model: KIMI, managers: MANAGERS });
   assert.equal(check.ok, false);
-  assert.match(check.error, /^controllo non indipendente: reviewer userebbe group:kimi-k3.1-pro/);
+  assert.match(check.error, /^check not independent: reviewer would use group:kimi-k3.1-pro/);
   // Per il capo del team l'advisor non conta, come in `independent()`.
   const r = engine.modelTaskReport(t, { managers: MANAGERS, served: [KIMI, ALTRO] });
   assert.deepEqual(r.candidates.find((c) => c.model === KIMI).per, ["cto", "backend"]);
@@ -185,7 +185,7 @@ test("fixture merge (§B.3): il bulk è rifiutato atomicamente, la forma per ruo
   assert.deepEqual(control(r, "backend").conflicts, [DEEP]);
   const bulk = engine.modelTaskCheck(t, { model: KIMI, managers: MANAGERS });
   assert.equal(bulk.ok, false);
-  assert.match(bulk.error, /il cambio romperebbe il controllo incrociato/);
+  assert.match(bulk.error, /the change would break the cross-check:|the change would break the cross check:/);
   assert.equal(t.models.agents.reviewer, MUSE);
   assert.equal(t.pendingModels, undefined);
   assert.deepEqual(engine.modelTaskCheck(t, { role: "backend", model: ALTRO, managers: MANAGERS }), { ok: true, roles: ["backend"] });
@@ -211,7 +211,7 @@ test("messaggio del blocco: indica il comando per questo task, non solo `yano mo
 
 test("nessun candidato indipendente: errore di §C.1 #10 senza scritture", () => {
   const t = fixture();
-  assert.throws(() => engine.modelTaskReport(t, { managers: MANAGERS, served: [MUSE, DEEP] }), /nessun modello indipendente fra quelli serviti: 2 modelli nella storia degli autori/);
+  assert.throws(() => engine.modelTaskReport(t, { managers: MANAGERS, served: [MUSE, DEEP] }), /no independent model among those served: 2 models in the history of the authors/);
   assert.equal(t.pendingModels, undefined);
 });
 
@@ -231,7 +231,7 @@ test("blockqa (lavoro independent, non un controllo): il retry riprende il lavor
   t.steps.blockqa.blockReason = `controllo non indipendente: chi controlla ha usato [${MUSE}], chi ha lavorato [${DEEP}]. Cambia modello con "yano model set" e poi riprendi il task.`;
   t.history = [{ at: new Date().toISOString(), type: "blocked", step: "blockqa", text: t.steps.blockqa.blockReason }];
   // qa non è un ruolo di controllo: nessuna eccezione implicita lo rende tale.
-  assert.match(engine.modelTaskCheck(t, { role: "qa", model: KIMI, managers: MANAGERS }).error, /ruolo non di controllo: qa/);
+  assert.match(engine.modelTaskCheck(t, { role: "qa", model: KIMI, managers: MANAGERS }).error, /not a checking role: qa/);
   const r = engine.retry(t);
   assert.ok(r.ok, r.error);
   assert.ok(["queued", "working"].includes(t.steps.blockqa.status), `come su main: il lavoro si rimette in coda, non al controllo: ${t.steps.blockqa.status}`);
@@ -309,7 +309,7 @@ test("failover: se non c'è nessun modello a pagamento diverso da quello caduto,
   const before = JSON.stringify(t.models);
   const r = engine.failoverTask(t, NEMO, [FREE]);
   assert.equal(r.ok, false);
-  assert.match(r.error, /nessun sostituto valido/);
+  assert.match(r.error, /no valid replacement for/);
   assert.equal(JSON.stringify(t.models), before);
   assert.equal(t.pendingModels, undefined);
 });

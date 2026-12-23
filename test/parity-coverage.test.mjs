@@ -20,13 +20,13 @@ test("copertura: coverage.json validato al congelamento (mancante, extra, probe 
   ];
   const map = { "api:POST /api/ordini": "http:ordini", "page:/app/prezzi/page.tsx": "test:prezzi", "db:table:orders": "db:orders" };
   const ok = validateCoverage({ map, probes, inventoryIds: Object.keys(map), suiteIds: ["prezzi"] });
-  assert.ok(ok.errors.some((e) => /non è riferita da nessuna voce/.test(e)), ok.errors.join("\n"));
+  assert.ok(ok.errors.some((e) => /is not referenced by any entry/.test(e)), ok.errors.join("\n"));
   const missing = validateCoverage({ map: { ...map, "api:GET /x": "http:ordini" }, probes, inventoryIds: [...Object.keys(map), "job:j"], suiteIds: ["prezzi"] });
   assert.ok(missing.errors.some((e) => /voci mancanti: job:j/.test(e)), missing.errors.join("\n"));
   const extra = validateCoverage({ map: { ...map, "env:Z": "test:prezzi" }, probes, inventoryIds: Object.keys(map), suiteIds: ["prezzi"] });
   assert.ok(extra.errors.some((e) => /voci in più: env:Z/.test(e)), extra.errors.join("\n"));
   const ghost = validateCoverage({ map: { ...map, "env:Z": "test:fantasma" }, probes, inventoryIds: [...Object.keys(map), "env:Z"], suiteIds: ["prezzi"] });
-  assert.ok(ghost.errors.some((e) => /non esiste/.test(e)), ghost.errors.join("\n"));
+  assert.ok(ghost.errors.some((e) => /does not exist/.test(e)), ghost.errors.join("\n"));
 });
 
 test("copertura: una voce è coperta solo se la prova gira su entrambi i lati", () => {
@@ -104,5 +104,5 @@ test("parità K13: il fix dell'utente vale per provenienza (user:true), qualunqu
 
 test("copertura: una normalize.drop invalida è un errore al congelamento", () => {
   const r = validateCoverage({ map: {}, probes: [], inventoryIds: [], suiteIds: [], drop: ["("] });
-  assert.ok(r.errors.some((e) => /normalize.drop non valida/.test(e)), r.errors.join("; "));
+  assert.ok(r.errors.some((e) => /invalid normalize.drop/.test(e)), r.errors.join("; "));
 });

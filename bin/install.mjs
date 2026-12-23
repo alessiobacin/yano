@@ -25,7 +25,7 @@ const systemFromArgs = (args) => {
 
 const human = (out) => {
   console.log(report(out));
-  console.log(out.ok ? "\ntutto a posto: nessun pacchetto da installare" : `\nmanca: ${out.missingRequired.join(", ") || "niente di obbligatorio"}`);
+  console.log(out.ok ? "\nall good: nothing to install" : `\nmissing: ${out.missingRequired.join(", ") || "nothing required"}`);
   if (out.missingOptional.length) console.log(`facoltativi assenti: ${out.missingOptional.join(", ")}`);
 };
 

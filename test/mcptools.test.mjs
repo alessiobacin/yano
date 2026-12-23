@@ -11,7 +11,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "yano-mcptools-"));
 test("modalità: valori ammessi, default progressive, errore chiaro sul resto", () => {
   assert.equal(m.normalizeMode(undefined), "progressive");
   assert.equal(m.normalizeMode(" Code "), "code");
-  assert.throws(() => m.normalizeMode("tutto"), /modalità MCP sconosciuta/);
+  assert.throws(() => m.normalizeMode("tutto"), /unknown MCP mode: "tutto" \(classic, progressive, code\)/);
   assert.deepEqual(m.EXPOSURE, { classic: "direct", progressive: "deferred", code: "codemode" });
 });
 
@@ -77,7 +77,7 @@ test("shape: la modalità decide l'esposizione, il profilo nasconde e non avvia"
   assert.equal(s.docker.toolExposure.get_logs, "deferred");
   assert.equal(s.docker.toolExposure["*"], "hidden", "docker ha solo get_logs: il resto è nascosto");
   assert.equal(JSON.stringify(base), before, "la configurazione di partenza non si modifica");
-  assert.throws(() => m.shape(base, { mode: "x" }), /sconosciuta/);
+  assert.throws(() => m.shape(base, { mode: "x" }), /unknown/);
 });
 
 test("risultati: sotto il tetto niente; sopra, indicatore esplicito e integrale recuperabile", () => {
@@ -141,7 +141,7 @@ test("lancio degli agenti: la modalità e il profilo arrivano nell'ambiente di p
   const ruled = launch({ mcpPolicy: { allowedServers: ["github"], deniedTools: ["github.delete_*"], approvalRequired: ["github.merge_pull_request"] } });
   assert.deepEqual(Object.keys(JSON.parse(ruled.env.YANO_MCP)), ["github"], "docker non è consentito: non si avvia");
   assert.deepEqual(JSON.parse(ruled.env.YANO_MCP_POLICY), { allow: ["github.*"], deny: ["github.delete_*"], approve: ["github.merge_pull_request"] });
-  assert.throws(() => launch({ mcpMode: "tutto" }), /modalità MCP sconosciuta/, "una modalità sbagliata rifiuta il lancio");
+  assert.throws(() => launch({ mcpMode: "tutto" }), /unknown MCP mode/, "una modalità sbagliata rifiuta il lancio");
 });
 
 // Compatibilità con pi-bolt vero: si salta se non è installato (nessuna rete, nessun provider reale).

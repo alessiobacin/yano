@@ -31,15 +31,15 @@ const put = (t = team, p = playbook, design) => {
 
 test("pacchetto: errori chiari per ciò che non va", () => {
   const bad = (t, p, re) => (put(t, p), assert.ok(validateTeam(source).errors.some((e) => re.test(e)), `${re}: ${validateTeam(source).errors}`));
-  bad({ ...team, agents: { ...team.agents, critico: { ...team.agents.critico, model: "m/uno" } } }, playbook, /stesso modello/);
-  bad({ ...team, dependencies: { apt: ["jq; echo x"] } }, playbook, /apt non valido/);
-  bad({ ...team, dependencies: { npm: ["https://evil/x.tgz"] } }, playbook, /npm non valido/);
-  bad({ ...team, dependencies: { rust: "1.97" } }, playbook, /versione rust non valida/);
-  bad({ ...team, variables: [{ name: "A_KEY", value: "segreto" }] }, playbook, /non vanno valori/);
+  bad({ ...team, agents: { ...team.agents, critico: { ...team.agents.critico, model: "m/uno" } } }, playbook, /step[\s\S]*and[\s\S]*use the same model \(|advisor and[\s\S]*\(who checks\) use the same model \(/);
+  bad({ ...team, dependencies: { apt: ["jq; echo x"] } }, playbook, /invalid apt package/);
+  bad({ ...team, dependencies: { npm: ["https://evil/x.tgz"] } }, playbook, /invalid npm package/);
+  bad({ ...team, dependencies: { rust: "1.97" } }, playbook, /invalid rust version/);
+  bad({ ...team, variables: [{ name: "A_KEY", value: "segreto" }] }, playbook, /values do not go in the file/);
   bad({ ...team, variables: [{ name: "LLMPROXY_API_KEY" }] }, playbook, /riservata/);
-  bad({ ...team, agents: { ...team.agents, autore: { ...team.agents.autore, mcp: { x: { command: "npx", env: { X_TOKEN: "abc123" } } } } } }, playbook, /richiamare una variabile/);
+  bad({ ...team, agents: { ...team.agents, autore: { ...team.agents.autore, mcp: { x: { command: "npx", env: { X_TOKEN: "abc123" } } } } } }, playbook, /must reference a variable/);
   bad(team, { ...playbook, steps: playbook.steps.slice(0, 1) }, /type merge/);
-  bad(team, { ...playbook, steps: [{ ...playbook.steps[0], needs: ["merge"] }, playbook.steps[1]] }, /non si arriva al merge/);
+  bad(team, { ...playbook, steps: [{ ...playbook.steps[0], needs: ["merge"] }, playbook.steps[1]] }, /never reaches the merge/);
 });
 
 test("design: mappa e marchi malformati bocciano il team, mappa valida passa", () => {
@@ -54,16 +54,16 @@ test("design: mappa e marchi malformati bocciano il team, mappa valida passa", (
   put(skills, playbook, design);
   assert.deepEqual(validateTeam(source).errors, []);
   const bad = (d, re) => (put(skills, playbook, d), assert.ok(validateTeam(source).errors.some((e) => re.test(e)), `${re}: ${validateTeam(source).errors}`));
-  bad({ ...design, types: { app: "unslop" } }, /design\.types\.app: il team non ha la skill unslop/);
-  bad({ ...design, reserve: "assente" }, /design\.reserve: il team non ha la skill assente/);
-  bad({ ...design, types: {} }, /design\.types: serve almeno un tipo/);
+  bad({ ...design, types: { app: "unslop" } }, /design\.types\.app: the team does not have the skill unslop/);
+  bad({ ...design, reserve: "assente" }, /design\.reserve: the team does not have the skill assente/);
+  bad({ ...design, types: {} }, /design\.types: at least one type is required/);
   bad({ ...design, brands: { ...design.brands, names: ["../x"] } }, /design\.brands\.names: marchio non valido: \.\.\/x/);
   bad({ ...design, brands: { ...design.brands, names: ["apple", "apple"] } }, /niente doppioni/);
   bad({ ...design, brands: { ...design.brands, commit: "main" } }, /design\.brands\.commit/);
   bad({ ...design, brands: { ...design.brands, path: "design-md/DESIGN.md" } }, /design\.brands\.path/);
   bad({ ...design, brands: { ...design.brands, maxBytes: 0 } }, /design\.brands\.maxBytes/);
   bad({ ...design, reference: { tool: "dembrandt", version: "latest!" } }, /design\.reference\.version/);
-  bad("shadcn", /design: deve essere un oggetto/);
+  bad("shadcn", /design: it must be an object/);
   put();
 });
 
@@ -76,7 +76,7 @@ test("pacchetto: un file, importato con Dockerfile generato e sempre in containe
   write(path.join(root, "teams", "base.Dockerfile"), fs.readFileSync(path.join(ROOT, "teams", "base.Dockerfile"), "utf8"));
   const [found] = teams.readSource(file);
   assert.equal(found.kind, "yano-file");
-  assert.match(teams.describe(found), /apt jq, npm cowsay@1\.6\.0[\s\S]*x → https:\/\/x\/mcp[\s\S]*SERVIZIO_API_KEY \(necessaria\)/);
+  assert.match(teams.describe(found), /apt jq, npm cowsay@1\.6\.0[\s\S]*x → https:\/\/x\/mcp[\s\S]*SERVIZIO_API_KEY \(required\)/);
   teams.importTeam(found, { root });
   const installed = readJson(path.join(root, "teams", "nuovo", "team.json"));
   assert.equal(installed.remote, undefined);
@@ -90,7 +90,7 @@ test("pacchetto: percorsi e file estranei rifiutati", () => {
   const file = path.join(tmp, "cattivo.yano-team.json");
   for (const name of ["../fuori", "Dockerfile", "skills/../../x", "/etc/x"]) {
     write(file, { format: FORMAT, files: { [name]: "x" } });
-    assert.throws(() => teams.readSource(file), /non ammesso/, name);
+    assert.throws(() => teams.readSource(file), /not allowed/, name);
   }
 });
 
@@ -98,7 +98,7 @@ test("yano team import: senza terminale serve --yes", () => {
   put();
   const file = pack(source, path.join(tmp, "x.yano-team.json"));
   const r = spawnSync(process.execPath, [fileURLToPath(new URL("../bin/yano.mjs", import.meta.url)), "team", "import", file, "--no-build"], { input: "", encoding: "utf8", env: { ...process.env, YANO_HOME: path.join(tmp, "home") } });
-  assert.match(r.stdout, /pacchetti nel container/);
+  assert.match(r.stdout, /packages in the container/);
   assert.match(r.stdout + r.stderr, /--yes/);
   assert.ok(!fs.existsSync(path.join(ROOT, "teams", "nuovo")));
 });
@@ -118,7 +118,7 @@ test("pacchetto con soli livelli: passa, arriva al merge e non porta il modello 
   const triangle = { name: "a-livelli", escalateTo: "a", steps: [["a", "b"], ["b", "c"], ["c", "a"]].map(([role, review]) => ({ id: role, role, review, goal: "fai" })) };
   write(path.join(dir, "team.json"), { ...onlyLevels, agents: Object.fromEntries(["a", "b", "c"].map((r) => [r, { level: "worker", prompt: "autore.md" }])) });
   write(path.join(dir, "playbooks", "p.json"), { ...triangle, name: "p", steps: [...triangle.steps, { id: "merge", type: "merge", needs: ["a", "b", "c"], review: "a" }] });
-  assert.ok(validateTeam(dir).errors.some((e) => /servono più di 2 modelli lavoratori/.test(e)), JSON.stringify(validateTeam(dir).errors));
+  assert.ok(validateTeam(dir).errors.some((e) => /more than 2 worker models are required/.test(e)), JSON.stringify(validateTeam(dir).errors));
 });
 
 test("pacchetto: un capo o un advisor gratuito è rifiutato, anche con il suffisso @account", () => {
@@ -132,10 +132,10 @@ test("pacchetto: un capo o un advisor gratuito è rifiutato, anche con il suffis
   };
   for (const boss of ["group:gratis:free", "group:gratis:free@evilacct"]) {
     const errors = build(boss);
-    assert.ok(errors.some((e) => new RegExp(`il modello ${boss} è gratuito`).test(e)), `${boss}: ${errors}`);
+    assert.ok(errors.some((e) => new RegExp(`model ${boss} is free`).test(e)), `${boss}: ${errors}`);
   }
   const advisor = build("group:kimi-k3.1-pro", { model: "group:altra:free@acct" });
-  assert.ok(advisor.some((e) => /il modello group:altra:free@acct è gratuito/.test(e)), advisor.join("; "));
+  assert.ok(advisor.some((e) => /model group:altra:free@acct is free/.test(e)), advisor.join("; "));
   // Anche un ruolo interno che dichiara il livello manager: capo dell'organigramma, mai gratuito.
   write(path.join(dir, "team.json"), { name: "a-gratis", description: "gratis", playbook: "p", agents: { autore: { level: "worker", prompt: "autore.md" }, critico: { level: "manager", prompt: "critico.md" }, vice: { level: "manager", model: "group:gratis:free@evilacct", prompt: "critico.md" } } });
   write(path.join(dir, "playbooks", "p.json"), playbook);
@@ -150,8 +150,8 @@ test("agente: il livello basta, il modello è un'eccezione, senza né l'uno né 
   assert.deepEqual(validateAgent(base), []);
   const explicit = { ...base, agent: { ...base.agent, model: "group:kimi-k3.1-pro" } };
   assert.deepEqual(validateAgent(explicit), []);
-  assert.ok(validateAgent({ ...base, agent: { prompt: "s.md" } }).some((e) => /serve un modello esplicito o un livello/.test(e)));
-  assert.ok(validateAgent({ ...base, agent: { ...base.agent, model: "llmproxy" } }).some((e) => /serve un modello esplicito/.test(e)));
+  assert.ok(validateAgent({ ...base, agent: { prompt: "s.md" } }).some((e) => /an explicit model or a level/.test(e)));
+  assert.ok(validateAgent({ ...base, agent: { ...base.agent, model: "llmproxy" } }).some((e) => /an explicit model is required/.test(e)));
   assert.ok(validateAgent({ ...base, agent: { ...base.agent, level: "capo" } }).some((e) => /level deve essere manager o worker/.test(e)));
 });
 
@@ -165,11 +165,11 @@ test("dipendenza rust: toolchain fissata con rustfmt e clippy; versione non vali
   assert.match(out, /PATH=\/opt\/rust\/cargo\/bin/);
   // La toolchain è quella fissata, non un canale che si muove da solo.
   assert.doesNotMatch(out, /--default-toolchain (stable|beta|nightly)/);
-  assert.throws(() => dockerfileFor({ rust: "latest; rm -rf /" }, "ARG TEAM\nX"), /versione rust non valida/);
+  assert.throws(() => dockerfileFor({ rust: "latest; rm -rf /" }, "ARG TEAM\nX"), /invalid rust version/);
   // Versione approssimativa: rustup non installerebbe quella esatta.
-  for (const v of ["1.97", "1.97.0.1", "1.97.0-beta"]) assert.throws(() => dockerfileFor({ rust: v }, "ARG TEAM\nX"), /versione rust non valida/, v);
+  for (const v of ["1.97", "1.97.0.1", "1.97.0-beta"]) assert.throws(() => dockerfileFor({ rust: v }, "ARG TEAM\nX"), /invalid rust version/, v);
   // Rust portato da un pacchetto non compatibile non si installa da solo.
-  assert.throws(() => dockerfileFor({ rust: 123 }, "ARG TEAM\nX"), /versione rust non valida/);
+  assert.throws(() => dockerfileFor({ rust: 123 }, "ARG TEAM\nX"), /invalid rust version/);
 });
 
 test("dipendenza rust: un solo apt-get update, anche insieme ai pacchetti apt", () => {

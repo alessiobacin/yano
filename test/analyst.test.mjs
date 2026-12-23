@@ -109,8 +109,8 @@ test("spend e tetto di token: la spesa si azzera a cambio giorno, budget validat
   // Giorno nuovo: il contatore riparte.
   assert.equal(analyst.left(cfg, day(2026, 11, 30, 7, 0)), 120_000);
   assert.equal(analyst.setBudget({ caps: {} }, 50_000).tokensPerDay, 50_000);
-  assert.throws(() => analyst.setBudget({}, 10), /tetto di token non valido/);
-  assert.throws(() => analyst.setBudget({}, 99_000_000), /tetto di token non valido/);
+  assert.throws(() => analyst.setBudget({}, 10), /invalid token cap/);
+  assert.throws(() => analyst.setBudget({}, 99_000_000), /invalid token cap/);
 });
 
 test("validate: senza numeri misurati si scarta, tetti rispettati, novità separate", () => {
@@ -119,7 +119,7 @@ test("validate: senza numeri misurati si scarta, tetti rispettati, novità separ
   const out = analyst.validate({ proposals: [good, { title: "senza numeri" }], news: [{ title: "n1" }, { title: "n2" }, { title: "n3" }] }, caps, { readMeasure: () => ({ passed: true }) });
   assert.deepEqual(out.proposals.map((p) => p.title), ["a"]);
   assert.equal(out.dropped.length, 1);
-  assert.match(out.dropped[0].reason, /result.json misurato/);
+  assert.match(out.dropped[0].reason, /measured result.json/);
   assert.deepEqual(out.news.map((n) => n.title), ["n1", "n2"]);
   // Il file che non si legge non vale come prova.
   const bad = analyst.validate({ proposals: [good] }, caps, { readMeasure: () => null });
@@ -144,7 +144,7 @@ test("validate: la prova che non supera la soglia non è una proposta, si annota
   assert.deepEqual(out.proposals.map((p) => p.title), ["buona"], "sotto soglia non arriva all'utente");
   assert.deepEqual(out.failed.map((p) => p.title), ["sotto soglia"]);
   assert.equal(out.failed[0].numbers.variant.defects, 2, "il registro porta i numeri misurati, anche se scartata");
-  assert.match(out.failed[0].reason, /soglia/);
+  assert.match(out.failed[0].reason, /threshold/);
   const text = String(analyst.renderMessage({ day: "2026-11-28", cost: {}, proposals: out.proposals, news: [] }));
   assert.doesNotMatch(text, /sotto soglia/, "niente Telegram per la prova sotto soglia");
 });
@@ -193,11 +193,11 @@ test("validate: solo una prova registrata sotto experiments/ vale, e deve essere
   // Fuori da experiments/: un result.json altrui non è una prova.
   const out = analyst.validate({ proposals: [p([outside])] }, caps);
   assert.deepEqual(out.proposals, []);
-  assert.match(out.dropped[0].reason, /fuori da experiments/);
+  assert.match(out.dropped[0].reason, /outside experiments/);
   // Il file è sotto experiments/ ma dichiara un altro esperimento: non si prende in prestito.
   const borrowed = analyst.validate({ proposals: [p([other])] }, caps);
   assert.deepEqual(borrowed.proposals, []);
-  assert.match(borrowed.dropped[0].reason, /altro esperimento/);
+  assert.match(borrowed.dropped[0].reason, /another experiment/);
   // La prova propria passa e porta il percorso canonico.
   const ok = analyst.validate({ proposals: [p([own])] }, caps);
   assert.deepEqual(ok.proposals.map((x) => x.title), ["t"]);
@@ -216,8 +216,8 @@ test("esperimenti: id controllato, niente traversal fuori da experiments/", () =
 
 test("parseOutput: JSON anche dentro i blocchi di codice, JSON rotto è un errore", () => {
   assert.deepEqual(analyst.parseOutput('```json\n{"proposals":[]}\n```').proposals, []);
-  assert.throws(() => analyst.parseOutput("nessun json qui"), /risposta dell'analista non valida/);
-  assert.throws(() => analyst.parseOutput('{"proposals": [}'), /risposta dell'analista non valida/);
+  assert.throws(() => analyst.parseOutput("nessun json qui"), /invalid answer of the analyst/);
+  assert.throws(() => analyst.parseOutput('{"proposals": [}'), /invalid answer of the analyst/);
 });
 
 test("measured: result.json valido, mancante, passed:false", () => {
@@ -255,7 +255,7 @@ test("parseAnswer: accetta/rifiuta/rimanda, maiuscole, nota, testo normale", () 
 test("applyAnswer: id sconosciuto, già risposta, accetta/rifiuta/rimanda", () => {
   const reg = analyst.emptyRegistry();
   const item = analyst.addItem(reg, { title: "x", hypothesis: "y", status: "proposed" });
-  assert.throws(() => analyst.applyAnswer(reg, { id: "p9", action: "accept" }), /nessuna proposta p9: aperte p1/);
+  assert.throws(() => analyst.applyAnswer(reg, { id: "p9", action: "accept" }), /no proposal p9: open p1/);
   const accepted = analyst.applyAnswer(reg, { id: item.id, action: "accept" });
   assert.equal(accepted.item.status, "accepted");
   assert.throws(() => analyst.applyAnswer(reg, { id: item.id, action: "accept" }), /già accettata/);
@@ -263,14 +263,14 @@ test("applyAnswer: id sconosciuto, già risposta, accetta/rifiuta/rimanda", () =
   assert.equal(analyst.applyAnswer(reg, { id: second.id, action: "reject", note: "no" }).item.answer.note, "no");
   const third = analyst.addItem(reg, { title: "k", hypothesis: "j", status: "proposed" });
   assert.equal(analyst.applyAnswer(reg, { id: third.id, action: "postpone" }).item.status, "postponed");
-  assert.throws(() => analyst.transition(item, "proposed"), /transizione non ammessa: p1 accepted -> proposed/);
+  assert.throws(() => analyst.transition(item, "proposed"), /transition not allowed: p1 accepted -> proposed/);
 });
 
 test("applyAnswer: una novità non è una proposta, non si accetta e il registro non cambia", () => {
   const reg = analyst.emptyRegistry();
   const news = analyst.addItem(reg, { kind: "news", title: "un modello nuovo", status: "proposed" });
   const before = JSON.stringify(reg);
-  assert.throws(() => analyst.applyAnswer(reg, { id: news.id, action: "accept" }), /una novità non è una proposta accettabile/);
+  assert.throws(() => analyst.applyAnswer(reg, { id: news.id, action: "accept" }), /a novelty is not a proposal that can be accepted/);
   assert.equal(JSON.stringify(reg), before, "niente transizione, niente answeredAt, niente answer");
   assert.equal(news.status, "proposed");
   assert.equal(news.queueId, null);

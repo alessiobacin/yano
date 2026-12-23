@@ -129,7 +129,7 @@ function readPackage(project) {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (err) {
-    throw new Error(`package.json non leggibile: ${err.message}`);
+    throw new Error(`package.json not readable: ${err.message}`);
   }
 }
 
@@ -217,7 +217,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const orchFile = path.join(HOME, "run", "orchestrator.json");
   const save = (t) => {
     writeJson(path.join(dir, `${t.id}.json`), t);
-    try { diary.write(t); } catch (err) { log(`[${t.id}] diario non scritto: ${err.message}`); }
+    try { diary.write(t); } catch (err) { log(`[${t.id}] log not written: ${err.message}`); }
   };
   for (const task of tasks.values()) if (engine.migrateStartCommand(task)) save(task);
   // Prove pesanti una alla volta (t91): un solo semaforo per suite, stability, parity e QA visuale.
@@ -246,7 +246,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const remember = (task, list) => memory.remember(task, list, {
     save: () => save(task),
     onError: (reason) => {
-      const text = `memoria non scritta: ${reason}`;
+      const text = `memory not written: ${reason}`;
       log(`[${task.id}] ${text}`);
       (task.log ??= []).push({ at: new Date().toISOString(), text });
     },
@@ -268,7 +268,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       memory.breakerReset();
       await memory.flush(task, { save: () => save(task), onError: (reason) => {
-        const text = `memoria non scritta: ${reason}`;
+        const text = `memory not written: ${reason}`;
         log(`[${task.id}] ${text}`);
         (task.log ??= []).push({ at: new Date().toISOString(), text });
       } });
@@ -277,7 +277,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // YANO_MEMORY=off vale anche per i task già creati: la misura deve dirlo.
   for (const id of memory.alignMemory(tasks.values())) {
     save(tasks.get(id));
-    log(`memoria: spenta (YANO_MEMORY=off): ${id} non misura più la memoria`);
+    log(`memory: off (YANO_MEMORY=off): ${id} no longer measures the memory`);
   }
   const diaryFile = (task) => (task.root ? diary.fileFor(task) : undefined);
   const owned = (text) => text.replaceAll("{{owner}}", env.owner());
@@ -379,7 +379,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (a.kind !== "review" && task.memory?.enabled === true) {
       // Anche quando il motore potrebbe leggere la memoria, l'agente non può senza il suo token:
       // il brief lo dice invece di lasciarglielo scoprire dallo strumento.
-      if (!agentMemoryToken(task.team).token) mems = { unavailable: true, reason: "manca il token del team" };
+      if (!agentMemoryToken(task.team).token) mems = { unavailable: true, reason: "the team token is missing" };
       else {
         try { mems = await memory.recall(task, a); }
         catch { mems = { unavailable: true }; }
@@ -408,7 +408,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       task.steps[a.step].codemap = { files: files.length, tokens: Math.ceil(out.join("\n").length / 4) };
       return out;
     } catch (err) {
-      log(`[${task.id}] mappa del codice non costruita: ${err.message}`);
+      log(`[${task.id}] code map not built: ${err.message}`);
       return [];
     }
   };
@@ -466,7 +466,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         // Il marker è stato tolto sopra (e l'oggetto con lui se era l'ultimo): va ricreato, altrimenti TypeError e failover perso.
         (task.pendingModels ??= {})[role] = parked;
         save(task);
-        log(`[${task.id}] ${role} non riavviato col modello nuovo: ${err.message}`);
+        log(`[${task.id}] ${role} not restarted with the new model: ${err.message}`);
         return;
       }
     }
@@ -474,7 +474,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (a.kind !== "escalation") {
       const over = consumption.taskCapReason(task);
       if (over && !capGrant(task, a.id, over)) {
-        log(`[${task.id}] ${role} non lanciato: ${over}`);
+        log(`[${task.id}] ${role} not launched: ${over}`);
         await block(task, role, a, `tetto di consumo raggiunto: ${over}. Agente non lanciato.`, undefined, undefined, "cap");
         return;
       }
@@ -512,14 +512,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // vecchio leggerebbe team, playbook, prompt ed estensione del commit nuovo.
   const staleConfig = () => {
     const up = updateState();
-    if (up.phase === "pending") return "aggiornamento del motore in attesa di riavvio";
-    if (up.phase === "restarting") return "aggiornamento del motore in corso";
+    if (up.phase === "pending") return "engine update waiting for a restart";
+    if (up.phase === "restarting") return "engine update running";
     // Aggiornamento che non può partire (suite rossa, rollback): il lavoro NON si ferma. Si continua sul motore
     // che gira; l'aggiornamento si riprova da solo (unfreeze) e la suite rossa diventa un task di correzione.
     if (up.phase === "tests_failed" || up.phase === "broken") return null;
     let now = null;
     try { now = head(ROOT); } catch { return null; }
-    if (!sameRev(now, REV)) return `il codice su disco è ${shortRev(now)}, il motore gira su ${shortRev(REV)}`;
+    if (!sameRev(now, REV)) return `the code on disk is ${shortRev(now)}, the engine runs ${shortRev(REV)}`;
     return null;
   };
   const refuseStale = (id) => {
@@ -527,7 +527,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (!reason) return;
     // Solo gli agenti di un incarico sbloccano l'aggiornamento: l'orchestratore non deve da solo.
     if (id !== ORCH) postponedIds.add(id);
-    throw Object.assign(new Error(`${reason}: lancio di ${id} rimandato`), { postponed: true });
+    throw Object.assign(new Error(`${reason}: launch of ${id} postponed`), { postponed: true });
   };
   // "Incarico aperto": un task vivo con almeno un incarico. Un task bloccato non trattiene il riavvio.
   const working = () => [...tasks.values()].some((t) => t.status === "running" && Object.keys(t.assignments ?? {}).length > 0);
@@ -536,7 +536,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     log(`aggiornamento: ${state.phase} ${state.reason ?? ""}`);
     try { herdr.alert?.("yano: aggiornamento", text); } catch {}
     // Si aspetta la consegna: con il riavvio del motore l'avviso non deve restare in mezzo.
-    try { await notifier.raise("self-update", text); } catch (err) { log(`avviso non inviato: ${err.message}`); }
+    try { await notifier.raise("self-update", text); } catch (err) { log(`notice not sent: ${err.message}`); }
     const task = state.taskId ? tasks.get(state.taskId) : undefined;
     if (task) {
       task.log.push({ at: new Date().toISOString(), text });
@@ -573,7 +573,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     suite: (dir) => {
       const state = updateState();
       const task = state.taskId ? tasks.get(state.taskId) : undefined;
-      const onWait = task ? heavyWait(task, null, "suite") : () => log("aggiornamento in attesa del turno: suite");
+      const onWait = task ? heavyWait(task, null, "suite") : () => log("update waiting for its turn: suite");
       return heavy.run({ taskId: state.taskId ?? "self-update", step: null, kind: "suite", onWait }, () => rawUpdateSuite(dir));
     },
   };
@@ -623,8 +623,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       delete task.engineBusy;
       for (const [id, st] of Object.entries(task.steps ?? {})) {
         try {
-          if (st?.status === "scanning") { log(`[${task.id}] ripresa dopo riavvio: scansione ${id}`); save(task); await scanStep(task, id); }
-          else if (st?.status === "visual_qa") { log(`[${task.id}] ripresa dopo riavvio: QA visuale ${id}`); save(task); await visualStep(task, id); }
+          if (st?.status === "scanning") { log(`[${task.id}] resumed after restart: scan ${id}`); save(task); await scanStep(task, id); }
+          else if (st?.status === "visual_qa") { log(`[${task.id}] resumed after restart: visual QA ${id}`); save(task); await visualStep(task, id); }
         } catch (err) { log(`[${task.id}] ripresa ${id}: ${err.message}`); }
       }
       if (wasBusy) save(task);
@@ -640,7 +640,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const canEscalate = !!lead && task.playbook.steps.find((x) => x.id === id)?.role !== lead;
     if (kind === "cap" && canEscalate && (task.capEscalations ?? 0) < 2) {
       const key = `cap${task.capEscalations ?? 0}`;
-      if (task.models?.advisor && task.capAdvice?.key !== key) { void capAdvise(task, key, step.blockReason ?? "tetto di consumo raggiunto").catch((err) => log(`parere sul tetto: ${err.message}`)); return; }
+      if (task.models?.advisor && task.capAdvice?.key !== key) { void capAdvise(task, key, step.blockReason ?? "tetto di consumo raggiunto").catch((err) => log(`opinion on the cap: ${err.message}`)); return; }
       if (task.capAdvice?.key === key && task.capAdvice.verdict === "pending") return;
       task.capEscalations = (task.capEscalations ?? 0) + 1;
       save(task);
@@ -651,7 +651,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       st.orch = now;
       save(task);
       const why = step.blockReason ?? kind;
-      if (client.connected) await notifyOrch(task, { step: id, event: "task_stuck", reason: `passo ${id} fermo (${kind}): ${String(why).slice(0, 300)}. Il capo ha già deciso o non c'è. Decidi tu ora.` });
+      if (client.connected) await notifyOrch(task, { step: id, event: "task_stuck", reason: `step ${id} stopped (${kind}): ${String(why).slice(0, 300)}. The lead has already decided or is missing. Decide now.` });
     }
     const base = consumption.limits().taskTokens;
     if (st.orch && !st.owner && (now - st.orch > 120 * 60_000 || prorogheConcesse(task) >= base)) {
@@ -679,11 +679,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (!probe?.ok) continue;
       engine.applyModelTask(task, { roles: check.roles, model, by: "motore" });
       save(task);
-      log(`[${task.id}] controllo non indipendente: ${role} passa a ${model}`);
+      log(`[${task.id}] check not independent: ${role} moves to ${model}`);
       await apply(task, engine.retry(task, `controllore cambiato in ${model} per l'indipendenza`, { auto: true }));
       return;
     }
-    log(`[${task.id}] nessun controllore alternativo per ${role} fra i modelli serviti`);
+    log(`[${task.id}] no alternative reviewer for ${role} among the served models`);
     save(task);
   }
   async function stuckTick(now = Date.now()) {
@@ -706,7 +706,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           delete task.idleSince;
           const fx = engine.kick(task);
           save(task);
-          if (fx.length) { log(`[${task.id}] task fermo senza nessuno al lavoro: riparto i passi pronti`); try { await run(task, fx); } catch (err) { log(`[${task.id}] ripartenza: ${err.message}`); } }
+          if (fx.length) { log(`[${task.id}] stuck task with nobody working: restarting the ready steps`); try { await run(task, fx); } catch (err) { log(`[${task.id}] ripartenza: ${err.message}`); } }
         }
       } else if (task.idleSince) delete task.idleSince;
       const st = (task.stuck ??= { since: {}, retries: 0 });
@@ -724,14 +724,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       // Controllo non indipendente: il motore sceglie da solo un controllore servito che non ha lavorato né consigliato (niente attese a vuoto).
       for (const id of blocked.filter((i) => task.steps[i].blockedBy?.kind === "independence")) {
-        try { await autoFixIndependence(task, id, now); } catch (err) { log(`[${task.id}] controllore alternativo per ${id}: ${err.message}`); }
+        try { await autoFixIndependence(task, id, now); } catch (err) { log(`[${task.id}] alternative reviewer for ${id}: ${err.message}`); }
       }
       const waiting = blocked.filter((i) => !engine.HOLD_KINDS.has(task.steps[i].blockedBy?.kind));
       if (!waiting.length) continue;
       const oldest = Math.min(...waiting.map((id) => st.since[id]));
       const act = unfreezeApi.decideStuck({ blockedMs: now - oldest, retries: st.retries, orchestratorNotified: !!st.orch, ownerNotified: !!st.owner });
       if (!act) continue;
-      log(`[${task.id}] sblocco passo ${waiting.join(", ")}: ${act.type} — ${act.why}`);
+      log(`[${task.id}] unblocking step ${waiting.join(", ")}: ${act.type} — ${act.why}`);
       try {
         if (act.type === "retry") {
           st.retries += 1;
@@ -763,9 +763,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const marked = selfUpdateApi.mark(selfUpdateApi.load(), { taskId: task.id, from, commit, files, images: boxes.boxTeams().length > 0 });
       if (marked.phase !== "pending") return;
       selfUpdateApi.save(marked);
-      log(`aggiornamento: in attesa di riavvio dopo il merge di ${task.id} (${files.join(", ")})`);
+      log(`update: waiting for a restart after the merge of ${task.id} (${files.join(", ")})`);
     } catch (err) {
-      log(`aggiornamento non marcato: ${err.message}`);
+      log(`update not marked: ${err.message}`);
     }
   }
 
@@ -820,7 +820,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       return full === root || full.startsWith(`${root}${path.sep}`);
     };
     const bad = wanted.filter((rel) => typeof rel !== "string" || path.isAbsolute(rel) || !within(wt, rel) || !within(snap, rel));
-    if (bad.length) return { error: `suite: percorsi fuori dal progetto/snapshot: ${bad.slice(0, 5).join(", ")}` };
+    if (bad.length) return { error: `suite: paths outside the project/snapshot: ${bad.slice(0, 5).join(", ")}` };
     fs.rmSync(snap, { recursive: true, force: true });
     const realWt = fs.realpathSync(wt);
     const files = [];
@@ -829,7 +829,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (!fs.existsSync(src)) continue;
       // Anche un symlink dentro il progetto non deve portare fuori: si controlla il percorso reale.
       const realSrc = fs.realpathSync(src);
-      if (realSrc !== realWt && !realSrc.startsWith(`${realWt}${path.sep}`)) return { error: `suite: percorso che esce dal progetto: ${rel}` };
+      if (realSrc !== realWt && !realSrc.startsWith(`${realWt}${path.sep}`)) return { error: `suite: path leaving the project: ${rel}` };
       const dst = path.join(snap, rel);
       fs.mkdirSync(path.dirname(dst), { recursive: true });
       fs.copyFileSync(src, dst);
@@ -871,7 +871,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       delete task.engineBusy;
     }
     let r;
-    if (!a.ok || !b.ok) r = engine.stabilityResult(task, stepId, { ok: false, reason: a.error ?? b.error ?? "suite non eseguita" });
+    if (!a.ok || !b.ok) r = engine.stabilityResult(task, stepId, { ok: false, reason: a.error ?? b.error ?? "suite not run" });
     else if (JSON.stringify(a.results) !== JSON.stringify(b.results)) {
       const diff = a.results.find((x) => (b.results.find((y) => y.test === x.test)?.status ?? "missing") !== x.status);
       r = engine.stabilityResult(task, stepId, { ok: false, reason: `test instabile: ${diff?.test ?? "?"} (esito A ≠ B)` });
@@ -943,7 +943,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         // senza -> grant taskTokens sintetico L1. Mai extraTokens.
         const observed = Object.values(task.steps ?? {}).reduce((s, st) => s + consumption.weightedTokens(st.usage ?? {}), 0);
         const r = engine.grantTaskTokens(task, { tokens: e.tokens, by: e.by, why: e.reason, step: e.step, observed, config: limitsConfigSafe() });
-        if (!r.ok) log(`[${task.id}] proroga non concessa: ${r.error}`);
+        if (!r.ok) log(`[${task.id}] extension not granted: ${r.error}`);
         else if (r.effects?.length) await run(task, r.effects);
         save(task);
       } else if (e.type === "cancel") {
@@ -963,7 +963,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         await visualStep(task, e.step);
       } else if (e.type === "inventory") {
         save(task);
-        try { await inventoryStep(task, e.step); } catch (err) { await blockStep(task, e.step, `inventario non eseguito: ${err.message}`, "inventory"); }
+        try { await inventoryStep(task, e.step); } catch (err) { await blockStep(task, e.step, `inventory not run: ${err.message}`, "inventory"); }
       } else if (e.type === "prove") {
         save(task);
         try {
@@ -973,21 +973,21 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           const result = engine.proofResult(task, e.step, { report: r.reports.find((x) => x.step === e.step) });
           const requeued = !result.ok && result.error === "prova non conforme";
           await run(task, result.effects);
-          if (!result.ok && !requeued) await blockStep(task, e.step, `prova non riuscita: ${result.error}`, "proof");
-          else if (!result.ok) log(`[${task.id}] prova fallita su ${e.step}, torna all'agente: ${result.error}`);
-          else if (!r.ok) log(`[${task.id}] prova fallita su ${e.step}, torna all'agente: ${r.error ?? ""}`);
+          if (!result.ok && !requeued) await blockStep(task, e.step, `proof failed: ${result.error}`, "proof");
+          else if (!result.ok) log(`[${task.id}] proof failed on ${e.step}, back to the agent: ${result.error}`);
+          else if (!r.ok) log(`[${task.id}] proof failed on ${e.step}, back to the agent: ${r.error ?? ""}`);
         } catch (err) {
           // Il lancio del passo successivo è solo rimandato (motore in aggiornamento): ripartirà da solo, non è un blocco.
-          if (err.postponed) { log(`[${task.id}] ${err.message}: riparte dopo l'aggiornamento`); continue; }
-          log(`[${task.id}] prova non riuscita su ${e.step}: ${err.message}`);
-          await blockStep(task, e.step, `prova non riuscita: ${err.message}`, "proof");
+          if (err.postponed) { log(`[${task.id}] ${err.message}: restarts after the update`); continue; }
+          log(`[${task.id}] proof could not run on ${e.step}: ${err.message}`);
+          await blockStep(task, e.step, `proof failed: ${err.message}`, "proof");
         }
       } else if (e.type === "stability") {
         save(task);
-        try { await stabilityStep(task, e.step); } catch (err) { await blockStep(task, e.step, `stabilità non eseguita: ${err.message}`, "stability"); }
+        try { await stabilityStep(task, e.step); } catch (err) { await blockStep(task, e.step, `stability not run: ${err.message}`, "stability"); }
       } else if (e.type === "parity") {
         save(task);
-        try { await parityStep(task, e.step); } catch (err) { await blockStep(task, e.step, `parità non eseguita: ${err.message}`, "parity"); }
+        try { await parityStep(task, e.step); } catch (err) { await blockStep(task, e.step, `parity not run: ${err.message}`, "parity"); }
       } else if (e.type === "freeze") {
         save(task);
       } else if (e.type === "scan-ignore") {
@@ -1017,7 +1017,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } else if (e.type === "memory") {
         // Effetto del motore: senza attesa e senza mai propagare errori al task.
         try { remember(task, e.entries); }
-        catch (err) { log(`[${task.id}] memoria non scritta: ${err.message}`); }
+        catch (err) { log(`[${task.id}] memory not written: ${err.message}`); }
       } else if (e.type === "notify") {
         await notify(task, e);
         if (e.event === "task_review") await announceReview(task);
@@ -1081,7 +1081,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (want) {
           if (JSON.stringify(want) === JSON.stringify(had)) continue;
           task.paused = want;
-          const text = `fermo: ${want.reason} con ${want.by}${want.paths.length ? ` (${want.paths.join(", ")})` : ""}`;
+          const text = `stopped: ${want.reason} with ${want.by}${want.paths.length ? ` (${want.paths.join(", ")})` : ""}`;
           log(`[${task.id}] ${text}`);
           engine.record(task, { type: "paused", text });
           // Politica chiedi (t146): sovrapposizione vera (dopo il piano) → domanda all'utente, niente partenza silenziosa.
@@ -1110,7 +1110,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       task.touched = list;
       save(task);
     } catch (err) {
-      log(`[${task.id}] diff non leggibile: ${err.message}`);
+      log(`[${task.id}] diff not readable: ${err.message}`);
     }
   }
 
@@ -1156,7 +1156,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const invalidated = startedAt && previousCommit && previousCommit !== report.commit ? { reason: "commit vecchio", sha: previousCommit } : r.invalidated;
       if (invalidated) {
         const commits = invalidated.sha ? `, ${String(invalidated.sha).slice(0, 12)} → ${report.commit.slice(0, 12)}` : "";
-        engine.record(task, { type: "tests", status: "invalidated", text: `Suite: rapporto invalido (${invalidated.reason}${commits}); rieseguita sul commit corrente` });
+        engine.record(task, { type: "tests", status: "invalidated", text: `Suite: invalid report (${invalidated.reason}${commits}); run again on the current commit` });
       }
       if (!r.cached) observeTriage(task.root ?? dir, report);
       const before = task.tests?.status;
@@ -1170,12 +1170,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         else if (report.status === "passed" && before === "failed") remember(task, memory.entries.testsPassed(task, { step, pass: report.counts?.pass ?? 0, fail: report.counts?.fail ?? 0 }));
       }
       if (!r.cached) log(`[${task.id}] test ${report.status} ${String(report.commit).slice(0, 7)}`);
-      engine.record(task, { type: "tests", commit: report.commit, status: report.status, cached: r.cached, text: `Test: ${report.status} sul commit ${String(report.commit).slice(0, 7)}${r.cached ? " (rapporto riusato)" : ""}` });
+      engine.record(task, { type: "tests", commit: report.commit, status: report.status, cached: r.cached, text: `Test: ${report.status} on commit ${String(report.commit).slice(0, 7)}${r.cached ? " (report reused)" : ""}` });
     } catch (err) {
       // Un test non eseguito non è mai superato.
       task.tests = { commit: null, status: "not_run", file: null, durationMs: 0, command: null, counts: null, isolation: null };
-      log(`[${task.id}] test non eseguiti: ${err.message}`);
-      engine.record(task, { type: "tests", status: "not_run", text: `suite non eseguita: ${err.message}` });
+      log(`[${task.id}] tests not run: ${err.message}`);
+      engine.record(task, { type: "tests", status: "not_run", text: `suite not run: ${err.message}` });
     } finally {
       delete task.engineBusy;
     }
@@ -1226,7 +1226,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         } else if (stage === "unit") {
           check = deps.unitCheck ? await deps.unitCheck() : await (async () => {
             // Nel container il worktree non esiste sul Mac: git darebbe ENOENT e ogni consegna sarebbe respinta. La suite intera gira lì.
-            if (task.box) return { ok: true, detail: "unit: nel container li esegue la suite del passo seguente" };
+            if (task.box) return { ok: true, detail: "unit: in the container the suite of the next step runs them" };
             const files = targetedTests(changedFiles(dir, task.base ?? "HEAD"), path.join(dir, "test"));
             const r = await runTargeted(dir, files, { env: childEnv, sandbox: local });
             return { ok: r.status === "passed", detail: `${files.length} test mirati: ${r.status}${r.status === "passed" ? "" : ` — ${String(r.errors).slice(0, 160)}`}` };
@@ -1238,22 +1238,22 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
             await testsStep(task, a, { reuseFailed: false });
             // Senza comando non c'è suite da misurare: non è un controllo fallito, ma il rapporto
             // resta `not_run` e il gate di merge applica la stessa distinzione.
-            if (task.tests?.status === "not_run" && !task.tests.command) return { ok: true, detail: "suite non configurata: controllo non applicabile" };
-            return { ok: task.tests?.status === "passed", detail: `suite: ${task.tests?.status ?? "non eseguita"}` };
+            if (task.tests?.status === "not_run" && !task.tests.command) return { ok: true, detail: "suite not configured: check not applicable" };
+            return { ok: task.tests?.status === "passed", detail: `suite: ${task.tests?.status ?? "not run"}` };
           })();
         } else if (stage === "visual") {
           check = deps.visualCheck ? await deps.visualCheck() : await (async () => {
             const visualStepId = task.playbook?.steps?.find((s) => s.id === "visual")?.id;
-            if (!visualStepId || !engine.visualApplicable(task)) return { ok: true, detail: "QA visuale non applicabile" };
+            if (!visualStepId || !engine.visualApplicable(task)) return { ok: true, detail: "visual QA not applicable" };
             const status = task.steps[visualStepId]?.status;
-            if (!status || ["pending", "queued", "working"].includes(status)) return { ok: true, detail: `QA visuale in attesa del passo dedicato (${status ?? "non eseguita"})` };
+            if (!status || ["pending", "queued", "working"].includes(status)) return { ok: true, detail: `visual QA waiting for its own step (${status ?? "not run"})` };
             return { ok: status === "done" || status === "skipped", detail: `QA visuale: ${status}` };
           })();
         } else {
-          check = deps.reviewCheck ? await deps.reviewCheck() : { ok: true, detail: "revisore LLM: controllo del playbook" };
+          check = deps.reviewCheck ? await deps.reviewCheck() : { ok: true, detail: "LLM reviewer: check of the playbook" };
         }
       } catch (err) {
-        check = { ok: false, detail: `${stage} non eseguito: ${err.message}` };
+        check = { ok: false, detail: `${stage} not run: ${err.message}` };
       }
       check = { ok: !!check.ok, detail: redact(String(check.detail ?? "")) };
       // Un fallimento della suite non blocca solo se i test rossi c'erano già sulla baseline:
@@ -1262,7 +1262,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         const baseSha = task.preflight?.baseline?.commit;
         const verdict = suiteBlocking({ report: readReport(task.root, task.tests?.commit) ?? { status: "failed", errors: check.detail }, baseline: baseSha ? readReport(task.root, baseSha) : null });
         if (verdict.reason === "preexisting") {
-          engine.record(task, { type: "tests", status: "preexisting", text: `Suite rossa solo per test già rossi sulla base (${verdict.preexisting.length}): la piramide prosegue` });
+          engine.record(task, { type: "tests", status: "preexisting", text: `Suite red only for tests already red on the base (${verdict.preexisting.length}): the pyramid goes on` });
           check = { ok: true, detail: `fallimenti preesistenti: ${verdict.preexisting.slice(0, 3).join("; ")}` };
         } else if (verdict.blocking) {
           engine.record(task, { type: "tests", status: verdict.reason, text: `Suite bloccante (${verdict.reason}): ${check.detail}` });
@@ -1280,7 +1280,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         const prev = task.pyramidFails?.key === failKey ? task.pyramidFails.n : 0;
         task.pyramidFails = { key: failKey, n: prev + 1 };
         if (prev + 1 === 4) {
-          log(`[${task.id}] ${step}: consegna rifiutata 4 volte di fila su ${stage} (stesso commit): rallento le risposte`);
+          log(`[${task.id}] ${step}: delivery refused 4 times in a row at ${stage} (same commit): slowing down the answers`);
           notifier?.raise(`pyramid-loop:${task.id}:${step}`, `yano: ${task.id} ${step} riconsegna ${stage} rosso sullo stesso commit: l'agente gira a vuoto. Risposte rallentate; serve un intervento (yano retry/resume).`);
         }
         if (prev + 1 > 3) await new Promise((r) => setTimeout(r, Math.min(120_000, (prev - 2) * 20_000)));
@@ -1310,7 +1310,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         diff = diffRange(dir, task.base ?? "HEAD");
       }
     } catch (err) {
-      log(`[${task.id}] diff non leggibile per l'escalation: ${err.message}`);
+      log(`[${task.id}] diff not readable for the escalation: ${err.message}`);
       return false;
     }
     // Le eccezioni si leggono dalla copia principale del progetto, mai dal worktree del task.
@@ -1318,7 +1318,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     try { ignore = developmentApi.ignoreListOf(fs.readFileSync(path.join(task.root, developmentApi.IGNORE_FILE), "utf8")); } catch { /* nessun file: nessuna eccezione */ }
     const esc = developmentApi.escalate(task, { paths, diff, ignore });
     if (!esc.added.length && !esc.reset) return false;
-    if (esc.added.length) engine.record(task, { type: "escalation", text: `diff sensibile: aggiunti ${esc.added.join(", ")} (${esc.locations.map((l) => l.file).join(", ")})` });
+    if (esc.added.length) engine.record(task, { type: "escalation", text: `sensitive diff: added ${esc.added.join(", ")} (${esc.locations.map((l) => l.file).join(", ")})` });
     save(task);
     log(`[${task.id}] escalation: ${esc.added.join(", ") || "scansione da rifare"}`);
     await run(task, engine.reschedule(task));
@@ -1344,7 +1344,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       result = { status: broken ? "failed" : "ok", clean: report.clean, grave: report.grave, summary, findings: report.findings };
     } catch (err) {
       // Anche un errore della scansione non è mai "pulito".
-      result = { status: "failed", clean: false, grave: false, summary: `scansione non eseguita: ${err.message}`, findings: [] };
+      result = { status: "failed", clean: false, grave: false, summary: `scan not run: ${err.message}`, findings: [] };
     }
     delete task.engineBusy;
     await run(task, engine.scanResult(task, step, result).effects);
@@ -1373,7 +1373,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       try {
         json = JSON.parse(fs.readFileSync(file, "utf8"));
       } catch {
-        return { ok: false, error: ".yano-scan-ignore.json non leggibile" };
+        return { ok: false, error: ".yano-scan-ignore.json not readable" };
       }
     }
     const list = (json.ignore ??= []);
@@ -1386,7 +1386,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(json, null, 2) + "\n", { mode: 0o600 });
     fs.renameSync(tmp, file);
-    log(`[${task.id}] eccezioni alla scansione salvate in ${file}`);
+    log(`[${task.id}] scan exceptions saved in ${file}`);
     return { ok: true, file };
   }
 
@@ -1397,7 +1397,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     try {
       commitFiles(task.root, [file], `yano(scan): eccezioni approvate da ${by}`);
       git(task.root, "ls-files", "--error-unmatch", "--", file);
-      if (git(task.root, "status", "--porcelain", "--", file)) throw new Error(`${file} resta modificato dopo il commit`);
+      if (git(task.root, "status", "--porcelain", "--", file)) throw new Error(`${file} is still modified after the commit`);
       return { ok: true };
     } catch (err) {
       return { ok: false, error: String(err.stdout || err.stderr || err.message).trim().split("\n")[0].slice(0, 300) };
@@ -1452,9 +1452,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         ? await heavy.run({ taskId: task.id, step, kind: "visual", onWait: heavyWait(task, step, "QA visuale") }, () => (visual ?? runVisualTask)(task, step))
         : { status: "skipped" };
       if (report.status !== "skipped") writeVisual(task.root, report, step);
-      try { if (report.goals?.length && saveLearned(task.root, report.goals)) log(`[${task.id}] obiettivi: percorsi imparati salvati per il prossimo giro`); } catch (err) { log(`[${task.id}] percorsi imparati non salvati: ${err.message}`); }
+      try { if (report.goals?.length && saveLearned(task.root, report.goals)) log(`[${task.id}] objectives: learned paths saved for the next round`); } catch (err) { log(`[${task.id}] learned paths not saved: ${err.message}`); }
     } catch (err) {
-      report = { status: "failed", findings: [], probes: [], models: [], calls: 0, errors: [`QA visuale non eseguita: ${err.message}`] };
+      report = { status: "failed", findings: [], probes: [], models: [], calls: 0, errors: [`visual QA not run: ${err.message}`] };
     } finally {
       delete task.engineBusy;
     }
@@ -1490,7 +1490,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const suiteNotApplicable = suiteReport?.status === "not_run" && !suiteReport.command;
     if (suiteVerdict.blocking && !suiteNotApplicable) {
       const which = suiteVerdict.fresh.length ? `: ${suiteVerdict.fresh.slice(0, 5).join("; ")}${suiteVerdict.fresh.length > 5 ? ` (+${suiteVerdict.fresh.length - 5})` : ""}` : "";
-      const why = suiteVerdict.reason === "timeout" ? "è in timeout" : suiteVerdict.reason === "not_run" ? "non è stata eseguita" : `fallisce sull'ultimo commit${which}`;
+      const why = suiteVerdict.reason === "timeout" ? "timed out" : suiteVerdict.reason === "not_run" ? "was not run" : `fails on the latest commit${which}`;
       let failure = "";
       if (suiteVerdict.reason === "fresh") {
         const first = firstFailure(readReport(task.root, task.tests?.commit));
@@ -1502,15 +1502,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         ].filter(Boolean).join(", ");
         failure = firstName ? `; primo test fallito: ${firstName} (${facts})` : "";
       }
-      log(`[${task.id}] merge fermo: la suite ${why}${failure}`);
-      engine.record(task, { type: "tests", status: suiteVerdict.reason, text: `Merge fermo: la suite ${why}${failure}` });
+      log(`[${task.id}] merge stopped: the suite ${why}${failure}`);
+      engine.record(task, { type: "tests", status: suiteVerdict.reason, text: `Merge stopped: the suite ${why}${failure}` });
       const kind = suiteVerdict.reason === "fresh" ? "suite_failed" : "user";
-      await run(task, engine.merged(task, step, { ok: false, kind, detail: `la suite ${why}${failure}: correggi prima del merge` }).effects);
+      await run(task, engine.merged(task, step, { ok: false, kind, detail: `the suite ${why}${failure}: fix it before the merge` }).effects);
       return;
     }
     if (suiteVerdict.reason === "preexisting") {
-      engine.record(task, { type: "tests", status: "preexisting", text: `Suite rossa solo per test già rossi sulla base (${suiteVerdict.preexisting.length}): il merge procede` });
-      log(`[${task.id}] merge con test già rossi sulla base: ${suiteVerdict.preexisting.slice(0, 5).join("; ")}`);
+      engine.record(task, { type: "tests", status: "preexisting", text: `Suite red only for tests already red on the base (${suiteVerdict.preexisting.length}): the merge goes on` });
+      log(`[${task.id}] merge with tests already red on the base: ${suiteVerdict.preexisting.slice(0, 5).join("; ")}`);
     }
     let result;
     const from = (() => { try { return head(task.root); } catch { return null; } })();
@@ -1598,7 +1598,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   async function rework(task) {
     // Nel container il branch vive là dentro: lo controlla `resumeBoxWorktree`.
     if (task.box) return await boxes.resumeBoxWorktree(task);
-    if (!branchExists(task.root, task.branch)) throw new Error(`il branch ${task.branch} non esiste più: non si può riprendere`);
+    if (!branchExists(task.root, task.branch)) throw new Error(`branch ${task.branch} no longer exists: it cannot be resumed`);
     if (fs.existsSync(task.worktree)) removeWorktree(task);
     git(task.root, "worktree", "add", task.worktree, task.branch);
     try {
@@ -1607,7 +1607,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Niente stato a metà: merge annullato, worktree tolto, task com'era.
       try { git(task.worktree, "merge", "--abort"); } catch {}
       try { removeWorktree(task); } catch {}
-      throw new Error(`la base ${task.base} va in conflitto con ${task.branch}: ${String(err.stdout || err.stderr || err.message).slice(0, 600)}`);
+      throw new Error(`base ${task.base} conflicts with ${task.branch}: ${String(err.stdout || err.stderr || err.message).slice(0, 600)}`);
     }
   }
 
@@ -1636,7 +1636,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     try {
       return await health.listModels();
     } catch (err) {
-      throw new Error(`lista dei modelli non leggibile: ${err.message}`);
+      throw new Error(`list of models not readable: ${err.message}`);
     }
   }
 
@@ -1669,11 +1669,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (pick) {
         task.models.agents = { ...(task.models.agents ?? {}), [role]: pick };
         save(task);
-        log(`[${task.id}] ${role}: nessun modello assegnato, uso ${pick} dai livelli attivi`);
+        log(`[${task.id}] ${role}: no model assigned, using ${pick} from the active levels`);
         model = pick;
       }
     }
-    if (!model || model === AUTO_MODEL) throw Object.assign(new Error(`nessun modello per il ruolo ${role} del task ${task.id}: il lancio è rifiutato`), { noModel: true });
+    if (!model || model === AUTO_MODEL) throw Object.assign(new Error(`no model for role ${role} of task ${task.id}: the launch is refused`), { noModel: true });
     const team = loadTeam(task.team);
     const spec = { ...team.agents[role], model };
     const promptFile = path.join(HOME, "run", `${id}.md`);
@@ -1685,7 +1685,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       await boxes.ensureBox(task.team, { log, build: false, busy: () => teamBusy(task.team) });
       // Un utente di sistema per agente. Il token del broker arriva solo al suo exec.
       const identity = boxes.agentIdentity?.(task.team, role) ?? { uid: 0, home: boxes.AGENT_DIR, agentDir: boxes.AGENT_DIR, gitConfig: "/home/node/agents/.gitconfig" };
-      if (!identity) throw new Error(`ruolo ${role} non è nel team ${task.team}`);
+      if (!identity) throw new Error(`role ${role} is not in team ${task.team}`);
       where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: identity.agentDir, home: identity.home, user: identity.uid, gitConfig: identity.gitConfig } };
       // t171: a ogni cambio agente l'ownership del worktree passa al suo uid (prima era del
       // gruppo agents: chiunque poteva riscrivere .git/config e rubare il token al git della vittima).
@@ -1726,7 +1726,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // I residenti tengono aperto il workspace con la tab "in attesa"; i team su richiesta no.
     const opened = herdr.openTab({ workspace: team.label ?? team.name, tab: `${role} ${task.id}`, cwd: task.box ? task.root : task.worktree, script, keep: !team.onDemand });
     if (opened) task.tabs[role] = { ...opened, step, ...(assignment?.kind === "review" ? { assignment: assignment.id } : {}) };
-    else log(`[${task.id}] workspace ${team.label ?? team.name} non è di yano: nessuna tab per ${role}`);
+    else log(`[${task.id}] workspace ${team.label ?? team.name} does not belong to yano: no tab for ${role}`);
   }
 
   function spawnOrchestrator() {
@@ -1764,7 +1764,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   function chainStallCheck(now = Date.now()) {
     const idleMs = now - chainAt;
     if (idleMs < STALL_MS) {
-      if (stallAlerted) { stallAlerted = false; log("motore di nuovo in movimento"); notifier.clear("engine:stall"); }
+      if (stallAlerted) { stallAlerted = false; log("engine moving again"); notifier.clear("engine:stall"); }
       return;
     }
     if (stallAlerted) return;
@@ -1787,7 +1787,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     orchIdleSince ||= now;
     if (now - orchIdleSince < 60_000) return;
     orchIdleSince = 0;
-    log("orchestratore: estensione o prompt cambiati con l'aggiornamento, riavvio mentre è fermo");
+    log("orchestrator: extension or prompt changed with the update, restarting while idle");
     online.delete(ORCH);
     beats.delete(ORCH);
     await relaunch(ORCH);
@@ -1824,7 +1824,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     }
     // Interruttore: con ~/.yano/orchestrator-off l'orchestratore resta spento (gira a vuoto e consuma: 8M token in un passo).
     const offFile = path.join(HOME, "orchestrator-off");
-    if (fs.existsSync(offFile) && Date.now() - fs.statSync(offFile).mtimeMs > 3600000) { try { fs.unlinkSync(offFile); log("orchestratore: finito il periodo di pausa, riparte"); } catch {} }
+    if (fs.existsSync(offFile) && Date.now() - fs.statSync(offFile).mtimeMs > 3600000) { try { fs.unlinkSync(offFile); log("orchestrator: the pause is over, starting again"); } catch {} }
     const wanted = fs.existsSync(offFile) ? [] : [ORCH];
     // Un task fermo per sovrapposizione (t.paused) non ha nessuno al lavoro: rilanciare i suoi agenti li fa girare a vuoto e manda avvisi di instabilità.
     for (const t of tasks.values()) if (t.status === "running" && !t.paused) wanted.push(...Object.keys(t.assignments).map((role) => agentId(t, role)));
@@ -1850,9 +1850,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       relaunches.set(id, [...recent, now]);
       offlineSince.set(id, now);
       orchestratorStarted ||= id === ORCH;
-      log(`avvio ${id}`);
+      log(`start ${id}`);
       try { await relaunch(id); } catch (err) {
-        log(`${id} non avviato: ${err.message}`);
+        log(`${id} not started: ${err.message}`);
         // Un rinvio non è un riavvio andato a male: il contatore torna com'era.
         if (err.postponed) { relaunches.set(id, recent); continue; }
         if (err.noModel) {
@@ -1876,7 +1876,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (!a) return;
     const pane = ref && herdr.panes ? paneOf(herdr.panes(), ref) : null;
     const screen = pane ? herdr.paneTail(pane.pane_id).split("\n").filter((l) => /[a-zA-Z]/.test(l)).slice(-5).join(" | ").slice(0, 600) : "";
-    const diagnosis = [why, beat?.tool && `ultimo strumento: ${beat.tool}`, beat?.error && `ultimo errore: ${beat.error}`, screen && `schermo: ${screen}`].filter(Boolean).join(". ");
+    const diagnosis = [why, beat?.tool && `last tool: ${beat.tool}`, beat?.error && `last error: ${beat.error}`, screen && `screen: ${screen}`].filter(Boolean).join(". ");
     herdr.alert(`yano: ${agentId(task, role)} bloccato`, why);
     // I token spesi dall'agente fermato contano sul passo: senza, i totali sono sottostimati.
     const r = engine.submit(task, role, { assignmentId: a.id, verdict: "stalled", summary: diagnosis, usage: beat?.usage, ...(kind === "cap" ? { blockedKind: "cap" } : {}) });
@@ -1894,8 +1894,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const { maxPerStep, maxPerTask } = task.advisor;
     // Una consulenza fallita non consuma il tetto: solo quelle riuscite (o ancora in corso) contano.
     const done = (task.consults ?? []).filter((c) => c.ok !== false);
-    if (done.length >= maxPerTask) return `finite le ${maxPerTask} consulenze del task`;
-    if (done.filter((c) => c.step === step).length >= maxPerStep) return `finite le ${maxPerStep} consulenze di questo passo`;
+    if (done.length >= maxPerTask) return `the ${maxPerTask} consultations of the task are used up`;
+    if (done.filter((c) => c.step === step).length >= maxPerStep) return `the ${maxPerStep} consultations of this step are used up`;
   };
 
   // Advisor giù (429/402/rete): per 10 minuti il motore non lo richiama da solo (v35, B.2).
@@ -1930,7 +1930,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (advisorDown(task, now)) return;
     step.timeConsulted = true;
     save(task);
-    return advise(task, role, a, `tempo: passo al lavoro da ${Math.round((now - a.since) / 60_000)} min, limite ${limit}`, undefined, "time");
+    return advise(task, role, a, `time: step at work for ${Math.round((now - a.since) / 60_000)} min, limit ${limit}`, undefined, "time");
   }
 
   async function guard() {
@@ -1994,7 +1994,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
             assignmentId: a.id,
             toolCallId: beat?.toolCallId ?? "",
             reason: r.reason,
-            text: `Il comando è appeso da ${minutes} min: è stato interrotto. Rilancialo a pezzi, con un timeout esplicito, o in background.`,
+            text: `The command has been hanging for ${minutes} min: it was interrupted. Run it again in pieces, with an explicit timeout, or in the background.`,
           });
         } else if (r.action === "nudge" && r.nudges === watchdog.cfg.maxNudges && task.advisor && !a.stallConsult && engine.advisorEligible(task, a) && !exhausted(task, a.step)) {
           a.stallConsult = true;
@@ -2009,11 +2009,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           note(task, `${role}: ${r.reason}`);
           await client.send(inbox(id), { type: "nudge", assignmentId: a.id, taskId: task.id, text: nudgeText(a.id), brief: engine.brief(task, a) });
         } else if (r.action === "restart") {
-          note(task, `${role}: ${r.reason}${beat?.error ? ` (ultimo errore: ${beat.error})` : ""}`);
+          note(task, `${role}: ${r.reason}${beat?.error ? ` (last error: ${beat.error})` : ""}`);
           online.delete(id);
           beats.delete(id);
           offlineSince.set(id, now);
-          try { await relaunch(id); } catch (err) { log(`${id} non riavviato: ${err.message}`); }
+          try { await relaunch(id); } catch (err) { log(`${id} not restarted: ${err.message}`); }
         } else if (r.action === "block") {
           note(task, `${role}: ${r.reason}`);
           await block(task, role, a, r.reason, ref, beat);
@@ -2048,7 +2048,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           t.reported = true;
           note(task, `${role}: incarico aperto da ${minutes} min`);
           herdr.alert(`yano: ${id} è molto lento`, `incarico aperto da ${minutes} minuti`);
-          await notify(task, { event: "slow", step: a.step, reason: `${role} lavora da ${minutes} minuti. Ultimo strumento: ${beat?.tool || "sconosciuto"}` });
+          await notify(task, { event: "slow", step: a.step, reason: `${role} has been working for ${minutes} minutes. Last tool: ${beat?.tool || "unknown"}` });
         }
       }
       for (const [stepId, step] of Object.entries(task.steps)) {
@@ -2066,7 +2066,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
             save(task);
             const infraNote = cls.infra ? ` [CAUSA DI INFRASTRUTTURA (${cls.label}): riparazione automatica già tentata senza esito. NON creare task per questo: serve un intervento umano]` : "";
             if (cls.infra) notifier.raise(`infra:${key}`, `yano: ${task.id}.${stepId} bloccato per ${cls.label} e la riparazione automatica non è bastata. ${step.blockReason ?? ""}`.slice(0, 400));
-            await notifyOrch(task, { event: "task_blocked", step: stepId, reason: `il passo ${stepId} è bloccato da oltre 10 minuti e il manager non l'ha sbloccato (${cls.label}): ${step.blockReason ?? ""}${infraNote}` });
+            await notifyOrch(task, { event: "task_blocked", step: stepId, reason: `step ${stepId} has been blocked for more than 10 minutes and the manager did not unblock it (${cls.label}): ${step.blockReason ?? ""}${infraNote}` });
           } else await notify(task, { event: "still_blocked", step: stepId, reason: step.blockReason });
         }
         else if (action === "alert") {
@@ -2080,7 +2080,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // Anche l'orchestratore può congelarsi mentre risulta al lavoro.
     const o = beats.get(ORCH);
     if (online.has(ORCH) && o?.busy && now - o.at >= watchdog.cfg.frozenMs) {
-      log(`watchdog: orchestratore senza attività, riavvio`);
+      log(`watchdog: orchestrator without activity, restarting`);
       online.delete(ORCH);
       beats.delete(ORCH);
       offlineSince.set(ORCH, now);
@@ -2111,7 +2111,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (failing.get(c.name) === 2) notifier.raise(`service:${c.name}`, `yano: ${c.name} non funziona. ${c.detail ?? ""}`);
       if (broken.has(c.name)) continue;
       broken.add(c.name);
-      log(`GUASTO ${c.name}: ${c.detail}`);
+      log(`FAILED ${c.name}: ${c.detail}`);
       herdr.alert(`yano: ${c.name} non funziona`, c.detail);
       if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "service_down", reason: `${c.name}: ${c.detail}` });
     }
@@ -2183,7 +2183,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         notifier.raise(`failover:${task.id}:${leafOf(model)}`, `yano: ${task.id}: ${model} non risponde, ${r.roles.join(", ")} passano a ${r.model} (solo per questo task).`);
         // Il marker si consuma al dispatch del passo: se l'agente ha già l'incarico lo si riapre ora.
         for (const { role, step } of r.restart) {
-          if (task.assignments?.[role]) { try { await dispatch(task, role); } catch (err) { log(`[${task.id}] ${role} non riavviato: ${err.message}`); } }
+          if (task.assignments?.[role]) { try { await dispatch(task, role); } catch (err) { log(`[${task.id}] ${role} not restarted: ${err.message}`); } }
         }
       }
     }
@@ -2218,10 +2218,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       changed += 1;
       soloSince.delete(task.id);
       save(task);
-      log(`[${task.id}] uscito dalla modalità solo: ${r.moves.map((m) => `${m.role} → ${m.model}`).join(", ")}`);
+      log(`[${task.id}] out of solo mode: ${r.moves.map((m) => `${m.role} → ${m.model}`).join(", ")}`);
       notifier?.raise(`solo:${task.id}`, `yano: ${task.id} esce dalla modalità solo: ${r.moves.map((m) => `${m.role} su ${m.model}`).join(", ")}.`);
       for (const { role } of r.restart) {
-        if (task.assignments?.[role]) { try { await dispatch(task, role); } catch (err) { log(`[${task.id}] ${role} non riavviato: ${err.message}`); } }
+        if (task.assignments?.[role]) { try { await dispatch(task, role); } catch (err) { log(`[${task.id}] ${role} not restarted: ${err.message}`); } }
       }
     }
     return changed;
@@ -2254,7 +2254,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       anyFailed = true;
       for (const m of known.filter((k) => sameModel(k, ev.model))) downed.add(m);
     }
-    for (const m of downed) { probeCache.set(m, { at: now, ok: false }); log(`guasto dal vivo: ${m} non risponde, rivedo i ruoli`); }
+    for (const m of downed) { probeCache.set(m, { at: now, ok: false }); log(`live failure: ${m} does not answer, reviewing the roles`); }
     if (downed.size) await modelFallback();
     if (anyFailed) await failoverTasks(now);
     return downed.size > 0 || anyFailed;
@@ -2299,7 +2299,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (!a || a.working || now - (resumed.get(key) ?? 0) < 60_000 || (resumedCount.get(key) ?? 0) >= 3) continue;
         resumed.set(key, now);
         resumedCount.set(key, (resumedCount.get(key) ?? 0) + 1);
-        try { await dispatch(task, role); log(`[${task.id}] ${role} riavviato col nuovo modello`); } catch (err) { log(`[${task.id}] ${role} non riavviato: ${err.message}`); }
+        try { await dispatch(task, role); log(`[${task.id}] ${role} riavviato col nuovo modello`); } catch (err) { log(`[${task.id}] ${role} not restarted: ${err.message}`); }
       }
     }
   }
@@ -2319,7 +2319,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       omWatch.since ||= now;
       if (!omWatch.alerted && now - omWatch.since >= OM_ALERT_MS) {
         omWatch.alerted = true;
-        log(`OMNI-MEMORY GIÙ: ${waiting} ricordi nel buffer locale`);
+        log(`OMNI-MEMORY DOWN: ${waiting} memories in the local buffer`);
         notifier?.raise("om:down", `🚨🧠 OMNI-MEMORY NON FUNZIONA\n${open ? "Il servizio non risponde (interruttore aperto)." : "Le scritture non passano."}\n${waiting} ricordi sono salvati nel buffer locale di yano e verranno sincronizzati da soli appena om torna su. I task continuano a lavorare.\nControlla: yano health · omni-memory su BACKUP.`);
       }
     } else if (omWatch.alerted && waiting === 0) {
@@ -2358,7 +2358,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const stop = supervision.duplicatePids(procs);
       for (const uid of new Set(stop.map((p) => p.uid))) {
         const mine = stop.filter((p) => p.uid === uid);
-        log(`supervisione: ${mine.length} copie duplicate di ${[...new Set(mine.map((p) => p.agent))].join(", ")}: le fermo`);
+        log(`supervision: ${mine.length} duplicate copies of ${[...new Set(mine.map((p) => p.agent))].join(", ")}: stopping them`);
         await boxes.stopProcs(team, uid, mine.map((p) => p.pid));
       }
     }
@@ -2381,7 +2381,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         const tried = repairsTried.get(k) ?? 0;
         if (tried >= REPAIRS_MAX) continue;
         repairsTried.set(k, tried + 1);
-        log(`supervisione: ${a.task}.${a.step} bloccato per ${a.cause}: riparo (tentativo ${tried + 1}/${REPAIRS_MAX})`);
+        log(`supervision: ${a.task}.${a.step} blocked by ${a.cause}: repairing (attempt ${tried + 1}/${REPAIRS_MAX})`);
         try {
           if (a.repair === "permessi" && task.box) await boxes.repairPermissions?.(task.team, task.id);
           else if (a.repair === "immagine") {
@@ -2409,13 +2409,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const liveTick = async () => {
     retryMemory();
     await superviseInfra().catch((err) => log(`supervisione: ${err.message}`));
-    try { chainStallCheck(); } catch (err) { log(`motore fermo: ${err.message}`); }
+    try { chainStallCheck(); } catch (err) { log(`engine stopped: ${err.message}`); }
     await refreshStaleOrchestrator().catch((err) => log(`orchestratore: ${err.message}`));
     await liveFailures();
     await probeTaskModels();
     await resumePending();
     if (failedRecently.size) await failoverTasks();
-    await leaveSoloTasks().catch((err) => log(`uscita da solo: ${err.message}`));
+    await leaveSoloTasks().catch((err) => log(`automatic exit: ${err.message}`));
     if (pendingUpgrade && ![...tasks.values()].some((t) => t.status === "running")) await modelFallback();
   };
 
@@ -2543,7 +2543,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const spent = consumption.orchestratorSpent(orchSamples, { now });
       if (spent > consumption.orchestratorBudget() && !fs.existsSync(path.join(HOME, "orchestrator-off"))) {
         const why = `${formatTokens(spent)} token in un'ora (tetto ${formatTokens(consumption.orchestratorBudget())})`;
-        log(`orchestratore fermato: ${why}; resta spento un'ora`);
+        log(`orchestrator stopped: ${why}; it stays off for an hour`);
         fs.writeFileSync(path.join(HOME, "orchestrator-off"), JSON.stringify({ at: new Date(now).toISOString(), why }) + "\n");
         notifier?.raise("cap:orchestrator", `yano: orchestratore fermato — ${why}`);
         void reapAgent(ORCH).catch((err) => log(`orchestratore: ${err.message}`));
@@ -2596,7 +2596,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const g = engine.grantTaskTokens(task, { tokens: extra, by: "system", why: label, level: 1, config: limitsConfigSafe(), observed: Object.values(task.steps ?? {}).reduce((s, st) => s + consumption.weightedTokens(st.usage ?? {}), 0) });
     if (!g.ok) return false;
     save(task);
-    log(`[${task.id}] tetto del task: ${label} ${formatTokens(extra)}; ${why}`);
+    log(`[${task.id}] task cap: ${label} ${formatTokens(extra)}; ${why}`);
     notifier?.raise(`cap:${id}`, `yano: ${task.id} prorogato di ${formatTokens(extra)} — ${why}.`);
     try { remember(task, memory.entries.decision(task, { what: "proroga", text: `${label} ${formatTokens(extra)}: ${why}` })); } catch { /* idem */ }
     return true;
@@ -2626,9 +2626,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       verdict = /^\W*DIVIDI/i.test(text) ? "dividi" : "proroga";
     } catch (err) { text = `advisor non ha risposto (${String(err.message).slice(0, 120)}): proroga senza parere`; }
     task.capAdvice = { key, verdict, text, at: new Date().toISOString() };
-    task.log.push({ at: task.capAdvice.at, text: `parere dell'advisor sul tetto (${verdict}): ${text.slice(0, 300)}` });
+    task.log.push({ at: task.capAdvice.at, text: `advisor opinion on the cap (${verdict}): ${text.slice(0, 300)}` });
     save(task);
-    log(`[${task.id}] parere dell'advisor sul tetto: ${verdict}`);
+    log(`[${task.id}] advisor opinion on the cap: ${verdict}`);
     try { remember(task, memory.entries.decision(task, { what: "parere advisor sul tetto", text: `${verdict}: ${text.slice(0, 300)}` })); } catch { /* idem */ }
   }
 
@@ -2670,7 +2670,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const waitedTooLong = pendingUpgrade && Date.now() - pendingUpgradeSince > 30 * 60_000;
       if (stateKey(desired) !== was && !broken && !degraded && !waitedTooLong && [...tasks.values()].some((t) => t.status === "running")) {
         if (!pendingUpgrade) pendingUpgradeSince = Date.now();
-        if (!pendingUpgrade) log(`fallback modelli: cambio pronto (${swapText(desired.swaps) || "ritorno ai dichiarati"}), aspetto la fine dei task`);
+        if (!pendingUpgrade) log(`model fallback: change ready (${swapText(desired.swaps) || "back to the declared ones"}), waiting for the tasks to end`);
         pendingUpgrade = true;
         return r;
       }
@@ -2713,20 +2713,20 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // Il motivo non si taglia: `notify.send` spezza a 4000 caratteri, non tronca.
   const announceBlocked = async (reason, waiting) => {
     const ids = waiting.map((i) => i.id);
-    const text = `yano: la coda è ferma, ${ids.length === 1 ? "1 voce aspetta" : `${ids.length} voci aspettano`}. ${reason}`;
-    log(`coda: ferma per un guasto d'ambiente: ${reason.split("\n")[0]}`);
+    const text = `yano: the queue is stopped, ${ids.length === 1 ? "1 item is waiting" : `${ids.length} items are waiting`}. ${reason}`;
+    log(`queue: stopped by an environment failure: ${reason.split("\n")[0]}`);
     notifier.raise("queue:blocked", text);
     try { herdr.alert("yano: coda ferma", reason); } catch {}
     if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_blocked", queueIds: ids, reason });
   };
   const announceUnblocked = async (launched) => {
-    log(`coda: sbloccata (${launched.length} in avvio)`);
+    log(`queue: unblocked (${launched.length} starting)`);
     notifier.clear("queue:blocked");
     if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_unblocked", launched });
   };
   const announceStopped = async (item) => {
-    const text = `yano: la voce ${item.id} "${item.title}" non parte. ${item.reason}`;
-    log(`coda: ${item.id} ferma (${item.reason})`);
+    const text = `yano: item ${item.id} "${item.title}" cannot start. ${item.reason}`;
+    log(`queue: ${item.id} stopped (${item.reason})`);
     notifier.raise(`queue:${item.id}`, text);
     try { herdr.alert(`yano: coda, ${item.id} ferma`, item.reason ?? ""); } catch {}
     if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_stopped", queueId: item.id, taskId: item.taskId, title: item.title, reason: item.reason });
@@ -2734,7 +2734,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   // La ripresa sostituisce il testo del fermo: se eri via ti arriva il fermo, poi la ripresa.
   const announceResumed = async (item) => {
     const text = `yano: la voce ${item.id} "${item.title}" è ripartita (${item.status}).`;
-    log(`coda: ${item.id} riparte (${item.status})`);
+    log(`queue: ${item.id} starting again (${item.status})`);
     notifier.raise(`queue:${item.id}`, text);
     if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_resumed", queueId: item.id, taskId: item.taskId, title: item.title, status: item.status });
   };
@@ -2742,7 +2742,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const announceStalled = async (items) => {
     const lines = items.map((i) => `${i.id} "${i.title}" (${i.reason})`);
     const text = `yano: la coda è ferma, nessun task in corso. ${items.length === 1 ? "Una voce aspetta" : `${items.length} voci aspettano`} voci fermate o tolte: ${lines.join("; ")}. Ricollegale con: yano queue after <voce> <nuove dipendenze> (oppure "-" per nessuna).`;
-    log(`coda: ferma per dipendenze cadute (${items.map((i) => i.id).join(", ")})`);
+    log(`queue: stopped by fallen dependencies (${items.map((i) => i.id).join(", ")})`);
     notifier.raise("queue:stalled", text);
     try { herdr.alert("yano: coda ferma", text); } catch {}
     if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_stalled", queueIds: items.map((i) => i.id), text });
@@ -2751,7 +2751,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const ids = items.map((i) => i.id);
     const command = ids.map((id) => `yano queue start ${id}`).join("; ");
     const text = `yano: il motore è fermo, ${ids.length === 1 ? "1 voce aspetta" : `${ids.length} voci aspettano`} te (${items.map((i) => `${i.id} "${i.title}"`).join(", ")}). Rilascia: ${command}`;
-    log(`coda: ferma, ${ids.length} voci aspettano l'utente`);
+    log(`queue: stopped, ${ids.length} entries wait for the user`);
     notifier.raise("queue:idle", text);
     try { herdr.alert("yano: coda ferma", text); } catch {}
     if (client.connected) await client.send(inbox(ORCH), { type: "notify", event: "queue_idle", queueIds: ids, command });
@@ -2770,7 +2770,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const r = queueLock.then(() => {
       const state = queueApi.load();
       const out = fn(state);
-      if (out?.then) throw new Error("sezione critica della coda asincrona: nessun await dentro");
+      if (out?.then) throw new Error("critical section of the queue is asynchronous: no await inside");
       if (out?.changed) queueApi.save(state);
       return out?.value;
     });
@@ -2936,8 +2936,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
     // Avvisi solo dopo il salvataggio, sui dati tornati dal settle.
     for (const note of notes) {
-      if (note.kind === "log") log(`coda: ${note.id} -> ${note.status} (${note.taskId})`);
-      else if (note.kind === "missing") log(`coda: ${note.id} rimossa durante l'avvio`);
+      if (note.kind === "log") log(`queue: ${note.id} -> ${note.status} (${note.taskId})`);
+      else if (note.kind === "missing") log(`queue: ${note.id} removed during the start`);
       else if (note.kind === "blocked") await announceBlocked(note.reason, note.waiting);
       else if (note.kind === "unblocked") await announceUnblocked(note.launched);
       else if (note.kind === "resumed") await announceResumed(note.item);
@@ -2985,8 +2985,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
 
   // Solo un «accetta» arriva qui: senza il tuo ok nessuna voce di coda e nessun esperimento (A2).
   async function analystAccept(cfg, item) {
-    if (!analystApi.queueAllowed(item)) throw new Error(`la proposta ${item.id} non è accettata`);
-    if (!["proposal", "hypothesis"].includes(item.kind)) throw new Error(`una ${item.kind} non diventa una voce di coda`);
+    if (!analystApi.queueAllowed(item)) throw new Error(`proposal ${item.id} is not accepted`);
+    if (!["proposal", "hypothesis"].includes(item.kind)) throw new Error(`a ${item.kind} does not become a queue entry`);
     let project = cfg.project;
     let experiment = false;
     if (item.kind === "hypothesis") {
@@ -3019,14 +3019,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   }
 
   async function runAnalyst({ now = new Date() } = {}) {
-    if (analystBusy) throw new Error("analisi già in corso");
+    if (analystBusy) throw new Error("analysis already running");
     const cfg = analystApi.loadConfig();
     const day = analystApi.dayBefore(now);
     const zero = { input: 0, output: 0 };
     const quiet = { ran: false, day, cost: zero, sent: false, proposals: [], news: 0 };
     if (!cfg.enabled) return { ...quiet, reason: "analisi spenta" };
     // Una sola analisi al giorno; `yano analyst run` prima delle 06:30 è legittimo.
-    if (cfg.lastRun && analystApi.localDay(new Date(cfg.lastRun)) === analystApi.localDay(now)) return { ...quiet, reason: "già analizzata oggi" };
+    if (cfg.lastRun && analystApi.localDay(new Date(cfg.lastRun)) === analystApi.localDay(now)) return { ...quiet, reason: "already analysed today" };
     if (analystApi.left(cfg, now) <= 0) {
       analystApi.writeReport(day, analystApi.renderReport({ day, stats: { totals: {} }, output: {}, cost: zero, web: cfg.web, notes: ["tetto di token raggiunto: nessuna analisi e nessun messaggio"] }));
       return { ...quiet, reason: "tetto di token" };
@@ -3049,10 +3049,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           cost = reply.usage ?? cost;
           output = analystApi.parseOutput(reply.text);
         } catch (err) {
-          notes.push(`analisi non riuscita: ${err.message}`);
+          notes.push(`analysis failed: ${err.message}`);
         }
       } else {
-        notes.push("nessun run e nessuna ricerca web: silenzio");
+        notes.push("no run and no web search: silence");
       }
       const checked = analystApi.validate(output, cfg.caps, { readMeasure: analystApi.measured });
       // Le ipotesi restano in registro e non mandano messaggi finché non hanno numeri.
@@ -3072,7 +3072,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Una proposta uscita da un esperimento aspetta qui il primo messaggio (A: arrivano solo con numeri).
       const shown = registry.items.filter((i) => i.kind !== "news" && i.status === "proposed" && !i.shownAt);
       for (const p of checked.proposals) {
-        if (analystApi.dedupe(registry, p)) { notes.push(`già presentata: ${p.title}`); continue; }
+        if (analystApi.dedupe(registry, p)) { notes.push(`already presented: ${p.title}`); continue; }
         shown.push(analystApi.addItem(registry, { ...p, kind: "proposal", status: "proposed", cost: { ...cost } }));
       }
       const message = analystApi.renderMessage({ day, cost, proposals: shown, news });
@@ -3124,8 +3124,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (busy >= max) {
           const fromQueue = replaces ? tasks.get(replaces)?.queueId ?? null : null;
           const item = await withQueue((state) => ({ changed: true, value: queueApi.add(state, { project, title, description, team: teamName, playbook: wanted, images, design: design ?? null, parallel, development, ...(fromQueue && state.items.some((i) => i.id === fromQueue) ? { replaces: fromQueue } : {}) }) }));
-          log(`[${item.id}] in coda invece di partire: ${busy} task già al lavoro (massimo ${max})`);
-          return { queued: item.id, title: item.title, status: item.status, note: `${busy} task già al lavoro (massimo ${max}): messo in coda come ${item.id}, parte da solo` };
+          log(`[${item.id}] queued instead of starting: ${busy} tasks already at work (maximum ${max})`);
+          return { queued: item.id, title: item.title, status: item.status, note: `${busy} tasks already at work (maximum ${max}): queued as ${item.id}, it starts by itself` };
         }
       }
       // Tipo di sviluppo e credenziali si controllano PRIMA del worktree: se qualcosa non va il task non nasce.
@@ -3133,14 +3133,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const creds = normalizeCredentials(declared);
       if (creds.length) {
         const missing = await credentials.missing(creds);
-        if (missing.length) throw envError(new Error(`credenziali mancanti, task non creato:\n${missing.join("\n")}`));
+        if (missing.length) throw envError(new Error(`missing credentials, task not created:\n${missing.join("\n")}`));
       }
       if (!project && loadTeam(teamName).workspace === "documents") project = documentsProject(teamName);
-      if (!project || !path.isAbsolute(project)) throw new Error("serve il percorso assoluto del progetto");
+      if (!project || !path.isAbsolute(project)) throw new Error("the absolute path of the project is required");
       // Il progetto deve esistere e non essere un segreto (la repo di yano è ammessa per i task); le immagini idem.
       project = projectsApi.checkProject(project, { task: true });
-      if (!title?.trim()) throw new Error("serve un titolo");
-      for (const f of images) if (!/\.(png|jpe?g|gif|webp)$/i.test(f) || !fs.existsSync(f)) throw new Error(`immagine non trovata o di tipo non supportato: ${f}`);
+      if (!title?.trim()) throw new Error("a title is required");
+      for (const f of images) if (!/\.(png|jpe?g|gif|webp)$/i.test(f) || !fs.existsSync(f)) throw new Error(`image not found or of an unsupported type: ${f}`);
       projectsApi.checkImages(images);
       const team = loadTeam(teamName);
       // La scelta del design si congela nel task: cambiare team.json non tocca i task in corso.
@@ -3149,12 +3149,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         try {
           await designApi.publicUrl(chosen.choice.url);
         } catch {
-          throw new Error("design.url non valida: serve un indirizzo https pubblico");
+          throw new Error("invalid design.url: a public https address is required");
         }
       }
       const available = team.playbooks ?? [team.playbook];
       // Team da correggere, voce sana: sono guasti d'ambiente (v27, B).
-      if (wanted && !available.includes(wanted)) throw envError(new Error(`il team ${teamName} non ha il playbook ${wanted} (${available.join(", ")})`));
+      if (wanted && !available.includes(wanted)) throw envError(new Error(`team ${teamName} does not have playbook ${wanted} (${available.join(", ")})`));
       const playbook = loadPlaybook(wanted ?? team.playbook, teamName);
       // L'app e i suoi ambienti si derivano dal progetto: un `app` passato da fuori non li sceglie (t67, F).
       const appsState = appsApi.load();
@@ -3164,16 +3164,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         // §G1: nessun nome di production in development, nemmeno se concesso.
         const forbidden = appsApi.productionNames(target.app);
         const bad = creds.find((c) => forbidden.includes(c));
-        if (bad) throw new Error(`la credenziale ${bad} è di production: non si usa in development (usa un segreto di staging o dati finti)`);
+        if (bad) throw new Error(`credential ${bad} belongs to production: it is not used in development (use a staging secret or fake data)`);
         const granted = [...(team.secrets ?? []), ...(env.grants()[teamName] ?? [])];
         const leak = granted.find((n) => n === "*" || forbidden.includes(n));
-        if (leak) throw envError(new Error(`il team ${teamName} ha accesso a ${leak} (production): yano vault deny ${teamName} ${leak === "*" ? "'*'" : leak}`));
+        if (leak) throw envError(new Error(`team ${teamName} has access to ${leak} (production): yano vault deny ${teamName} ${leak === "*" ? "'*'" : leak}`));
       }
-      for (const s of playbook.steps) for (const r of [s.role, s.review].filter(Boolean)) if (!team.agents[r]) throw envError(new Error(`il team ${teamName} non ha il ruolo ${r}`));
+      for (const s of playbook.steps) for (const r of [s.role, s.review].filter(Boolean)) if (!team.agents[r]) throw envError(new Error(`team ${teamName} does not have role ${r}`));
       // «Solo backend» lo decide il motore sui file del progetto, mai il piano (contratto v37, B).
       const shape = developmentApi.backendOnlyOf(projectFiles(project), readPackage(project), { brief: `${title ?? ""}\n${description ?? ""}` });
       const active = developmentApi.recipe(playbook, { type: devType, backendOnly: shape.backendOnly });
-      for (const s of active.steps) for (const r of [s.role, s.review].filter(Boolean)) if (!team.agents[r]) throw envError(new Error(`il team ${teamName} non ha il ruolo ${r}`));
+      for (const s of active.steps) for (const r of [s.role, s.review].filter(Boolean)) if (!team.agents[r]) throw envError(new Error(`team ${teamName} does not have role ${r}`));
       const potential = developmentApi.potential(playbook, { type: devType, backendOnly: shape.backendOnly });
       // Prima il container: i controlli del team si fanno dentro.
       const inBox = boxed(team);
@@ -3188,18 +3188,18 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         }
       }
       const failed = [await health.checkBroker(), await health.checkLlm(), ...(await health.checkTeam(teamName, 5 * 60_000, { probe: true }))].filter((c) => !c.ok);
-      if (failed.length) throw envError(new Error(`servizi non pronti, task non creato:\n${health.report(failed)}`));
+      if (failed.length) throw envError(new Error(`services not ready, task not created:\n${health.report(failed)}`));
       // Una sola vista risolta (v32, B-bis): regole, advisor e modelli del task vengono da qui.
       const levels = loadLevels();
       const view = resolveTeam(team, potential, levels);
       const rule = modelRuleErrors(view, potential);
-      if (rule.length) throw envError(new Error(`controllo incrociato non rispettato:\n${rule.join("\n")}`));
+      if (rule.length) throw envError(new Error(`cross check not respected:\n${rule.join("\n")}`));
       let n = 1;
       // Id imposto dalla coda: riservato su file prima della creazione, quindi un doppione è un errore.
       if (wantedId) {
         n = Number(String(wantedId).replace(/^t/, ""));
-        if (!Number.isInteger(n) || n < 1) throw new Error(`id del task non valido: ${wantedId}`);
-        if (tasks.has(wantedId) || branchExists(project, `yano/${wantedId}`)) throw new Error(`esiste già un task ${wantedId}`);
+        if (!Number.isInteger(n) || n < 1) throw new Error(`invalid task id: ${wantedId}`);
+        if (tasks.has(wantedId) || branchExists(project, `yano/${wantedId}`)) throw new Error(`a task ${wantedId} already exists`);
       } else {
         // Anche i branch rimasti nel progetto occupano il numero.
         while (tasks.has(`t${n}`) || branchExists(project, `yano/t${n}`)) n++;
@@ -3281,10 +3281,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     async progress({ taskId, role, assignmentId, percent, remainingMin, note: text }) {
       const task = need(taskId);
       const a = task.assignments[role];
-      if (!a || a.id !== assignmentId) return { accepted: false, why: "incarico non attivo" };
+      if (!a || a.id !== assignmentId) return { accepted: false, why: "assignment not active" };
       const p = Math.round(Number(percent));
       const r = Math.round(Number(remainingMin));
-      if (!Number.isFinite(p) || !Number.isFinite(r) || p < 0 || p > 100 || r < 0) return { accepted: false, why: "percent tra 0 e 100 e remainingMin zero o più" };
+      if (!Number.isFinite(p) || !Number.isFinite(r) || p < 0 || p > 100 || r < 0) return { accepted: false, why: "percent between 0 and 100 and remainingMin zero or more" };
       a.progress = { at: Date.now(), percent: p, remainingMin: r, note: String(text ?? "").slice(0, 200) };
       save(task);
       return { accepted: true };
@@ -3312,7 +3312,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     async consulted({ taskId, consultId, ok, used = true, model, usage, error, advice }) {
       const task = need(taskId);
       const consult = task.consults?.find((c) => c.id === consultId);
-      if (!consult) throw new Error("consulenza sconosciuta");
+      if (!consult) throw new Error("unknown consultation");
       Object.assign(consult, { ok, used: ok && used, served: model, usage, error, ...(advice ? { advice: String(advice).slice(0, 600) } : {}) });
       if (!ok) {
         // Advisor giù: niente richieste ravvicinate, e il «una volta sola» si libera solo se a
@@ -3332,7 +3332,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       } else if (!ok) {
         herdr.alert("yano: advisor non risponde", error ?? "");
       }
-      task.log.push({ at: new Date().toISOString(), text: ok ? `advisor ${model}: ${usage?.input ?? "?"} token in, ${usage?.output ?? "?"} out${used ? "" : " (arrivato tardi, non usato)"}` : `advisor non disponibile: ${error}` });
+      task.log.push({ at: new Date().toISOString(), text: ok ? `advisor ${model}: ${usage?.input ?? "?"} tokens in, ${usage?.output ?? "?"} out${used ? "" : " (arrived late, not used)"}` : `advisor not available: ${error}` });
       log(`[${task.id}] advisor ${ok ? "ha risposto" : `fallito: ${error}`}`);
       save(task);
       return { recorded: true };
@@ -3346,12 +3346,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     },
     async guard({ taskId, role, server, command, why, missing }) {
       const task = need(taskId);
-      if (typeof role !== "string" || !role.trim()) throw new Error("richiesta non valida: role deve essere una stringa non vuota");
-      if (server != null && (typeof server !== "string" || !server.trim())) throw new Error("richiesta non valida: server deve essere una stringa non vuota");
+      if (typeof role !== "string" || !role.trim()) throw new Error("invalid request: role must be a non-empty string");
+      if (server != null && (typeof server !== "string" || !server.trim())) throw new Error("invalid request: server must be a non-empty string");
       // Ruolo e server arrivano dal container e finiscono in label, pending e coda: una riga sola e corti.
       const name = (value, field) => {
         const v = value?.trim() ?? "";
-        if (v.length > 64 || /[\p{Cc}\p{Cf}]/u.test(v)) throw new Error(`richiesta non valida: ${field} deve essere un nome di una riga sola (massimo 64 caratteri)`);
+        if (v.length > 64 || /[\p{Cc}\p{Cf}]/u.test(v)) throw new Error(`invalid request: ${field} must be a one-line name (at most 64 characters)`);
         return v;
       };
       const roleName = name(role, "role");
@@ -3359,10 +3359,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // C'è già una decisione in attesa: la stessa richiesta è idempotente, una diversa è un errore.
       // Un pending senza niente da autorizzare (quello che creava il bug di t53) non conta: si sostituisce.
       const open = task.pending?.label || task.pending?.command || task.pending?.names?.length || task.pending?.entries?.length ? task.pending : undefined;
-      const busy = () => new Error(`c'è già una richiesta in attesa (${open.label ?? open.kind ?? "richiesta"}): va risolta prima di chiederne un'altra`);
+      const busy = () => new Error(`a request is already waiting (${open.label ?? open.kind ?? "request"}): solve it before asking for another`);
       // Credenziale mancante: non c'è niente da autorizzare, il task va in pausa e riprende da solo.
       if (missing != null && (Array.isArray(missing) ? missing.length : String(missing).trim() !== "")) {
-        if (!task.assignments[roleName]) throw new Error(`richiesta di credenziali senza ruolo valido: ${roleName} non è un ruolo del task`);
+        if (!task.assignments[roleName]) throw new Error(`credential request without a valid role: ${roleName} is not a role of the task`);
         // il testo dell'agente non deve arrivare all'utente come comando: solo nomi validi
         const names = normalizeCredentials([].concat(missing).map((x) => String(x).trim()).filter(Boolean));
         if (open) {
@@ -3378,13 +3378,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         return { allowed: false, missing: names };
       }
       if (typeof command !== "string" || !command.trim()) {
-        throw new Error("richiesta di autorizzazione senza comando: serve un comando (stringa non vuota) e un motivo (why); i nomi di credenziale mancante vanno in missing");
+        throw new Error("authorization request without a command: a command (non-empty string) and a reason (why) are required; missing credential names go in missing");
       }
       const cmd = command.trim();
-      if (cmd.length > 2000) throw new Error("richiesta non valida: comando troppo lungo (massimo 2000 caratteri)");
+      if (cmd.length > 2000) throw new Error("invalid request: command too long (at most 2000 characters)");
       // Il motivo lo scrive l'agente e finisce in coda: una riga sola, salvata ripulita.
       const motivo = engine.cleanWhy(why);
-      if (!motivo) throw new Error("richiesta di autorizzazione senza motivo: why è obbligatorio (una riga che dice cosa si perde)");
+      if (!motivo) throw new Error("authorization request without a reason: why is required (one line saying what is lost)");
       const label = srv ? `[${srv}] ${cmd}` : cmd;
       const decided = task.approvals?.findLast((a) => (a.server ?? null) === (srv ?? null) && (a.raw ?? a.command) === cmd);
       if (decided) return { allowed: decided.ok, denied: !decided.ok };
@@ -3415,11 +3415,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         await run(task, r.effects);
         return { unfrozen: r.unfrozen, baseline: "queued" };
       }
-      if (!task.pending) throw new Error(`il task ${taskId} non ha nulla da autorizzare`);
+      if (!task.pending) throw new Error(`task ${taskId} has nothing to authorize`);
       // Un pending di credenziali non si approva: si lancia il comando nel terminale.
       if (task.pending.kind === "credentials") {
         const what = task.pending.commands?.[0] ?? `yano server check ${task.pending.names?.[0] ?? "…"}`;
-        throw new Error(`manca una credenziale: ${what} (non c'è nulla da autorizzare)`);
+        throw new Error(`a credential is missing: ${what} (there is nothing to authorize)`);
       }
       // Le eccezioni alla scansione passano dalla stessa decisione, senza toccare il broker.
       if (task.pending.kind === "scan") {
@@ -3434,11 +3434,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (["proposal", "staging", "production", "overlap"].includes(task.pending.kind)) {
         const kind = task.pending.kind;
         if (kind === "production") {
-          if (task.parity?.verdict !== "equal") throw new Error("produzione: la parità non è equal");
-          if ((task.parity?.coverage?.missing ?? []).length) throw new Error("produzione: la copertura non è completa");
+          if (task.parity?.verdict !== "equal") throw new Error("production: parity is not equal");
+          if ((task.parity?.coverage?.missing ?? []).length) throw new Error("production: coverage is not complete");
           const needed = ["consegne/refactoring/migrazione.md", "consegne/refactoring/rollback.md"];
           const missing = needed.filter((f) => !(task.steps.migration?.files ?? []).includes(f));
-          if (missing.length) throw new Error(`produzione: manca ${missing.join(", ")}`);
+          if (missing.length) throw new Error(`production: ${missing.join(", ")} is missing`);
         }
         let blocks;
         if (kind === "proposal") {
@@ -3469,7 +3469,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const dir = /^t\d+$/.test(String(target))
         ? (() => {
             const f = path.join(HOME, "tasks", `${target}.json`);
-            if (!fs.existsSync(f)) throw new Error(`task sconosciuto: ${target}`);
+            if (!fs.existsSync(f)) throw new Error(`unknown task: ${target}`);
             const t = readJson(f);
             return t.worktree ?? t.root;
           })()
@@ -3479,8 +3479,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // Referto di parità già calcolato dal gate (J).
     async parity({ taskId }) {
       const task = need(taskId);
-      if (!task.frozen) throw new Error("parità: baseline non congelata");
-      if (!task.parity) throw new Error("parità: non ancora calcolata");
+      if (!task.frozen) throw new Error("parity: baseline not frozen");
+      if (!task.parity) throw new Error("parity: not computed yet");
       return task.parity;
     },
     // Il giro delle credenziali: appena tutte passano, il task riparte da solo.
@@ -3515,7 +3515,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     },
     // Gli ambienti di un'app: solo nomi validati e campi di §A, nessun valore di segreto.
     async appEnvironments({ name, config } = {}) {
-      if (!name || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) throw new Error("nome dell'app non valido");
+      if (!name || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) throw new Error("invalid app name");
       const state = appsApi.load();
       const candidate = structuredClone(config ?? {});
       const servers = vault.list().filter((s) => s.kind === "ssh").map((s) => s.name);
@@ -3524,7 +3524,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       // Come da `yano server check`: senza un controllo verde il task non nasce, quindi nemmeno l'app.
       for (const where of ["staging", "production"]) {
         const check = await vault.checkServer(candidate[where].server).catch((e) => ({ ok: false, reason: e.message }));
-        if (!check.ok) throw new Error(`server ${candidate[where].server}: ${check.reason ?? "yano server check non passa"}`);
+        if (!check.ok) throw new Error(`server ${candidate[where].server}: ${check.reason ?? "yano server check does not pass"}`);
       }
       state.apps[name] = candidate;
       appsApi.save(state);
@@ -3533,7 +3533,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // L'utente conferma: il task si chiude come prima della v29 (worktree rimosso, branch conservato).
     async ok({ taskId, by = env.owner(), defects, note } = {}) {
       const task = need(taskId);
-      if (task.status !== "review_pending") throw new Error(`il task ${taskId} non è da verificare (stato: ${task.status})`);
+      if (task.status !== "review_pending") throw new Error(`task ${taskId} is not waiting for your check (status: ${task.status})`);
       const r = engine.okReview(task, { by, defects, note });
       if (!r.ok) throw new Error(r.error);
       await run(task, r.effects);
@@ -3547,7 +3547,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const check = engine.resumeCheck(task, { roles });
       if (!check.ok) throw new Error(check.error);
       const other = [...tasks.values()].find((t) => t.id !== task.id && engine.occupying(t) && queueApi.samePath(t.root, task.root));
-      if (other) throw new Error(`progetto occupato da ${other.id}: le riprese rispettano un task per progetto`);
+      if (other) throw new Error(`project busy with ${other.id}: resumptions respect one task per project`);
       // Prima git, poi lo stato: se il worktree non torna su, il task resta com'era.
       await rework(task);
       const r = engine.resume(task, { steps: check.steps, note: why, by });
@@ -3561,11 +3561,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // canale, L1 il capo (escalateTo, o "lead") — mai dal payload.
     async limitsGrant({ taskId, level, role, field, to, amount, why, closeTask, pendingId, tokens, reason }) {
       const task = tasks.get(taskId);
-      if (!task) throw limitError("TASK_NOT_FOUND", `task sconosciuto: ${taskId}`);
+      if (!task) throw limitError("TASK_NOT_FOUND", `unknown task: ${taskId}`);
       // Contratto: questa op pubblica concede SOLO a L2 (orchestratore). L1 è il
       // giro interno del capo (stepExtra/orchExtend), L3 solo via limitsAnswer dell'utente:
       // fuori contratto si chiude qui, prima di toccare engine o disco.
-      if (level !== 2) throw limitError("LIMIT_ROLE_MISMATCH", `limitsGrant concede solo a L2 (ricevuto L${level})`);
+      if (level !== 2) throw limitError("LIMIT_ROLE_MISMATCH", `limitsGrant grants only to L2 (got L${level})`);
       // Alias legacy tokens/reason normalizzati qui (engine ne gestisce l'XOR); by resta del canale.
       const legacy = tokens !== undefined && amount === undefined && to === undefined;
       return this.applyLimitsGrant(task, { level, role, field, to, amount, why: why ?? reason, by: "orchestrator", closeTask, pendingId, ...(legacy ? { tokens } : {}) });
@@ -3575,7 +3575,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // con limitsGrant; a L3 solo il proprietario del canale.
     async limitsAnswer({ taskId, action, field, level, to, amount, why, closeTask, pendingId, proposalId, tasks: childSpecs, task: childSpec, by: byIn, channel }) {
       const task = tasks.get(taskId);
-      if (!task) throw limitError("TASK_NOT_FOUND", `task sconosciuto: ${taskId}`);
+      if (!task) throw limitError("TASK_NOT_FOUND", `unknown task: ${taskId}`);
       const open = engine.findOpenLimits?.(task) ?? task.pending;
       const effLevel = level ?? open?.level;
       // Attore mai dal payload a L3 (t162 d): nessun percorso Telegram
@@ -3590,7 +3590,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         let proposal = null;
         if (proposalId !== undefined) {
           proposal = (pending?.proposals ?? []).find((p) => p.id === proposalId) ?? null;
-          if (!proposal || proposal.action !== "grant") throw limitError("LIMIT_PROPOSAL_INVALID", "proposalId assente o in conflitto con action");
+          if (!proposal || proposal.action !== "grant") throw limitError("LIMIT_PROPOSAL_INVALID", "proposalId missing or in conflict with action");
         }
         const effTo = to ?? proposal?.to;
         return this.applyLimitsGrant(task, {
@@ -3664,11 +3664,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       // Task già nel perimetro limits (ledger presente) senza pending: niente
       // fallback legacy mutante, il grant è già stato dato una volta sola.
-      if ((task.grants ?? []).length) throw limitError("LIMIT_PENDING_MISSING", "nessuna attesa limits aperta");
+      if ((task.grants ?? []).length) throw limitError("LIMIT_PENDING_MISSING", "no open limits wait");
       // Primitiva unica (t162): una voce ledger, mai extraTokens.
       const n = Math.round(Number(tokens));
       if (!Number.isFinite(n) || n <= 0 || n > 10_000_000) throw new Error("tokens: da 1 a 10000000");
-      if (!String(reason ?? "").trim()) throw new Error("serve il motivo");
+      if (!String(reason ?? "").trim()) throw new Error("the reason is required");
       const draft = structuredClone(task);
       const obs = Object.values(draft.steps ?? {}).reduce((s, st) => s + consumption.weightedTokens(st.usage ?? {}), 0);
       const r = engine.grantTaskTokens(draft, { tokens: n, by: env.owner(), why: reason, level: 3, observed: obs, config: limitsConfigSafe() });
@@ -3729,7 +3729,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const check = engine.modelTaskCheck(task, { role, model: resolved, managers });
       if (!check.ok) throw new Error(check.error);
       const probe = await health.probeModel(resolved);
-      if (!probe?.ok) throw new Error(`il modello non risponde come richiesto: ${probe?.detail ?? "nessuna risposta"}`);
+      if (!probe?.ok) throw new Error(`the model does not answer as required: ${probe?.detail ?? "no answer"}`);
       const applied = engine.applyModelTask(task, { roles: check.roles, model: resolved, by });
       save(task);
       return { ...engine.modelTaskReport(task, { managers, served }), changed: applied.changed, restart: applied.restart };
@@ -3748,7 +3748,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // container non lo comanda. La validazione è del motore (pura), qui si salva e basta.
     async app({ taskId, argv, remove = false, by = env.owner() } = {}) {
       const task = need(taskId);
-      if (Object.values(task.steps ?? {}).some((s) => s.status === "visual_qa")) throw new Error(`QA visuale in corso su ${taskId}: il comando di avvio si cambia dopo`);
+      if (Object.values(task.steps ?? {}).some((s) => s.status === "visual_qa")) throw new Error(`visual QA running on ${taskId}: change the start command later`);
       const r = engine.setStartCommand(task, argv, { by, remove });
       if (!r.ok) throw new Error(r.error);
       save(task);
@@ -3774,8 +3774,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     },
     // Non è in TEAM_OPS: solo host (CLI/MCP), mai un team.
     async replies({ after = 0, wait = 0 } = {}) {
-      if (!Number.isInteger(after) || after < 0) throw new Error("after non valido: usa un intero >= 0");
-      if (typeof wait !== "number" || !Number.isFinite(wait) || wait < 0) throw new Error("wait non valido: usa un numero tra 0 e 60 secondi");
+      if (!Number.isInteger(after) || after < 0) throw new Error("invalid after: use an integer >= 0");
+      if (typeof wait !== "number" || !Number.isFinite(wait) || wait < 0) throw new Error("invalid wait: use a number between 0 and 60 seconds");
       const found = await external.replies(after, Math.min(wait, 60));
       return found.map(({ seq, at, text }) => ({ seq, at, text }));
     },
@@ -3800,7 +3800,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (action === "add") return recurring.add(when, text);
       if (action === "edit") return recurring.edit(id, { when, text, enabled });
       if (action === "remove") return recurring.remove(id), { removed: id };
-      if (action !== "list") throw new Error(`azione sconosciuta: ${action}`);
+      if (action !== "list") throw new Error(`unknown action: ${action}`);
       return recurring.list().map((r) => ({ ...r, next: recurring.nextRun(r)?.toString() }));
     },
     async teams() {
@@ -3811,7 +3811,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const state = selfUpdateApi.load();
       if (action === "status") return selfUpdateApi.status(state, { root: updateRoot });
       if (action === "retry") return selfUpdateApi.status(selfUpdateApi.save(selfUpdateApi.retry(state)), { root: updateRoot });
-      throw new Error(`azione sconosciuta: ${action}`);
+      throw new Error(`unknown action: ${action}`);
     },
     // L'analista (contratto v20): non è in TEAM_OPS, un container non lo comanda né lo legge.
     async analyst({ action = "status", ...args }) {
@@ -3834,13 +3834,13 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (action === "answer") return analystAnswer({ ...args, action: args.verdict ?? args.action });
       if (action === "at") {
         const at = String(args.value ?? "");
-        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) throw new Error(`orario non valido: ${at} (HH:MM)`);
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) throw new Error(`invalid time: ${at} (HH:MM)`);
         cfg.at = at;
         analystApi.saveConfig(cfg);
         return { at: cfg.at, next: analystApi.nextAt(cfg) };
       }
       if (action === "enabled") {
-        if (typeof args.value !== "boolean") throw new Error("serve un valore true o false");
+        if (typeof args.value !== "boolean") throw new Error("a true or false value is required");
         cfg.enabled = args.value;
         analystApi.saveConfig(cfg);
         return { enabled: cfg.enabled };
@@ -3859,7 +3859,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           analystRun.prepareAgentDir({});
           return { web: cfg.web };
         }
-        if (!/^[a-z0-9-]+$/.test(args.name)) throw new Error(`nome MCP non valido: ${args.name}`);
+        if (!/^[a-z0-9-]+$/.test(args.name)) throw new Error(`invalid MCP name: ${args.name}`);
         const web = { ...cfg.web };
         if (args.def === null) delete web[args.name];
         else web[args.name] = args.def ?? {};
@@ -3868,7 +3868,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         analystRun.prepareAgentDir(web);
         return { web };
       }
-      throw new Error(`azione sconosciuta: ${action}`);
+      throw new Error(`unknown action: ${action}`);
     },
     // La coda: stato su file, regole in src/queue.mjs. Non è in TEAM_OPS: un container non la tocca.
     // Ogni azione è una transazione sincrona breve: risponde anche mentre docker e la suite lavorano.
@@ -3889,26 +3889,26 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           // Scorciatoia storica (t146): scrive maxParallelGlobal in limits.json (la fonte, se toccato) e state.max come specchio per chi legge queue.json.
           if (args.value === undefined) return { changed: false, value: { max: safeParallel()?.maxParallelGlobal ?? state.max } };
           const v = Number(args.value);
-          if (!Number.isInteger(v) || v < 1 || v > 32) throw new Error("massimo non valido: serve un intero tra 1 e 32");
+          if (!Number.isInteger(v) || v < 1 || v > 32) throw new Error("invalid maximum: an integer between 1 and 32 is required");
           setParallelLimit("maxParallelGlobal", v);
           return { changed: true, value: { max: queueApi.setMax(state, v), limits: parallelLimits() } };
         }
-        throw new Error(`azione sconosciuta: ${action}`);
+        throw new Error(`unknown action: ${action}`);
       });
     },
     // Operazioni fisse al posto della shell: nessun comando o argomento libero (contratto v30, B).
     async service({ action = "status", name } = {}) {
       const known = ["broker", "vault", "gateway", "memory", "orchestrator", "engine"];
-      if (!known.includes(String(name ?? ""))) throw new Error(`servizio sconosciuto: ${name} (ammessi: ${known.join(", ")})`);
-      if (!["status", "restart"].includes(action)) throw new Error(`azione sconosciuta: ${action}`);
-      if (name === "engine" && action === "restart") throw new Error("il motore non si riavvia da solo: yano up nel terminale");
+      if (!known.includes(String(name ?? ""))) throw new Error(`unknown service: ${name} (allowed: ${known.join(", ")})`);
+      if (!["status", "restart"].includes(action)) throw new Error(`unknown action: ${action}`);
+      if (name === "engine" && action === "restart") throw new Error("the engine does not restart itself: yano up in the terminal");
       const check = {
         broker: () => health.checkBroker(),
         vault: () => health.checkVault(),
         gateway: () => health.checkGateway(),
         memory: () => health.checkMemory(),
         engine: async () => ({ ok: true, detail: `pid ${process.pid}` }),
-        orchestrator: async () => ({ ok: online.has(ORCH), detail: online.has(ORCH) ? "collegato" : "non collegato" }),
+        orchestrator: async () => ({ ok: online.has(ORCH), detail: online.has(ORCH) ? "collegato" : "not connected" }),
       }[name];
       if (action === "restart") {
         if (name === "broker") await health.startBroker();
@@ -3930,9 +3930,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     async logs({ team, lines = 100 } = {}) {
       const n = Math.min(200, Math.max(1, Number.isFinite(Number(lines)) ? Math.trunc(Number(lines)) : 100));
       const t = loadTeam(String(team ?? ""));
-      if (!t.container) throw new Error(`il team ${team} non gira in container`);
+      if (!t.container) throw new Error(`team ${team} does not run in a container`);
       const container = boxes.boxName(t.name);
-      if (!(await boxes.running(t.name))) throw new Error(`il container ${container} non è avviato`);
+      if (!(await boxes.running(t.name))) throw new Error(`container ${container} is not running`);
       try {
         return { team: t.name, container, text: String(await boxes.docker(["logs", "--tail", String(n), container])).slice(0, 32 * 1024) };
       } catch (err) {
@@ -3941,17 +3941,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     },
     async design({ action = "list", team = "dev", project, name, url } = {}) {
       if (action === "list") return designApi.list(team);
-      if (!["brand", "ref"].includes(action)) throw new Error(`azione sconosciuta: ${action}`);
+      if (!["brand", "ref"].includes(action)) throw new Error(`unknown action: ${action}`);
       // Si scrive solo dentro un progetto registrato: la cartella è quella vera, dopo realpath.
-      if (!project) throw new Error("serve il progetto (cartella registrata)");
+      if (!project) throw new Error("the project is required (registered folder)");
       const dir = projectsApi.resolveProject(project);
       if (action === "brand") return { file: await designApi.brand({ team, name, project: dir }) };
       if (action === "ref") return { file: await designApi.ref({ team, url, project: dir }) };
-      throw new Error(`azione sconosciuta: ${action}`);
+      throw new Error(`unknown action: ${action}`);
     },
     // Import di un team solo dopo l'ok dell'utente: teamPlan non scrive, teamImport esegue il piano.
     async teamPlan({ source, names = [], all = false, into } = {}) {
-      if (!source) throw new Error("serve la sorgente (file o cartella da importare)");
+      if (!source) throw new Error("the source is required (file or folder to import)");
       const found = teamsApi.readSource(source);
       if (!found.length) throw new Error(`niente da importare in ${source}`);
       // `outside` non si accetta dallo strumento: un team importato dall'orchestratore non finisce
@@ -4029,17 +4029,17 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const pickPackages = (found, names, all) => {
     if (!names?.length) {
       if (all || found.length === 1) return found;
-      throw new Error(`la sorgente ha ${found.length} team: indica quali, oppure all`);
+      throw new Error(`the source has ${found.length} teams: say which, or all`);
     }
     return names.map((n) => {
       const p = found.find((x) => x.name === n) ?? (found.filter((x) => x.name.endsWith(`-${n}`)).length === 1 ? found.find((x) => x.name.endsWith(`-${n}`)) : undefined);
-      if (!p) throw new Error(`nella sorgente non c'è "${n}" (yano team list)`);
+      if (!p) throw new Error(`"${n}" is not in the source (yano team list)`);
       return p;
     });
   };
   const need = (id) => {
     const t = tasks.get(id);
-    if (!t) throw new Error(`task sconosciuto: ${id}`);
+    if (!t) throw new Error(`unknown task: ${id}`);
     return t;
   };
   // Perché una voce aspetta: il fermo del suo task, oppure un altro task vivo sullo stesso progetto.
@@ -4091,7 +4091,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           // Senza id vale solo se c'è un solo task da verificare: altrimenti si elencano.
           const pending = [...tasks.values()].filter((t) => t.status === "review_pending");
           const taskId = command.taskId ?? (pending.length === 1 ? pending[0].id : null);
-          if (!taskId) throw new Error(pending.length ? `quale task? da verificare: ${pending.map((t) => t.id).join(", ")}` : "nessun task da verificare");
+          if (!taskId) throw new Error(pending.length ? `quale task? da verificare: ${pending.map((t) => t.id).join(", ")}` : "no task to check");
           const r = command.kind === "ok"
             ? await queued(() => ops.ok({ taskId, by }))
             : await queued(() => ops.resume({ taskId, roles: command.roles, note: command.note, by }));
@@ -4111,7 +4111,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         }
         return;
       }
-      if (!online.has(ORCH)) throw new Error("l'orchestratore non è collegato, riprova tra poco");
+      if (!online.has(ORCH)) throw new Error("the orchestrator is not connected, try again shortly");
       onTelegram = true;
       notifier.clear("question");
       await client.send(inbox(ORCH), { type: "telegram", text: text.slice(0, 20_000) });
@@ -4126,11 +4126,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     release: (cmd) => queued(() => ops.releaseDecision({ taskId: cmd.taskId, ok: cmd.ok, note: cmd.note, by: `${env.owner()} da Telegram` })),
     async request(from, text) {
       if (typeof text !== "string" || !text.trim()) throw new Error("messaggio vuoto");
-      if (!online.has(ORCH)) throw new Error("l'orchestratore non è collegato, riprova tra poco");
+      if (!online.has(ORCH)) throw new Error("the orchestrator is not connected, try again shortly");
       const after = outbox.at(-1)?.seq ?? 0;
       notifier.clear("question");
       await client.send(inbox(ORCH), { type: "external", from, text: text.slice(0, 20_000) });
-      return { sent: true, after, hint: "leggi la risposta con read_replies passando questo valore di after" };
+      return { sent: true, after, hint: "read the answer with read_replies passing this after value" };
     },
     async replies(after, waitSeconds) {
       const end = Date.now() + waitSeconds * 1000;
@@ -4145,7 +4145,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   client.on("connect", () => {
     const roots = ["yano", "yano/teams/+"];
     client.subscribe(roots.flatMap((r) => [`${r}/engine/inbox`, T.presence("+", r), T.activity("+", r)]), { qos: 1 });
-    log("motore yano connesso");
+    log("yano engine connected");
   });
   client.on("message", (topic, payload) => {
     const [matched, team, id, kind] = parse(topic);
@@ -4171,20 +4171,20 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         (async () => {
           try { await ops.mcpUsage({ record: early.record, agent: id }); } catch (err) { log(`mcp metrica: ${err.message}`); }
           if (early.reqId) await client.send(T.reply(early.reqId, teamTopics(team)), { ok: true });
-        })().catch((err) => log(`errore: ${err.stack}`));
+        })().catch((err) => log(`error: ${err.stack}`));
         return;
       }
       if (early?.op === "queue" || early?.op === "request" || early?.op === "replies" || readOnly) {
         (async () => {
           let reply;
           try {
-            if (team) throw new Error(`il team ${team} non può eseguire ${early.op}`);
+            if (team) throw new Error(`team ${team} cannot run ${early.op}`);
             reply = { ok: true, data: await ops[early.op](early) };
           } catch (err) {
             reply = { ok: false, error: err.message };
           }
           if (early.reqId) await client.send(T.reply(early.reqId, team ? teamTopics(team) : "yano"), reply);
-        })().catch((err) => log(`errore: ${err.stack}`));
+        })().catch((err) => log(`error: ${err.stack}`));
         return;
       }
     }
@@ -4196,7 +4196,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (!team && kind !== "presence" && early?.reqId && ACK_SLOW_OPS.has(early.op)) {
       slowAck.timer = setTimeout(() => {
         slowAck.sent = true;
-        client.send(T.reply(early.reqId, "yano"), { ok: true, data: { queued: true, message: "In coda: il motore sta finendo un lavoro lungo, l'operazione parte appena tocca a lei." } }).catch(() => {});
+        client.send(T.reply(early.reqId, "yano"), { ok: true, data: { queued: true, message: "Queued: the engine is finishing a long job, the operation starts as soon as its turn comes." } }).catch(() => {});
       }, Number(process.env.YANO_ACK_SLOW_MS) || 8000);
       slowAck.timer.unref?.();
     }
@@ -4217,8 +4217,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const msg = JSON.parse(payload);
       let reply;
       try {
-        if (!Object.hasOwn(ops, msg.op)) throw new Error(`operazione sconosciuta: ${msg.op}`);
-        if (team && !(TEAM_OPS.has(msg.op) && owns(team, msg.taskId))) throw new Error(`il team ${team} non può eseguire ${msg.op}`);
+        if (!Object.hasOwn(ops, msg.op)) throw new Error(`unknown operation: ${msg.op}`);
+        if (team && !(TEAM_OPS.has(msg.op) && owns(team, msg.taskId))) throw new Error(`team ${team} cannot run ${msg.op}`);
         reply = { ok: true, data: await ops[msg.op](msg) };
       } catch (err) {
         reply = { ok: false, error: err.message, ...(err.code ? { code: err.code } : {}) };
@@ -4226,7 +4226,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       clearTimeout(slowAck.timer);
       if (slowAck.sent) { if (!reply.ok) log(`${msg.op} accodata e poi fallita: ${reply.error}`); return; }
       if (msg.reqId) await client.send(T.reply(msg.reqId, team ? teamTopics(team) : "yano"), reply);
-    }).catch((err) => log(`errore: ${err.stack}`));
+    }).catch((err) => log(`error: ${err.stack}`));
   });
   // Merge interrotti da un riavvio: si ripetono.
   chain = chain.then(async () => {
@@ -4235,7 +4235,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       for (const [id, step] of Object.entries(task.steps)) if (step.status === "merging") await merge(task, id);
       await run(task, engine.recoverProofWaits(task));
     }
-  }).catch((err) => log(`errore: ${err.stack}`));
+  }).catch((err) => log(`error: ${err.stack}`));
   client.on("close", () => online.clear());
   // WhatsApp: una voce per tick, avviso di tetto con consegna in proprio (contratto t71, E/G).
   // `deliver`/`away`/`configured` sono gli stessi valori degli altri avvisi, iniettati.
@@ -4256,15 +4256,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(() => { chainAt = Date.now(); }).then(() => unfreezeTick()).then(() => stuckTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`errore: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`guasti dal vivo: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(() => { chainAt = Date.now(); }).then(() => unfreezeTick()).then(() => stuckTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`error: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`live failures: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   // Pulizia oraria dei worktree dei task conclusi da oltre 24 h (solo avviso; YANO_GC=apply la esegue da sola, YANO_GC=0 la spegne, YANO_GC_KEEP_HOURS la regola).
   if (tickMs && process.env.YANO_GC !== "0") {
     const sweep = async () => {
       for (const team of boxApi.boxTeams()) {
         try {
           const r = await gcTeam({ team, tasks: [...tasks.values()], apply: process.env.YANO_GC === "apply", keepHours: Number(process.env.YANO_GC_KEEP_HOURS) || undefined, log });
-          if (r.removed.length) log(`pulizia ${team}: tolti i worktree di ${r.removed.join(", ")}`);
-          else if (r.plan.remove.length && process.env.YANO_GC !== "apply") log(`pulizia ${team}: ${r.plan.remove.length} worktree di task conclusi si possono togliere (yano gc --apply, o YANO_GC=apply per farlo da solo ogni ora)`);
+          if (r.removed.length) log(`cleanup ${team}: removed the worktrees of ${r.removed.join(", ")}`);
+          else if (r.plan.remove.length && process.env.YANO_GC !== "apply") log(`cleanup ${team}: ${r.plan.remove.length} worktrees of finished tasks can be removed (yano gc --apply, or YANO_GC=apply to do it every hour)`);
         } catch (err) { log(`pulizia ${team}: ${err.message}`); }
       }
     };
@@ -4280,7 +4280,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   // Un agente di un team (YANO_AGENT impostato) non deve mai avviare un motore: con le credenziali del team si
   // collegherebbe al broker come yano-engine e butterebbe fuori il motore vero (successo il 14/12: t88.qa).
   if (process.env.YANO_AGENT && process.env.YANO_ALLOW_ENGINE_IN_AGENT !== "1") {
-    console.error(`yano: il motore non si avvia da un agente (${process.env.YANO_AGENT}): userebbe il broker del motore vero.`);
+    console.error(`yano: the engine is not started by an agent (${process.env.YANO_AGENT}): it would use the broker of the real engine.`);
     process.exit(1);
   }
   const log = (m) => console.log(`${new Date().toISOString()} ${m}`);

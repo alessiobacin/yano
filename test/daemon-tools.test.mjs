@@ -103,22 +103,22 @@ test("motore: service, logs, design, import e argomenti di create/queue", { time
     assert.ok(Array.isArray(list.data.brands));
     const brand = await call({ op: "design", action: "brand", team: "dev", name: "apple2", project });
     assert.equal(brand.ok, false);
-    assert.match(brand.error, /marchio non ammesso/);
+    assert.match(brand.error, /brand not allowed/);
     // design non scrive fuori dai progetti registrati: né cartelle esterne, né la repo di yano, né link.
     const outsideDir = path.join(tmp, "fuori-design");
     fs.mkdirSync(outsideDir);
     const unregistered = await call({ op: "design", action: "brand", team: "dev", name: "apple", project: outsideDir });
     assert.equal(unregistered.ok, false);
-    assert.match(unregistered.error, /progetto non registrato/);
+    assert.match(unregistered.error, /project not registered/);
     assert.equal(fs.existsSync(path.join(outsideDir, "DESIGN.md")), false, "design ha scritto fuori perimetro");
     const yanoSub = await call({ op: "design", action: "brand", team: "dev", name: "apple", project: path.join(process.cwd(), "src") });
     assert.equal(yanoSub.ok, false);
-    assert.match(yanoSub.error, /progetto non ammesso|progetto non registrato/);
+    assert.match(yanoSub.error, /project not allowed|project not registered/);
     const escape = path.join(project, "uscita-design");
     fs.symlinkSync(outsideDir, escape);
     const viaLink = await call({ op: "design", action: "brand", team: "dev", name: "apple", project: escape });
     assert.equal(viaLink.ok, false);
-    assert.match(viaLink.error, /progetto non registrato|percorso fuori dal progetto|progetto non ammesso/);
+    assert.match(viaLink.error, /project not registered|path outside the project|project not allowed/);
     assert.equal(fs.existsSync(path.join(outsideDir, "DESIGN.md")), false, "design è uscito dal progetto con un link");
     const designAction = await call({ op: "design", action: "copia" });
     assert.equal(designAction.ok, false);
@@ -165,25 +165,25 @@ test("motore: service, logs, design, import e argomenti di create/queue", { time
     const created = async (msg) => call({ op: "create", team: "dev", description: "b", ...msg });
     const sshProject = await created({ project: path.join(USER_HOME, ".ssh"), title: "x", description: "b" });
     assert.equal(sshProject.ok, false);
-    assert.match(sshProject.error, /progetto non ammesso/);
+    assert.match(sshProject.error, /project not allowed/);
     // La radice della repo di yano è ammessa per i task (provata in projects-tools); le sue sottocartelle no.
     const yanoRepo = await created({ project: path.join(process.cwd(), "src"), title: "x", description: "b" });
     assert.equal(yanoRepo.ok, false);
-    assert.match(yanoRepo.error, /progetto non ammesso/);
+    assert.match(yanoRepo.error, /project not allowed/);
     const idRsa = path.join(tmp, "cartella", "id_rsa.png");
     fs.mkdirSync(path.dirname(idRsa));
     fs.writeFileSync(idRsa, "chiave");
     const keyImage = await created({ project, title: "x", description: "b", images: [idRsa] });
     assert.equal(keyImage.ok, false);
-    assert.match(keyImage.error, /immagine non ammessa/);
+    assert.match(keyImage.error, /image not allowed/);
     const envImage = path.join(tmp, "cartella", ".env.png");
     fs.writeFileSync(envImage, "x");
     const envPng = await created({ project, title: "x", description: "b", images: [envImage] });
     assert.equal(envPng.ok, false);
-    assert.match(envPng.error, /immagine non ammessa/);
+    assert.match(envPng.error, /image not allowed/);
     const sshImage = await created({ project, title: "x", description: "b", images: [path.join(USER_HOME, ".ssh", "foto.png")] });
     assert.equal(sshImage.ok, false);
-    assert.match(sshImage.error, /immagine non ammessa/);
+    assert.match(sshImage.error, /image not allowed/);
     const missingImage = await created({ project, title: "x", description: "b", images: [path.join(tmp, "manca.png")] });
     assert.equal(missingImage.ok, false);
     // Un'immagine vera (cartella temporanea) continua a funzionare.

@@ -136,7 +136,7 @@ test("guard con missing: pausa del task, passo bloccato, avviso credenziali; app
   // non c'è nulla da autorizzare: approve lo dice e non tocca il pending
   const no = await op({ op: "approve", taskId: t.id });
   assert.equal(no.ok, false);
-  assert.match(no.error, /manca una credenziale/);
+  assert.match(no.error, /a credential is missing:[\s\S]*\(there is nothing to authorize\)/);
   assert.equal(task.pending.kind, "credentials");
   daemon.stop();
 });
@@ -150,7 +150,7 @@ test("guard con un nome di credenziale iniettato: rifiutato, nessun comando da l
   const step = task.assignments.cto.step;
   const r = await op({ op: "guard", taskId: t.id, role: "cto", server: "COMMON", command: "uptime", missing: "X; touch /tmp/pwned", why: "server non registrato" });
   assert.equal(r.ok, false);
-  assert.match(r.error, /nome di credenziale non valido/);
+  assert.match(r.error, /invalid credential name:/);
   assert.equal(task.pending, undefined, "nessun pending creato");
   assert.equal(task.steps[step].status === "blocked", false, "il passo non va in pausa per un nome non valido");
   assert.ok(!JSON.stringify(task.history ?? []).includes("touch /tmp/pwned"));

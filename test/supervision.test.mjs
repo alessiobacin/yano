@@ -41,7 +41,7 @@ test("digest: task che lavora o in pausa per sovrapposizione non è un'anomalia"
   assert.equal(d.totals.running, 2);
   assert.equal(d.totals.paused, 1);
   assert.equal(d.quiet, true);
-  assert.match(d.line, /nessuna anomalia/);
+  assert.match(d.line, /no anomaly/);
 });
 
 test("digest: blocchi e attese dell'utente oltre un'ora sono anomalie, con testo e chiave stabile", () => {
@@ -50,7 +50,7 @@ test("digest: blocchi e attese dell'utente oltre un'ora sono anomalie, con testo
   const d = digest([blocked, waiting], { now: NOW });
   assert.equal(d.quiet, false);
   assert.deepEqual(d.anomalies.map((a) => a.key), ["t5.backend.immagine", "t6.attesa"]);
-  assert.match(d.line, /t5\.backend: immagine del container mancante da 10 min/);
+  assert.match(d.line, /t5\.backend: missing container image for 10 min/);
 });
 
 test("digest: task fermo senza nessuno al lavoro da 10 minuti è un'anomalia", () => {
@@ -79,9 +79,9 @@ test("duplicatePids: di ogni agente resta la copia più recente", () => {
 
 test("createGuard: doppioni e cause di infrastruttura già note si rifiutano, task dell'utente no", () => {
   const open = [task({ id: "t10", title: "Cassaforte: ritocchi" })];
-  assert.match(createGuard({ title: "Cassaforte ritocchi" }, open), /esiste già t10/);
+  assert.match(createGuard({ title: "Cassaforte ritocchi" }, open), /t10 already exists/);
   const anomalies = [{ infra: true, cause: "permessi" }];
-  assert.match(createGuard({ title: "Fix worktree", description: "EACCES nel worktree" }, open, anomalies), /infrastruttura/);
+  assert.match(createGuard({ title: "Fix worktree", description: "EACCES nel worktree" }, open, anomalies), /infrastructure/);
   assert.equal(createGuard({ title: "Fix worktree", description: "EACCES nel worktree" }, open, []), null);
   assert.equal(createGuard({ title: "Cassaforte ritocchi", requestedBy: "utente" }, open), null);
   assert.equal(createGuard({ title: "Cassaforte ritocchi", replaces: "t9" }, open), null);

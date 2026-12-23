@@ -57,7 +57,7 @@ export async function checkMcp(name, config, timeoutMs = 60_000, secrets = {}) {
       child.kill();
       resolve(result(label, ok, detail));
     };
-    const timer = setTimeout(() => done(false, `nessuna risposta in ${timeoutMs / 1000}s ${errors.slice(-200)}`), timeoutMs);
+    const timer = setTimeout(() => done(false, `no answer in ${timeoutMs / 1000}s ${errors.slice(-200)}`), timeoutMs);
     const send = (m) => child.stdin.write(JSON.stringify(m) + "\n");
     child.on("error", (e) => done(false, e.message));
     child.on("exit", (code) => done(false, `terminato con codice ${code} ${errors.slice(-200)}`));
@@ -130,7 +130,7 @@ async function servedRev(base) {
 // Servizio che risponde ma con un commit diverso dal nostro: è vecchio, e va detto (contratto v24, F).
 const withRev = (check, rev) => {
   if (sameRev(rev, REV)) return { ...check, rev: rev ?? null };
-  return { ...check, ok: false, stale: true, rev: rev ?? null, detail: `gira ${shortRev(rev)}, atteso ${shortRev(REV)}` };
+  return { ...check, ok: false, stale: true, rev: rev ?? null, detail: `running ${shortRev(rev)}, expected ${shortRev(REV)}` };
 };
 
 export async function checkGateway() {
@@ -158,7 +158,7 @@ export const restartVault = () => vault.restart();
 // La memoria degli agenti non è vitale: se è ferma yano parte lo stesso e i task proseguono.
 // Un ricordo che non arriva a monte, però, si deve vedere: il conteggio è nel dettaglio (v26, E).
 export async function checkMemory() {
-  if (!memory.enabled()) return result("memoria", true, "spenta (YANO_MEMORY=off): la memoria è di omni-memory");
+  if (!memory.enabled()) return result("memoria", true, "off (YANO_MEMORY=off): memory belongs to omni-memory");
   const { ok, detail } = await memory.ping();
   const { count } = memory.unsaved();
   return result("memoria", ok && count === 0, `${detail}${count > 0 ? ` · ${count} non salvati` : ""}`);
@@ -211,7 +211,7 @@ export async function probeModel(model = AUTO_MODEL, team) {
     : await exec("pi-bolt", [...args, "Rispondi solo: ok"], { timeout: 90_000, env: { ...process.env, PI_CODING_AGENT_DIR: AGENT_DIR } });
   const served = servedModels(r.out);
   const ok = r.ok && served.length > 0 && (model === AUTO_MODEL || isRouterModel(model) || served.every((m) => leaf(m) === leaf(model)));
-  return result(`modello ${model}`, ok, served.length ? `risponde ${served.join(", ")}` : r.err.slice(-200) || "nessuna risposta");
+  return result(`model ${model}`, ok, served.length ? `answered by ${served.join(", ")}` : r.err.slice(-200) || "no answer");
 }
 
 export async function listModels() {
@@ -250,7 +250,7 @@ export const teamModelIssues = (agents, served) => Object.entries(agents)
 // Se non si legge non si accusa nessuno: llmproxy giù lo dice già `checkLlm`, e un falso «non esiste»
 // farebbe cambiare configurazione per niente.
 export async function checkTeamModels(name, { models } = {}) {
-  const label = `modelli del team ${name}`;
+  const label = `models of team ${name}`;
   try {
     // `models` (lista o funzione) è iniettabile nei test: la rete non deve mai decidere un test.
     const read = models ?? (() => cached("llmproxy:modelli", 30 * 60_000, async () => ({ ok: true, models: await listModels() })).then((v) => v.models));
@@ -258,18 +258,18 @@ export async function checkTeamModels(name, { models } = {}) {
     const issues = teamModelIssues(resolvedAgents(loadTeam(name)), served.map(bare));
     return result(label, issues.length === 0, issues.join("\n"));
   } catch (e) {
-    return result(label, true, `lista dei modelli non leggibile (lo dice llmproxy): ${e.message}`);
+    return result(label, true, `model list not readable (llmproxy says): ${e.message}`);
   }
 }
 
 // I livelli: id validi, niente gratuiti per orchestrazione e consulenza, file leggibile (v32, C/F).
 export function checkLevels() {
-  const name = "livelli dei modelli";
+  const name = "model levels";
   try {
     const levels = loadLevels();
     const errors = levelsErrors(levels);
     if (errors.length) return result(name, false, errors.join("; "));
-    const line = `${levels.orchestrator} · ${levels.manager} · controllori ${levels.workers[0] ?? "-"} · autori ${levels.workers.slice(1).join(", ") || levels.workers[0] || "-"} · advisor ${levels.advisor}`;
+    const line = `${levels.orchestrator} · ${levels.manager} · reviewers ${levels.workers[0] ?? "-"} · authors ${levels.workers.slice(1).join(", ") || levels.workers[0] || "-"} · advisor ${levels.advisor}`;
     return result(name, true, line);
   } catch (err) {
     return result(name, false, err.message);
@@ -306,14 +306,14 @@ export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
   const mcps = new Map();
   const missing = [];
   const extensions = new Set([...(team.extensions ?? []), ...(ORCHESTRATOR.extensions ?? [])]);
-  for (const e of extensions) if (!fs.existsSync(EXTENSIONS[e] ?? "")) missing.push(result(`estensione ${e}`, false, "non installata: npm install"));
+  for (const e of extensions) if (!fs.existsSync(EXTENSIONS[e] ?? "")) missing.push(result(`extension ${e}`, false, "not installed: npm install"));
   for (const [role, agent] of Object.entries(team.agents)) {
     Object.keys(agent.cli ?? {}).forEach((c) => clis.add(c));
     for (const [n, c] of Object.entries(usableMcp(agent.mcp, env.envFor(name, team)))) mcps.set(JSON.stringify([n, c]), [n, c]);
     for (const s of agent.skills ?? []) if (!fs.existsSync(path.join(teamDir(name), "skills", s, "SKILL.md"))) missing.push(result(`skill ${s}`, false, `mancante (${role})`));
   }
   const inBox = team.container ? name : undefined;
-  if (inBox && !(await box.running(name))) return [result(`container ${name}`, false, "non è acceso (yano up)"), checkModelRule(name), ...missing, await checkTeamModels(name)];
+  if (inBox && !(await box.running(name))) return [result(`container ${name}`, false, "not running (yano up)"), checkModelRule(name), ...missing, await checkTeamModels(name)];
   // In un container i controlli si fanno dentro e il nome dice di chi sono.
   const at = (r) => (inBox ? { ...r, name: `${name}: ${r.name}` } : r);
   const key = (k) => (inBox ? `${name}: ${k}` : k);
@@ -333,7 +333,7 @@ export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
 // Informativo: un requisito mancante si vede, ma non entra in vitalNames().
 export function requirementChecks({ system = detectSystem(), run } = {}) {
   const out = checkRequirements(system, run ? { run } : {});
-  return out.requirements.map((r) => result(`requisito ${r.id}`, r.ok || !r.required, [r.version, r.detail].filter(Boolean).join(" ")));
+  return out.requirements.map((r) => result(`requirement ${r.id}`, r.ok || !r.required, [r.version, r.detail].filter(Boolean).join(" ")));
 }
 
 export async function checkAll({ probe = false, boxes = true } = {}) {
@@ -369,7 +369,7 @@ export const staleFails = (checks = []) => {
   return checks.filter((c) => !c.ok && (c.stale || vital.has(c.name))).map((c) => `${c.name}${c.detail ? `: ${c.detail}` : ""}`);
 };
 
-export const report = (checks) => checks.map((c) => `${c.ok ? "ok    " : "GUASTO"} ${c.name}${c.detail ? `  (${c.detail})` : ""}`).join("\n");
+export const report = (checks) => checks.map((c) => `${c.ok ? "ok    " : "FAILED"} ${c.name}${c.detail ? `  (${c.detail})` : ""}`).join("\n");
 
 // --- Cache dei prompt: due richieste vere, e solo numeri in risposta ---
 // Anthropic/llmProxy in forma "messages", OpenAI in forma "chat/completions": si leggono entrambe.
@@ -403,9 +403,9 @@ const CACHE_SESSION = "yano-probe";
 export async function checkCache({ file = path.join(os.homedir(), ".pi", "agent", "models.json"), model } = {}) {
   const name = "cache dei prompt";
   let cfg;
-  try { cfg = readJson(file).providers.llmproxy; } catch { return result(name, false, `non misurabile: manca ${path.basename(file)}`); }
+  try { cfg = readJson(file).providers.llmproxy; } catch { return result(name, false, `not measurable: missing ${path.basename(file)}`); }
   const chosen = model ?? cfg?.models?.[0]?.id;
-  if (!cfg?.baseUrl || !chosen) return result(name, false, "non misurabile: nessun modello configurato");
+  if (!cfg?.baseUrl || !chosen) return result(name, false, "not measurable: no model configured");
   const send = async () => {
     const res = await fetch(`${cfg.baseUrl.replace(/\/$/, "")}/v1/messages`, {
       method: "POST",
@@ -423,6 +423,6 @@ export async function checkCache({ file = path.join(os.homedir(), ".pi", "agent"
     return { ...result(name, true, probe.line), cache: { model: chosen, at: new Date().toISOString(), requests, ...probe } };
   } catch (err) {
     // L'errore del provider non contiene mai la chiave: si riporta solo il motivo.
-    return result(name, false, `non misurabile: ${String(err.message).slice(0, 160)}`);
+    return result(name, false, `not measurable: ${String(err.message).slice(0, 160)}`);
   }
 }

@@ -40,7 +40,7 @@ test("radici: la vecchia app è la radice del progetto, non il worktree della nu
   assert.equal(r.new, "/p/.yano/worktrees/t1");
   assert.equal(sideRoots({ root: "/p", worktree: "/p/.yano/worktrees/t1", oldWorktree: "/old" }).old, "/old");
   // Senza un secondo albero non si confronta la nuova app con sé stessa: errore, non finta parità.
-  assert.match(sideRoots({ root: "/p", worktree: "/p" }).error, /manca la vecchia app/);
+  assert.match(sideRoots({ root: "/p", worktree: "/p" }).error, /the old app is missing/);
 });
 
 test("esecuzione: reset e dump DB girano su entrambi i lati e la probe db è registrata", async () => {
@@ -99,5 +99,5 @@ test("security: una normalize.drop invalida è un errore del lato, non un lancio
   fs.writeFileSync(path.join(dir, "suite.mjs"), 'console.log(JSON.stringify([{test:"a",status:"passed"}]));\n');
   const r = await runSide({ side: "old", config: { version: 1, suite: "node suite.mjs", normalize: { drop: ["("] }, probes: [] }, appRoot: dir, suiteDir: dir, port: 3120, databaseUrl: "x" });
   assert.equal(r.ok, false);
-  assert.match(r.error, /normalize.drop non valida/);
+  assert.match(r.error, /invalid normalize.drop/);
 });

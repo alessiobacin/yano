@@ -281,7 +281,7 @@ export function report(out) {
   const { system } = out;
   const lines = [`${system.name} ${system.version} · ${system.arch} · ${system.id}`];
   for (const r of out.requirements) {
-    if (r.detail === "non applicabile") lines.push(`✓ ${r.id}  not applicable`);
+    if (r.detail === "not applicable") lines.push(`✓ ${r.id}  not applicable`);
     else if (r.ok) lines.push(`✓ ${r.id}${r.version ? ` ${r.version}` : ""}`);
     else if (r.required) lines.push(`✗ ${r.id}: ${r.detail || "missing"}, required — ${r.install?.text ?? "no instructions available"}`);
     else lines.push(`! ${r.id}: ${r.detail || "missing"}, optional — ${r.install?.text ?? "no instructions available"}`);

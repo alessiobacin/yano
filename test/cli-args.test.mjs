@@ -21,8 +21,8 @@ test("splitArgs: flag con valore, booleani, ordine dei positional, valore mancan
   assert.deepEqual(splitArgs([], spec), { values: {}, positional: [] });
   // Un valore che sembra un flag resta il valore del flag che lo precede.
   assert.deepEqual(splitArgs(["--uno", "--due"], spec), { values: { "--uno": "--due" }, positional: [] });
-  assert.throws(() => splitArgs(["a", "--uno"], spec), /uso: --uno vuole un valore/);
-  assert.throws(() => splitArgs(["--sconosciuto"], spec), /uso: flag sconosciuto: --sconosciuto/);
+  assert.throws(() => splitArgs(["a", "--uno"], spec), /usage: --uno wants a value/);
+  assert.throws(() => splitArgs(["--sconosciuto"], spec), /usage: unknown flag: --sconosciuto/);
 });
 
 // Un caso per ogni comando dispatchato in bin/yano.mjs: argv → positional e flag interpretati.
@@ -113,8 +113,8 @@ test("model task: rapporto, --control e forma per ruolo", () => {
   assert.deepEqual(parseModelTask(["t59"]), { taskId: "t59", role: undefined, model: undefined });
   assert.deepEqual(parseModelTask(["t59", "--control", "group:kimi-k3.1-pro"]), { taskId: "t59", control: "group:kimi-k3.1-pro" });
   assert.deepEqual(parseModelTask(["t59", "reviewer", "group:kimi-k3.1-pro"]), { taskId: "t59", role: "reviewer", model: "group:kimi-k3.1-pro" });
-  assert.throws(() => parseModelTask([]), /uso: yano model task/);
-  assert.throws(() => parseModelTask(["t59", "--sconosciuto"]), /uso: flag sconosciuto/);
+  assert.throws(() => parseModelTask([]), /usage: yano model task/);
+  assert.throws(() => parseModelTask(["t59", "--sconosciuto"]), /usage: unknown flag/);
 });
 
 test("chat: send/read, validazione e tetto di --wait", () => {
@@ -122,15 +122,15 @@ test("chat: send/read, validazione e tetto di --wait", () => {
   assert.deepEqual(parseChat(["read"]), { action: "read", after: 0, wait: 0, json: false });
   assert.deepEqual(parseChat(["read", "--after", "3", "--wait", "1.5", "--json"]), { action: "read", after: 3, wait: 1.5, json: true });
   assert.deepEqual(parseChat(["read", "--wait", "90"]), { action: "read", after: 0, wait: 60, json: false });
-  assert.throws(() => parseChat(["send"]), /uso: yano chat/);
-  assert.throws(() => parseChat(["send", "   "]), /uso: yano chat/);
-  assert.throws(() => parseChat(["send", "x", "--boh"]), /uso: flag sconosciuto/);
-  assert.throws(() => parseChat(["read", "--after", "-1"]), /uso: /);
-  assert.throws(() => parseChat(["read", "--after", "1.5"]), /uso: /);
-  assert.throws(() => parseChat(["read", "--wait", "-1"]), /uso: /);
-  assert.throws(() => parseChat(["read", "--wait", "x"]), /uso: /);
-  assert.throws(() => parseChat(["read", "extra"]), /uso: yano chat/);
-  assert.throws(() => parseChat(["boh"]), /uso: yano chat/);
+  assert.throws(() => parseChat(["send"]), /usage: yano chat/);
+  assert.throws(() => parseChat(["send", "   "]), /usage: yano chat/);
+  assert.throws(() => parseChat(["send", "x", "--boh"]), /usage: unknown flag/);
+  assert.throws(() => parseChat(["read", "--after", "-1"]), /usage: --after N \(intero >= 0\)/);
+  assert.throws(() => parseChat(["read", "--after", "1.5"]), /usage: --after N \(intero >= 0\)/);
+  assert.throws(() => parseChat(["read", "--wait", "-1"]), /usage: --wait S \(numero >= 0\)/);
+  assert.throws(() => parseChat(["read", "--wait", "x"]), /usage: --wait S \(numero >= 0\)/);
+  assert.throws(() => parseChat(["read", "extra"]), /usage: yano chat read \[--after N\] \[--wait S\] \[--json\]/);
+  assert.throws(() => parseChat(["boh"]), /usage: yano chat/);
 });
 
 // Regressione: senza --design il nome del team spariva (dj = -1 rendeva "preso" l'indice 0).
@@ -150,10 +150,10 @@ test("task: default dev, flag estratti per nome in qualunque posizione", () => {
   assert.deepEqual([t.team, t.playbook], ["ops", "feature"]);
   assert.deepEqual(t.design, { marchio: "acme" });
   assert.deepEqual(t.credentials, ["A", "B"]);
-  assert.throws(() => parseTask(["/p", "titolo", "descrizione", "--credentials", ""]), /uso: --credentials/);
-  assert.throws(() => parseTask(["/p", "titolo", "descrizione", "--sconosciuto"]), /uso: flag sconosciuto/);
-  assert.throws(() => parseTask(["/p", "titolo", "descrizione", "--design"]), /uso: --design vuole un valore/);
-  assert.throws(() => parseTask(["/p"]), /uso: yano task/);
+  assert.throws(() => parseTask(["/p", "titolo", "descrizione", "--credentials", ""]), /usage: --credentials/);
+  assert.throws(() => parseTask(["/p", "titolo", "descrizione", "--sconosciuto"]), /usage: unknown flag/);
+  assert.throws(() => parseTask(["/p", "titolo", "descrizione", "--design"]), /usage: --design wants a value/);
+  assert.throws(() => parseTask(["/p"]), /usage: yano task/);
 });
 
 test("queue add, design, scan, context, resume, celeris, analyst stats, memory", () => {
@@ -161,20 +161,20 @@ test("queue add, design, scan, context, resume, celeris, analyst stats, memory",
   assert.deepEqual([q.project, q.title, q.brief, q.team, q.playbook], ["/p", "titolo", "brief", "dev", "feature"]);
   assert.deepEqual(q.after, ["q1", "q2"]);
   assert.deepEqual([q.needsUser, q.parallel, q.design], [true, true, { a: 1 }]);
-  assert.throws(() => parseQueueAdd(["/p"]), /uso: yano queue add/);
+  assert.throws(() => parseQueueAdd(["/p"]), /usage: yano queue add/);
 
   assert.deepEqual(parseDesign(["list"]), { action: "list", value: undefined, team: "dev", project: undefined });
   assert.deepEqual(parseDesign(["ref", "https://esempio.test", "--project", "/p"]), { action: "ref", value: "https://esempio.test", team: "dev", project: "/p" });
 
   assert.deepEqual(parseScan(["/p", "--json"]), { target: "/p", json: true, tools: undefined });
-  assert.throws(() => parseScan([]), /uso: yano scan/);
+  assert.throws(() => parseScan([]), /usage: yano scan/);
 
   assert.deepEqual(parseContext([]), { probe: false });
   assert.deepEqual(parseContext(["--probe"]), { probe: true });
 
   assert.deepEqual(parseResume(["t1", "nota"]), { taskId: "t1", roles: [], note: "nota" });
   assert.deepEqual(parseResume(["t1", "backend", "nota lunga"]), { taskId: "t1", roles: ["backend"], note: "nota lunga" });
-  assert.throws(() => parseResume([]), /uso: yano resume/);
+  assert.throws(() => parseResume([]), /usage: yano resume/);
 
   assert.deepEqual(parseCeleris(["report", "--giorni", "7"]), { sub: "report", arg: undefined, file: undefined, days: "7", force: false });
   assert.deepEqual(parseCeleris(["eval", "xss", "campioni.jsonl"]), { sub: "eval", arg: "xss", file: "campioni.jsonl", days: undefined, force: false });
@@ -191,10 +191,10 @@ test("queue add, design, scan, context, resume, celeris, analyst stats, memory",
   // `yano app`: il comando dopo `--` non passa da splitArgs (i suoi flag non sono di yano).
   assert.deepEqual(parseApp(["t1", "--", "node", "bin/yano.mjs", "page", "serve", "--port", "{port}"]), { taskId: "t1", remove: false, argv: ["node", "bin/yano.mjs", "page", "serve", "--port", "{port}"] });
   assert.deepEqual(parseApp(["t1", "--remove"]), { taskId: "t1", remove: true, argv: [] });
-  assert.throws(() => parseApp([]), /uso: yano app/);
-  assert.throws(() => parseApp(["t1"]), /uso: yano app/);
-  assert.throws(() => parseApp(["t1", "--remove", "--", "node", "x.mjs"]), /uso: --remove/);
-  assert.throws(() => parseApp(["t1", "--sconosciuto", "--", "node", "x.mjs"]), /uso: flag sconosciuto/);
+  assert.throws(() => parseApp([]), /usage: yano app/);
+  assert.throws(() => parseApp(["t1"]), /usage: yano app/);
+  assert.throws(() => parseApp(["t1", "--remove", "--", "node", "x.mjs"]), /usage: --remove does not take a command/);
+  assert.throws(() => parseApp(["t1", "--sconosciuto", "--", "node", "x.mjs"]), /usage: unknown flag: --sconosciuto/);
 });
 
 // Guardia anti-deriva: comandi dispatchati in bin = chiavi di SPECS = casi di questo test;
@@ -202,11 +202,11 @@ test("queue add, design, scan, context, resume, celeris, analyst stats, memory",
 test("--dev: il tipo di sviluppo su task e coda, con valore obbligatorio e tipo noto", () => {
   assert.equal(parseTask(["p", "t", "d", "--dev", "veloce"]).development, "veloce");
   assert.equal(parseTask(["p", "t"]).development, undefined, "assente: il motore applica medio");
-  assert.throws(() => parseTask(["p", "t", "d", "--dev"]), /uso: --dev vuole un valore/);
-  assert.throws(() => parseTask(["p", "t", "d", "--dev", "lento"]), /tipo di sviluppo non valido: lento \(veloce, medio, approfondito\)/);
+  assert.throws(() => parseTask(["p", "t", "d", "--dev"]), /usage: --dev wants a value/);
+  assert.throws(() => parseTask(["p", "t", "d", "--dev", "lento"]), /invalid development type: lento \(veloce, medio, approfondito\)/);
   assert.equal(parseQueueAdd(["p", "t", "b", "dev", "feature", "--dev", "approfondito"]).development, "approfondito");
-  assert.throws(() => parseQueueAdd(["p", "t", "--dev"]), /uso: --dev vuole un valore/);
-  assert.throws(() => parseQueueAdd(["p", "t", "--dev", "Medio"]), /tipo di sviluppo non valido: Medio/);
+  assert.throws(() => parseQueueAdd(["p", "t", "--dev"]), /usage: --dev wants a value/);
+  assert.throws(() => parseQueueAdd(["p", "t", "--dev", "Medio"]), /invalid development type: Medio \(veloce, medio, approfondito\)/);
 });
 
 test("parseLimits set (t151): campi estesi, XOR level/round e role/team", () => {
@@ -220,21 +220,21 @@ test("parseLimits set (t151): campi estesi, XOR level/round e role/team", () => 
   for (const field of ["contextTokens", "stepInferences", "planInferences"]) assert.equal(parseLimits(["set", field, "1"]).field, field);
   for (const [field, value] of [["maxParallelSameProject", "32"], ["maxParallelOverlapping", "8"], ["overlapPolicy", "wait"], ["overlapPolicy", "start-and-review"]]) assert.equal(parseLimits(["set", field, value]).field, field);
 
-  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level", "L0", "--round", "0"]), /alternativi/);
-  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--role", "backend", "--team", "dev"]), /alternativi/);
-  for (const level of ["L4", "l0", "0"]) assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level", level]), /livello non valido/);
-  for (const round of ["-1", "4", "1.5", "x"]) assert.throws(() => parseLimits(["set", "taskTokens", "1", "--round", round]), /round non valido/);
-  for (const role of ["../backend", "constructor", "a".repeat(65)]) assert.throws(() => parseLimits(["set", "taskTokens", "1", "--role", role]), /ruolo non valido/);
-  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--team", "../dev"]), /team non valido/);
-  for (const flag of ["--level", "--round", "--role", "--team"]) assert.throws(() => parseLimits(["set", "maxParallelGlobal", "8", flag, "L0"]), /non si applicano/);
-  assert.throws(() => parseLimits(["set", "maxParallelGlobal", "33"]), /tra 1 e 32/);
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level", "L0", "--round", "0"]), /alternative/);
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--role", "backend", "--team", "dev"]), /alternative/);
+  for (const level of ["L4", "l0", "0"]) assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level", level]), /invalid level/);
+  for (const round of ["-1", "4", "1.5", "x"]) assert.throws(() => parseLimits(["set", "taskTokens", "1", "--round", round]), /invalid round/);
+  for (const role of ["../backend", "constructor", "a".repeat(65)]) assert.throws(() => parseLimits(["set", "taskTokens", "1", "--role", role]), /invalid ruolo/);
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--team", "../dev"]), /invalid team:/);
+  for (const flag of ["--level", "--round", "--role", "--team"]) assert.throws(() => parseLimits(["set", "maxParallelGlobal", "8", flag, "L0"]), /does not apply/);
+  assert.throws(() => parseLimits(["set", "maxParallelGlobal", "33"]), /usage: value of maxParallelGlobal out of range: integer between 1 and/);
   assert.throws(() => parseLimits(["set", "maxParallelOverlapping", "0"]), /intero positivo/);
-  for (const value of ["9", "12", "16", "17"]) assert.throws(() => parseLimits(["set", "maxParallelOverlapping", value]), /tra 1 e 8/, `overlapping ${value}: range motore [1,8], parser deve rifiutare (t151 review)`);
+  for (const value of ["9", "12", "16", "17"]) assert.throws(() => parseLimits(["set", "maxParallelOverlapping", value]), /between 1 and 8/, `overlapping ${value}: range motore [1,8], parser deve rifiutare (t151 review)`);
   assert.equal(parseLimits(["set", "maxParallelOverlapping", "8"]).value, 8);
-  assert.throws(() => parseLimits(["set", "overlapPolicy", "always"]), /overlapPolicy non valida/);
+  assert.throws(() => parseLimits(["set", "overlapPolicy", "always"]), /invalid overlapPolicy/);
   for (const value of ["0", "-1", "1.5", "1e3", "0x10", "x"]) assert.throws(() => parseLimits(["set", "taskTokens", value]), /intero positivo/);
-  assert.throws(() => parseLimits(["set", "campoSconosciuto", "3"]), /campo non valido/);
-  assert.throws(() => parseLimits(["show", "extra"]), /uso: yano limits show/);
+  assert.throws(() => parseLimits(["set", "campoSconosciuto", "3"]), /invalid field/);
+  assert.throws(() => parseLimits(["show", "extra"]), /usage: yano limits show \[--json\]/);
   assert.throws(() => parseLimits(["set", "maxParallelGlobal"]), /yano limits set/);
   assert.throws(() => parseLimits(["bogus"]), /show\|set\|grant\|answer/);
 });
@@ -246,16 +246,16 @@ test("parseLimits grant: un solo margine, why obbligatorio e close-task booleano
   assert.deepEqual(parseLimits(["grant", "t1", "taskTokens", "--amount", "1000", "--why=chiude"]), {
     action: "grant", taskId: "t1", field: "taskTokens", level: 2, amount: 1000, why: "chiude", closeTask: false, json: false,
   });
-  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--why", "chiude"]), /esattamente uno/);
-  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--amount", "2", "--why", "chiude"]), /esattamente uno/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--why", "chiude"]), /exactly one/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--amount", "2", "--why", "chiude"]), /exactly one/);
   assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10"]), /--why/);
   assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "  "]), /--why/);
   assert.equal(parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "  ok  "]).why, "ok", "why grant trimmata (t151 review)");
-  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--close-task=true"]), /non vuole un valore/);
-  assert.throws(() => parseLimits(["grant", "t1", "maxParallelGlobal", "--to", "10", "--why", "ok"]), /campo non valido/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--close-task=true"]), /does not take a value/);
+  assert.throws(() => parseLimits(["grant", "t1", "maxParallelGlobal", "--to", "10", "--why", "ok"]), /invalid field/);
   for (const value of ["0", "-1", "1.5", "x"]) assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", value, "--why", "ok"]), /intero positivo/);
-  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--role", "__proto__"]), /ruolo non valido/);
-  assert.throws(() => parseLimits(["grant", "../t1", "stepTokens", "--to", "10", "--why", "ok"]), /task non valido/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--role", "__proto__"]), /invalid ruolo/);
+  assert.throws(() => parseLimits(["grant", "../t1", "stepTokens", "--to", "10", "--why", "ok"]), /invalid task:/);
 });
 
 test("parseLimits answer: sole azioni previste, proposal e payload grant", () => {
@@ -269,31 +269,31 @@ test("parseLimits answer: sole azioni previste, proposal e payload grant", () =>
   assert.equal(parseLimits(["answer", "t1", "grant", "--to", "10", "--why", "chiude"]).why, "chiude");
   assert.deepEqual(parseLimits(["answer", "t1", "grant"]), { action: "answer", taskId: "t1", answerAction: "grant", closeTask: false, json: false }, "il daemon conserva i default e le regole del grant diretto L3");
   for (const answerAction of ["retry", "approve", "GRANT", "extend"]) assert.throws(() => parseLimits(["answer", "t1", answerAction]), /resume\|grant\|split\|postpone\|cancel/);
-  assert.throws(() => parseLimits(["answer", "t1", "grant", "--proposal", "p1", "--to", "10", "--amount", "2"]), /alternativi/);
-  assert.throws(() => parseLimits(["answer", "t1", "grant", "maxParallelGlobal", "--proposal", "p1"]), /campo non valido/);
-  assert.throws(() => parseLimits(["answer", "../t1", "resume"]), /task non valido/);
-  assert.throws(() => parseLimits(["answer", "t1", "resume", "--proposal", "../p1"]), /proposal non valido/);
+  assert.throws(() => parseLimits(["answer", "t1", "grant", "--proposal", "p1", "--to", "10", "--amount", "2"]), /alternative/);
+  assert.throws(() => parseLimits(["answer", "t1", "grant", "maxParallelGlobal", "--proposal", "p1"]), /invalid field/);
+  assert.throws(() => parseLimits(["answer", "../t1", "resume"]), /invalid task:/);
+  assert.throws(() => parseLimits(["answer", "t1", "resume", "--proposal", "../p1"]), /invalid proposal:/);
   for (const answerAction of ["resume", "split", "postpone", "cancel"]) {
-    assert.throws(() => parseLimits(["answer", "t1", answerAction, "stepTokens"]), answerAction === "resume" ? /campo non valido|parametri di grant/ : /parametri di grant/);
-    assert.throws(() => parseLimits(["answer", "t1", answerAction, "--why", "non pertinente"]), /parametri di grant/);
+    assert.throws(() => parseLimits(["answer", "t1", answerAction, "stepTokens"]), answerAction === "resume" ? /invalid field|grant parameters/ : /grant parameters/);
+    assert.throws(() => parseLimits(["answer", "t1", answerAction, "--why", "non pertinente"]), /grant parameters/);
   }
   assert.throws(() => parseLimits(["answer", "t1", "grant", "stepTokens", "extra", "--proposal", "p1"]), /yano limits answer/);
 });
 
 test("parseLimits strict: flag non pertinenti, duplicati, valori mancanti e coda dopo --", () => {
-  assert.throws(() => parseLimits(["show", "--level", "L0"]), /non pertinente/);
-  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--why", "x"]), /non pertinente/);
-  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--level", "L2"]), /non pertinente/);
-  assert.throws(() => parseLimits(["answer", "t1", "resume", "--team", "dev"]), /non pertinente/);
-  assert.throws(() => parseLimits(["show", "--sconosciuto"]), /flag sconosciuto/);
-  for (const flag of ["--path", "--config", "--home", "--file"]) assert.throws(() => parseLimits(["show", flag, "/tmp/vietato"]), /flag sconosciuto/);
+  assert.throws(() => parseLimits(["show", "--level", "L0"]), /does not apply/);
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--why", "x"]), /does not apply/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--level", "L2"]), /does not apply/);
+  assert.throws(() => parseLimits(["answer", "t1", "resume", "--team", "dev"]), /does not apply/);
+  assert.throws(() => parseLimits(["show", "--sconosciuto"]), /unknown flag/);
+  for (const flag of ["--path", "--config", "--home", "--file"]) assert.throws(() => parseLimits(["show", flag, "/tmp/vietato"]), /unknown flag/);
   assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level=L0", "--level", "L1"]), /flag ripetuto/);
   assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level", "L0", "--level=L1"]), /flag ripetuto/);
   assert.throws(() => parseLimits(["show", "--json", "--json"]), /flag ripetuto/);
   assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--close-task", "--close-task"]), /flag ripetuto/);
-  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level="]), /vuole un valore/);
-  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why"]), /vuole un valore|motivazione/);
-  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "--close-task"]), /vuole un valore/);
+  assert.throws(() => parseLimits(["set", "taskTokens", "1", "--level="]), /wants a value|does not take a value/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why"]), /wants a value|does not take a value/);
+  assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "--close-task"]), /wants a value|does not take a value/);
   assert.throws(() => parseLimits(["show", "--", "extra"]), /yano limits show/);
   assert.throws(() => parseLimits(["set", "taskTokens", "1", "--", "extra"]), /yano limits set/);
   assert.throws(() => parseLimits(["grant", "t1", "stepTokens", "--to", "10", "--why", "ok", "--", "extra"]), /yano limits grant/);

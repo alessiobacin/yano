@@ -41,7 +41,7 @@ const message = (over = {}) => ({ message: { chat: { type: "private", id: 7 }, f
 test("notify.telegram: dice metodo e motivo, mai token né indirizzo", async () => {
   handler = () => "hang";
   await assert.rejects(telegram(token, "getUpdates", {}, { baseUrl: base, timeoutMs: 1000 }), (err) => {
-    assert.match(err.message, /^Telegram getUpdates: timeout dopo 1s$/);
+    assert.match(err.message, /^Telegram getUpdates: timeout after 1s$/);
     assert.equal(err.method, "getUpdates");
     return true;
   });
@@ -74,7 +74,7 @@ test("notify.telegram: dice metodo e motivo, mai token né indirizzo", async () 
 
 test("send senza configurazione: dice come configurarla, non esplode", async () => {
   // `send` si chiama anche senza opzioni (motore, CLI): il default deve leggere la config, non il suo valore.
-  await assert.rejects(send("ciao"), /^Error: Telegram non configurato \(yano telegram setup\)$/);
+  await assert.rejects(send("ciao"), /^Error: Telegram not configured \(yano telegram setup\)$/);
 });
 
 test("send: ritenta il blocco fallito e consegna una volta sola", async () => {
@@ -157,7 +157,7 @@ test("vecchio all'arrivo del lotto: rimandalo, nessuna consegna, offset avanti",
   h.chat.stop();
   assert.deepEqual(delivered, []);
   assert.equal(h.replies.length, 1);
-  assert.match(h.replies[0], /rimandalo/);
+  assert.match(h.replies[0], /This message arrived while I was off: if it still applies, send it again\./);
 });
 
 test("nessun avviso perso: 12 fallimenti poi successo, attese crescenti fino a 60 s", async () => {
@@ -173,7 +173,7 @@ test("nessun avviso perso: 12 fallimenti poi successo, attese crescenti fino a 6
   assert.equal(readOffset(), 101);
   assert.deepEqual(h.sleeps, [5000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000]);
   // una riga all'inizio del guasto, una al ritorno; l'utente avvisato una volta sola
-  assert.equal(logs.filter((l) => l.includes("risposta non consegnata")).length, 1);
+  assert.equal(logs.filter((l) => l.includes("reply not delivered")).length, 1);
   assert.equal(logs.filter((l) => l.includes("consegnata dopo 13 tentativi")).length, 1);
   assert.equal(h.replies.filter((r) => r.includes("Non consegnato")).length, 1);
 });

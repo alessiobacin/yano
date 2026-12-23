@@ -53,10 +53,10 @@ test("la prova della cache legge solo numeri, in tutte e due le forme di usage",
 test("l'esito della prova dice se la cache funziona o se il provider non la riporta", () => {
   const none = summarizeProbe([{ input: 1800, output: 2, cacheRead: 0, cacheWrite: 0 }, { input: 1800, output: 2, cacheRead: 0, cacheWrite: 0 }]);
   assert.equal(none.cached, false);
-  assert.match(none.line, /non riporta la cache/);
+  assert.match(none.line, /does not report the cache/);
   const works = summarizeProbe([{ input: 1800, output: 2, cacheRead: 0, cacheWrite: 1800 }, { input: 1800, output: 2, cacheRead: 1790, cacheWrite: 0 }]);
   assert.equal(works.cached, true);
-  assert.match(works.line, /riletto 1 790 token dalla cache/);
+  assert.match(works.line, /read 1 790 tokens back from the cache/);
   // Nessun numero inventato quando il provider non risponde affatto.
   assert.equal(summarizeProbe([]).cached, false);
 });
@@ -65,7 +65,7 @@ test("senza models.json la cache non si misura e lo dice, senza inventare risult
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "yano-cache-")), "models.json");
   const r = await checkCache({ file });
   assert.equal(r.ok, false);
-  assert.match(r.detail, /non misurabile/);
+  assert.match(r.detail, /not measurable/);
   assert.doesNotMatch(r.detail, /sk-|key/i);
 });
 
@@ -90,7 +90,7 @@ test("la prova della cache manda una sessione stabile e legge anche la forma ann
   assert.equal(r.ok, true, r.detail);
   // Le due richieste sono la stessa sessione: senza, la cache non ritrova il prefisso.
   assert.deepEqual(sessions, ["yano-probe", "yano-probe"]);
-  assert.match(r.detail, /riletto 8 token dalla cache/);
+  assert.match(r.detail, /read 8 tokens back from the cache/);
   assert.equal(r.cache.requests.at(-1).cacheRead, 8);
   // Solo numeri: la chiave non esce.
   assert.doesNotMatch(JSON.stringify(r), /CHIAVE-FINTA/);
@@ -176,10 +176,10 @@ test("checkTeamModels: un modello sparito si dice con ruolo e modello, senza acc
   // non è servito da nessuno (il team può avere più ruoli sullo stesso modello: si controlla il nome).
   const served = roles.filter(([, a]) => bareModel(a.model) !== bareModel(agent.model)).map(([, a]) => `openai:${bareModel(a.model)}`);
   const bad = await checkTeamModels("dev", { models: served });
-  assert.equal(bad.name, "modelli del team dev");
+  assert.equal(bad.name, "models of team dev");
   assert.equal(bad.ok, false);
-  assert.match(bad.detail, new RegExp(`ruolo ${role}: il modello ${agent.model} non esiste più`));
-  assert.match(bad.detail, /serviti: /);
+  assert.match(bad.detail, new RegExp(`role ${role}: model ${agent.model} no longer exists`));
+  assert.match(bad.detail, /served: /);
 
   const good = await checkTeamModels("dev", { models: roles.map(([, a]) => bareModel(a.model)) });
   assert.deepEqual([good.ok, good.detail], [true, ""]);
@@ -187,13 +187,13 @@ test("checkTeamModels: un modello sparito si dice con ruolo e modello, senza acc
   // llmProxy giù: nessuna accusa, altrimenti si cambierebbe configurazione per niente.
   const unreadable = await checkTeamModels("dev", { models: () => { throw new Error("llmproxy non risponde"); } });
   assert.equal(unreadable.ok, true);
-  assert.match(unreadable.detail, /non leggibile/);
+  assert.match(unreadable.detail, /not readable/);
 });
 
 test("teamModelIssues: un ruolo con modello automatico non si controlla", async () => {
   const { teamModelIssues } = await import("../src/health.mjs");
   const agents = { backend: { model: "opencode-go:vecchio" }, qa: { model: "llmproxy" }, cto: { model: "group:nuovo" } };
   const lines = teamModelIssues(agents, ["nuovo"]);
-  assert.deepEqual(lines, ["ruolo backend: il modello opencode-go:vecchio non esiste più (serviti: nuovo)"]);
+  assert.deepEqual(lines, ["role backend: model opencode-go:vecchio no longer exists (served: nuovo)"]);
   assert.deepEqual(teamModelIssues(agents, ["vecchio", "nuovo"]), []);
 });

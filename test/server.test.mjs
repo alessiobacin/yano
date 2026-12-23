@@ -184,7 +184,7 @@ test('add senza sudo: si ferma con un messaggio chiaro e non tocca il server', a
   const r = await cli(['server', 'add', 'NOSUDO', '--host', '127.0.0.1', '--port', String(PORT), '--user', 'ubuntu',
     '--auth', 'key', '--key-file', keyFile, '--sudo', 'nessuno', '--app-dir', '/var/www', '--yes']);
   assert.equal(r.status, 1, r.stderr + r.stdout);
-  assert.match(r.stderr + r.stdout, /serve sudo/);
+  assert.match(r.stderr + r.stdout, /sudo is needed/);
   assert.equal(fake.state.writes.length, writes, 'niente scritture sul server');
 });
 
@@ -226,7 +226,7 @@ test('check --sudo nessuno non toglie sudo senza conferma', async () => {
   assert.match(gone.stdout, /sudo rimosso/);
   const after = await cli(['server', 'check', 'TOGLISUDO', '--yes']);
   assert.equal(after.status, 1, after.stderr + after.stdout);
-  assert.match(after.stdout, /manca sudo/);
+  assert.match(after.stdout, /sudo missing/);
 });
 
 // Segreti registrati prima della v13 (senza blocco deploy): un semplice `vault add`.
@@ -269,6 +269,6 @@ test('host key ignota: nessuna accettazione automatica nemmeno con --yes', async
   const writes = fake.state.writes.length;
   const r = await cli(addArgs('NOKEY', ['--yes']), { input: 'n\n' });
   assert.equal(r.status, 1, r.stderr + r.stdout);
-  assert.match(r.stderr + r.stdout, /riconosci|non è stata confermata/);
+  assert.match(r.stderr + r.stdout, /recogni|was not confirmed/);
   assert.equal(fake.state.writes.length, writes, 'niente scritture sul server');
 });

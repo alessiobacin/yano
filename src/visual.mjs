@@ -188,7 +188,7 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
   }
   try {
     if (!(await (deps.waitReady ?? waitForApp)(url, deps.readyMs ?? 60_000))) {
-      return appFailed("app non avviata: nessuna risposta HTTP 200 (log: .yano/visual/app.log)");
+      return appFailed("app not started: no HTTP 200 response (log: .yano/visual/app.log)");
     }
     // Fase 1: desktop, con la finestra normale.
     let desktopOk = true;
@@ -201,7 +201,7 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
     if (required.some((m) => m.phase === "mobile")) {
       if (!desktopOk) {
         for (const m of required.filter((x) => x.phase === "mobile")) {
-          Object.assign(byId.get(m.id), { status: "not_run", reason: "desktop non superato" });
+          Object.assign(byId.get(m.id), { status: "not_run", reason: "desktop not passed" });
           notTried(m.id, "desktop non superato");
         }
       } else {
@@ -218,8 +218,8 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
       for (const f of flowsOf(fm.features)) {
         let r;
         try { r = await desktopSession.page.flow(flowCode(f, url)); } catch (err) { r = { ok: false, error: err.message }; }
-        report.features.push({ id: f.id, title: f.title, ok: !!r?.ok, ...(r?.ok ? {} : { error: r?.error ?? "nessuna risposta" }) });
-        if (!r?.ok) add({ measure: SAMPLE.desktop, kind: "feature", feature: f.id, text: `funzione «${f.title}» non funziona: ${r?.error ?? "nessuna risposta"}` });
+        report.features.push({ id: f.id, title: f.title, ok: !!r?.ok, ...(r?.ok ? {} : { error: r?.error ?? "no answer" }) });
+        if (!r?.ok) add({ measure: SAMPLE.desktop, kind: "feature", feature: f.id, text: `feature «${f.title}» does not work: ${r?.error ?? "no answer"}` });
       }
     }
     const featuresOk = report.features.length > 0 && report.features.every((f) => f.ok);
@@ -302,7 +302,7 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
         if (found.present) {
           if (r.answer.absent) {
             probe.hit = false;
-            add({ measure: task.id, kind: "model", probe: r.label, text: `il modello non vede «${r.label}»` });
+            add({ measure: task.id, kind: "model", probe: r.label, text: `the model does not see «${r.label}»` });
           } else {
             const measure = MEASURES.find((m) => m.id === task.id);
             const px = toPixels(r.answer, r.coords, measure);
@@ -310,11 +310,11 @@ export async function runVisual({ dir, port, plan = "", remaining = 16, recheck 
             probe.answer = px;
             const hit = await session.page.hitTest(px.x, px.y);
             probe.hit = !!hit.hit && inside(px.x, px.y, found.rect ?? { x: 0, y: 0, w: -1, h: -1 });
-            if (!probe.hit) add({ measure: task.id, kind: "model", probe: r.label, text: `il punto (${px.x},${px.y}) non cade dentro «${r.label}»` });
+            if (!probe.hit) add({ measure: task.id, kind: "model", probe: r.label, text: `point (${px.x},${px.y}) does not fall inside «${r.label}»` });
           }
         } else {
           probe.hit = false;
-          if (!r.answer.absent) add({ measure: task.id, kind: "model", probe: r.label, text: `coordinate per un elemento assente: «${r.label}»` });
+          if (!r.answer.absent) add({ measure: task.id, kind: "model", probe: r.label, text: `coordinates for a missing element: «${r.label}»` });
         }
         report.probes.push(probe);
       }

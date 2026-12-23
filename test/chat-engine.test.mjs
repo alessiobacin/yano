@@ -113,7 +113,7 @@ test("request: vuoto/assente rifiutato, testo tagliato a 20.000, orchestra assen
   assert.equal(inbox.at(-1).from, "studio");
 
   await setOrchestrator(false);
-  await fails({ op: "request", text: "ci sei?" }, /orchestratore non è collegato/);
+  await fails({ op: "request", text: "ci sei?" }, /the orchestrator is not connected, try again shortly/);
   await setOrchestrator(true);
 });
 
@@ -177,6 +177,6 @@ test("un team non può eseguire request né replies", async () => {
   for (const msg of [{ op: "request", text: "ciao" }, { op: "replies", after: 0, wait: 0 }]) {
     const r = await teamCall(msg);
     assert.equal(r.ok, false);
-    assert.match(r.error, new RegExp(`il team dev non può eseguire ${msg.op}`));
+    assert.match(r.error, new RegExp(`team dev cannot run ${msg.op}`));
   }
 });

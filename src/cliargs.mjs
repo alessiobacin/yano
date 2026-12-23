@@ -358,7 +358,7 @@ export const SPECS = {
   boot: { flags: {} },
   autostart: { flags: {} },
   build: { flags: {} },
-  cron: { flags: { "--when": true, "--text": true, "--on": false, "--off": false } },
+  cron: { flags: { "--json": false, "--when": true, "--text": true, "--on": false, "--off": false } },
   telegram: { flags: {} },
   team: TEAM,
   teams: TEAM,

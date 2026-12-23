@@ -23,7 +23,7 @@ show_docker() { # show_docker <obbligatorio> <testo>
   elif [ "$1" = 1 ]; then printf '  ✗ docker: manca o il demone non risponde, obbligatorio — %s\n' "$2"
   else printf '  ! docker: manca o il demone non risponde, facoltativo — %s\n' "$2"; fi
 }
-unsupported() { printf '\nsistema non supportato: %s\n' "$1"; exit 1; }
+unsupported() { printf '\nunsupported system: %s\n' "$1"; exit 1; }
 
 # --- riepilogo per sistema: generato dal catalogo dei requisiti ---
 summary_darwin_arm64() {
@@ -119,13 +119,13 @@ case "$ID" in
   debian-arm64) summary_debian_arm64 ;;
   ubuntu-x64) summary_ubuntu_x64 ;;
   ubuntu-arm64) summary_ubuntu_arm64 ;;
-  darwin-x64) unsupported 'pi-bolt non pubblica un asset darwin-x64 (SHA256SUMS di bolt-v1.4.0 ha solo darwin-arm64)' ;;
-  windows-arm64) unsupported 'herdr pubblica solo windows-x86_64 e pi-bolt solo win32-x64: Windows ARM non ha una build verificata' ;;
-  linux-armv7) unsupported 'pi-bolt e herdr non hanno un asset linux-armv7' ;;
-  fedora-x64) unsupported 'nessun comando di pacchetto verificato per fedora: si mostra il riepilogo e ci si ferma (niente comandi inventati)' ;;
-  fedora-arm64) unsupported 'nessun comando di pacchetto verificato per fedora: si mostra il riepilogo e ci si ferma (niente comandi inventati)' ;;
-  altro-x64) unsupported 'nessun comando di pacchetto verificato per altro: si mostra il riepilogo e ci si ferma (niente comandi inventati)' ;;
-  altro-arm64) unsupported 'nessun comando di pacchetto verificato per altro: si mostra il riepilogo e ci si ferma (niente comandi inventati)' ;;
+  darwin-x64) unsupported 'pi-bolt does not publish a darwin-x64 asset (SHA256SUMS of bolt-v1.4.0 has darwin-arm64 only)' ;;
+  windows-arm64) unsupported 'herdr publishes only windows-x86_64 and pi-bolt only win32-x64: Windows ARM has no verified build' ;;
+  linux-armv7) unsupported 'pi-bolt and herdr have no linux-armv7 asset' ;;
+  fedora-x64) unsupported 'no verified package command for fedora: the summary is shown and it stops there (no invented commands)' ;;
+  fedora-arm64) unsupported 'no verified package command for fedora: the summary is shown and it stops there (no invented commands)' ;;
+  altro-x64) unsupported 'no verified package command for altro: the summary is shown and it stops there (no invented commands)' ;;
+  altro-arm64) unsupported 'no verified package command for altro: the summary is shown and it stops there (no invented commands)' ;;
   *) unsupported "nessun comando di pacchetto verificato per $ID" ;;
 esac
 

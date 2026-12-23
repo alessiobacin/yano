@@ -43,21 +43,21 @@ test("validate: una configurazione completa passa", () => {
 
 test("validate: niente default silenziosi, ogni campo di §A è obbligatorio", () => {
   const cases = [
-    [(a) => delete a.staging.access, /staging deve essere privato \(tailnet o auth\)/],
-    [(a) => (a.staging.access = "public"), /staging deve essere privato/],
-    [(a) => delete a.staging.egressAllow, /serve l'elenco delle destinazioni esterne ammesse \(staging\.egressAllow\)/],
-    [(a) => delete a.production.live, /serve sapere se production è già in linea \(production\.live: true\|false\)/],
-    [(a) => ((a.production.live = true), delete a.production.label), /production è live: serve l'etichetta della versione in linea/],
-    [(a) => (a.staging.server = a.production.server), /staging e production non possono stare sullo stesso server/],
-    [(a) => (a.integrations.payments = "live"), /integrazione payments non è off\|sandbox/],
-    [(a) => delete a.scheduledJobs, /job schedulati di staging devono essere off/],
-    [(a) => delete a.seed, /serve il comando dei dati finti \(seed\)/],
-    [(a) => (a.database.stagingSecret = a.database.productionSecret), /stesso segreto del database/],
-    [(a) => (a.personal.tables.users.columns.email = "boh"), /manca la classificazione della colonna users\.email/],
-    [(a) => delete a.staging.env, /serve staging\.env/],
-    [(a) => (a.staging.url = "http://localhost:3000"), /staging\.url deve essere https e non localhost/],
-    [(a) => (a.staging.server = "ASSENTE"), /server non registrato: ASSENTE/],
-    [(a) => delete a.production, /serve il target di production/],
+    [(a) => delete a.staging.access, /staging must be private \(tailnet or auth\)/],
+    [(a) => (a.staging.access = "public"), /staging must be private/],
+    [(a) => delete a.staging.egressAllow, /list of allowed external destinations is required \(staging\.egressAllow\)/],
+    [(a) => delete a.production.live, /say whether production is already online \(production\.live: true\|false\)/],
+    [(a) => ((a.production.live = true), delete a.production.label), /production is live: the label of the online version is required/],
+    [(a) => (a.staging.server = a.production.server), /staging and production cannot be on the same server/],
+    [(a) => (a.integrations.payments = "live"), /integration payments is not off\|sandbox/],
+    [(a) => delete a.scheduledJobs, /scheduled jobs of staging must be off/],
+    [(a) => delete a.seed, /fake data command is required \(seed\)/],
+    [(a) => (a.database.stagingSecret = a.database.productionSecret), /same database secret/],
+    [(a) => (a.personal.tables.users.columns.email = "boh"), /classification of column users\.email is missing/],
+    [(a) => delete a.staging.env, /staging\.env is required/],
+    [(a) => (a.staging.url = "http://localhost:3000"), /staging\.url must be https and not localhost/],
+    [(a) => (a.staging.server = "ASSENTE"), /ASSENTE/],
+    [(a) => delete a.production, /production target is required/],
   ];
   for (const [mutate, re] of cases) {
     const app = good();
@@ -68,7 +68,7 @@ test("validate: niente default silenziosi, ogni campo di §A è obbligatorio", (
 
 test("validate: progetto già associato a un'altra app", () => {
   const state = { version: 1, apps: { altra: { project } } };
-  assert.ok(errorsOf(good(), { state }).some((e) => /progetto già associato all'app altra/.test(e)));
+  assert.ok(errorsOf(good(), { state }).some((e) => /project already linked to app altra/.test(e)));
 });
 
 test("save/load: 0600 e l'app si ritrova dal percorso del progetto", () => {
@@ -85,7 +85,7 @@ test("save/load: 0600 e l'app si ritrova dal percorso del progetto", () => {
 test("liveNow: il record di rilascio prevale sulla dichiarazione, in un verso e nell'altro", () => {
   const app = good();
   assert.equal(apps.liveNow(app, { environments: {} }), false, "greenfield: nessun record, live false");
-  assert.equal(apps.liveNow(good(), { environments: { production: { commit: "aaa1111" } } }), true, "rilasciata da yano");
+  assert.equal(apps.liveNow(good(), { environments: { production: { commit: "aaa1111" } } }), true, "released by yano");
   const adopted = good();
   adopted.production.live = true;
   adopted.production.label = "v1.4.2";
@@ -122,9 +122,9 @@ test("passi di rilascio: fixes derivati dal playbook, mai fissi", () => {
   assert.equal(composed.steps.find((s) => s.id === "approve").kind, undefined, "approve non è un gate");
   const incidentCode = { app: true, steps: [{ id: "repair", fixes: ["repair"] }, { id: "merge", type: "merge" }] };
   assert.deepEqual(apps.releaseFixes(incidentCode), ["repair"]);
-  assert.throws(() => apps.withRelease({ app: true, steps: [{ id: "repair" }] }), /playbook app senza merge/);
-  assert.throws(() => apps.withRelease({ app: true, steps: [{ id: "merge", type: "merge" }] }), /playbook app senza passi correggibili/);
-  assert.throws(() => apps.withRelease({ app: true, steps: [{ id: "merge", type: "merge", fixes: ["repair"] }, { id: "repair", fixes: ["repair"] }, { id: "staging", role: "deployer" }] }), /passo "staging": il rilascio lo aggiunge il motore/);
+  assert.throws(() => apps.withRelease({ app: true, steps: [{ id: "repair" }] }), /app playbook without a merge/);
+  assert.throws(() => apps.withRelease({ app: true, steps: [{ id: "merge", type: "merge" }] }), /app playbook without correctable steps/);
+  assert.throws(() => apps.withRelease({ app: true, steps: [{ id: "merge", type: "merge", fixes: ["repair"] }, { id: "repair", fixes: ["repair"] }, { id: "staging", role: "deployer" }] }), /step "staging": the engine adds the release/);
   assert.equal(apps.withRelease({ steps: [{ id: "x" }] }).steps.length, 1, "senza app:true resta com'era");
 });
 

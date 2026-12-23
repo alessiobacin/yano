@@ -81,7 +81,7 @@ test("refactoring: blocchi che non coprono l'inventario sono rifiutati", () => {
   engine.submit(task, "cto", { assignmentId: task.assignments.cto.id, verdict: "approved", summary: "ok", models: ["m/cto"] });
   const r = engine.decisionAwait(task, { kind: "proposal", ok: true, by: "ale", blocks: [{ id: "b1", inventory: ["e1"], paths: ["src/"] }] });
   assert.equal(r.ok, false);
-  assert.match(r.error, /non coperte: e2/);
+  assert.match(r.error, /blocks: inventory entries not covered: e2/);
 });
 
 test("refactoring: su un'app il motore aggiunge staging/approve/release e il merge apre lo staging", () => {
@@ -99,7 +99,7 @@ test("refactoring: il merge senza piano di migrazione non apre lo staging", () =
   const r = engine.merged(task, "merge", { ok: true, commit: "abc1234" });
   assert.ok(r.ok);
   assert.equal(task.steps.merge.status, "blocked");
-  assert.match(task.steps.merge.blockReason, /staging fermo: manca consegne\/refactoring\/rollback\.md/);
+  assert.match(task.steps.merge.blockReason, /staging stopped: consegne\/refactoring\/rollback\.md is missing/);
   assert.equal(task.release, undefined, "nessuna versione in staging senza piano completo");
 });
 

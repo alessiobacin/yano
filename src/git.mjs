@@ -206,12 +206,12 @@ export function gitEnvWithSafe(env = {}, cwd, { root, allowGitDirOutside = false
       const rootCanon = workRoot ? canonPath(workRoot) : null;
       if (fs.statSync(gdReal).isFile()) {
         const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(gdReal, "utf8"));
-        if (!m) throw new Error("gitdir-file senza riga gitdir");
+        if (!m) throw new Error("gitdir-file without a gitdir line");
         const target = fs.realpathSync(path.resolve(path.dirname(gdReal), m[1].trim()));
         const insideTarget = Boolean(rootCanon) && inside(target, rootCanon);
         const own = Boolean(rootCanon) && path.basename(gdReal) === ".git" && path.dirname(gdReal) === rootCanon;
         const backRef = own ? fs.realpathSync(fs.readFileSync(path.join(target, "gitdir"), "utf8").trim()) === gdReal : false;
-        if (!insideTarget && !backRef) throw new Error("gitdir-file non registrato per questo worktree");
+        if (!insideTarget && !backRef) throw new Error("gitdir-file not registered for this worktree");
         gdReal = target;
         ok = true;
       } else {
@@ -279,7 +279,7 @@ export function branchExists(cwd, name) {
 export function createWorktree(project, id) {
   const root = git(project, "rev-parse", "--show-toplevel");
   const base = git(root, "branch", "--show-current");
-  if (!base) throw new Error("il progetto è in detached HEAD: passa su un branch");
+  if (!base) throw new Error("the project is in detached HEAD: move to a branch");
   git(root, "rev-parse", "--verify", "HEAD");
   const worktree = path.join(root, ".yano", "worktrees", id);
   const exclude = path.resolve(root, git(root, "rev-parse", "--git-path", "info/exclude"));
@@ -387,13 +387,13 @@ export async function mergeTask(task, cleanups = 0, box = {}) {
   const pending = dirty.split("\n").filter((l) => l && !(cleanups && l.startsWith("??")));
   if (pending.length) return { ok: false, kind: "dirty", detail: pending.join("\n").slice(0, 1500) };
   const current = git(task.root, "branch", "--show-current");
-  if (current !== task.base) return { ok: false, kind: "user", detail: `il progetto è sul branch ${current || "(detached)"} invece di ${task.base}` };
+  if (current !== task.base) return { ok: false, kind: "user", detail: `the project is on branch ${current || "(detached)"} instead of ${task.base}` };
   // yano committa subito quello che scrive in main (v14, E): una main sporca è una modifica dell'utente,
   // e il merge si rifiuta prima di toccare git, mai annullato a metà.
   const dirtyBase = git(task.root, "status", "--porcelain");
   if (dirtyBase) {
     const files = dirtyBase.split("\n").slice(0, 20).map((l) => `  ${l.slice(2).trim()}`).join("\n");
-    return { ok: false, kind: "user", detail: `il branch ${task.base} ha modifiche non committate:\n${files}\n\nyano non le tocca: committale o mettile da parte, poi \`yano retry ${task.id}\`` };
+    return { ok: false, kind: "user", detail: `branch ${task.base} has uncommitted changes:\n${files}\n\nyano does not touch them: commit or set them aside, then \`yano retry ${task.id}\`` };
   }
   const output = (e) => String(e.stdout || e.stderr || e.message).slice(0, 600);
   await box.sync?.();
@@ -405,13 +405,13 @@ export async function mergeTask(task, cleanups = 0, box = {}) {
     try { wt("merge", "--abort"); } catch {}
     return { ok: false, kind: "conflict", detail: output(e) };
   }
-  if (wt("rev-parse", "HEAD") !== head) return { ok: false, kind: "updated", detail: `integrate le novità di ${task.base}` };
+  if (wt("rev-parse", "HEAD") !== head) return { ok: false, kind: "updated", detail: `bring in the changes of ${task.base}` };
   try {
     await box.publish?.();
     git(task.root, ...(box.publish ? ["-c", "core.hooksPath=/dev/null"] : []), ...identity(task.root), "merge", "--no-ff", "-m", `yano: ${task.title}`, task.branch);
   } catch (e) {
     try { git(task.root, "merge", "--abort"); } catch {}
-    return { ok: false, kind: "user", detail: `git rifiuta il merge nel progetto: ${output(e)}` };
+    return { ok: false, kind: "user", detail: `git refuses the merge into the project: ${output(e)}` };
   }
   return { ok: true };
 }

@@ -8,7 +8,7 @@ export const DEV_STEPS = ["fullstack", "backend", "frontend"];
 /** Tipo assente → `medio` (predefinito); valore ignoto → errore, il task non nasce. */
 export function normalizeType(value) {
   if (value === undefined || value === null || value === "") return DEFAULT_TYPE;
-  if (typeof value !== "string" || !TYPES.includes(value)) throw new Error(`tipo di sviluppo non valido: ${value} (veloce, medio, approfondito)`);
+  if (typeof value !== "string" || !TYPES.includes(value)) throw new Error(`invalid development type: ${value} (veloce, medio, approfondito)`);
   return value;
 }
 

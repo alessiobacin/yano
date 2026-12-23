@@ -32,7 +32,7 @@ export function plist({ node, env }) {
 }
 
 export function enable() {
-  if (process.platform !== "darwin") throw new Error("l'avvio automatico è previsto solo su macOS");
+  if (process.platform !== "darwin") throw new Error("start at login is available on macOS only");
   // Il node del PATH (es. /opt/homebrew/bin/node) sopravvive agli aggiornamenti.
   const node = (process.env.PATH ?? "").split(":").map((d) => path.join(d, "node")).find((f) => fs.existsSync(f) && !f.includes("node_modules")) ?? process.execPath;
   const env = { PATH: process.env.PATH, LANG: process.env.LANG ?? "it_IT.UTF-8", YANO_HOME: process.env.YANO_HOME, YANO_BROKER: process.env.YANO_BROKER };
@@ -42,7 +42,7 @@ export function enable() {
   const lint = spawnSync("plutil", ["-lint", PLIST], { encoding: "utf8" });
   if (lint.status !== 0) {
     fs.rmSync(PLIST);
-    throw new Error(`plist non valido: ${lint.stdout}`);
+    throw new Error(`invalid plist: ${lint.stdout}`);
   }
 }
 
@@ -64,7 +64,7 @@ async function waitFor(name, check, seconds) {
     if (await check()) return true;
     await new Promise((r) => setTimeout(r, 5000));
   }
-  console.log(`${name} ancora non disponibile dopo ${seconds}s`);
+  console.log(`${name} still not available after ${seconds}s`);
   return false;
 }
 
@@ -72,21 +72,21 @@ async function waitFor(name, check, seconds) {
 export async function prerequisites() {
   const docker = () => run("docker", ["info"]);
   if (!(await docker())) {
-    console.log("avvio Docker");
+    console.log("starting Docker");
     await run("open", ["-ga", "Docker"]);
-    if (!(await waitFor("docker", docker, 240))) throw new Error("Docker non parte");
+    if (!(await waitFor("docker", docker, 240))) throw new Error("Docker does not start");
   }
   const llm = async () => (await health.checkLlm()).ok;
   if (!(await llm())) {
-    console.log("llmProxy non risponde: avvio Tailscale e aspetto");
+    console.log("llmProxy does not answer: starting Tailscale and waiting");
     await run("open", ["-ga", "Tailscale"]);
     await waitFor("llmproxy", llm, 180);
   }
   const herdr = async () => (await health.checkHerdr()).ok;
   if (!(await herdr())) {
-    console.log("avvio il server Herdr");
+    console.log("starting the Herdr server");
     // Processo a sé: fermare yano non deve chiudere le tue sessioni Herdr.
     spawn("herdr", ["server"], { detached: true, stdio: "ignore", cwd: os.homedir() }).unref();
-    if (!(await waitFor("herdr", herdr, 60))) throw new Error("il server Herdr non parte");
+    if (!(await waitFor("herdr", herdr, 60))) throw new Error("the Herdr server does not start");
   }
 }

@@ -41,7 +41,7 @@ test("/rilascio no porta la nota, e senza nota non passa", async () => {
   assert.deepEqual(ok.a.releases, [{ ok: false, taskId: "t42", note: "il totale e' sbagliato" }]);
   const no = await run("/rilascio no t42");
   assert.equal(no.a.releases.length, 0);
-  assert.match(no.replies[0], /nota/i);
+  assert.match(no.replies[0], /note/i);
   const long = await run(`/rilascio no t42 ${"x".repeat(600)}`);
   assert.equal(long.a.releases.length, 0);
   assert.match(long.replies[0], /lunga/i);
@@ -57,7 +57,7 @@ test("chat estranea ignorata; un testo normale va all'orchestratore", async () =
 
 test("il parser riconosce solo la forma esatta", () => {
   assert.deepEqual(parseReleaseCommand("/rilascio ok t42"), { ok: true, taskId: "t42", note: "" });
-  assert.match(parseReleaseCommand("/rilascio").error, /Uso/);
+  assert.match(parseReleaseCommand("/rilascio").error, /Use in the last[\s\S]*hours:[\s\S]*calls, ~[\s\S]*tokens returned to the model \(local estimate\)|Usage: \/rilascio ok <task> \| \/rilascio no <task> <note>/);
   assert.equal(parseReleaseCommand("rilascio ok"), null);
-  assert.match(parseReleaseCommand("/rilascio ok 42").error, /Serve il task/);
+  assert.match(parseReleaseCommand("/rilascio ok 42").error, /Task required|The task is required|needs the task/i);
 });

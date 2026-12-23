@@ -24,7 +24,7 @@ const WEB_PW = 'Web-Pw-Segreta-456';
 test('init e file di controllo: 0600', () => {
   const r = yano(['init']);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /cassaforte creata/);
+  assert.match(r.stdout, /vault created/);
   for (const file of ['vault.key', 'policy.json', 'tokens.json', 'agent-tokens.json']) {
     const full = path.join(process.env.YANO_HOME, 'broker', file);
     assert.equal(fs.statSync(full).mode & 0o777, 0o600, file);
@@ -47,7 +47,7 @@ test('add: il valore arriva da stdin, mai da argv e mai in output', () => {
   const inline = yano(['add', 'altro', '--kind', 'ssh', '--host', 'h', '--user', 'u', '--password', SSH_PW]);
   assert.notEqual(inline.status, 0);
   // nome ripetuto: errore chiaro
-  assert.match(yano(['add', 'prod-web', '--kind', 'ssh', '--host', 'h', '--user', 'u', '--password-stdin'], { input: 'x\n' }).stderr, /già esistente/);
+  assert.match(yano(['add', 'prod-web', '--kind', 'ssh', '--host', 'h', '--user', 'u', '--password-stdin'], { input: 'x\n' }).stderr, /vault already exists:|secret "[\s\S]*" already exists: change it with yano vault edit/);
 });
 
 test('list: nomi, destinazioni e team, mai i valori', () => {
@@ -78,13 +78,13 @@ test('edit: cambia la destinazione e la credenziale', async () => {
 test('permessi: allow crea il token dell\'agente, deny revoca, web on/off; team intero vietato', () => {
   assert.notEqual(yano(['allow', 'dev/backend', 'non-esiste']).status, 0, 'segreto inesistente');
   assert.notEqual(yano(['allow', 'team-inventato/backend', 'prod-web']).status, 0, 'team inesistente');
-  assert.match(yano(['allow', 'dev', 'prod-web']).stderr, /permesso è dell'agente/);
+  assert.match(yano(['allow', 'dev', 'prod-web']).stderr, /the permission belongs to the agent: use yano vault[\s\S]*\/<agent>/);
   assert.notEqual(yano(['token', 'dev']).status, 0, 'niente token di team');
 
   const allowed = yano(['allow', 'dev/backend', 'prod-web']);
   assert.equal(allowed.status, 0, allowed.stderr);
-  assert.match(allowed.stdout, /token di dev\/backend/);
-  assert.match(yano(['list']).stdout, /prod-web.*usata da: dev\/backend/);
+  assert.match(allowed.stdout, /token of dev\/backend/);
+  assert.match(yano(['list']).stdout, /prod-web.*used by: dev\/backend/);
 
   const tokens = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, 'broker', 'tokens.json'), 'utf8'));
   const plain = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, 'broker', 'agent-tokens.json'), 'utf8'));
@@ -106,7 +106,7 @@ test('senza la chiave del Mac (dentro un container) i comandi non funzionano', a
   fs.mkdirSync(CONTAINER_HOME, { recursive: true });
   const listed = yano(['list'], { home: CONTAINER_HOME });
   assert.notEqual(listed.status, 0);
-  assert.match(listed.stderr, /cassaforte non inizializzata/);
+  assert.match(listed.stderr, /vault not initialized: yano vault init|vault not initialized \(yano vault init\)/);
   const added = yano(['add', 'x', '--kind', 'ssh', '--host', 'h', '--user', 'u', '--password-stdin'], { input: 'p\n', home: CONTAINER_HOME });
   assert.notEqual(added.status, 0);
   // e il bash dell'agente non può nemmeno provarci
@@ -129,15 +129,15 @@ test('rm: elimina il segreto e toglie i permessi che lo citavano', () => {
 test('yano secret resta un alias di yano env, con avviso', () => {
   const r = spawnSync(process.execPath, [bin, 'secret'], { encoding: 'utf8', env: { ...process.env } });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /yano secret è un alias di yano env.*yano vault/);
+  assert.match(r.stderr, /yano secret is an alias of yano env.*yano vault/);
   assert.match(r.stdout, /variabil|File:/);
 });
 
 test('status e audit: nessun valore, stato del servizio chiaro', () => {
   const status = yano(['status']);
   assert.equal(status.status, 0, status.stderr);
-  assert.match(status.stdout, /gestore segreti: /);
-  assert.match(status.stdout, /dev\/backend\s+segreti: /);
+  assert.match(status.stdout, /secrets broker:/);
+  assert.match(status.stdout, /dev\/backend\s+secrets: /);
   const audit = yano(['audit', '5']);
   assert.equal(audit.status, 0, audit.stderr);
   for (const value of [SSH_PW, WEB_PW, 'Nuova-Pw-789']) assert.ok(!audit.stdout.includes(value));
@@ -146,7 +146,7 @@ test('status e audit: nessun valore, stato del servizio chiaro', () => {
 test('token del Mac: si legge, si ruota, e ruota anche quello di un team', () => {
   const host = yano(['token', '--host']);
   assert.equal(host.status, 0, host.stderr);
-  assert.match(host.stdout, /token del Mac/);
+  assert.match(host.stdout, /Mac token \(it never enters the containers\):|Mac token missing: yano vault init/);
   const shown = host.stdout.trim().split("\n").at(-1).trim();
   assert.ok(shown.length > 20);
   assert.equal(yano(['token', '--host']).stdout.trim().split("\n").at(-1).trim(), shown, 'stabile finché non si ruota');
@@ -189,7 +189,7 @@ test('mfa: il metodo si dichiara solo con yano vault mfa, e si può togliere', (
   yano(['add', 'mfa-banca', '--kind', 'web', '--origin', 'https://app.example.com', '--login-url', 'https://app.example.com/login', '--user-selector', '#u', '--pass-selector', '#p', '--submit-selector', '#s', '--username', 'me@test', '--password-stdin'], { input: `${WEB_PW}\n` });
   const totp = yano(['mfa', 'mfa-banca', 'totp', '--secret', 'TOTP_TEST']);
   assert.equal(totp.status, 0, totp.stderr);
-  assert.match(totp.stdout, /secondo fattore totp/);
+  assert.match(totp.stdout, /second factor totp/);
   // senza --secret il riferimento al seed non si inventa
   assert.notEqual(yano(['mfa', 'mfa-banca', 'totp']).status, 0);
   // metodo sconosciuto rifiutato
@@ -247,7 +247,7 @@ test('ruoli: grant al team rifiutato, token del ruolo mostrato una volta, deny i
   // un segreto riservato agli agenti non si apre al team intero
   const teamGrant = yano(['allow', 'dev', 'ANDROID_PHONE']);
   assert.notEqual(teamGrant.status, 0);
-  assert.match(teamGrant.stderr, /permesso è dell'agente/);
+  assert.match(teamGrant.stderr, /the permission belongs to the agent: use yano vault[\s\S]*\/<agent>/);
   // ruolo inesistente: nessun permesso a nessuno
   assert.notEqual(yano(['allow', 'dev/nonesiste', 'ANDROID_PHONE']).status, 0);
 

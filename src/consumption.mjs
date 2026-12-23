@@ -19,7 +19,7 @@ const envNum = (name, fallback) => {
 // l'adattatore, i fattori (contesto/cache) e i giri di concessione derivati dalle chiavi `rounds`.
 export function limits(selector = {}) {
   if (selector === null || selector === undefined) selector = {};
-  if (typeof selector !== "object" || Array.isArray(selector)) throw new TypeError("limiti: oggetto atteso");
+  if (typeof selector !== "object" || Array.isArray(selector)) throw new TypeError("limits: object expected");
   const { task, ...options } = selector;
   const cfg = options.config ?? limitsConfig();
   const eff = applyGrants(effectiveLimits({ ...options, config: cfg }), task, options.role);
@@ -205,7 +205,7 @@ export function taskCapReason(task, lim) {
   let sum = 0;
   for (const st of Object.values(task.steps ?? {})) if (st?.usage) sum += weightedTokens(st.usage);
   const cap = taskCap(current, task);
-  return sum > cap ? `${k(sum)} token in tutto il task (tetto ${k(cap)})` : null;
+  return sum > cap ? `${k(sum)} tokens in the whole task (cap ${k(cap)})` : null;
 }
 
 /** Task su disco: passi chiusi (nessuna regola "vivo") e somma del task. */
@@ -287,7 +287,7 @@ export function writeState(state, home = HOME) {
 
 export const summaryLine = (state) => {
   const n = state?.findings?.length ?? 0;
-  return n ? `consumi: ${n} problemi aperti (yano usage)` : "consumi: nessun problema";
+  return n ? `consumi: ${n} problemi aperti (yano usage)` : "usage: no problem";
 };
 
 // Modelli che per natura non usano la cache (yano non li accusa): sottostringhe del nome.

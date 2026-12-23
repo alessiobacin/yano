@@ -79,7 +79,7 @@ test("approvato con un bloccante: rifiutato, incarico intatto", () => {
   const id = t.assignments.reviewer.id;
   const r = raw(t, "reviewer", "approved", { findings: [{ text: "bug vero", blocking: true }] });
   assert.equal(r.ok, false);
-  assert.match(r.error, /bloccante/);
+  assert.match(r.error, /a blocking finding cannot be approved: use changes_requested/);
   assert.equal(t.assignments.reviewer.id, id);
   assert.equal(t.steps.backend.status, "reviewing");
   assert.equal(t.steps.backend.round, 0);

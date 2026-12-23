@@ -48,7 +48,7 @@ const hasZip = ["zip", "unzip"].every((bin) => spawnSync(bin, ["-v"], { stdio: "
 
 test("sorgenti: pacchetto singolo e cartella di pacchetti", () => {
   assert.deepEqual(teams.readSource(source).map((p) => [p.name, p.agents]), [["acme-sec", 3]]);
-  assert.throws(() => teams.readSource(path.join(tmp, "home-vuota")), /non trovata/);
+  assert.throws(() => teams.readSource(path.join(tmp, "home-vuota")), /project folder not found:|image not found or of unsupported type:|source not found:/);
 });
 
 test("sorgenti: pacchetto zip", { skip: hasZip ? false : "zip o unzip assenti sul sistema" }, () => {
@@ -84,7 +84,7 @@ test("conversione: prompt senza Paperclip, playbook valido, modelli diversi, MCP
   assert.ok(playbook.steps[0].allowSkip);
   for (const s of playbook.steps.slice(0, 4)) assert.notEqual(s.review, s.role);
   assert.match(fs.readFileSync(path.join(root, ".git", "info", "exclude"), "utf8"), /^\/teams\/sec\/$/m);
-  assert.throws(() => teams.importTeam(teams.readSource(source)[0], { as: "sec", root }), /c'è già/);
+  assert.throws(() => teams.importTeam(teams.readSource(source)[0], { as: "sec", root }), /team[\s\S]*already exists \(yano team diff[\s\S]*, or import it under another name: --as\)/);
 
   // Il motore porta il playbook importato fino al merge, saltando un passo facoltativo.
   const { task } = engine.createTask(playbook, { id: "t1", title: "x", description: "d", worktree: "/w", port: 1 });
@@ -118,7 +118,7 @@ test("diff e update: si vede chi ha cambiato cosa, e si aggiorna solo ciò che s
   const changes = teams.diffTeam("sec", { root }).changes;
   assert.deepEqual(changes, [{ file: "prompts/lead.md", change: "tuo" }, { file: "prompts/web.md", change: "origine" }]);
   assert.throws(() => teams.updateTeam("sec", ["team.json"], { root }), /team.json/);
-  assert.throws(() => teams.updateTeam("sec", ["../../x"], { root }), /non c'è/);
+  assert.throws(() => teams.updateTeam("sec", ["../../x"], { root }), /" is not in[\s\S]*\(yano team list\)|is missing\. Run:|is not in the origin/);
   teams.updateTeam("sec", ["prompts/web.md"], { root });
   assert.match(fs.readFileSync(path.join(dir, "prompts", "web.md"), "utf8"), /missione nuova/);
   assert.deepEqual(teams.diffTeam("sec", { root }).changes, [{ file: "prompts/lead.md", change: "tuo" }]);
@@ -130,10 +130,10 @@ test("MCP: si accende solo con i segreti; rimozione solo di team importati e sen
   assert.equal(readJson(path.join(root, "teams", "sec", "team.json")).agents.web.mcp.github.env.GH_TOKEN, "${GH_TOKEN}");
   const home = path.join(tmp, "h2");
   write(path.join(home, "tasks", "t1.json"), JSON.stringify({ id: "t1", team: "sec", status: "running" }));
-  assert.throws(() => teams.removeTeam("sec", { root, home }), /task aperti/);
+  assert.throws(() => teams.removeTeam("sec", { root, home }), /the team has open tasks \([\s\S]*\): first yano close/);
   write(path.join(root, "teams", "mio", "team.json"), JSON.stringify({ name: "mio", agents: {} }));
-  assert.throws(() => teams.removeTeam("mio", { root, home }), /non è stato importato/);
-  assert.throws(() => teams.removeTeam("..", { root, home }), /non valido/);
+  assert.throws(() => teams.removeTeam("mio", { root, home }), /was not imported/);
+  assert.throws(() => teams.removeTeam("..", { root, home }), /invalid/);
   teams.removeTeam("sec", { root, home: path.join(tmp, "h3") });
   assert.ok(!fs.existsSync(path.join(root, "teams", "sec")));
 });
@@ -146,9 +146,9 @@ test("un solo ruolo: arriva un revisore; troppi vincoli: errore chiaro", () => {
   assert.deepEqual(r.agents, ["uno", "yano-reviewer"]);
   assert.deepEqual(r.playbooks, ["incarico"]);
   const clique = { escalateTo: "a", steps: [["a", "b"], ["a", "c"], ["a", "d"], ["b", "c"], ["b", "d"], ["c", "d"]].map(([role, review]) => ({ role, review })) };
-  assert.throws(() => teams.assignLevels(["a", "b", "c", "d"], [clique]), /servono più di 2 modelli lavoratori/);
+  assert.throws(() => teams.assignLevels(["a", "b", "c", "d"], [clique]), /more than 2 worker models are required/);
   write(path.join(single, "pack.json"), JSON.stringify({ format: "agents-workflows-pack/v1", name: "x", agents: [{ key: "uno", dir: "../.." }] }));
-  assert.throws(() => teams.importTeam(teams.readSource(single)[0], { as: "cattivo", root }), /fuori dal pacchetto/);
+  assert.throws(() => teams.importTeam(teams.readSource(single)[0], { as: "cattivo", root }), /outside the pack/);
 });
 
 test("import --outside: il team va fuori dalla repo, non dentro", () => {

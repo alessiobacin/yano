@@ -18,15 +18,15 @@ export const MAX_RETRIES = 2;
 export const APPLY_AFTER_MS = 10 * 60_000;
 
 export function decide({ phase = "idle", phaseAtMs = 0, retries = 0, driftMs = 0, now = Date.now() } = {}) {
-  if (phase === "idle") return driftMs >= DRIFT_MS ? [{ type: "mark", why: `codice su disco diverso dal motore da ${Math.round(driftMs / 60000)} min` }] : [];
+  if (phase === "idle") return driftMs >= DRIFT_MS ? [{ type: "mark", why: `code on disk differs from the engine for ${Math.round(driftMs / 60000)} min` }] : [];
   if (phase === "pending") {
     const age = now - phaseAtMs;
-    return age >= APPLY_AFTER_MS ? [{ type: "apply", why: `aggiornamento in attesa da ${Math.round(age / 60000)} min senza una pausa del lavoro` }] : [];
+    return age >= APPLY_AFTER_MS ? [{ type: "apply", why: `update waiting for ${Math.round(age / 60000)} min without a pause in the work` }] : [];
   }
   if (phase === "tests_failed") {
     const age = now - phaseAtMs;
-    if (retries < MAX_RETRIES && age >= RETRY_AFTER_MS * (retries + 1)) return [{ type: "retry", why: `aggiornamento fermo da ${Math.round(age / 60000)} min (tentativo ${retries + 1} di ${MAX_RETRIES})` }];
-    if (retries >= MAX_RETRIES && age >= FORCE_AFTER_MS) return [{ type: "force", why: `aggiornamento fermo da ${Math.round(age / 60000)} min dopo ${retries} tentativi` }];
+    if (retries < MAX_RETRIES && age >= RETRY_AFTER_MS * (retries + 1)) return [{ type: "retry", why: `update stuck for ${Math.round(age / 60000)} min (attempt ${retries + 1} of ${MAX_RETRIES})` }];
+    if (retries >= MAX_RETRIES && age >= FORCE_AFTER_MS) return [{ type: "force", why: `update stuck for ${Math.round(age / 60000)} min after ${retries} attempts` }];
   }
   return [];
 }
@@ -39,9 +39,9 @@ export function decide({ phase = "idle", phaseAtMs = 0, retries = 0, driftMs = 0
 export const STUCK = { retry1: 20 * 60_000, retry2: 50 * 60_000, orchestrator: 80 * 60_000, owner: 300 * 60_000 };
 
 export function decideStuck({ blockedMs = 0, retries = 0, orchestratorNotified = false, ownerNotified = false } = {}) {
-  if (blockedMs >= STUCK.owner && !ownerNotified) return { type: "owner", why: `passo bloccato da ${Math.round(blockedMs / 60000)} min` };
-  if (blockedMs >= STUCK.orchestrator && !orchestratorNotified) return { type: "orchestrator", why: `passo bloccato da ${Math.round(blockedMs / 60000)} min` };
-  if (retries < 1 && blockedMs >= STUCK.retry1) return { type: "retry", why: `passo bloccato da ${Math.round(blockedMs / 60000)} min: prima ripresa` };
-  if (retries < 2 && blockedMs >= STUCK.retry2) return { type: "retry", why: `passo bloccato da ${Math.round(blockedMs / 60000)} min: seconda ripresa` };
+  if (blockedMs >= STUCK.owner && !ownerNotified) return { type: "owner", why: `step blocked for ${Math.round(blockedMs / 60000)} min` };
+  if (blockedMs >= STUCK.orchestrator && !orchestratorNotified) return { type: "orchestrator", why: `step blocked for ${Math.round(blockedMs / 60000)} min` };
+  if (retries < 1 && blockedMs >= STUCK.retry1) return { type: "retry", why: `step blocked for ${Math.round(blockedMs / 60000)} min: first resume` };
+  if (retries < 2 && blockedMs >= STUCK.retry2) return { type: "retry", why: `step blocked for ${Math.round(blockedMs / 60000)} min: second resume` };
   return null;
 }

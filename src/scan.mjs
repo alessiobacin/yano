@@ -45,7 +45,7 @@ const oneLine = (s, max = 60) => String(s ?? "").replace(/\s+/g, " ").trim().sli
 function verify(name, t, exec, cwd, errors) {
   const v = exec({ bin: t.bin, args: ["--version"], cwd });
   if (v.status === 127) {
-    errors.push(`${name}: strumento non trovato`);
+    errors.push(`${name}: tool not found`);
     return "missing";
   }
   if (t.version && !`${v.stdout}\n${v.stderr}`.includes(t.version)) {
@@ -57,16 +57,16 @@ function verify(name, t, exec, cwd, errors) {
   if (t.verify === false || t.verify === "version") return "ok";
   const file = resolveBin(t.bin);
   if (!file) {
-    errors.push(`${name}: binario non trovato per il controllo dell'impronta`);
+    errors.push(`${name}: binary not found for the fingerprint check`);
     return "failed";
   }
   const key = `${process.platform}-${process.arch}`;
   if (!t.sha256?.[key]) {
-    errors.push(`${name}: nessuna impronta fissata per ${key}`);
+    errors.push(`${name}: no fingerprint pinned for ${key}`);
     return "failed";
   }
   if (sha256(file) !== t.sha256[key]) {
-    errors.push(`${name}: impronta del binario diversa da quella fissata`);
+    errors.push(`${name}: binary fingerprint differs from the pinned one`);
     return "failed";
   }
   return "ok";
@@ -118,7 +118,7 @@ const parse = {
   gitleaks: (json) =>
     (Array.isArray(json) ? json : []).map((f) =>
       // Di gitleaks si tengono solo posizione e regola: Match e Secret non si copiano mai.
-      finding({ tool: "gitleaks", rule: String(f.RuleID ?? "segreto"), severity: "high", file: String(f.File ?? ""), line: f.StartLine ?? null, commit: f.Commit || null, message: "segreto rilevato" }),
+      finding({ tool: "gitleaks", rule: String(f.RuleID ?? "segreto"), severity: "high", file: String(f.File ?? ""), line: f.StartLine ?? null, commit: f.Commit || null, message: "secret detected" }),
     ),
   semgrep: (json) =>
     (json?.results ?? []).map((r) =>
@@ -185,12 +185,12 @@ function ownChecks(root) {
     const lines = fs.readFileSync(full, "utf8").split("\n");
     const hit = (re) => lines.findIndex((l) => re.test(l)) + 1;
     const listen = hit(/['"]0\.0\.0\.0['"]/);
-    if (listen) found.push(finding({ tool: "yano", rule: "ascolto-0.0.0.0", severity: "medium", file, line: listen, message: "il servizio ascolta su tutte le interfacce" }));
+    if (listen) found.push(finding({ tool: "yano", rule: "ascolto-0.0.0.0", severity: "medium", file, line: listen, message: "the service listens on all interfaces" }));
     const ORIGIN_HEADER = new RegExp(["access", "control", "allow", "origin"].join("-"), "i");
     const ALLOW_HEADER = new RegExp(["access", "control", "allow"].join("-"), "i");
     const wildcard = hit(ORIGIN_HEADER);
     if (wildcard && lines.some((l) => ORIGIN_HEADER.test(l) && /\*/.test(l)) && lines.some((l) => ALLOW_HEADER.test(l) && /credential/i.test(l))) {
-      found.push(finding({ tool: "yano", rule: "cors-aperto", severity: "high", file, line: wildcard, message: "CORS aperto a tutti insieme alle credenziali" }));
+      found.push(finding({ tool: "yano", rule: "cors-aperto", severity: "high", file, line: wildcard, message: "CORS open to everyone together with credentials" }));
     }
   }
   return found;
@@ -210,13 +210,13 @@ function loadOne(file, errors) {
   try {
     json = JSON.parse(fs.readFileSync(file, "utf8"));
   } catch {
-    errors.push(".yano-scan-ignore.json non leggibile");
+    errors.push(".yano-scan-ignore.json not readable");
     return [];
   }
   const list = [];
   for (const [i, e] of (json?.ignore ?? []).entries()) {
     if (!String(e?.reason ?? "").trim()) {
-      errors.push(`eccezione ${i + 1} senza motivo: ignorata`);
+      errors.push(`exception ${i + 1} without a reason: ignored`);
       continue;
     }
     if (!e.tool || !e.rule || !e.file) {
@@ -236,9 +236,9 @@ const order = (a, b) => a.file.localeCompare(b.file) || (a.line ?? 0) - (b.line 
 function summarize(report) {
   const bySeverity = Object.fromEntries([...SEVERITIES].map((s) => [s, report.findings.filter((f) => f.severity === s).length]));
   const lines = [
-    `Scansione ${report.grave ? "GRAVE" : report.clean ? "pulita" : "non conclusa"}: ${report.findings.length} segnalazioni, ${report.suppressed.length} soppresse`,
-    `Strumenti: ${report.tools.map((t) => `${t.name} ${t.status}${t.found ? ` (${t.found})` : ""}`).join(", ")}`,
-    `Severità: ${Object.entries(bySeverity).filter(([, n]) => n).map(([s, n]) => `${s} ${n}`).join(", ") || "nessuna"}`,
+    `Scan ${report.grave ? "SEVERE" : report.clean ? "clean" : "not concluded"}: ${report.findings.length} findings, ${report.suppressed.length} suppressed`,
+    `Tools: ${report.tools.map((t) => `${t.name} ${t.status}${t.found ? ` (${t.found})` : ""}`).join(", ")}`,
+    `Severity: ${Object.entries(bySeverity).filter(([, n]) => n).map(([s, n]) => `${s} ${n}`).join(", ") || "none"}`,
   ];
   for (const f of report.findings.slice(0, 10)) lines.push(`- ${f.tool} ${f.rule} ${f.file}:${f.line ?? "?"}${f.grave ? " (grave)" : ""}`);
   if (report.findings.length > 10) lines.push(`- … altre ${report.findings.length - 10}`);
@@ -287,7 +287,7 @@ export function scan(dir, { tools = readTools(), exec = defaultExec, ignoreFile 
     }
     if (broken) {
       entry.status = "failed";
-      errors.push(`${name}: output non leggibile o strumento fallito`);
+      errors.push(`${name}: unreadable output or the tool failed`);
       continue;
     }
     entry.found = findings.length;

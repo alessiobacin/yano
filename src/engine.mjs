@@ -32,10 +32,10 @@ export function createTask(playbook, meta) {
   // `enforceApp` lo mette il motore quando almeno un'app è configurata: senza nessuna app
   // configurata yano non può sapere che il progetto è un'app (primo `yano app add`).
   if (playbook.app === true && !meta.app && meta.enforceApp) {
-    throw new Error(`manca l'app: nessuna configurazione degli ambienti (yano app add <nome> ${meta.project ?? "<progetto>"})`);
+    throw new Error(`the app is missing: no environment configuration (yano app add <name> ${meta.project ?? "<project>"})`);
   }
   if (meta.app && playbook.app !== true && (playbook.steps ?? []).some((s) => s.type === "merge")) {
-    throw new Error(`il progetto ${meta.project ?? "?"} è l'app ${meta.app}: usa un playbook che rilascia (app: true)`);
+    throw new Error(`project ${meta.project ?? "?"} is the app ${meta.app}: use a playbook that releases (app: true)`);
   }
   if (meta.app) playbook = withRelease(playbook, meta.disabledEnvs);
   const steps = {};
@@ -128,8 +128,8 @@ function schedule(task) {
     // Deploy: prima dell'ok umano il passo non parte, va in attesa (contratto I1).
     if (d.pauseBefore && !task.pending && !task.decisions?.[d.pauseBefore]) {
       step.status = "approval";
-      task.pending = { kind: d.pauseBefore, step: d.id, label: `deploy in ${d.pauseBefore}: serve l'ok umano`, at: new Date().toISOString() };
-      record(task, { type: "approval", step: d.id, text: `in attesa dell'ok per ${d.pauseBefore}` });
+      task.pending = { kind: d.pauseBefore, step: d.id, label: `deploy in ${d.pauseBefore}: a human ok is needed`, at: new Date().toISOString() };
+      record(task, { type: "approval", step: d.id, text: `waiting for the ok for ${d.pauseBefore}` });
       effects.push({ type: "notify", event: "approval", step: d.id });
       continue;
     }
@@ -137,7 +137,7 @@ function schedule(task) {
     if (d.kind === "gate" && d.id === "qa" && d.role === "qa" && process.env.YANO_QA_NO_GUI !== "keep" && !visualApplicable(task)) {
       Object.assign(step, { status: "done", skipped: true, summary: "QA unito alla revisione: task senza interfaccia, i criteri li provano le prove del piano e il reviewer." });
       record(task, { type: "deliver", step: d.id, kind: "gate", verdict: "skipped", summary: step.summary });
-      log(task, `QA saltato su ${d.id}: task senza interfaccia, unito alla revisione`);
+      log(task, `QA skipped on ${d.id}: task without interface, merged into the review`);
       return [...effects, ...schedule(task)];
     }
     if (d.type === "merge") {
@@ -151,7 +151,7 @@ function schedule(task) {
       // Staging pronto: il task si sospende e aspetta una persona, mai un agente.
       step.status = "release_pending";
       task.status = "release_pending";
-      record(task, { type: "release_pending", step: d.id, text: "Versione in staging: aspetta la decisione dell'utente." });
+      record(task, { type: "release_pending", step: d.id, text: "Version on staging: waiting for the user's decision." });
       effects.push({ type: "suspend" }, { type: "notify", event: "release_pending", step: d.id });
     } else if (d.type === "scan") {
       // La scansione la esegue il motore: nessun agente, nessun token.
@@ -272,13 +272,13 @@ export function sendBack(task, id, feedback) {
   // A giri esauriti decide sempre il capo (anche con l'advisor attivo): chiude, divide o prosegue.
   if (step.escalations === 0 && task.playbook.escalateTo && def(task, id).role !== task.playbook.escalateTo) {
     step.status = "escalate_queued";
-    step.escalateWhy = tooMany ? `${step.deliveries} consegne di lavoro su questo passo` : "giri di correzione esauriti";
+    step.escalateWhy = tooMany ? `${step.deliveries} work deliveries on this step` : "correction rounds used up";
     shadow(task, step, "route", `Passo "${id}": ${step.escalateWhy}, feedback: ${feedback}`);
     return [];
   }
   step.status = "blocked";
   step.blockedBy = { kind: tooMany ? "deliveries" : "rounds", at: new Date().toISOString() };
-  return [{ type: "notify", event: "blocked", step: id, reason: `${tooMany ? "troppe consegne di lavoro" : "giri di correzione esauriti"}: ${feedback}` }];
+  return [{ type: "notify", event: "blocked", step: id, reason: `${tooMany ? "too many work deliveries" : "correction rounds used up"}: ${feedback}` }];
 }
 
 const sha256 = (text) => crypto.createHash("sha256").update(text).digest("hex");
@@ -317,23 +317,23 @@ function independentOfAuthors(task, id, models) {
 // Validazione dei bug della vecchia app (H1, H6): test nella suite, e dopo il freeze fallito su old.
 function oldBugsError(task, stepId, list, suite) {
   if (list === undefined) return null;
-  if (!Array.isArray(list)) return "oldBugs: serve un elenco";
+  if (!Array.isArray(list)) return "oldBugs: a list is required";
   const ids = list.map((b) => String(b?.id ?? "").trim());
   if (new Set(ids).size !== ids.length) return "oldBugs: id ripetuti";
   const decided = new Set((task.differences ?? []).map((d) => d.id));
   const known = new Set(suite ?? []);
   for (const b of list) {
     const id = String(b?.id ?? "").trim();
-    if (!id) return "bug senza id";
-    if (decided.has(id)) return `bug ${id}: già deciso`;
-    if (!String(b?.observed ?? "").trim() || !String(b?.expected ?? "").trim()) return `bug ${id}: servono observed ed expected`;
+    if (!id) return "bug without id";
+    if (decided.has(id)) return `bug ${id}: already decided`;
+    if (!String(b?.observed ?? "").trim() || !String(b?.expected ?? "").trim()) return `bug ${id}: observed and expected are required`;
     const t = b?.test;
-    if (!t) return `bug ${id}: manca il test`;
+    if (!t) return `bug ${id}: the test is missing`;
     if (task.frozen) {
-      if (!(task.frozen.tests ?? []).includes(t)) return `bug ${id}: ${t} non fa parte della suite congelata`;
-      if (!(task.baseline?.failures ?? []).includes(t)) return `bug ${id}: il test ${t} passa sulla vecchia app, non è un bug`;
+      if (!(task.frozen.tests ?? []).includes(t)) return `bug ${id}: ${t} is not part of the frozen suite`;
+      if (!(task.baseline?.failures ?? []).includes(t)) return `bug ${id}: test ${t} passes on the old app, it is not a bug`;
     } else if (!known.has(t)) {
-      return `bug ${id}: il test ${t} non è in refactor/suite.json`;
+      return `bug ${id}: test ${t} is not in refactor/suite.json`;
     }
   }
   return null;
@@ -341,15 +341,15 @@ function oldBugsError(task, stepId, list, suite) {
 
 // Blocchi della proposta: copertura 100% dell'inventario, percorsi dentro il piano (D2).
 export function proposalBlocks(task, { list } = {}) {
-  if (task.inventory?.complete !== true) return { ok: false, error: "inventario incompleto: la proposta non parte", effects: [] };
-  if (!Array.isArray(list) || !list.length) return { ok: false, error: "blocchi: serve almeno un blocco", effects: [] };
+  if (task.inventory?.complete !== true) return { ok: false, error: "incomplete inventory: the proposal does not start", effects: [] };
+  if (!Array.isArray(list) || !list.length) return { ok: false, error: "blocks: at least one block is required", effects: [] };
   const ids = task.inventory.ids ?? [];
   const seen = new Set();
   const covered = new Set();
   const norm = [];
   for (const b of list) {
     const bid = String(b?.id ?? "").trim();
-    if (!bid) return { ok: false, error: "blocco senza id", effects: [] };
+    if (!bid) return { ok: false, error: "block without id", effects: [] };
     if (seen.has(bid)) return { ok: false, error: `blocco ripetuto: ${bid}`, effects: [] };
     seen.add(bid);
     let paths;
@@ -360,17 +360,17 @@ export function proposalBlocks(task, { list } = {}) {
     }
     const inv = Array.isArray(b.inventory) ? b.inventory : [];
     for (const e of inv) {
-      if (!ids.includes(e)) return { ok: false, error: `blocco ${bid}: voce fuori inventario: ${e}`, effects: [] };
-      if (covered.has(e)) return { ok: false, error: `voce ripetuta in più blocchi: ${e}`, effects: [] };
+      if (!ids.includes(e)) return { ok: false, error: `block ${bid}: entry outside the inventory: ${e}`, effects: [] };
+      if (covered.has(e)) return { ok: false, error: `entry repeated in several blocks: ${e}`, effects: [] };
       covered.add(e);
     }
     norm.push({ id: bid, title: String(b.title ?? bid), inventory: inv, paths });
   }
   const missing = ids.filter((i) => !covered.has(i));
-  if (missing.length) return { ok: false, error: `blocchi: voci dell'inventario non coperte: ${missing.slice(0, 5).join(", ")}`, effects: [] };
+  if (missing.length) return { ok: false, error: `blocks: inventory entries not covered: ${missing.slice(0, 5).join(", ")}`, effects: [] };
   const declared = task.paths ?? [];
   const outside = norm.flatMap((b) => b.paths).filter((p) => !declared.some((d) => p === d || p.startsWith(d.endsWith("/") ? d : `${d}/`)));
-  if (declared.length && outside.length) return { ok: false, error: `blocchi: percorsi fuori dal piano: ${[...new Set(outside)].slice(0, 5).join(", ")}`, effects: [] };
+  if (declared.length && outside.length) return { ok: false, error: `blocks: paths outside the plan: ${[...new Set(outside)].slice(0, 5).join(", ")}`, effects: [] };
   task.blocks = { at: new Date().toISOString(), hash: sha256(JSON.stringify(norm)), list: norm };
   return { ok: true, blocks: task.blocks, effects: [] };
 }
@@ -378,7 +378,7 @@ export function proposalBlocks(task, { list } = {}) {
 // Decisione umana su proposta, staging, produzione (D4, I1).
 export function decisionAwait(task, { kind, ok = true, by = "utente", blocks } = {}) {
   const pending = task.pending;
-  if (!pending || pending.kind !== kind) return { ok: false, error: `nessun ${kind} in attesa`, effects: [] };
+  if (!pending || pending.kind !== kind) return { ok: false, error: `no ${kind} waiting`, effects: [] };
   const step = task.steps[pending.step];
   task.decisions ??= {};
   const at = new Date().toISOString();
@@ -407,7 +407,7 @@ export function decisionAwait(task, { kind, ok = true, by = "utente", blocks } =
     } else {
       task.overlapDeniedBy = byTask;
     }
-    record(task, { type: "overlap", verdict: ok ? "approved" : "denied", text: ok ? `sovrapposizione con ${byTask} autorizzata da ${by}` : `sovrapposizione con ${byTask} negata da ${by}` });
+    record(task, { type: "overlap", verdict: ok ? "approved" : "denied", text: ok ? `overlap with ${byTask} authorized by ${by}` : `overlap with ${byTask} denied by ${by}` });
     return { ok: true, effects: [] };
   }
   if (kind === "staging" || kind === "production") {
@@ -423,18 +423,18 @@ export function decisionAwait(task, { kind, ok = true, by = "utente", blocks } =
     record(task, { type: "deploy", step: pending.step, verdict: "approved", text: `deploy in ${kind} autorizzato da ${by}` });
     return { ok: true, effects: schedule(task) };
   }
-  return { ok: false, error: `decisione non gestita: ${kind}`, effects: [] };
+  return { ok: false, error: `decision not handled: ${kind}`, effects: [] };
 }
 
 // Decisione sui bug della vecchia app: caso per caso, solo l'utente (H3).
 export function decisionBugs(task, { decisions = [], by = "utente" } = {}) {
   const pending = task.pending;
-  if (!pending || pending.kind !== "bugs") return { ok: false, error: "nessun bug in attesa", effects: [] };
-  if (!Array.isArray(decisions) || !decisions.length) return { ok: false, error: "nessun bug in attesa", effects: [] };
+  if (!pending || pending.kind !== "bugs") return { ok: false, error: "no bug waiting", effects: [] };
+  if (!Array.isArray(decisions) || !decisions.length) return { ok: false, error: "no bug waiting", effects: [] };
   const known = new Map(pending.bugs.map((b) => [b.id, b]));
   for (const d of decisions) {
-    if (!known.has(d.id)) return { ok: false, error: `bug sconosciuto: ${d.id}`, effects: [] };
-    if (!["copy", "fix"].includes(d.decision)) return { ok: false, error: `decisione non valida: ${d.decision} (copy, fix)`, effects: [] };
+    if (!known.has(d.id)) return { ok: false, error: `unknown bug: ${d.id}`, effects: [] };
+    if (!["copy", "fix"].includes(d.decision)) return { ok: false, error: `invalid decision: ${d.decision} (copy, fix)`, effects: [] };
   }
   task.differences ??= [];
   const at = new Date().toISOString();
@@ -447,7 +447,7 @@ export function decisionBugs(task, { decisions = [], by = "utente" } = {}) {
     decided.push(d.id);
   }
   const rest = [...known.values()];
-  if (rest.length) task.pending = { ...pending, bugs: rest, label: `bug della vecchia app da decidere: ${rest.map((b) => b.id).join(", ")}` };
+  if (rest.length) task.pending = { ...pending, bugs: rest, label: `bugs of the old app to decide: ${rest.map((b) => b.id).join(", ")}` };
   else delete task.pending;
   return { ok: true, decided, pending: task.pending ?? null, effects: schedule(task) };
 }
@@ -456,8 +456,8 @@ export function decisionBugs(task, { decisions = [], by = "utente" } = {}) {
 export function unfreeze(task, { by = "utente", why = "" } = {}) {
   if (String(why ?? "").trim().length > WHY_MAX) return { ok: false, error: "motivo troppo lungo (max 120)", effects: [] };
   const motivo = cleanWhy(why);
-  if (!motivo) return { ok: false, error: "manca il motivo", effects: [] };
-  if (!task.frozen) return { ok: false, error: "nessun file congelato", effects: [] };
+  if (!motivo) return { ok: false, error: "the reason is missing", effects: [] };
+  if (!task.frozen) return { ok: false, error: "no frozen file", effects: [] };
   const files = task.frozen.files ?? [];
   task.unfrozen = [...(task.unfrozen ?? []), { at: new Date().toISOString(), by, why: motivo, files }];
   delete task.baseline;
@@ -474,7 +474,7 @@ export function unfreeze(task, { by = "utente", why = "" } = {}) {
 // Esito dell'inventario: completo o passo bloccato, mai un inventario autorevole parziale (C).
 export function inventoryResult(task, stepId, { complete = false, hash = null, entries = [], unrecognized = [], count } = {}) {
   const step = task.steps[stepId];
-  if (step?.status !== "inventory") return { ok: false, error: "nessun inventario in corso", effects: [] };
+  if (step?.status !== "inventory") return { ok: false, error: "no inventory running", effects: [] };
   if (complete !== true || !hash) {
     step.status = "blocked";
     step.blockReason = `inventario incompleto: ${unrecognized.length} costrutti non riconosciuti`;
@@ -485,14 +485,14 @@ export function inventoryResult(task, stepId, { complete = false, hash = null, e
   task.inventory = { at: new Date().toISOString(), hash, count: count ?? entries.length, file: `.yano/refactor/${task.id}/inventory.json`, complete: true, ids: entries.map((e) => e.id) };
   step.status = "done";
   step.summary = `Inventario completo: ${task.inventory.count} voci`;
-  record(task, { type: "inventory", step: stepId, verdict: "complete", text: `${task.inventory.count} voci, hash ${String(hash).slice(0, 12)}` });
+  record(task, { type: "inventory", step: stepId, verdict: "complete", text: `${task.inventory.count} entries, hash ${String(hash).slice(0, 12)}` });
   return { ok: true, effects: [{ type: "commit", step: stepId, files: [] }, ...schedule(task)] };
 }
 
 // Due giri sulla vecchia app: uguali ⇒ freeze; diversi ⇒ baseline riparte (E4, K6).
 export function stabilityResult(task, stepId, { ok = false, resultsHash = "", failures = [], hash = "", files = [], repoFiles = [], inventoryHash = "", blocksHash = "", tests = [], reason } = {}) {
   const step = task.steps[stepId];
-  if (step?.status !== "stability") return { ok: false, error: "nessuna verifica di stabilità in corso", effects: [] };
+  if (step?.status !== "stability") return { ok: false, error: "no stability check running", effects: [] };
   if (task.inventory?.complete !== true || !task.inventory.hash) {
     step.status = "blocked";
     step.blockReason = "inventario incompleto: niente congelamento";
@@ -501,7 +501,7 @@ export function stabilityResult(task, stepId, { ok = false, resultsHash = "", fa
   }
   if (!ok) {
     const motivo = reason || "test instabile: esiti diversi fra due esecuzioni";
-    log(task, `stabilità fallita su ${stepId}: ${motivo}`);
+    log(task, `stability failed on ${stepId}: ${motivo}`);
     record(task, { type: "deliver", step: stepId, kind: "stability", verdict: "unstable", text: motivo });
     // Ramo dedicato: non è un gate, la barriera lo lascerebbe fermo (K6).
     const effects = resetDownstream(task, ["baseline"]);
@@ -534,7 +534,7 @@ export function stabilityResult(task, stepId, { ok = false, resultsHash = "", fa
 // Esito del gate di parità (G5): uguale ⇒ done; diverso ⇒ difetti in un solo giro.
 export function parityResult(task, stepId, { verdict = "diff", coverage, report, mismatches = [], reason } = {}) {
   const step = task.steps[stepId];
-  if (step?.status !== "parity") return { ok: false, error: "nessuna parità in corso", effects: [] };
+  if (step?.status !== "parity") return { ok: false, error: "no parity check running", effects: [] };
   if (!task.frozen) {
     step.status = "blocked";
     step.blockReason = "parità: baseline non congelata";
@@ -544,7 +544,7 @@ export function parityResult(task, stepId, { verdict = "diff", coverage, report,
     step.status = "blocked";
     step.blockReason = reason;
     record(task, { type: "parity", step: stepId, verdict: "blocked", text: reason });
-    log(task, `parità bloccata su ${stepId}: ${reason}`);
+    log(task, `parity blocked on ${stepId}: ${reason}`);
     return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason }, ...schedule(task)] };
   }
   task.parity = { at: new Date().toISOString(), verdict: verdict === "equal" ? "equal" : "diff", coverage, report };
@@ -562,7 +562,7 @@ export function parityResult(task, stepId, { verdict = "diff", coverage, report,
   step.defects = fixes.flatMap((f) => mismatches.slice(0, 50).map((m) => ({ step: f, text: typeof m === "string" ? m : JSON.stringify(m) })));
   step.status = "gate_failed";
   record(task, { type: "parity", step: stepId, verdict: "diff", text: `${mismatches.length} differenze` });
-  log(task, `parità diversa su ${stepId}: ${mismatches.length} differenze`);
+  log(task, `parity differs on ${stepId}: ${mismatches.length} differences`);
   return { ok: true, effects: [...gateRelease(task), ...schedule(task)] };
 }
 
@@ -598,7 +598,7 @@ export function gateRelease(task) {
     effects.push(...sendBack(task, target, texts.join("; ")));
     task.steps[target].needsCheck = true;
   }
-  log(task, `difetti dei gate in un solo giro: ${failed.map((g) => g.id).join(", ")}`);
+  log(task, `gate defects in a single round: ${failed.map((g) => g.id).join(", ")}`);
   return memo.length && task.memory?.enabled === true ? [{ type: "memory", entries: memo }, ...effects] : effects;
 }
 
@@ -688,7 +688,7 @@ export function modelTaskReport(task, { managers = [], served } = {}) {
   const independentOk = rows.every((c) => c.model && independent(task, c.checks, [c.model], { lead: c.role === lead }));
   const used = authorUnion(task);
   const candidates = (served ?? []).map((m) => ({ model: m, per: rows.filter((c) => candidateOk(task, c, m, managers, used)).map((c) => c.role) })).filter((c) => c.per.length);
-  if (served && rows.length && !candidates.length) throw new Error(`nessun modello indipendente fra quelli serviti: ${authors.length} modelli nella storia degli autori`);
+  if (served && rows.length && !candidates.length) throw new Error(`no independent model among those served: ${authors.length} models in the history of the authors`);
   return {
     taskId: task.id, state: task.status, frozen: !!task.models, managers,
     authors, advisors, controls: rows, independent: independentOk, candidates, changed: [], restart: [],
@@ -715,7 +715,7 @@ export function snapshotRuleErrors(task, models = task.models) {
   const model = (role) => models?.agents?.[role];
   const out = [];
   const pair = (author, checker, step) => {
-    if (author && checker && model(author) && leafModel(model(author)) === leafModel(model(checker))) out.push(`passo ${step}: ${author} e ${checker} usano lo stesso modello (${model(author)})`);
+    if (author && checker && model(author) && leafModel(model(author)) === leafModel(model(checker))) out.push(`step ${step}: ${author} and ${checker} use the same model (${model(author)})`);
   };
   const gates = task.playbook.steps.filter((s) => s.kind === "gate");
   for (const s of task.playbook.steps) {
@@ -731,34 +731,34 @@ export function snapshotRuleErrors(task, models = task.models) {
 
 // Validazioni di §C.1 senza I/O: modello servito e sonda li controlla il daemon, che ha la lista.
 export function modelTaskCheck(task, { role, model, managers = [] } = {}) {
-  if (task.status !== "running") return { ok: false, error: `il task ${task.id} non è in corso (stato: ${task.status})` };
+  if (task.status !== "running") return { ok: false, error: `task ${task.id} is not running (status: ${task.status})` };
   const controls = controlRoles(task);
   const lead = task.playbook.escalateTo;
   // Un controllore in conflitto con gli autori O con l'advisor del passo (stessa regola di `independent()`): prima il secondo caso non si poteva correggere.
   const inConflict = controls.filter((c) => checkerHits(task, c.checks, "authorModels", c.role).length || (c.role !== lead && checkerHits(task, c.checks, "advisorModels", c.role).length));
   let roles;
   if (role) {
-    if (!controls.some((c) => c.role === role)) return { ok: false, error: `ruolo non di controllo: ${role} (controllori: ${controls.map((c) => c.role).join(", ")})` };
-    if (!inConflict.some((c) => c.role === role)) return { ok: false, error: `ruolo ${role} non è in conflitto su ${task.id}: niente da cambiare` };
+    if (!controls.some((c) => c.role === role)) return { ok: false, error: `not a checking role: ${role} (reviewers: ${controls.map((c) => c.role).join(", ")})` };
+    if (!inConflict.some((c) => c.role === role)) return { ok: false, error: `role ${role} is not in conflict on ${task.id}: nothing to change` };
     roles = [role];
   } else {
-    if (!inConflict.length) return { ok: false, error: `nessun controllo in conflitto su ${task.id}: niente da cambiare` };
+    if (!inConflict.length) return { ok: false, error: `no check in conflict on ${task.id}: nothing to change` };
     roles = inConflict.map((c) => c.role);
   }
   if (roles.some((r) => managers.includes(r)) && isFreeModel(model)) return { ok: false, error: freeModelError(model) };
   const bare = bareModel(model);
   const used = task.playbook.steps.map((d) => d.id).filter((id) => (task.steps[id]?.authorModels ?? []).some((m) => bareModel(m) === bare));
-  if (used.length) return { ok: false, error: `il modello ${model} ha lavorato in questo task (${used.join(", ")}): serve un modello che non compaia nella storia degli autori` };
+  if (used.length) return { ok: false, error: `model ${model} has worked on this task (${used.join(", ")}): a model not in the history of the authors is required` };
   // Solo le coppie introdotte dal cambio: uno snapshot già coerente non si boccia per altro.
   const before = new Set(snapshotRuleErrors(task));
   const clone = { ...task.models, agents: { ...(task.models?.agents ?? {}), ...Object.fromEntries(roles.map((r) => [r, model])) } };
   const introduced = snapshotRuleErrors(task, clone).filter((e) => !before.has(e));
-  if (introduced.length) return { ok: false, error: `il cambio romperebbe il controllo incrociato: ${introduced.join("; ")}` };
+  if (introduced.length) return { ok: false, error: `the change would break the cross check: ${introduced.join("; ")}` };
   for (const r of roles) {
     const c = controls.find((x) => x.role === r);
     if (!independent(task, c.checks, [model], { lead: r === lead })) {
       const authors = [...new Set(c.checks.flatMap((id) => task.steps[id]?.authorModels ?? []))];
-      return { ok: false, error: `controllo non indipendente: ${r} userebbe ${model} e ha lavorato [${authors.join(", ")}]` };
+      return { ok: false, error: `check not independent: ${r} would use ${model} and it has worked [${authors.join(", ")}]` };
     }
   }
   return { ok: true, roles };
@@ -784,8 +784,8 @@ export function applyModelTask(task, { roles, model, by = "coordinatore" }) {
   for (const role of roles) {
     const from = task.models.agents[role];
     task.models.agents[role] = model;
-    record(task, { type: "models", role, text: `${role}: ${from} -> ${model} (solo questo task, richiesto da ${by})` });
-    log(task, `modelli del task: ${role}: ${from} -> ${model} (richiesto da ${by})`);
+    record(task, { type: "models", role, text: `${role}: ${from} -> ${model} (this task only, asked by ${by})` });
+    log(task, `task models: ${role}: ${from} -> ${model} (asked by ${by})`);
     const step = restartStep(task, role);
     (task.pendingModels ??= {})[role] = { model, step, at: new Date().toISOString(), by };
     restart.push({ role, step });
@@ -798,12 +798,12 @@ export function applyModelTask(task, { roles, model, by = "coordinatore" }) {
  * non blocca più il task. Quando tornano modelli indipendenti `leaveSolo` rimette le regole.
  */
 export function enterSolo(task, { by = "proprietario", reason = "" } = {}) {
-  if (task.status !== "running") return { ok: false, error: "il task non è in corso", effects: [] };
-  if (!String(reason).trim()) return { ok: false, error: "serve il motivo", effects: [] };
-  if (task.models?.mode === "solo") return { ok: false, error: "il task è già in modalità solo", effects: [] };
+  if (task.status !== "running") return { ok: false, error: "the task is not running", effects: [] };
+  if (!String(reason).trim()) return { ok: false, error: "the reason is required", effects: [] };
+  if (task.models?.mode === "solo") return { ok: false, error: "the task is already in solo mode", effects: [] };
   task.models = { ...(task.models ?? {}), mode: "solo" };
-  record(task, { type: "models", text: `modalità solo richiesta da ${by}: ${reason}` });
-  log(task, `modalità solo (${by}): ${reason}`);
+  record(task, { type: "models", text: `solo mode asked by ${by}: ${reason}` });
+  log(task, `solo mode (${by}): ${reason}`);
   return { ok: true, effects: [] };
 }
 
@@ -814,7 +814,7 @@ export function enterSolo(task, { by = "proprietario", reason = "" } = {}) {
  * come applyModelTask lascia i marker `pendingModels`. `candidates` arriva già ordinato per idoneità.
  */
 export function leaveSolo(task, candidates, { by = "uscita da solo", workerPool = null, managers = [] } = {}) {
-  if (task.status !== "running" || task.models?.mode !== "solo" || !task.models?.agents) return { ok: false, error: "il task non è in modalità solo" };
+  if (task.status !== "running" || task.models?.mode !== "solo" || !task.models?.agents) return { ok: false, error: "the task is not in solo mode" };
   const norm = (m) => bareModel(m).split("/").pop();
   const lead = task.playbook.escalateTo;
   const authored = (ids) => ids.filter((id) => task.steps[id]?.authorModels?.length);
@@ -837,14 +837,14 @@ export function leaveSolo(task, candidates, { by = "uscita da solo", workerPool 
     agents[c.role] = cand;
     moves.push({ role: c.role, model: cand });
   }
-  if (!moves.length) return { ok: false, error: "nessun modello indipendente per i ruoli di controllo" };
+  if (!moves.length) return { ok: false, error: "no independent model for the checking roles" };
   const { mode, ...rest } = task.models;
-  if (snapshotRuleErrors(task, { ...rest, agents }).length) return { ok: false, error: "il controllo incrociato non si ricostruisce" };
+  if (snapshotRuleErrors(task, { ...rest, agents }).length) return { ok: false, error: "the cross check cannot be rebuilt" };
   const restart = [];
   for (const { role, model } of moves) restart.push(...applyModelTask(task, { roles: [role], model, by }).restart);
   task.models = { ...task.models };
   delete task.models.mode;
-  record(task, { type: "models", text: `uscita dalla modalità solo: controlli su ${[...new Set(moves.map((m) => m.model))].join(", ")} (${by})` });
+  record(task, { type: "models", text: `out of solo mode: checks on ${[...new Set(moves.map((m) => m.model))].join(", ")} (${by})` });
   return { ok: true, moves, restart };
 }
 
@@ -856,11 +856,11 @@ export function leaveSolo(task, candidates, { by = "uscita da solo", workerPool 
  * Come applyModelTask, non rilancia processi: lascia il marker `pendingModels` che il dispatch consuma.
  */
 export function failoverTask(task, failedModel, candidates, { by = "failover" } = {}) {
-  if (task.status !== "running" || !task.models?.agents) return { ok: false, error: "task non in corso o senza snapshot" };
+  if (task.status !== "running" || !task.models?.agents) return { ok: false, error: "task not running or without snapshot" };
   const bare = bareModel(failedModel);
   const roles = Object.entries(task.models.agents).filter(([, m]) => bareModel(m) === bare).map(([r]) => r);
   const touchesTop = [task.models.advisor, task.models.manager].some((m) => m && bareModel(m) === bare);
-  if (!roles.length && !touchesTop) return { ok: false, error: "nessun ruolo usa quel modello" };
+  if (!roles.length && !touchesTop) return { ok: false, error: "no role uses that model" };
   const controls = controlRoles(task);
   const lead = task.playbook.escalateTo;
   // Solo i passi già scritti da qualcuno contano: un passo saltato o non ancora iniziato sarà controllato
@@ -877,7 +877,7 @@ export function failoverTask(task, failedModel, candidates, { by = "failover" } 
       if (task.models[key] && bareModel(task.models[key]) === bare) task.models = { ...task.models, [key]: cand };
     }
     task.models = { ...task.models, mode: "solo" };
-    record(task, { type: "models", text: `pochi modelli disponibili: ${cand} fa anche ${roles.join(", ") || "advisor/manager"} al posto di ${failedModel} (modalità solo, ${by})` });
+    record(task, { type: "models", text: `few models available: ${cand} also acts as ${roles.join(", ") || "advisor/manager"} instead of ${failedModel} (solo mode, ${by})` });
     return { ok: true, model: cand, from: failedModel, roles, restart: applied.restart, degraded: true };
   };
   const before = new Set(snapshotRuleErrors(task));
@@ -898,7 +898,7 @@ export function failoverTask(task, failedModel, candidates, { by = "failover" } 
     const applied = roles.length ? applyModelTask(task, { roles, model: cand, by }) : { changed: [], restart: [] };
     for (const key of ["advisor", "manager"]) {
       if (task.models[key] && bareModel(task.models[key]) === bare) {
-        record(task, { type: "models", role: key, text: `${key}: ${task.models[key]} -> ${cand} (solo questo task, ${by})` });
+        record(task, { type: "models", role: key, text: `${key}: ${task.models[key]} -> ${cand} (this task only, ${by})` });
         task.models = { ...task.models, [key]: cand };
       }
     }
@@ -920,7 +920,7 @@ export function failoverTask(task, failedModel, candidates, { by = "failover" } 
         if (used.some((id) => c.checks.includes(id))) return false;
         return independent(task, authored(c.checks), [norm(m)], { lead: r === lead });
       });
-      if (!cand) return degrade() ?? { ok: false, error: `nessun sostituto valido per ${failedModel} (${roles.join(", ")})` };
+      if (!cand) return degrade() ?? { ok: false, error: `no valid replacement for ${failedModel} (${roles.join(", ")})` };
       agents[r] = cand;
       picked[r] = cand;
     }
@@ -931,7 +931,7 @@ export function failoverTask(task, failedModel, candidates, { by = "failover" } 
     }
     return { ok: true, model: [...new Set(Object.values(picked))].join(" + "), from: failedModel, roles, restart };
   }
-  return degrade() ?? { ok: false, error: `nessun sostituto valido per ${failedModel} (${roles.join(", ") || "advisor/manager"})` };
+  return degrade() ?? { ok: false, error: `no valid replacement for ${failedModel} (${roles.join(", ") || "advisor/manager"})` };
 }
 
 // Il blocco per non indipendenza, nuovo o legacy (solo `blockReason`/`history`, senza `blockedBy`).
@@ -964,24 +964,24 @@ export function visualApplicable(task) {
 }
 
 const proofError = (t, e) => {
-  if (!e || typeof e !== "object" || Array.isArray(e) || !e.step || !e.command || !e.expected) return `prova non valida per ${e?.step ?? "?"}: servono step, command e expected`;
+  if (!e || typeof e !== "object" || Array.isArray(e) || !e.step || !e.command || !e.expected) return `invalid proof for ${e?.step ?? "?"}: step, command and expected are required`;
   const s = String(e.step);
   const d = def(t, s);
-  if (!proofSteps(t).some((p) => p.id === s) || !t.steps[s]) return `prova non valida per ${s}: passo sconosciuto`;
-  if (!validProof(e)) return `prova non valida per ${s}: ${proofIssue(e) === "expected" ? "expected" : "comando"} non valido`;
+  if (!proofSteps(t).some((p) => p.id === s) || !t.steps[s]) return `invalid proof for ${s}: unknown step`;
+  if (!validProof(e)) return `invalid proof for ${s}: invalid ${proofIssue(e) === "expected" ? "expected" : "command"}`;
   return null;
 };
 
 export function normalizeProofs(task, tests, skip) {
   if (!Array.isArray(tests)) return { error: null, tests: undefined };
-  if (tests.length > 20) return { error: "prova non valida: massimo 20 voci" };
+  if (tests.length > 20) return { error: "invalid proof: at most 20 entries" };
   const seen = new Set();
   for (const e of tests) {
     const err = proofError(task, e);
     if (err) return { error: err };
-    if (seen.has(e.step)) return { error: `prova non valida per ${e.step}: duplicato` };
+    if (seen.has(e.step)) return { error: `invalid proof for ${e.step}: duplicate` };
     seen.add(e.step);
-    if ((skip ?? []).includes(e.step)) return { error: `prova non valida per ${e.step}: passo saltato` };
+    if ((skip ?? []).includes(e.step)) return { error: `invalid proof for ${e.step}: skipped step` };
   }
   return { error: null, tests: [...tests].sort((a, b) => String(a.step).localeCompare(String(b.step))).map((e) => ({ step: e.step, command: e.command.trim(), expected: e.expected.trim() })) };
 }
@@ -990,12 +990,12 @@ export function normalizeProofs(task, tests, skip) {
 export function proofResult(task, id, { report, by } = {}) {
   const step = task.steps[id];
   const entry = planStep(task) ? task.steps[planStep(task)].tests?.find((t) => t.step === id) : null;
-  if (!step || step.status !== "waiting_proof" || !entry || by) return { ok: false, error: "prova non in attesa", effects: [] };
+  if (!step || step.status !== "waiting_proof" || !entry || by) return { ok: false, error: "no proof waiting", effects: [] };
   if (!report || typeof report !== "object" || Array.isArray(report) || report.step !== entry.step || report.command !== entry.command || report.expected !== entry.expected || report.exitCode !== 0 || typeof report.output !== "string") {
     record(task, { type: "proof", step: id, verdict: "failed", summary: "prova non conforme" });
     const effects = sendBack(task, id, "Prova non conforme: il rapporto del motore non corrisponde a quanto dichiarato nel piano o non è riuscito.");
-    log(task, `${id}: prova non conforme, torna all'agente`);
-    return { ok: false, error: "prova non conforme", effects: [...effects, ...schedule(task)] };
+    log(task, `${id}: proof not compliant, back to the agent`);
+    return { ok: false, error: "proof not compliant", effects: [...effects, ...schedule(task)] };
   }
   const d = def(task, id);
   const effects = [];
@@ -1008,14 +1008,14 @@ export function proofResult(task, id, { report, by } = {}) {
     effects.push({ type: "commit", step: id, files: step.files });
   }
   step.proof = { at: new Date().toISOString(), command: report.command, exitCode: 0, output: String(report.output).slice(0, 4000) };
-  log(task, `${id}: prova conforme (${entry.command})`);
+  log(task, `${id}: proof compliant (${entry.command})`);
   record(task, { type: "proof", step: id, verdict: "passed", summary: entry.command });
   return { ok: true, effects: [...effects, ...schedule(task)] };
 }
 
 export function submit(task, role, { assignmentId, verdict, summary = "", files = [], defects = [], models = [], skip = [], frontend, paths, tests, visual = [], suppressions, findings: notes, followups, blockedKind, usage, tools, actions, errors, oldBugs, suite, differences, unfreeze }) {
   const a = task.assignments[role];
-  if (task.status !== "running" || !a || a.id !== assignmentId) return { ok: false, error: "incarico non attivo", effects: [] };
+  if (task.status !== "running" || !a || a.id !== assignmentId) return { ok: false, error: "assignment not active", effects: [] };
   const id = a.step;
   const d = def(task, id);
   const step = task.steps[id];
@@ -1024,8 +1024,8 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   // I token spesi si contano su ogni esito, anche quando l'incarico non si chiude bene.
   const count = () => { if (usage) step.usage = addUsage(step.usage, usage); };
   // Campi riservati all'utente: nessun agente aggiunge differenze volute né sblocca i file (H3, K8).
-  if (differences !== undefined) return { ok: false, error: "solo l'utente può aggiungere differenze volute", effects: [] };
-  if (unfreeze !== undefined) return { ok: false, error: "solo l'utente può sbloccare i file congelati", effects: [] };
+  if (differences !== undefined) return { ok: false, error: "only the user can add intended differences", effects: [] };
+  if (unfreeze !== undefined) return { ok: false, error: "only the user can unlock the frozen files", effects: [] };
   // La copia nel worktree dei file congelati non si tocca da chi non ha scritto la baseline (E5).
   if (task.frozen?.repoFiles?.length) {
     const baselineRole = task.playbook.steps.find((s) => s.id === "baseline")?.role;
@@ -1053,31 +1053,31 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     return { ok: true, effects: [{ type: "notify", event: "blocked", step: id, reason: summary }, ...schedule(task)] };
   }
   if (verdict === "needs_user") {
-    if (!summary.trim()) return { ok: false, error: "scrivi la domanda in summary", effects: [] };
+    if (!summary.trim()) return { ok: false, error: "write the question in summary", effects: [] };
     count();
     delete task.assignments[role];
     step.status = "blocked";
     step.blockedPhase = a.kind;
     record(task, { ...entry, type: "question", text: summary });
-    log(task, `${role} chiede una decisione su ${id}: ${summary}`);
+    log(task, `${role} asks for a decision on ${id}: ${summary}`);
     return { ok: true, effects: [{ type: "notify", event: "question", step: id, reason: summary }, ...schedule(task)] };
   }
   if (!VERDICTS[a.kind].includes(verdict)) {
-    return { ok: false, error: `verdetto non valido: per ${a.kind} usa ${VERDICTS[a.kind].join(" o ")}`, effects: [] };
+    return { ok: false, error: `invalid verdict: for ${a.kind} use ${VERDICTS[a.kind].join(" or ")}`, effects: [] };
   }
   // Bug della vecchia app: solo un test già nella suite, e dopo il freeze già fallito sulla vecchia app (H1, H6).
   if (a.kind === "work") {
     const bad = oldBugsError(task, id, oldBugs, suite);
     if (bad) return { ok: false, error: bad, effects: [] };
   } else if (oldBugs !== undefined) {
-    return { ok: false, error: "oldBugs vale solo nelle consegne di lavoro", effects: [] };
+    return { ok: false, error: "oldBugs is accepted only in work deliveries", effects: [] };
   }
   // L'esito vero di una decisione in ombra: la review successiva chiude advisor, l'escalation route.
   // Si scrive solo a consegna accettata (in fondo), fuori da questo percorso sincrono.
   const decidedUse = a.kind === "review" ? "advisor" : a.kind === "escalation" ? "route" : null;
   // Le eccezioni alla scansione le propone solo chi giudica, e mai una che non corrisponda a un rilievo.
   if (suppressions !== undefined && (a.kind !== "judgment" || !Array.isArray(suppressions))) {
-    return { ok: false, error: a.kind !== "judgment" ? "suppressions vale solo quando giudichi la scansione" : "suppressione 1 incompleta: servono tool, rule, file e un motivo", effects: [] };
+    return { ok: false, error: a.kind !== "judgment" ? "suppressions is accepted only when you judge the scan" : "suppression 1 incomplete: tool, rule, file and a reason are required", effects: [] };
   }
   const proposed = suppressions ?? [];
   if (a.kind === "judgment") {
@@ -1088,45 +1088,45 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   let texts = [];
   let touchups = [];
   if (notes !== undefined) {
-    if (a.kind !== "review") return { ok: false, error: "findings vale solo nella review", effects: [] };
+    if (a.kind !== "review") return { ok: false, error: "findings is accepted only in the review", effects: [] };
     if (!Array.isArray(notes) || notes.some((f) => !String(f?.text ?? "").trim() || typeof f?.blocking !== "boolean")) {
-      return { ok: false, error: "rilievo incompleto: servono text (non vuoto) e blocking (true/false)", effects: [] };
+      return { ok: false, error: "incomplete finding: text (not empty) and blocking (true/false) are required", effects: [] };
     }
     const blocking = notes.filter((f) => f.blocking);
-    if (verdict === "approved" && blocking.length) return { ok: false, error: "un rilievo bloccante non si approva: usa changes_requested", effects: [] };
-    if (verdict === "changes_requested" && !blocking.length) return { ok: false, error: "senza bloccanti i ritocchi non rimandano indietro: consegna approved", effects: [] };
+    if (verdict === "approved" && blocking.length) return { ok: false, error: "a blocking finding cannot be approved: use changes_requested", effects: [] };
+    if (verdict === "changes_requested" && !blocking.length) return { ok: false, error: "without blocking findings the small fixes do not send it back: deliver approved", effects: [] };
     texts = blocking.map((f) => String(f.text).trim());
     touchups = notes.filter((f) => !f.blocking).map((f) => String(f.text).trim());
   }
   if (followups !== undefined) {
-    if (a.kind !== "review" && a.kind !== "gate") return { ok: false, error: "followups vale solo nei controlli (review e gate)", effects: [] };
-    if (!Array.isArray(followups) || followups.some((x) => !String(x ?? "").trim())) return { ok: false, error: "followups: elenco di testi non vuoti", effects: [] };
+    if (a.kind !== "review" && a.kind !== "gate") return { ok: false, error: "followups is accepted only in checks (review and gates)", effects: [] };
+    if (!Array.isArray(followups) || followups.some((x) => !String(x ?? "").trim())) return { ok: false, error: "followups: a list of non-empty texts", effects: [] };
   }
   if (verdict === "changes_requested" && !notes?.length && !summary.trim()) return { ok: false, error: "elenca i difetti in summary", effects: [] };
   if (verdict === "failed") {
     const bad = defects.filter((x) => !d.fixes?.includes(x.step));
-    if (!defects.length || bad.length) return { ok: false, error: `ogni difetto deve avere step tra: ${d.fixes?.join(", ")}`, effects: [] };
+    if (!defects.length || bad.length) return { ok: false, error: `every defect must have a step among: ${d.fixes?.join(", ")}`, effects: [] };
   }
   if (skip.length) {
     const bad = skip.filter((s) => !def(task, s)?.optional);
-    if (a.kind !== "work" || !d.allowSkip) return { ok: false, error: "skip vale solo quando consegni il piano", effects: [] };
-    if (bad.length) return { ok: false, error: `non si possono saltare: ${bad.join(", ")}`, effects: [] };
+    if (a.kind !== "work" || !d.allowSkip) return { ok: false, error: "skip is accepted only when you deliver the plan", effects: [] };
+    if (bad.length) return { ok: false, error: `these cannot be skipped: ${bad.join(", ")}`, effects: [] };
     // Dopo gli skip deve restare almeno un passo di sviluppo attivo (contratto v37, C): in backend-only
     // l'unico è `backend`, in veloce l'unico è `fullstack` e non è saltabile.
     const working = task.playbook.steps.filter((s) => DEV_STEPS.includes(s.id)).map((s) => s.id);
     if (working.length && working.every((id) => skip.includes(id))) {
-      return { ok: false, error: "dopo gli skip deve restare almeno un passo di sviluppo attivo", effects: [] };
+      return { ok: false, error: "after the skips at least one development step must stay active", effects: [] };
     }
   }
   // Il piano dichiara il tipo del lavoro frontend: senza, il motore non sa quale skill imporre.
   if (frontend !== undefined) {
-    if (a.kind !== "work" || !d.allowSkip) return { ok: false, error: "frontend vale solo quando consegni il piano", effects: [] };
-    if (!FRONTEND_KINDS.includes(frontend)) return { ok: false, error: `tipo frontend non valido: ${frontend} (${FRONTEND_KINDS.join(", ")})`, effects: [] };
+    if (a.kind !== "work" || !d.allowSkip) return { ok: false, error: "frontend is accepted only when you deliver the plan", effects: [] };
+    if (!FRONTEND_KINDS.includes(frontend)) return { ok: false, error: `invalid frontend type: ${frontend} (${FRONTEND_KINDS.join(", ")})`, effects: [] };
   }
   // Il piano dichiara i file e le cartelle che il task toccherà: senza, il passo non si chiude.
   let declared;
   if (paths !== undefined || (a.kind === "work" && d.allowSkip)) {
-    if (a.kind !== "work" || !d.allowSkip) return { ok: false, error: "paths vale solo quando consegni il piano", effects: [] };
+    if (a.kind !== "work" || !d.allowSkip) return { ok: false, error: "paths is accepted only when you deliver the plan", effects: [] };
     try {
       declared = normalizeMany(paths);
     } catch (e) {
@@ -1139,7 +1139,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
   }
   const frontendKind = needsFrontend && (frontend !== undefined || skip.includes("frontend")) ? (skip.includes("frontend") ? "nessuna" : frontend) : undefined;
   if (frontendKind) entry.frontend = frontendKind;
-  if (tests !== undefined && a.kind !== "work") return { ok: false, error: "tests vale solo quando consegni il piano", effects: [] };
+  if (tests !== undefined && a.kind !== "work") return { ok: false, error: "tests is accepted only when you deliver the plan", effects: [] };
   const normalized = tests !== undefined ? normalizeProofs(task, tests, skip) : { error: null };
   if (normalized.error) return { ok: false, error: normalized.error, effects: [] };
   if (a.kind === "work" && d.allowSkip) {
@@ -1159,12 +1159,12 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     const ids = findings.map((f) => f.id);
     const got = verdicts.map((v) => v.id);
     if (got.length !== ids.length || new Set(got).size !== got.length || ids.some((i) => !got.includes(i)) || got.some((i) => !ids.includes(i))) {
-      return { ok: false, error: `serve un verdetto per ogni rilievo, una volta sola: ${ids.join(", ")}`, effects: [] };
+      return { ok: false, error: `a verdict is required for each finding, once: ${ids.join(", ")}`, effects: [] };
     }
     const invalid = verdicts.find((v) => (v.verdict !== "true" && v.verdict !== "false") || !String(v.reason ?? "").trim());
-    if (invalid) return { ok: false, error: `verdetto non valido per ${invalid.id}: serve true/false e un motivo`, effects: [] };
-    if (verdict === "passed" && verdicts.some((v) => v.verdict === "true")) return { ok: false, error: "un rilievo vero è un difetto: non si può consegnare passed", effects: [] };
-    if (verdicts.some((v) => v.verdict === "true") && !defects.length) return { ok: false, error: "un rilievo vero va indicato anche in defects", effects: [] };
+    if (invalid) return { ok: false, error: `invalid verdict for ${invalid.id}: true/false and a reason are required`, effects: [] };
+    if (verdict === "passed" && verdicts.some((v) => v.verdict === "true")) return { ok: false, error: "a true finding is a defect: passed cannot be delivered", effects: [] };
+    if (verdicts.some((v) => v.verdict === "true") && !defects.length) return { ok: false, error: "a true finding must also be listed in defects", effects: [] };
   }
   if (a.kind === "review" || a.kind === "gate") {
     const checked = (a.kind === "gate" ? d.fixes : [id]).filter((c) => !task.steps[c].skipped);
@@ -1222,7 +1222,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     if (oldBugs?.length) {
       const bugs = oldBugs.map((b) => ({ id: String(b.id).trim(), title: String(b.title ?? b.id), test: b.test, observed: String(b.observed), expected: String(b.expected), by: role, at: new Date().toISOString() }));
       const prev = task.pending?.kind === "bugs" ? task.pending.bugs : [];
-      task.pending = { kind: "bugs", step: id, bugs: [...prev, ...bugs], label: `bug della vecchia app da decidere: ${[...prev, ...bugs].map((b) => b.id).join(", ")}`, at: new Date().toISOString() };
+      task.pending = { kind: "bugs", step: id, bugs: [...prev, ...bugs], label: `bugs of the old app to decide: ${[...prev, ...bugs].map((b) => b.id).join(", ")}`, at: new Date().toISOString() };
       record(task, { type: "bug", step: id, role, text: bugs.map((b) => b.id).join(", ") });
       effects.push({ type: "notify", event: "bugs", step: id });
     }
@@ -1274,7 +1274,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
           log(task, `saltato: ${s}`);
         }
         step.status = "approval";
-        task.pending = { kind: d.approveAfter, step: id, label: "proposta di rifacimento: serve l'ok umano", at: new Date().toISOString() };
+        task.pending = { kind: d.approveAfter, step: id, label: "rewrite proposal: a human ok is needed", at: new Date().toISOString() };
         record(task, { type: "approval", step: id, text: "proposta in attesa dell'ok umano" });
         effects.push({ type: "commit", step: id, files: step.files });
         effects.push({ type: "notify", event: "approval", step: id });
@@ -1331,7 +1331,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     const joined = (step.graveKeys ?? []).join("\n");
     step.judged = [...new Set([...(step.judged ?? []), joined])];
     if (!proposed.length) {
-      record(task, { type: "judgment", role, step: id, verdict: "real", text: "le segnalazioni sono difetti veri" });
+      record(task, { type: "judgment", role, step: id, verdict: "real", text: "the reports are real defects" });
       effects.push(...scanBack(task, id, scanText(step.graveKeys ?? [])));
     } else {
       // Un'eccezione copre l'identità esatta del rilievo: una riga o un commit nuovi restano gravi.
@@ -1341,10 +1341,10 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
         return { tool: s.tool, rule: s.rule, file: s.file, line: s.line ?? g?.line ?? null, commit: s.commit ?? g?.commit ?? null, reason: String(s.reason).trim() };
       });
       const where = (e) => `${e.tool} ${e.rule} ${e.file}:${e.line ?? "?"}`;
-      task.pending = { kind: "scan", step: id, label: `eccezioni alla scansione: ${entries.length} segnalazioni (${entries.map(where).join("; ")})`, entries };
+      task.pending = { kind: "scan", step: id, label: `scan exceptions: ${entries.length} reports (${entries.map(where).join("; ")})`, entries };
       step.status = "approval";
       record(task, { type: "judgment", role, step: id, verdict: "proposed", text: entries.map((e) => `- ${where(e)} — ${e.reason}`).join("\n") });
-      effects.push({ type: "notify", event: "approval", step: id, reason: "eccezioni alla scansione da approvare" });
+      effects.push({ type: "notify", event: "approval", step: id, reason: "scan exceptions to approve" });
     }
   } else {
     // Decisione del capo: chiude (i difetti residui diventano lavoro successivo), divide, o prosegue (con proroga motivata).
@@ -1356,7 +1356,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     delete step.escalateWhy;
     if (decision === "chiudi") {
       step.closedByCto = true;
-      (task.followups ??= []).push({ step: id, by: role, text: `chiuso dal capo con difetti residui: ${summary.slice(0, 500)}`, at: new Date().toISOString() });
+      (task.followups ??= []).push({ step: id, by: role, text: `closed by the lead with residual defects: ${summary.slice(0, 500)}`, at: new Date().toISOString() });
       step.status = "done";
       effects.push({ type: "commit", step: id, files: step.files });
       effects.push({ type: "notify", event: "followups", step: id, reason: summary.slice(0, 400) });
@@ -1403,10 +1403,10 @@ function suppressionsError(step, list) {
     const commit = s?.commit ?? null;
     const where = `${s?.tool} ${s?.rule} ${s?.file}:${line ?? "?"}`;
     if (!String(s?.tool ?? "").trim() || !String(s?.rule ?? "").trim() || !String(s?.file ?? "").trim() || !String(s?.reason ?? "").trim()) {
-      return `suppressione ${n} incompleta: servono tool, rule, file e un motivo`;
+      return `suppression ${n} incomplete: tool, rule, file and a reason are required`;
     }
     const hit = graves.some((g) => g.tool === s.tool && g.rule === s.rule && g.file === s.file && (line == null || line === g.line) && (commit == null || commit === g.commit));
-    if (!hit) return `suppressione ${n} non corrisponde a una segnalazione grave: ${where}`;
+    if (!hit) return `suppression ${n} does not match a severe report: ${where}`;
     const key = [s.tool, s.rule, s.file, line ?? "", commit ?? ""].join("|");
     if (seen.has(key)) return `suppressione ${n} ripetuta: ${where}`;
     seen.add(key);
@@ -1431,13 +1431,13 @@ function scanBack(task, stepId, text) {
 // con chi l'ha decisa e perché. Vale solo per un passo visuale bloccato.
 export function waiveVisual(task, { by = "proprietario", reason = "" } = {}) {
   const id = Object.keys(task.steps).find((k) => def(task, k)?.type === "visual" && task.steps[k].status === "blocked");
-  if (!id) return { ok: false, error: "nessun passo visuale bloccato", effects: [] };
-  if (!String(reason).trim()) return { ok: false, error: "serve il motivo", effects: [] };
+  if (!id) return { ok: false, error: "no visual step blocked", effects: [] };
+  if (!String(reason).trim()) return { ok: false, error: "the reason is required", effects: [] };
   const step = task.steps[id];
   step.status = "done";
   step.findings = [];
   step.visualStatus = "waived";
-  step.summary = `QA visuale NON ESEGUITA: rinuncia di ${by}: ${reason}`;
+  step.summary = `visual QA NOT RUN: waived by ${by}: ${reason}`;
   record(task, { type: "deliver", step: id, kind: "visual", verdict: "not_run", summary: step.summary, by });
   log(task, `QA visuale rinunciata su ${id} da ${by}: ${reason}`);
   return { ok: true, effects: [{ type: "notify", event: "visual_not_run", step: id, reason: step.summary }, ...schedule(task)] };
@@ -1446,12 +1446,12 @@ export function waiveVisual(task, { by = "proprietario", reason = "" } = {}) {
 // Esito della scansione fatta dal motore. Gli strumenti assenti non passano mai per pulito.
 export function scanResult(task, stepId, { status = "ok", findings = [], summary = "", clean = false, grave = false } = {}) {
   const step = task.steps[stepId];
-  if (step?.status !== "scanning") return { ok: false, error: "nessuna scansione in corso", effects: [] };
+  if (step?.status !== "scanning") return { ok: false, error: "no scan running", effects: [] };
   const d = def(task, stepId);
   if (status !== "ok") {
     step.status = "blocked";
-    log(task, `scansione non eseguita su ${stepId}: ${summary}`);
-    record(task, { type: "blocked", step: stepId, kind: "scan", text: `Scansione non eseguita: ${summary}` });
+    log(task, `scan not run on ${stepId}: ${summary}`);
+    record(task, { type: "blocked", step: stepId, kind: "scan", text: `Scan not run: ${summary}` });
     return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: summary }, ...schedule(task)] };
   }
   const relevant = findings.filter(isScanRelevant);
@@ -1461,11 +1461,11 @@ export function scanResult(task, stepId, { status = "ok", findings = [], summary
     // Solo posizione e regola: i valori dei segreti non entrano nel motore né nel diario.
     const texts = relevant.slice(0, 5).map((f) => `${f.file || "?"}:${f.line ?? "?"} ${f.rule}`);
     const text = `Scan: ${texts.join("; ")}`;
-    log(task, `scansione grave su ${stepId}: ${text} (${clean ? "" : "non pulita"})`);
+    log(task, `severe scan on ${stepId}: ${text} (${clean ? "" : "not clean"})`);
     // Gruppo già giudicato: correggere non serve, e riproporlo farebbe un ciclo.
     if ((step.judged ?? []).includes(joined)) {
       step.status = "blocked";
-      step.blockReason = "le stesse segnalazioni sono già state giudicate: serve una correzione vera";
+      step.blockReason = "the same reports have already been judged: a real fix is required";
       log(task, step.blockReason);
       record(task, { type: "blocked", step: stepId, kind: "scan", text: step.blockReason });
       return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: step.blockReason }, ...schedule(task)] };
@@ -1473,7 +1473,7 @@ export function scanResult(task, stepId, { status = "ok", findings = [], summary
     // Stesse segnalazioni del giro prima: correggerle non le ha tolte, decide security.
     if (step.graveKeys && step.graveKeys.join("\n") === joined) {
       step.status = "judgment_queued";
-      log(task, `stesse segnalazioni su ${stepId}: giudizio a ${judgmentRole(task, stepId)}`);
+      log(task, `same reports on ${stepId}: judgement to ${judgmentRole(task, stepId)}`);
       record(task, { type: "deliver", step: stepId, kind: "scan", verdict: "repeated", summary: text });
       return { ok: true, effects: schedule(task) };
     }
@@ -1493,13 +1493,13 @@ const MAX_MERGE_FIXES = 2;
 // Decisione dell'utente sulle eccezioni proposte: senza ok nessuna eccezione esiste.
 export function decisionScan(task, { ok, by = "utente" }) {
   const pending = task.pending;
-  if (!pending || pending.kind !== "scan") return { ok: false, error: "nessuna eccezione alla scansione in attesa", effects: [] };
+  if (!pending || pending.kind !== "scan") return { ok: false, error: "no scan exception waiting", effects: [] };
   const step = task.steps[pending.step];
   const where = (e) => `${e.tool} ${e.rule} ${e.file}:${e.line ?? "?"}`;
   delete task.pending;
   if (ok) {
     step.status = "pending";
-    log(task, `eccezioni alla scansione approvate da ${by}: ${pending.entries.map(where).join("; ")}`);
+    log(task, `scan exceptions approved by ${by}: ${pending.entries.map(where).join("; ")}`);
     record(task, { type: "judgment", step: pending.step, verdict: "approved", text: `approvate da ${by}: ${pending.entries.map(where).join("; ")}` });
     return { ok: true, effects: [{ type: "scan-ignore", step: pending.step, entries: pending.entries, by }, ...schedule(task)] };
   }
@@ -1518,10 +1518,10 @@ export const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 /** Elenco di nomi, validato: è l'unico modo per far arrivare un nome fino ai comandi suggeriti. */
 export function normalizeCredentials(list) {
   if (list === undefined || list === null) return [];
-  if (!Array.isArray(list)) throw new Error("credenziali: serve un elenco di nomi");
+  if (!Array.isArray(list)) throw new Error("credentials: a list of names is required");
   if (list.length > 20) throw new Error("credenziali: massimo 20 nomi");
   const out = [...new Set(list.map((n) => String(n ?? "").trim()))];
-  for (const name of out) if (!CREDENTIAL_NAME.test(name)) throw new Error(`nome di credenziale non valido: ${name.slice(0, 40)}`);
+  for (const name of out) if (!CREDENTIAL_NAME.test(name)) throw new Error(`invalid credential name: ${name.slice(0, 40)}`);
   return out;
 }
 
@@ -1542,14 +1542,14 @@ export function cleanWhy(why, max = WHY_MAX) {
  */
 export function credentialsMissing(task, { step, names = [], server, why = "" } = {}) {
   const s = task.steps[step];
-  if (!s) return { ok: false, error: `passo sconosciuto: ${step}`, effects: [] };
+  if (!s) return { ok: false, error: `unknown step: ${step}`, effects: [] };
   let clean;
   try {
     clean = normalizeCredentials(names);
   } catch (e) {
     return { ok: false, error: e.message, effects: [] };
   }
-  if (!clean.length) return { ok: false, error: "serve almeno un nome di credenziale", effects: [] };
+  if (!clean.length) return { ok: false, error: "at least one credential name is required", effects: [] };
   const commands = clean.map((n) => (n !== server && ENV_NAME.test(n) ? `yano env set ${n}` : `yano server check ${n}`));
   const elenco = clean.join(", ");
   const motivo = cleanWhy(why);
@@ -1559,7 +1559,7 @@ export function credentialsMissing(task, { step, names = [], server, why = "" } 
   // il motivo lo scrive l'agente: resta un motivo (una riga, corto) e si vede che è una sua dichiarazione
   s.blockReason = `manca una credenziale: ${elenco}${motivo ? ` (motivo dichiarato dall'agente: ${motivo})` : ""}`;
   // solo nomi e comandi: nessun valore, mai
-  log(task, `${s.blockReason} — da lanciare nel terminale: ${commands.join("; ")}`);
+  log(task, `${s.blockReason} — run in the terminal: ${commands.join("; ")}`);
   record(task, { type: "blocked", step, kind: "credentials", text: `${elenco}: ${commands.join("; ")}` });
   return { ok: true, effects: [{ type: "notify", event: "credentials", step, reason: s.blockReason, commands }] };
 }
@@ -1570,7 +1570,7 @@ export function credentialsMissing(task, { step, names = [], server, why = "" } 
 // viene declassato a "partial", e le misure mancanti finiscono nel summary.
 export function visualResult(task, stepId, { status = "ok", summary = "", findings = [], probes = [], models = [], calls = 0, measures = [], scope = "full", notTried = [], engines = [], recheck = false, report } = {}) {
   const step = task.steps[stepId];
-  if (step?.status !== "visual_qa") return { ok: false, error: "nessuna QA visuale in corso", effects: [] };
+  if (step?.status !== "visual_qa") return { ok: false, error: "no visual QA running", effects: [] };
   step.calls = (step.calls ?? 0) + (calls ?? 0);
   step.models = models;
   step.probes = probes;
@@ -1594,13 +1594,13 @@ export function visualResult(task, stepId, { status = "ok", summary = "", findin
   if (status === "skipped") {
     step.status = "done";
     step.skipped = true;
-    step.summary = "QA visuale non applicabile: nessun lavoro frontend";
+    step.summary = "visual QA not applicable: no frontend work";
     record(task, { type: "deliver", step: stepId, kind: "visual", verdict: "skipped", summary: step.summary });
-    log(task, `QA visuale saltata su ${stepId}: nessun lavoro frontend`);
+    log(task, `visual QA skipped on ${stepId}: no frontend work`);
     return { ok: true, effects: schedule(task) };
   }
   if (status === "failed") {
-    const reason = summary || "QA visuale non eseguita";
+    const reason = summary || "visual QA not run";
     // L'app non parte: è un difetto di chi l'ha scritta (comando, chiavi, porta), non un blocco da aspettare
     // per sempre. Fino a due volte torna agli autori con il motivo; poi si ferma e avvisa.
     const authors = (def(task, stepId)?.needs ?? []).filter((id) => task.steps[id] && !task.steps[id].skipped && def(task, id)?.role);
@@ -1609,7 +1609,7 @@ export function visualResult(task, stepId, { status = "ok", summary = "", findin
       step.status = "pending";
       const text = `La QA visuale non ha potuto avviare l'app: ${reason}. Fai in modo che parta sulla porta indicata senza chiavi, rete o servizi esterni (modalità demo se serve) e dichiara il comando di avvio con yano_app.`;
       record(task, { type: "deliver", step: stepId, kind: "visual", verdict: "app_failed", summary: text });
-      log(task, `QA visuale: app non avviata su ${stepId}, torna a ${authors.join(", ")} (giro ${step.appFailRounds})`);
+      log(task, `visual QA: app not started on ${stepId}, back to ${authors.join(", ")} (round ${step.appFailRounds})`);
       const effects = resetDownstream(task, authors);
       for (const id of authors) effects.push(...sendBack(task, id, text));
       return { ok: true, effects: [...effects, ...schedule(task)] };
@@ -1624,7 +1624,7 @@ export function visualResult(task, stepId, { status = "ok", summary = "", findin
     step.findings = [];
     step.summary = `QA visuale NON ESEGUITA: ${summary || "nessun modello ha risposto"}`;
     record(task, { type: "deliver", step: stepId, kind: "visual", verdict: "not_run", summary: step.summary });
-    log(task, `QA visuale non eseguita su ${stepId}: ${summary}`);
+    log(task, `visual QA not run on ${stepId}: ${summary}`);
     return { ok: true, effects: [{ type: "notify", event: "visual_not_run", step: stepId, reason: summary }, ...schedule(task)] };
   }
   // ok / partial
@@ -1652,20 +1652,20 @@ function recheck(task, from, direct = true) {
 
 export function merged(task, stepId, { ok, kind, detail = "", commit = null }) {
   const step = task.steps[stepId];
-  if (step?.status !== "merging") return { ok: false, error: "nessun merge in corso", effects: [] };
+  if (step?.status !== "merging") return { ok: false, error: "no merge running", effects: [] };
   if (ok) {
     // I passi del rilascio non si aspettano: senza questa esclusione il merge non si chiuderebbe mai.
     const unfinished = task.playbook.steps.filter((d) => d.id !== stepId && d.type !== "release" && d.type !== "approval" && !satisfied(task, d.id));
     if (unfinished.length) {
       step.status = "blocked";
-      const reason = `merge eseguito con passi non finiti: ${unfinished.map((d) => d.id).join(", ")}`;
+      const reason = `merged with unfinished steps: ${unfinished.map((d) => d.id).join(", ")}`;
       log(task, reason);
       record(task, { type: "merge_problem", step: stepId, text: reason });
       return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason }] };
     }
     step.status = "done";
     log(task, "merge completato");
-    record(task, { type: "merge", step: stepId, text: `Lavoro unito al branch ${task.base ?? ""} del progetto.` });
+    record(task, { type: "merge", step: stepId, text: `Work merged into branch ${task.base ?? ""} of the project.` });
     // In modalità rilascio il merge è intermedio: la versione va in staging, non "da verificare".
     // Senza staging (ambiente tolto) non c'è niente da rilasciare: vale la verifica dell'utente.
     if (task.app && def(task, "staging")) {
@@ -1674,7 +1674,7 @@ export function merged(task, stepId, { ok, kind, detail = "", commit = null }) {
         const missing = ["consegne/refactoring/migrazione.md", "consegne/refactoring/rollback.md"].filter((f) => !(task.steps.migration?.files ?? []).includes(f));
         if (missing.length || !satisfied(task, "migration")) {
         step.status = "blocked";
-        const reason = `staging fermo: manca ${missing.length ? missing.join(", ") : "il passo migration"}`;
+        const reason = `staging stopped: ${missing.length ? missing.join(", ") : "the migration step"} is missing`;
         step.blockReason = reason;
         log(task, reason);
         record(task, { type: "merge_problem", step: stepId, text: reason });
@@ -1682,19 +1682,19 @@ export function merged(task, stepId, { ok, kind, detail = "", commit = null }) {
         }
       }
       task.release = { app: task.app, project: task.project ?? task.root, commit: commit ?? null, since: new Date().toISOString() };
-      record(task, { type: "merge", step: stepId, text: "Merge intermedio: parte la versione di staging." });
+      record(task, { type: "merge", step: stepId, text: "Intermediate merge: the staging version starts." });
       return { ok: true, effects: schedule(task) };
     }
     // Il task resta aperto finché l'utente non conferma: gli agenti restano al loro posto (v29, C3).
     const since = new Date().toISOString();
     task.status = "review_pending";
     task.review = { since, dueAt: reviewDueAt(since), suspended: null };
-    record(task, { type: "review_pending", step: stepId, text: "Unito: aspetta la verifica dell'utente." });
+    record(task, { type: "review_pending", step: stepId, text: "Merged: waiting for the user's check." });
     const effects = [{ type: "notify", event: "task_review", step: stepId }];
     if (task.memory?.enabled === true) effects.push({ type: "memory", entries: memoryEntries.merged(task, { summary: task.title }) });
     return { ok: true, effects };
   }
-  log(task, `merge rimandato (${kind}): ${detail}`);
+  log(task, `merge postponed (${kind}): ${detail}`);
   record(task, { type: "merge_problem", step: stepId, text: kind === "conflict" ? `Merge rimandato (conflict) in ${task.id}: ${detail}` : `Merge rimandato (${kind}): ${detail}` });
   // Un conflitto è un tentativo fallito: la prossima volta si sa dov'era.
   const memo = kind === "conflict" && task.memory?.enabled === true ? [{ type: "memory", entries: memoryEntries.mergeConflict(task, { step: stepId, detail }) }] : [];
@@ -1704,7 +1704,7 @@ export function merged(task, stepId, { ok, kind, detail = "", commit = null }) {
     const owner = backend ?? (task.history ?? []).findLast((h) => h.type === "deliver" && (h.kind === "work" || h.kind === "escalation"))?.step;
     if (!owner || !task.steps[owner]) {
       step.status = "blocked";
-      return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: `${detail}; nessun passo di sviluppo da riaprire` }] };
+      return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: `${detail}; no development step to reopen` }] };
     }
     const effects = resetDownstream(task, [owner]);
     effects.push(...sendBack(task, owner, `Suite rossa al merge: ${detail}`));
@@ -1746,14 +1746,14 @@ export function reviewText(task, { commit } = {}) {
     const line = firstLine(task.steps[id]?.summary);
     if (line) lines.push(`${id}: ${line}`);
   }
-  if (task.paths?.length) lines.push(`File toccati (dichiarati nel piano): ${task.paths.join(", ")}.`);
+  if (task.paths?.length) lines.push(`Files touched (declared in the plan): ${task.paths.join(", ")}.`);
   lines.push(
     ``,
-    `Cosa controllare: apri il progetto e prova i criteri del brief. Se qualcosa non va, dillo: i passi riaprono.`,
-    `- conferma e chiudi: yano ok ${task.id}`,
+    `What to check: open the project and try the criteria of the brief. If something is wrong, say so: the steps reopen.`,
+    `- confirm and close: yano ok ${task.id}`,
     `- riprendi e cambia qualcosa: yano resume ${task.id} "cosa cambiare"`,
   );
-  if (task.root) lines.push(`Diario di cosa è successo: ${diaryFile(task)}`);
+  if (task.root) lines.push(`Log of what happened: ${diaryFile(task)}`);
   return lines.join("\n");
 }
 
@@ -1763,13 +1763,13 @@ export function reviewText(task, { commit } = {}) {
  */
 export function releaseDecision(task, { ok, note = "", by = "utente" } = {}) {
   if (task.status !== "release_pending") {
-    return { ok: false, error: `il task ${task.id} non è in attesa di una decisione sul rilascio (stato: ${task.status})`, effects: [] };
+    return { ok: false, error: `task ${task.id} is not waiting for a release decision (status: ${task.status})`, effects: [] };
   }
   const approve = task.steps.approve;
-  if (!approve || approve.status !== "release_pending") return { ok: false, error: "nessun rilascio in attesa", effects: [] };
+  if (!approve || approve.status !== "release_pending") return { ok: false, error: "no release waiting", effects: [] };
   const why = cleanWhy(note);
   // Un rifiuto senza nota non si applica: prima si valida, poi si tocca lo stato.
-  if (!ok && !why) return { ok: false, error: `scrivi la nota: cosa non va (yano release reject ${task.id} --note "…")`, effects: [] };
+  if (!ok && !why) return { ok: false, error: `write the note: what is wrong (yano release reject ${task.id} --note "…")`, effects: [] };
   delete task.candidate;
   delete task.pending;
   if (ok) {
@@ -1793,7 +1793,7 @@ export function releaseDecision(task, { ok, note = "", by = "utente" } = {}) {
 /** Staging pronto: la versione da provare, per la consegna all'umano (§H). */
 export function stagingDone(task, { commit, digest = null, stagingUrl = null, dataMode = "fake", protections = {} } = {}) {
   const step = task.steps.staging;
-  if (step?.status !== "releasing") return { ok: false, error: "nessuno staging in corso", effects: [] };
+  if (step?.status !== "releasing") return { ok: false, error: "no staging in progress", effects: [] };
   step.status = "done";
   step.summary = `staging ${commit} (dati ${dataMode})`;
   task.release = { ...(task.release ?? {}), commit, digest, stagingUrl, dataMode, protections };
@@ -1804,7 +1804,7 @@ export function stagingDone(task, { commit, digest = null, stagingUrl = null, da
     const since = new Date().toISOString();
     task.status = "review_pending";
     task.review = { since, dueAt: reviewDueAt(since), suspended: null };
-    record(task, { type: "review_pending", step: "staging", text: "In staging: aspetta la verifica dell'utente." });
+    record(task, { type: "review_pending", step: "staging", text: "On staging: waiting for the user's check." });
     return { ok: true, effects: [{ type: "notify", event: "task_review", step: "staging" }] };
   }
   return { ok: true, effects: schedule(task) };
@@ -1813,9 +1813,9 @@ export function stagingDone(task, { commit, digest = null, stagingUrl = null, da
 /** Un rilascio che il broker non è riuscito a preparare: il passo si ferma e si chiede. */
 export function releaseFailed(task, stepId, reason) {
   const step = task.steps[stepId];
-  if (!step) return { ok: false, error: `passo sconosciuto: ${stepId}`, effects: [] };
+  if (!step) return { ok: false, error: `unknown step: ${stepId}`, effects: [] };
   step.status = "blocked";
-  step.blockReason = String(reason ?? "rilascio non riuscito").slice(0, 300);
+  step.blockReason = String(reason ?? "release failed").slice(0, 300);
   log(task, `${stepId} fermato: ${step.blockReason}`);
   record(task, { type: "blocked", step: stepId, kind: "release", text: step.blockReason });
   return { ok: true, effects: [{ type: "notify", event: "blocked", step: stepId, reason: step.blockReason }] };
@@ -1824,7 +1824,7 @@ export function releaseFailed(task, stepId, reason) {
 /** Produzione aggiornata: il task è finito, come un `yano ok` di v29. */
 export function promoteDone(task, { commit, digest = null, backup = null } = {}) {
   const step = task.steps.release;
-  if (step?.status !== "releasing") return { ok: false, error: "nessuna promozione in corso", effects: [] };
+  if (step?.status !== "releasing") return { ok: false, error: "no promotion running", effects: [] };
   step.status = "done";
   step.summary = `production ${commit}`;
   task.release = { ...(task.release ?? {}), commit, digest, backup };
@@ -1838,8 +1838,8 @@ export function promoteDone(task, { commit, digest = null, backup = null } = {})
 /** L'utente conferma: da qui il task è chiuso, come prima della v29. */
 export function okReview(task, { by = "utente", defects, note } = {}) {
   // In modalità rilascio la verifica è il rilascio: non si chiude dal terminale.
-  if (task.app && def(task, "release")) return { ok: false, error: `il task ${task.id} si verifica in staging: usa yano release approve|reject`, effects: [] };
-  if (task.status !== "review_pending") return { ok: false, error: `il task ${task.id} non è da verificare`, effects: [] };
+  if (task.app && def(task, "release")) return { ok: false, error: `task ${task.id} is checked on staging: use yano release approve|reject`, effects: [] };
+  if (task.status !== "review_pending") return { ok: false, error: `task ${task.id} is not waiting for your check`, effects: [] };
   task.status = "done";
   task.approved = { by, at: new Date().toISOString(), ...(Number.isInteger(defects) && defects >= 0 ? { defects } : {}), ...(note ? { note: String(note).slice(0, 500) } : {}) };
   log(task, `confermato da ${by}`);
@@ -1852,8 +1852,8 @@ export function suspendReview(task, { now = new Date() } = {}) {
   if (task.status !== "review_pending" || !task.review || task.review.suspended) return { ok: false };
   if (new Date(now).getTime() < new Date(task.review.dueAt).getTime()) return { ok: false };
   task.review.suspended = new Date(now).toISOString();
-  log(task, `verifica scaduta: processi sospesi (il task resta da verificare)`);
-  record(task, { type: "review_suspended", text: "Nessuna risposta: processi sospesi, sessioni conservate." });
+  log(task, `check expired: processes suspended (the task is still to be checked)`);
+  record(task, { type: "review_suspended", text: "No answer: processes suspended, sessions kept." });
   return { ok: true, effects: [{ type: "suspend" }, { type: "notify", event: "review_suspended", step: "merge" }] };
 }
 
@@ -1863,12 +1863,12 @@ const resumable = (task) => task.playbook.steps.filter((d) => d.role && !d.type 
 /** Quali passi riaprire, senza mutare niente: lo usa il daemon per validare prima di toccare git. */
 export function resumeCheck(task, { roles = [] } = {}) {
   if (task.status !== "review_pending" && task.status !== "done") {
-    return { ok: false, steps: [], error: `il task ${task.id} non si riesuma (stato: ${task.status})` };
+    return { ok: false, steps: [], error: `task ${task.id} cannot be resumed (status: ${task.status})` };
   }
   const steps = resumable(task);
   const names = [...new Set(steps.map((d) => d.role))];
   const unknown = roles.filter((r) => !names.includes(r));
-  if (unknown.length) return { ok: false, steps: [], error: `ruolo sconosciuto: ${unknown[0]} (ammessi: ${names.join(", ")})` };
+  if (unknown.length) return { ok: false, steps: [], error: `unknown role: ${unknown[0]} (allowed: ${names.join(", ")})` };
   const wanted = roles.length ? steps.filter((d) => roles.includes(d.role)) : steps;
   return { ok: true, steps: wanted.map((d) => d.id), error: null };
 }
@@ -1935,8 +1935,8 @@ export const HOLD_KINDS = new Set(["cap", "split", "rounds", "deliveries", "limi
 export function escalateBlocked(task, id, why) {
   const step = task.steps[id];
   const lead = task.playbook.escalateTo;
-  if (!step || step.status !== "blocked") return { ok: false, error: "il passo non è bloccato", effects: [] };
-  if (!lead || def(task, id).role === lead) return { ok: false, error: "nessun capo a cui passare la decisione", effects: [] };
+  if (!step || step.status !== "blocked") return { ok: false, error: "the step is not blocked", effects: [] };
+  if (!lead || def(task, id).role === lead) return { ok: false, error: "no lead to hand the decision to", effects: [] };
   step.resumePhase = step.blockedPhase;
   step.status = "escalate_queued";
   step.escalateWhy = String(why ?? "").slice(0, 300);
@@ -1950,7 +1950,7 @@ export function escalateBlocked(task, id, why) {
 export function retry(task, note, { auto = false } = {}) {
   // shortcut: retry globale non riapre mai una attesa limits aperta (t196 H1); upgrade se serve sblocco mirato -> resumeLimits.
   const blocked = Object.entries(task.steps).filter(([, s]) => s.status === "blocked" && !(auto && HOLD_KINDS.has(s.blockedBy?.kind)) && !(s.blockedBy?.kind === "limits" && (task.limitsPending ?? []).some((p) => p.kind === "limits" && p.id === s.blockedBy.pending)));
-  if (!blocked.length) return { ok: false, error: "nessun passo bloccato", effects: [] };
+  if (!blocked.length) return { ok: false, error: "no blocked step", effects: [] };
   // O tutti o niente: un conflitto ancora aperto non tocca nemmeno gli altri passi bloccati.
   for (const [id] of blocked) {
     const b = independenceBlock(task, id);
@@ -1979,7 +1979,7 @@ export function retry(task, note, { auto = false } = {}) {
     }
     if (note) s.feedback.push(`Indicazioni dell'orchestratore: ${note}`);
     log(task, `ripreso: ${id}`);
-    record(task, { type: "retry", step: id, text: `Ripreso${note ? ` con indicazioni: ${note}` : ""}` });
+    record(task, { type: "retry", step: id, text: `Resumed${note ? ` with directions: ${note}` : ""}` });
   }
   return { ok: true, effects: schedule(task) };
 }
@@ -2276,26 +2276,26 @@ const RUNTIME_SUBCOMMANDS = {
 };
 
 export function startCommandError(argv) {
-  if (!Array.isArray(argv) || !argv.length) return "il comando di avvio deve essere un elenco di argomenti non vuoto";
-  if (argv.length > START_ARGS_MAX) return `il comando di avvio ha troppi argomenti (massimo ${START_ARGS_MAX})`;
+  if (!Array.isArray(argv) || !argv.length) return "the start command must be a non-empty list of arguments";
+  if (argv.length > START_ARGS_MAX) return `the start command has too many arguments (at most ${START_ARGS_MAX})`;
   for (const a of argv) {
-    if (typeof a !== "string" || !a.trim()) return "ogni argomento del comando di avvio deve essere una stringa non vuota";
-    if (a.length > START_ARG_MAX) return `argomento del comando di avvio troppo lungo (massimo ${START_ARG_MAX} caratteri)`;
-    if (/[\0\r\n]/.test(a)) return "argomento del comando di avvio con caratteri di controllo";
-    if (a.startsWith("/") || a === ".." || a.startsWith("../") || a.includes("/../") || a.endsWith("/..")) return `percorso non ammesso nel comando di avvio: ${a}`;
+    if (typeof a !== "string" || !a.trim()) return "every argument of the start command must be a non-empty string";
+    if (a.length > START_ARG_MAX) return `argument of the start command too long (at most ${START_ARG_MAX} characters)`;
+    if (/[\0\r\n]/.test(a)) return "argument of the start command with control characters";
+    if (a.startsWith("/") || a === ".." || a.startsWith("../") || a.includes("/../") || a.endsWith("/..")) return `path not allowed in the start command: ${a}`;
   }
   const [bin] = argv;
-  if (bin.includes("/") || bin.includes("\\")) return `comando di avvio con percorso, non ammesso: ${bin}`;
-  if (!START_RUNTIMES.includes(bin)) return `comando di avvio non ammesso: ${bin} (ammessi: ${START_RUNTIMES.join(", ")})`;
+  if (bin.includes("/") || bin.includes("\\")) return `start command with a path, not allowed: ${bin}`;
+  if (!START_RUNTIMES.includes(bin)) return `start command not allowed: ${bin} (allowed: ${START_RUNTIMES.join(", ")})`;
   const rest = argv.slice(1);
   const first = rest.findIndex((a) => !a.startsWith("-"));
   const allowed = RUNTIME_FLAGS[bin] ?? [];
   for (const a of first < 0 ? rest : rest.slice(0, first)) {
-    if (!allowed.includes(a)) return `flag del runtime non ammesso prima del comando: ${a} (ammessi per ${bin}: ${allowed.join(", ") || "nessuno"})`;
+    if (!allowed.includes(a)) return `runtime flag not allowed before the command: ${a} (allowed for ${bin}: ${allowed.join(", ") || "none"})`;
   }
   const subcommands = RUNTIME_SUBCOMMANDS[bin];
   if (subcommands && first >= 0 && !subcommands.includes(rest[first])) {
-    return `sottocomando non ammesso: ${rest[first]} (ammessi per ${bin}: ${subcommands.join(", ")})`;
+    return `subcommand not allowed: ${rest[first]} (allowed for ${bin}: ${subcommands.join(", ")})`;
   }
   return null;
 }
@@ -2305,25 +2305,25 @@ export function migrateStartCommand(task) {
   if (task.appCommand) { delete task.app; return true; }
   task.appCommand = { argv: [...task.app], by: "migrazione", at: new Date().toISOString() };
   delete task.app;
-  log(task, `comando di avvio migrato in appCommand: ${task.appCommand.argv.join(" ")}`);
-  record(task, { type: "app", argv: task.appCommand.argv, text: "Comando di avvio storico migrato da app ad appCommand" });
+  log(task, `start command moved to appCommand: ${task.appCommand.argv.join(" ")}`);
+  record(task, { type: "app", argv: task.appCommand.argv, text: "Old start command moved from app to appCommand" });
   return true;
 }
 
 export function setStartCommand(task, argv, { by = "utente", remove = false } = {}) {
   migrateStartCommand(task);
   if (remove) {
-    if (!task.appCommand) return { ok: false, error: "il task non dichiara un comando di avvio", app: null };
+    if (!task.appCommand) return { ok: false, error: "the task does not declare a start command", app: null };
     delete task.appCommand;
-    log(task, "comando di avvio rimosso");
-    record(task, { type: "app", text: "Comando di avvio rimosso", by });
+    log(task, "start command removed");
+    record(task, { type: "app", text: "Start command removed", by });
     return { ok: true, app: null };
   }
   const error = startCommandError(argv);
   if (error) return { ok: false, error, app: task.appCommand?.argv ?? null };
   task.appCommand = { argv: [...argv], by, at: new Date().toISOString() };
-  log(task, `comando di avvio dichiarato: ${task.appCommand.argv.join(" ")}`);
-  record(task, { type: "app", argv: task.appCommand.argv, text: `Comando di avvio dichiarato: ${task.appCommand.argv.join(" ")}`, by });
+  log(task, `start command declared: ${task.appCommand.argv.join(" ")}`);
+  record(task, { type: "app", argv: task.appCommand.argv, text: `Start command declared: ${task.appCommand.argv.join(" ")}`, by });
   return { ok: true, app: task.appCommand.argv };
 }
 
@@ -2386,8 +2386,8 @@ export function admit(task) {
   task.paused = null;
   task.admitted = true;
   if (was) {
-    log(task, `riparte: era fermo (${was.reason}${was.by ? ` con ${was.by}` : ""})`);
-    record(task, { type: "admit", text: `Riparte dopo il fermo: ${was.reason}${was.by ? ` con ${was.by}` : ""}` });
+    log(task, `starting again: it was stopped (${was.reason}${was.by ? ` with ${was.by}` : ""})`);
+    record(task, { type: "admit", text: `Starting again after the stop: ${was.reason}${was.by ? ` with ${was.by}` : ""}` });
   }
   return { ok: true, effects: schedule(task) };
 }

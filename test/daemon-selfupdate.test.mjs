@@ -296,7 +296,7 @@ test("incarico aperto: la coda non parte, la suite non gira e il task non viene 
   assert.equal(selfUpdate.load().lastGood.commit, git(engineRepo, "rev-parse", "HEAD"));
   await waitFor(() => notices.some((n) => n.phase === "idle"));
   await daemon.promote();
-  assert.equal(items().find((i) => i.id === item.id).status, "started", "la coda riparte da sola");
+  assert.equal(items().find((i) => i.id === item.id).status, "started", "the queue restarts by itself");
   daemon.tasks.delete(task.id);
   settleTasks();
 });
@@ -384,7 +384,7 @@ test("health rosso dopo il riavvio: rollback guardato, poi broken", { timeout: 6
   selfUpdate.save(selfUpdate.idle());
   const refused = await op({ op: "selfUpdate", action: "retry" });
   assert.equal(refused.ok, false);
-  assert.match(refused.error, /nessun aggiornamento da riprovare/);
+  assert.match(refused.error, /no update to retry/);
   const unknown = await op({ op: "selfUpdate", action: "boh" });
   assert.equal(unknown.ok, false);
   assert.match(unknown.error, /azione sconosciuta: boh/);

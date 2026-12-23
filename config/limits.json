@@ -2,9 +2,9 @@
   "version": 1,
   "fields": {
     "contextTokens": {
-      "description": "Token di contesto prima della compattazione automatica",
-      "unit": "token",
-      "effect": "Sopra questa soglia il modello compatta il contesto prima di continuare.",
+      "description": "Context tokens before automatic compaction",
+      "unit": "tokens",
+      "effect": "Above this threshold the model compacts its context before going on.",
       "env": "YANO_CONTEXT_TOKENS",
       "default": 50000,
       "levels": {
@@ -23,9 +23,9 @@
       "teams": {}
     },
     "compactions": {
-      "description": "Compattazioni ammesse in un passo",
-      "unit": "compattazioni",
-      "effect": "Oltre questo numero di compattazioni in un passo il lavoro si ferma e si divide.",
+      "description": "Compactions allowed in one step",
+      "unit": "compactions",
+      "effect": "Beyond this number of compactions in a step the work stops and gets split.",
       "env": "YANO_HARD_COMPACTIONS",
       "default": 6,
       "levels": {
@@ -44,9 +44,9 @@
       "teams": {}
     },
     "stepInferences": {
-      "description": "Inferenze ammesse in un passo",
-      "unit": "inferenze",
-      "effect": "Oltre questo numero di inferenze in un passo l'agente si ferma e passa al capo.",
+      "description": "Inferences allowed in one step",
+      "unit": "inferences",
+      "effect": "Beyond this number of inferences in a step the agent stops and hands over to its lead.",
       "env": "YANO_LIMIT_STEP_INFERENCES",
       "default": 150,
       "levels": {
@@ -65,9 +65,9 @@
       "teams": {}
     },
     "stepTokens": {
-      "description": "Token pesati ammessi in un passo",
-      "unit": "token",
-      "effect": "Oltre questo numero di token in un passo l'agente si ferma; researcher, architect e designer hanno il doppio.",
+      "description": "Weighted tokens allowed in one step",
+      "unit": "tokens",
+      "effect": "Beyond this number of tokens in a step the agent stops; researcher, architect and designer get double.",
       "env": "YANO_LIMIT_STEP_TOKENS",
       "default": 8000000,
       "levels": {
@@ -105,9 +105,9 @@
       "teams": {}
     },
     "taskTokens": {
-      "description": "Token pesati ammessi in tutto il task",
-      "unit": "token",
-      "effect": "Oltre questo numero di token in tutto il task il lavoro si ferma.",
+      "description": "Weighted tokens allowed in the whole task",
+      "unit": "tokens",
+      "effect": "Beyond this number of tokens in the whole task the work stops.",
       "env": "YANO_LIMIT_TASK_TOKENS",
       "default": 30000000,
       "levels": {
@@ -126,9 +126,9 @@
       "teams": {}
     },
     "planInferences": {
-      "description": "Inferenze ammesse nel piano",
-      "unit": "inferenze",
-      "effect": "Oltre questo numero di inferenze il piano si ferma e si divide.",
+      "description": "Inferences allowed in the plan",
+      "unit": "inferences",
+      "effect": "Beyond this number of inferences the plan stops and gets split.",
       "env": "YANO_LIMIT_PLAN_INFERENCES",
       "default": 80,
       "levels": {
@@ -212,16 +212,16 @@
   },
   "parallel": {
     "maxParallelGlobal": {
-      "description": "quanti task possono girare insieme in tutto yano, qualsiasi progetto"
+      "description": "how many tasks can run together in all of yano, any project"
     },
     "maxParallelSameProject": {
-      "description": "quanti task possono girare insieme sullo stesso progetto; 1 = comportamento storico, alzati per file diversi in parallelo"
+      "description": "how many tasks can run together on the same project; 1 = historical behaviour, raise it for different files in parallel"
     },
     "maxParallelOverlapping": {
-      "description": "quanti task che toccano gli stessi file possono girare insieme prima che la politica di sovrapposizione intervenga"
+      "description": "how many tasks touching the same files can run together before the overlap policy steps in"
     },
     "overlapPolicy": {
-      "description": "cosa fare quando più task toccano gli stessi file: wait = il secondo resta fermo finche il primo non finisce; start-and-review = partono insieme, il merge ribasa e il revisore vede il conflitto; ask = il secondo si ferma e chiede il tuo ok (yano approve) prima di partire",
+      "description": "what to do when several tasks touch the same files: wait = the second one holds until the first ends; start-and-review = they start together, the merge rebases and the reviewer sees the conflict; ask = the second one stops and asks for your ok (yano approve) before starting",
       "default": "wait",
       "values": [
         "wait",

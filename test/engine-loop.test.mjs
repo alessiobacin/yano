@@ -98,7 +98,7 @@ test("troppe consegne di lavoro sullo stesso passo: niente altri giri, decide il
   send(t, "backend", "done");
   send(t, "reviewer", "changes_requested");
   assert.equal(t.assignments.cto.kind, "escalation");
-  assert.match(t.steps.backend.escalateWhy ?? engine.brief(t, t.assignments.cto), /consegne|giri/);
+  assert.match(t.steps.backend.escalateWhy ?? engine.brief(t, t.assignments.cto), /6 work deliveries on this step/);
 });
 
 test("controllo di seguito: il brief ricorda i difetti già segnalati e non chiede di rileggere tutto", () => {

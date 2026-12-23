@@ -94,9 +94,9 @@ test("un team in container consegna solo i propri task e non comanda il motore",
   const task = created.data;
   daemon.tasks.get(task.id).box = true;
 
-  assert.match((await ask("yano/teams/dev", { op: "create", project, title: "y" })).error, /non può eseguire create/);
-  assert.match((await ask("yano/teams/dev", { op: "close", taskId: task.id })).error, /non può eseguire close/);
-  assert.match((await ask("yano/teams/altro", { op: "submit", taskId: task.id, role: "cto", result: {} })).error, /non può eseguire submit/);
+  assert.match((await ask("yano/teams/dev", { op: "create", project, title: "y" })).error, /team dev cannot run create/);
+  assert.match((await ask("yano/teams/dev", { op: "close", taskId: task.id })).error, /team dev cannot run close/);
+  assert.match((await ask("yano/teams/altro", { op: "submit", taskId: task.id, role: "cto", result: {} })).error, /cannot run submit/);
   // Per il proprio team la richiesta arriva al motore (che poi la valuta).
   assert.doesNotMatch((await ask("yano/teams/dev", { op: "submit", taskId: task.id, role: "cto", result: { assignmentId: "no" } })).error, /non può eseguire/);
 

@@ -204,8 +204,8 @@ test("cambio: solo lo snapshot del task, un marker e il diario; levels e team id
   assert.equal(t.steps.backend.authorModels.length, 2, "la storia degli autori non si riscrive");
 
   // Modello non disponibile e config non valida: nessun file scritto.
-  await assert.rejects(() => call({ op: "modelTask", taskId: "t59", role: "qa", model: "non-esiste" }), /modello non disponibile: non-esiste/);
-  await assert.rejects(() => call({ op: "modelTask", taskId: "t59", role: "frontend", model: KIMI }), /ruolo non di controllo: frontend/);
+  await assert.rejects(() => call({ op: "modelTask", taskId: "t59", role: "qa", model: "non-esiste" }), /model not available: non-esiste/);
+  await assert.rejects(() => call({ op: "modelTask", taskId: "t59", role: "frontend", model: KIMI }), /not a checking role: frontend/);
   assert.equal(saved("t59").models.agents.qa, MUSE);
 });
 

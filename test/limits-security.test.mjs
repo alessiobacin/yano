@@ -309,7 +309,7 @@ test("path arbitrari rifiutati: nessuna scrittura fuori dalla home finta", () =>
     { level: "L1", target: victim },
     { level: "L1", dir: tmp },
   ]) {
-    assert.throws(() => setLimit("stepTokens", 42, opts), /opzione|sconosciut/i);
+    assert.throws(() => setLimit("stepTokens", 42, opts), /option|unknown/i);
   }
   assert.equal(fs.readFileSync(victim, "utf8"), victimBody);
   assert.equal(fs.readFileSync(activeFile(), "utf8"), before);
@@ -321,7 +321,7 @@ test("chiavi pericolose, prototype pollution e identificatori con traversal rifi
   limitsConfig();
 
   for (const field of ["__proto__", "constructor", "prototype", "stepTokens.__proto__", "../x"]) {
-    assert.throws(() => setLimit(field, 10, { level: "L1" }), /sconosciut|non noto/i);
+    assert.throws(() => setLimit(field, 10, { level: "L1" }), /unknown/i);
   }
   for (const role of ["__proto__", "constructor", "prototype", "../x", "a/b", "a\\b", "a.b", "..", "", "con spazio"]) {
     assert.throws(() => setLimit("stepTokens", 10, { level: "L1", role }), /ruolo|identificatore/i);
@@ -337,16 +337,16 @@ test("chiavi pericolose, prototype pollution e identificatori con traversal rifi
   // File manomesso con chiavi pericolose o campi extra: lettura rifiutata, prototipo intatto.
   const raw = JSON.stringify(template);
   const evilField = raw.replace(
-    '"description":"Token di contesto prima della compattazione automatica"',
-    '"description":"Token di contesto prima della compattazione automatica","__proto__":{"polluted":true}',
+    '"description":"Context tokens before automatic compaction"',
+    '"description":"Context tokens before automatic compaction","__proto__":{"polluted":true}',
   );
   fs.writeFileSync(activeFile(), evilField, { mode: 0o600 });
-  assert.throws(() => limitsConfig(), /chiave sconosciuta|pericolos|sconosciut/i);
+  assert.throws(() => limitsConfig(), /unknown|dangerous/i);
   assert.equal({}.polluted, undefined);
 
   const rawTop = raw.replace('"version":1', '"version":1,"__proto__":{"polluted":true}');
   fs.writeFileSync(activeFile(), rawTop, { mode: 0o600 });
-  assert.throws(() => limitsConfig(), /chiave sconosciuta|pericolos|sconosciut/i);
+  assert.throws(() => limitsConfig(), /unknown|dangerous/i);
   assert.equal({}.polluted, undefined);
 
   const evilRole = raw.replace('"researcher":{', '"__proto__":{"L0":1,"L1":1,"L2":1,"L3":1},"researcher":{');
@@ -510,7 +510,7 @@ test("CLI: flag path-like --path/--config/--home/--file e alias rifiutati su sho
         const args = build(flag, ctx.victim);
         const r = runCli(ctx, args);
         assertParseError(r, args);
-        assert.match(r.err, /flag sconosciut|non pertinente/i, `${args.join(" ")}: ${r.err}`);
+        assert.match(r.err, /unknown flag|does not apply/i, `${args.join(" ")}: ${r.err}`);
         assertUnchangedExceptLimits(snap);
         assertLimitUnchanged(snap);
       }
@@ -637,7 +637,7 @@ test("CLI grant/answer con input estranei o payload valido: nessuna scrittura fu
       assert.equal(r.code, 1, `payload valido senza motore non deve confermare: ${args.join(" ")} out=${r.out}`);
       assert.equal(r.out, "", `stdout non vuoto senza motore: ${args.join(" ")}`);
       assertSingleDiagnostic(r, args);
-      assert.match(r.err, /non autorizzato|Connection refused|broker non raggiungibile/i, `rifiuto atteso: ${args.join(" ")}: ${r.err}`);
+      assert.match(r.err, /not authorized|Connection refused|broker unreachable|broker not reachable/i, `rifiuto atteso: ${args.join(" ")}: ${r.err}`);
       assertCliSafety(snap);
       assert.deepEqual(entries(ctx.yanoHome), ["limits.json"]);
     }
@@ -664,7 +664,7 @@ test("CLI payload validi senza motore: nessun connect all'endpoint precedente 12
     assert.equal(r.code, 1, `payload valido senza motore non deve confermare: ${args.join(" ")} out=${r.out}`);
     assert.equal(r.out, "", `stdout non vuoto senza motore: ${args.join(" ")}`);
     assertSingleDiagnostic(r, args);
-    assert.match(r.err, /non autorizzato|Connection refused|broker non raggiungibile/i, `rifiuto atteso: ${r.err}`);
+    assert.match(r.err, /not authorized|Connection refused|broker unreachable|broker not reachable/i, `rifiuto atteso: ${r.err}`);
     assert.equal(refusingAuth, 1, "una sola connessione al broker di test, rifiutata");
     assert.equal(refusingSeen.length, 0, "nessun messaggio pubblicato sul broker di test");
     const attempts = fs.readFileSync(trapLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));

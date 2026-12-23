@@ -100,7 +100,7 @@ test("page serve: un host non ammesso è un errore", async () => {
   child.stderr.on("data", (c) => (err += c));
   const code = await new Promise((resolve) => child.on("exit", resolve));
   assert.notEqual(code, 0);
-  assert.match(err, /host non ammesso/);
+  assert.match(err, /host not allowed/);
 });
 
 const auth = (extra = {}) => ({ authorization: `Bearer ${key}`, ...extra });
@@ -113,14 +113,14 @@ test("bindHost: solo IPv4 Tailscale o loopback esplicito", () => {
   assert.equal(statuspage.bindHost({ interfaces }), "100.101.102.103");
   assert.equal(statuspage.bindHost({ interfaces: { en0: [{ family: "IPv4", address: "192.168.1.2" }] } }), undefined);
   assert.equal(statuspage.bindHost({ interfaces, host: "127.0.0.1" }), "127.0.0.1");
-  assert.throws(() => statuspage.bindHost({ interfaces, host: "0.0.0.0" }), /host non ammesso/);
-  assert.throws(() => statuspage.bindHost({ interfaces, host: "192.168.1.2" }), /host non ammesso/);
+  assert.throws(() => statuspage.bindHost({ interfaces, host: "0.0.0.0" }), /host not allowed/);
+  assert.throws(() => statuspage.bindHost({ interfaces, host: "192.168.1.2" }), /host not allowed/);
 });
 
 test("senza chiave: 401 e zero dati", async () => {
   const r = await fetch(`${base}/`);
   assert.equal(r.status, 401);
-  assert.deepEqual(await r.json(), { error: "chiave mancante o non valida" });
+  assert.deepEqual(await r.json(), { error: "missing or invalid key" });
   const wrong = await fetch(`${base}/api/status`, { headers: auth({ authorization: "Bearer nope" }) });
   assert.equal(wrong.status, 401);
   assert.equal((await wrong.text()).includes("le note"), false);
@@ -213,10 +213,10 @@ test("GET /api/status: forma E con task, passi, coda, attese, durata e consumo",
 test("metodi e percorsi: 405 e 404", async () => {
   const post = await fetch(`${base}/`, { method: "POST", headers: auth() });
   assert.equal(post.status, 405);
-  assert.deepEqual(await post.json(), { error: "solo GET" });
+  assert.deepEqual(await post.json(), { error: "GET only" });
   const missing = await fetch(`${base}/altro`, { headers: auth() });
   assert.equal(missing.status, 404);
-  assert.deepEqual(await missing.json(), { error: "non trovato" });
+  assert.deepEqual(await missing.json(), { error: "not found" });
 });
 
 test("CSS: misure lette, badge leggibili e colonna centrata sui desktop larghi", async () => {

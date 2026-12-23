@@ -185,7 +185,7 @@ test("suppressions valide: passo in attesa dell'utente, nessuna eccezione ancora
   assert.equal(t.pending.kind, "scan");
   assert.equal(t.pending.step, "scan");
   assert.deepEqual(t.pending.entries.map((e) => e.tool), ["gitleaks"]);
-  assert.match(t.pending.label, /eccezioni alla scansione: 1 segnalazioni \(gitleaks generic-api-key src\/config\.js:3\)/);
+  assert.match(t.pending.label, /scan exceptions: 1 reports \(gitleaks generic-api-key src\/config\.js:3\)/);
   const note = r.effects.find((e) => e.type === "notify" && e.event === "approval");
   assert.ok(note, JSON.stringify(r.effects));
   assert.equal(t.steps.scan.judged.length, 1);
@@ -224,7 +224,7 @@ test("suppressions fuori dal giudizio: consegna rifiutata", () => {
   const a = t.assignments.backend;
   const r = engine.submit(t, "backend", { assignmentId: a.id, verdict: "done", summary: "s", models: ["a"], suppressions: [SUPP] });
   assert.equal(r.ok, false);
-  assert.equal(r.error, "suppressions vale solo quando giudichi la scansione");
+  assert.equal(r.error, "suppressions is accepted only when you judge the scan");
   assert.equal(t.assignments.backend, a);
 });
 
@@ -232,9 +232,9 @@ test("suppressione incompleta, non corrispondente o ripetuta: consegna rifiutata
   const t = toJudgment();
   const { reason, ...noReason } = SUPP;
   let r = judge(t, { suppressions: [noReason] });
-  assert.equal(r.error, "suppressione 1 incompleta: servono tool, rule, file e un motivo");
+  assert.equal(r.error, "suppression 1 incomplete: tool, rule, file and a reason are required");
   r = judge(t, { suppressions: [{ ...SUPP, rule: "altra-regola" }] });
-  assert.equal(r.error, "suppressione 1 non corrisponde a una segnalazione grave: gitleaks altra-regola src/config.js:3");
+  assert.equal(r.error, "suppression 1 does not match a severe report: gitleaks altra-regola src/config.js:3");
   r = judge(t, { suppressions: [SUPP, SUPP] });
   assert.equal(r.error, "suppressione 2 ripetuta: gitleaks generic-api-key src/config.js:3");
   assert.equal(t.steps.scan.status, "judging", "lo stato non cambia quando la consegna è rifiutata");
@@ -253,7 +253,7 @@ test("difetti veri dichiarati: torna agli sviluppatori, e lo stesso gruppo non s
   const again = engine.scanResult(t, "scan", grave);
   assert.ok(again.ok, again.error);
   assert.equal(t.steps.scan.status, "blocked");
-  assert.equal(t.steps.scan.blockReason, "le stesse segnalazioni sono già state giudicate: serve una correzione vera");
+  assert.equal(t.steps.scan.blockReason, "the same reports have already been judged: a real fix is required");
   assert.equal(t.assignments.security, undefined);
 });
 

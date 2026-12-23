@@ -280,7 +280,7 @@ export async function setup(project, opts = {}, deps = {}) {
   cfg.projects[key] = entry;
   saveConfig(cfg);
   ensureDir(projectDir(key));
-  const label = `${channel}, intervallo ${intervalSec}s, tetto ${dailyCap}/giorno, segreto ${secret}`;
+  const label = `${channel}, interval ${intervalSec}s, cap ${dailyCap}/day, secret ${secret}`;
   return { key, entry, line: `WhatsApp for ${key}: ${label}` };
 }
 
@@ -572,7 +572,7 @@ export function list(project, opts = {}, deps = {}) {
       if (!opts.all && ["sent", "cancelled"].includes(item.status)) continue;
       const when = fmtWhen(item.createdAt);
       let tail = item.status === "pending_approval"
-        ? `aspetta te: yano whatsapp approve ${key} ${item.id} --by "<tuo nome>"`
+        ? `waiting for you: yano whatsapp approve ${key} ${item.id} --by "<your name>"`
         : item.status === "queued" && item.nextAttemptAt
           ? `invio ${hhmm(item.nextAttemptAt)}`
           : item.status === "queued"
@@ -701,7 +701,7 @@ function limitEvent(key, entry, queued) {
     type: "notify", event: "whatsapp_limit", project: key, channel: entry.channel,
     dailyCap: entry.dailyCap, queued,
     command: `yano whatsapp setup ${key} --channel cloud`,
-    reason: "tetto giornaliero raggiunto: passa al canale ufficiale",
+    reason: "daily cap reached: move to the official channel",
   };
 }
 

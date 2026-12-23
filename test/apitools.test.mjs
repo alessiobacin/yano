@@ -88,11 +88,11 @@ test("descrizione: compatta, con argomenti, corpo, risposte e come chiamare", ()
 test("richiesta: percorso codificato, query, corpo JSON, e le richieste sbagliate si fermano prima del broker", () => {
   const { ops } = shop();
   assert.deepEqual(a.buildRequest(byName(ops, "get_order"), { orderId: "a/b c" }), { method: "GET", path: "/orders/a%2Fb%20c", query: {}, headers: { accept: "application/json" } });
-  assert.throws(() => a.buildRequest(byName(ops, "get_order"), { orderId: ".." }), /non ammesso nel percorso/);
-  assert.throws(() => a.buildRequest(byName(ops, "get_order"), { orderId: "" }), /non ammesso/);
-  assert.throws(() => a.buildRequest(byName(ops, "get_order"), {}), /mancano gli argomenti obbligatori.*orderId/);
-  assert.throws(() => a.buildRequest(byName(ops, "get_order"), { orderId: "1", foo: 1 }), /argomenti sconosciuti.*foo/);
-  assert.throws(() => a.buildRequest(byName(ops, "list_orders"), { limit: "tanti" }), /limit: atteso integer/);
+  assert.throws(() => a.buildRequest(byName(ops, "get_order"), { orderId: ".." }), /orderId: value not allowed in the path/);
+  assert.throws(() => a.buildRequest(byName(ops, "get_order"), { orderId: "" }), /not allowed/);
+  assert.throws(() => a.buildRequest(byName(ops, "get_order"), {}), /missing required arguments.*orderId/);
+  assert.throws(() => a.buildRequest(byName(ops, "get_order"), { orderId: "1", foo: 1 }), /unknown arguments.*foo/);
+  assert.throws(() => a.buildRequest(byName(ops, "list_orders"), { limit: "tanti" }), /limit: expected integer/);
   assert.deepEqual(a.buildRequest(byName(ops, "list_orders"), { limit: 10, status: "open" }).query, { limit: "10", status: "open" });
   const post = a.buildRequest(byName(ops, "create_order"), { body: { items: [{ sku: "A", qty: 2 }] } });
   assert.equal(post.body, '{"items":[{"sku":"A","qty":2}]}');

@@ -84,7 +84,7 @@ test("self-update: un lock vivo blocca la suite, il log segnala l'attesa, poi ri
     await new Promise((r) => setTimeout(r, 250));
     assert.equal(suiteCalls, 0, "lock vivo: nessuna suite avviata");
     assert.equal(fs.readFileSync(lockFile, "utf8"), JSON.stringify(owner) + "\n", "lock del proprietario vivo non rubato");
-    assert.ok(logs.some((l) => /aggiornamento in attesa del turno: suite/.test(l)), "attesa scritta nel log del motore");
+    assert.ok(logs.some((l) => /update waiting for its turn: suite/.test(l)), "attesa scritta nel log del motore");
     // Il proprietario rilascia: la coda riprende da sola e il lock sparisce a prova finita.
     fs.unlinkSync(lockFile);
     await suiteStarted;

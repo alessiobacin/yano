@@ -34,7 +34,7 @@ export async function handleUpdate(update, { chatId, api, reply, pending = () =>
   if (!m) return;
   // Chiunque può scrivere al bot: vale solo la tua chat privata.
   if (m.chat?.type !== "private" || m.chat.id !== chatId || m.from?.id !== chatId) return log("telegram: message from a stranger ignored");
-  if (now() / 1000 - m.date > STALE_SECONDS) return reply("Questo messaggio è arrivato mentre ero spento: se vale ancora, rimandalo.");
+  if (now() / 1000 - m.date > STALE_SECONDS) return reply("This message arrived while I was off: if it still applies, send it again.");
   if (!m.text) return reply("Per ora leggo solo il testo.");
   // Le decisioni sul rilascio le prende il codice: non passano dall'orchestratore.
   const release = parseReleaseCommand(m.text);
@@ -44,7 +44,7 @@ export async function handleUpdate(update, { chatId, api, reply, pending = () =>
       const out = await (decide ? decide(release) : api.release(release));
       return reply(typeof out === "string" ? out : `Rilascio ${release.ok ? "approvato" : "rifiutato"} per ${release.taskId}.`);
     } catch (err) {
-      return reply(`Rilascio non registrato: ${err.message}`);
+      return reply(`Release not recorded: ${err.message}`);
     }
   }
   if (m.text === "/start") return reply("yano: scrivimi qui e parlo con l'orchestratore.");
@@ -59,7 +59,7 @@ export async function handleUpdate(update, { chatId, api, reply, pending = () =>
     // L'avviso all'utente si manda una volta sola: chi riprova è il ciclo, non lui.
     if (attempt === 1) {
       try {
-        await reply(`Non consegnato: ${err.message} (riprovo)`);
+        await reply(`Not delivered: ${err.message} (retrying)`);
       } catch {}
     }
     throw err;

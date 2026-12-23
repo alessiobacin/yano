@@ -20,7 +20,7 @@ const bin = fileURLToPath(new URL("../bin/yano.mjs", import.meta.url));
 
 test("variabili: un file solo, a ogni team le sue, nomi pericolosi rifiutati", () => {
   for (const bad of ["token", "PATH", "YANO_AGENT", "NODE_OPTIONS", "DYLD_X"]) assert.throws(() => env.set(bad, "a"));
-  assert.throws(() => env.set("TOKEN_X", "a\nb"), /riga/);
+  assert.throws(() => env.set("TOKEN_X", "a\nb"), /every line needs state \(text\) and label \(true label\)|the value must be on a single line|no known_hosts line: paste the one from ssh-keyscan|invalid known_hosts line:/);
   env.set("TOKEN_X", "uno");
   env.set("ALTRA", " con spazi ");
   env.set("LLMPROXY_API_KEY", "chiave-vera");
@@ -84,7 +84,7 @@ test("chiave llmProxy: salvata solo se funziona", async () => {
   fs.mkdirSync(path.join(home, ".pi", "agent"), { recursive: true });
   const models = path.join(home, ".pi", "agent", "models.json");
   fs.writeFileSync(models, JSON.stringify({ providers: { llmproxy: { baseUrl: "http://10.0.0.1:7045", apiKey: "vecchia" }, altro: { apiKey: "z" } } }), { mode: 0o600 });
-  await assert.rejects(env.applyLlmProxy({ key: "sbagliata", home, fetcher: async () => ({ ok: false, status: 401 }) }), /non salvata/);
+  await assert.rejects(env.applyLlmProxy({ key: "sbagliata", home, fetcher: async () => ({ ok: false, status: 401 }) }), /not saved/);
   const changed = await env.applyLlmProxy({ key: "nuova$&", home, fetcher: async () => ({ ok: true }) });
   assert.equal(changed.length, 1);
   const after = JSON.parse(fs.readFileSync(models, "utf8"));
@@ -198,7 +198,7 @@ test("Celeris: la chiave sta nel catalogo come segreto e non arriva a nessun age
     const entry = env.catalog().find((v) => v.name === "CELERIS_API_KEY");
     assert.ok(entry, "voce nel catalogo yano env");
     assert.equal(entry.secret, true);
-    assert.match(entry.description, /solo motore/i);
+    assert.match(entry.description, /Celeris key \(fast decisions of the engine\), engine only/i);
     // ENGINE_ONLY: né all'orchestratore né a un team che la dichiara.
     assert.equal(env.envFor("orchestrator").CELERIS_API_KEY, undefined);
     const team = { name: "t", agents: {}, variables: [{ name: "CELERIS_API_KEY", description: "x" }] };

@@ -112,9 +112,9 @@ test("status dice se la memoria è attiva, quanti ricordi ha e quali non sono sa
   ], deleted: [] } }));
   const up = await yano();
   assert.equal(up.status, 0, up.stderr);
-  assert.match(up.stdout, /memoria: attiva/);
+  assert.match(up.stdout, /memory: active/);
   assert.match(up.stdout, /progetto_app: 1/);
-  assert.match(up.stdout, /salvati: 1 · in attesa: 1 · falliti: 1/);
+  assert.match(up.stdout, /saved: 1 · waiting: 1 · failed: 1/);
   assert.match(up.stdout, /ultimo errore: progetto_altro fallito — POST \/ns\/progetto_altro\/document → HTTP 500/);
   assert.match((await yano("list", "--task", "t4")).stdout, /in attesa/);
   assert.match((await yano("list", "--task", "t4")).stdout, /fallito \(testo non recuperabile\)/);
@@ -128,7 +128,7 @@ test("search interroga il servizio di memoria; se è fermo lo dice e esce 1", as
   assert.match(r.stdout, /manca il caso limite/);
   const dead = await spawnYano(["search", "x"], { YANO_MEMORY_URL: "http://127.0.0.1:1" });
   assert.equal(dead.status, 1);
-  assert.match(dead.stderr, /memoria non disponibile/);
+  assert.match(dead.stderr, /memory not available:/);
 });
 
 test("rm cancella a monte (DELETE /v3/documents) e dall'indice: sparisce dalle letture", async () => {
@@ -149,7 +149,7 @@ test("rm: se /v3 rifiuta, in locale non cambia niente e l'uscita è 1 (niente fa
   const r = await yano("rm", "id-t3");
   refuseDelete = false;
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /non cancellato: DELETE \/v3\/documents\/id-t3 → HTTP 403/);
+  assert.match(r.stderr, /not deleted: DELETE \/v3\/documents\/id-t3 → HTTP 403/);
   assert.doesNotMatch(r.stderr, /non supportato/, "il corpo della risposta non esce");
   const saved = JSON.parse(fs.readFileSync(path.join(home, "tasks", "t3.json"), "utf8"));
   assert.equal(saved.memory.written.length, 1, "la voce resta: non è stata cancellata");
@@ -160,14 +160,14 @@ test("rm: se /v3 rifiuta, in locale non cambia niente e l'uscita è 1 (niente fa
 test("stat: un ricordo sconosciuto è un errore, non un silenzio", async () => {
   const r = await yano("rm", "non-esiste");
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /ricordo sconosciuto/);
+  assert.match(r.stderr, /unknown memory/);
 });
 
 test("stats: token e giri medi con e senza memoria, anche --json", async () => {
   const r = await yano("stats");
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /con memoria: 1 passi, 1500 token medi, 3 giri medi, 300 caratteri/);
-  assert.match(r.stdout, /senza memoria: 1 passi, 150 token medi, 3 giri medi, 0 caratteri/);
+  assert.match(r.stdout, /with memory: 1 steps, 1500 average tokens, 3 average rounds, 300 characters/);
+  assert.match(r.stdout, /without memory: 1 steps, 150 average tokens, 3 average rounds, 0 characters/);
   const j = await yano("stats", "--json");
   const data = JSON.parse(j.stdout);
   assert.equal(data.on.tokens, 1500);
@@ -197,7 +197,7 @@ test("retry: recupera il testo noto dallo history e lo riscrive; senza sorgente 
   fs.writeFileSync(file, JSON.stringify(task));
   const r = await yano("retry", "--task", "t5");
   assert.equal(r.status, 1, "resta un testo non recuperabile");
-  assert.match(r.stdout, /recuperati: 1 · riscritti: 1 · non recuperabili: 1/);
+  assert.match(r.stdout, /recovered: 1 · rewritten: 1 · not recoverable: 1/);
   const saved = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.equal(saved.memory.written.length, 1);
   assert.match(saved.memory.written[0].id, /^d\d+$/, "riscritta a monte con l'id");

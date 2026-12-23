@@ -18,7 +18,7 @@ export const DEFAULT_MAX_OUTPUT = 12_000;
 export function normalizeMode(mode) {
   const m = String(mode ?? "").trim().toLowerCase();
   if (!m) return DEFAULT_MODE;
-  if (!MODES.includes(m)) throw new Error(`modalità MCP sconosciuta: "${mode}" (${MODES.join(", ")})`);
+  if (!MODES.includes(m)) throw new Error(`unknown MCP mode: "${mode}" (${MODES.join(", ")})`);
   return m;
 }
 

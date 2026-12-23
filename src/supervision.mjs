@@ -8,18 +8,18 @@ import { HOME, readJson } from "./config.mjs";
 // Cause di blocco. `infra`: è un problema della piattaforma, non del lavoro: non è un compito per un task né per l'orchestratore.
 // `repair`: l'id della riparazione automatica che il motore sa fare.
 export const CAUSES = {
-  permessi: { label: "permessi sui file", infra: true, repair: "permessi" },
+  permessi: { label: "file permissions", infra: true, repair: "permessi" },
   immagine: { label: "missing container image", infra: true, repair: "immagine" },
   duplicati: { label: "duplicate copies of an agent", infra: true, repair: "duplicati" },
   collegamento: { label: "agent not connected", infra: false, repair: null },
   provider: { label: "model provider", infra: false, repair: null },
-  test: { label: "test o consegna rifiutata", infra: false, repair: null },
-  dipendenza: { label: "dipendenze (npm)", infra: false, repair: null },
-  consumo: { label: "tetto di consumo", infra: false, repair: null },
-  limiti: { label: "limiti configurati", infra: false, repair: null },
-  indipendenza: { label: "controllo di indipendenza", infra: false, repair: null },
+  test: { label: "test or delivery refused", infra: false, repair: null },
+  dipendenza: { label: "dependencies (npm)", infra: false, repair: null },
+  consumo: { label: "usage cap", infra: false, repair: null },
+  limiti: { label: "configured limits", infra: false, repair: null },
+  indipendenza: { label: "independence check", infra: false, repair: null },
   sovrapposizione: { label: "overlap with another task", infra: false, repair: null },
-  domanda: { label: "domanda all'utente", infra: false, repair: null },
+  domanda: { label: "question for the user", infra: false, repair: null },
   sconosciuta: { label: "cause not recognized", infra: false, repair: null },
 };
 
@@ -79,8 +79,8 @@ export function taskRow(task, now = Date.now()) {
 /** Anomalie: ciò che richiede attenzione. Un task che lavora o è in pausa per sovrapposizione non è un'anomalia. */
 export function anomaliesOf(row) {
   const out = [];
-  for (const b of row.blocked) out.push({ key: `${row.id}.${b.step}.${b.cause}`, task: row.id, step: b.step, cause: b.cause, infra: b.infra, repair: b.repair, minutes: b.minutes, text: `${row.id}.${b.step}: ${b.label}${b.minutes != null ? ` da ${b.minutes} min` : ""}` });
-  if (row.waitingUser && (row.waitingUser.minutes ?? 0) >= 60) out.push({ key: `${row.id}.attesa`, task: row.id, cause: "domanda", infra: false, repair: null, minutes: row.waitingUser.minutes, text: `${row.id}: aspetta l'utente da ${row.waitingUser.minutes} min` });
+  for (const b of row.blocked) out.push({ key: `${row.id}.${b.step}.${b.cause}`, task: row.id, step: b.step, cause: b.cause, infra: b.infra, repair: b.repair, minutes: b.minutes, text: `${row.id}.${b.step}: ${b.label}${b.minutes != null ? ` for ${b.minutes} min` : ""}` });
+  if (row.waitingUser && (row.waitingUser.minutes ?? 0) >= 60) out.push({ key: `${row.id}.attesa`, task: row.id, cause: "domanda", infra: false, repair: null, minutes: row.waitingUser.minutes, text: `${row.id}: waiting for the user for ${row.waitingUser.minutes} min` });
   if (row.idleMinutes != null && row.idleMinutes >= 10) out.push({ key: `${row.id}.fermo`, task: row.id, cause: "sconosciuta", infra: false, repair: null, minutes: row.idleMinutes, text: `${row.id}: stopped with nobody working for ${row.idleMinutes} min` });
   return out;
 }
@@ -109,9 +109,9 @@ export function digest(tasks, { now = Date.now() } = {}) {
 
 function lineOf(rows, anomalies) {
   if (!rows.length) return "no open task";
-  const head = `${rows.length} task aperti, ${rows.filter((r) => r.working.length).length} al lavoro, ${rows.filter((r) => r.paused).length} in pausa`;
+  const head = `${rows.length} open tasks, ${rows.filter((r) => r.working.length).length} at work, ${rows.filter((r) => r.paused).length} paused`;
   if (!anomalies.length) return `${head}: no anomaly`;
-  return `${head}; anomalie: ${anomalies.map((a) => a.text).join("; ")}`;
+  return `${head}; anomalies: ${anomalies.map((a) => a.text).join("; ")}`;
 }
 
 /** Solo ciò che dura da più di un giro: le chiavi viste nel giro precedente e ancora presenti. */
@@ -159,12 +159,12 @@ export function loadTasks(dir = path.join(HOME, "tasks")) {
 export const FILE = () => path.join(HOME, "supervision.json");
 
 export function render(d) {
-  const lines = [`Situazione al ${d.at}`, d.line, ""];
+  const lines = [`Situation at ${d.at}`, d.line, ""];
   for (const [team, t] of Object.entries(d.teams)) {
-    lines.push(`${team}: ${t.running} task, ${t.blocked} bloccati, ${t.paused} in pausa, ${t.waitingUser} in attesa dell'utente`);
+    lines.push(`${team}: ${t.running} task, ${t.blocked} blocked, ${t.paused} paused, ${t.waitingUser} waiting for the user`);
     for (const r of t.tasks) {
       const states = Object.entries(r.steps).map(([k, v]) => `${k}:${v}`).join(" ");
-      const extra = [r.paused ? `in pausa (${r.paused.reason} con ${r.paused.by})` : null, r.blocked.length ? `bloccato: ${r.blocked.map((b) => `${b.step} (${b.label})`).join(", ")}` : null, r.working.length ? `al lavoro: ${r.working.join(", ")}` : null].filter(Boolean).join(" · ");
+      const extra = [r.paused ? `paused (${r.paused.reason} with ${r.paused.by})` : null, r.blocked.length ? `blocked: ${r.blocked.map((b) => `${b.step} (${b.label})`).join(", ")}` : null, r.working.length ? `at work: ${r.working.join(", ")}` : null].filter(Boolean).join(" · ");
       lines.push(`  ${r.id} ${String(r.title ?? "").slice(0, 50)} — ${states}${extra ? ` — ${extra}` : ""}`);
     }
   }

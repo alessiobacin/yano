@@ -42,7 +42,7 @@ export function select(records = []) {
   const excluded = [];
   const usable = [];
   for (const record of records) {
-    if (!record.name || !record.value) excluded.push({ name: record.name ?? "(senza nome)", reason: "unreadable" });
+    if (!record.name || !record.value) excluded.push({ name: record.name ?? "(unnamed)", reason: "unreadable" });
     else if (isOauth(record)) excluded.push({ name: record.name, reason: "oauth_token" });
     else if (isInternal(record)) excluded.push({ name: record.name, reason: "paperclip_internal" });
     else usable.push(record);
@@ -138,15 +138,15 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
     if (existing) {
       decision = existing.kind === "generic" && sameValue(existing.value, record.value)
         ? { action: "already_present", vaultName: wanted }
-        : { action: "conflict", vaultName: wanted, reason: "già in cassaforte con valore diverso: non toccato" };
+        : { action: "conflict", vaultName: wanted, reason: "already in the vault with a different value: left untouched" };
     } else {
       const twin = index.byHash.get(hash(record.value).toString("hex"));
       decision = twin && sameValue(twin.secret.value, record.value)
-        ? { action: "already_present", vaultName: twin.name, reason: "valore già in cassaforte con un altro nome" }
+        ? { action: "already_present", vaultName: twin.name, reason: "value already in the vault under another name" }
         : { action: "import", vaultName: wanted };
     }
     decisions.set(`${record.company ?? ""}|${record.name}`, { record, ...decision });
-    if (decision.action === "conflict") problems.push({ code: "conflict", name: wanted, message: "già in cassaforte con valore diverso: non toccato" });
+    if (decision.action === "conflict") problems.push({ code: "conflict", name: wanted, message: "already in the vault with a different value: left untouched" });
   }
   // il lettore scarta le buste ignote e i valori illeggibili: finiscono nel rapporto per nome
   const unreadable = (data.warns ?? [])
@@ -212,7 +212,7 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
     });
   }
   for (const m of mcpReport) if (m.yano === "custodied") problems.push({ code: m.reason, name: m.name, message: "MCP custodito: lo decide l'utente" });
-  for (const m of mcpReport) if (m.yano === "excluded") problems.push({ code: m.reason, name: m.name, message: "MCP scartato: il nome non è ammesso (solo lettere, cifre, . _ -)" });
+  for (const m of mcpReport) if (m.yano === "excluded") problems.push({ code: m.reason, name: m.name, message: "MCP skipped: name not allowed (only letters, digits, . _ -)" });
 
   // --- Permessi: proposta, mai automatica ---
   const usable = new Set(routed.map((r) => r.secretName));
@@ -250,7 +250,7 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
     .map((d) => d.vaultName)
     .sort();
   for (const name of custodiedSecrets) {
-    problems.push({ code: "custodied_secret", name, message: "nessun modo d'uso: dichiara il programma con yano vault use <nome> --program … --env VAR" });
+    problems.push({ code: "custodied_secret", name, message: "no way to use it: declare the program with yano vault use <nome> --program … --env VAR" });
   }
 
   // --- Scritture (solo con --apply) ---
@@ -303,8 +303,8 @@ export async function run({ source, vault, teams, broker, flags = {}, now = () =
     .sort();
   for (const name of expiredKeys) problems.push({ code: "expired_key", name, message: "chiave scaduta: va rigenerata su Paperclip" });
   const expiryUnknown = (data.warns ?? []).some((w) => w.code === "expiry_unknown");
-  if (expiryUnknown) problems.push({ code: "expiry_unknown", name: null, message: "lo schema non ha la colonna di scadenza" });
-  for (const m of missingKeys) problems.push({ code: "missing_key", name: m.mcp, message: `variabile ${m.key} senza segreto` });
+  if (expiryUnknown) problems.push({ code: "expiry_unknown", name: null, message: "the schema has no expiry column" });
+  for (const m of missingKeys) problems.push({ code: "missing_key", name: m.mcp, message: `variable ${m.key} has no secret` });
 
   const secrets = [...decisions.values()]
     .map((d) => ({
@@ -375,7 +375,7 @@ export function render(report) {
   lines.push(`segreti letti: ${c.records} · da importare: ${c.import} · già in cassaforte: ${c.alreadyPresent} · conflitti: ${c.conflict} · esclusi: ${c.excluded}`);
   if (report.excluded.length) lines.push(`esclusi: ${report.excluded.map((e) => `${e.name} (${e.reason})`).join(", ")}`);
   for (const s of report.secrets) {
-    lines.push(`- ${s.name}${s.vaultName !== s.paperclipName ? ` ← ${s.paperclipName}` : ""}: ${ACTION[s.action] ?? s.action}${s.reason ? ` (${s.reason})` : ""} · agenti: ${yesNo(s.agents)}`);
+    lines.push(`- ${s.name}${s.vaultName !== s.paperclipName ? ` ← ${s.paperclipName}` : ""}: ${ACTION[s.action] ?? s.action}${s.reason ? ` (${s.reason})` : ""} · agents: ${yesNo(s.agents)}`);
   }
   // in prova a vuoto nessun handshake gira: dirlo, invece di mostrare «ok 0, falliti 0»
   const handshakeLine = report.dryRun ? "handshake: non eseguito (prova a vuoto)" : `handshake ok ${c.mcp.handshakeOk}, falliti ${c.mcp.handshakeFail}`;

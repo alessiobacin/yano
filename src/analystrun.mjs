@@ -14,7 +14,7 @@ export const AGENT_DIR = path.join(HOME, "agent-analyst");
 export { EXPERIMENTS };
 // Solo `e<n>`: un id che viene dall'analista o da un file manomesso non può uscire da experiments/.
 export function experimentDir(id) {
-  if (!/^e\d+$/.test(String(id ?? ""))) throw new Error(`esperimento non valido: ${id}`);
+  if (!/^e\d+$/.test(String(id ?? ""))) throw new Error(`invalid experiment: ${id}`);
   const dir = path.join(EXPERIMENTS, String(id));
   if (path.dirname(dir) !== EXPERIMENTS) throw new Error(`esperimento fuori da ${EXPERIMENTS}: ${id}`);
   return dir;
@@ -127,7 +127,7 @@ export async function askAnalyst({ model, text, agentDir = AGENT_DIR, command = 
     const r = await exec(command, args, { cwd: dir, env, timeout: timeoutMs });
     const reply = parseReply(r.stdout ?? "");
     const answer = (reply?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n").replace(/^\s*\[llmp\] provider:[^\n]*\n/, "").trim();
-    if (!answer) throw new Error(reply?.errorMessage || r.stderr?.slice(-300) || r.error?.message || "nessuna risposta");
+    if (!answer) throw new Error(reply?.errorMessage || r.stderr?.slice(-300) || r.error?.message || "no answer");
     return { text: answer, usage: { input: reply.usage?.input ?? 0, output: reply.usage?.output ?? 0 }, served: reply.responseModel ?? reply.model };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

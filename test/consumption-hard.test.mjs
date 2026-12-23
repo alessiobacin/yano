@@ -102,7 +102,7 @@ test("il ruolo viene da task.team/ruolo e il team vince sul ruolo", () => {
 
 test("taskCapReason, checkTasks e hardStops risolvono team, ruolo e giro; extraTokens resta additive", () => {
   const base = { id: "t1", status: "running", team: "blu", assignments: {}, steps: { plan: { usage: { cacheRead: 35_000_000 } } } };
-  assert.match(taskCapReason(base), /tetto 30 000 000/);
+  assert.match(taskCapReason(base), /35 000 000 tokens in the whole task \(cap 30 000 000\)/);
   assert.equal(taskCapReason({ ...base, stepExtra: { backend: 1 } }), null);
   assert.equal(taskCapReason({ ...base, extraTokens: 6_000_000 }), null);
 
@@ -115,7 +115,7 @@ test("taskCapReason, checkTasks e hardStops risolvono team, ruolo e giro; extraT
   withActive((cfg) => {
     cfg.fields.taskTokens.teams.rosso = { L0: 20_000_000, L1: 30_000_000, L2: 40_000_000, L3: 50_000_000 };
   }, () => {
-    assert.match(taskCapReason({ ...base, team: "rosso" }), /tetto 20 000 000/);
+    assert.match(taskCapReason({ ...base, team: "rosso" }), /35 000 000 tokens in the whole task \(cap 20 000 000\)/);
     assert.equal(checkTasks([{ ...t9, team: "rosso" }]).some((f) => f.rule === "task"), false, "9M sta sotto il tetto task del team");
     assert.ok(checkTasks([{ id: "t7", team: "rosso", steps: { a: { usage: { cacheRead: 21_000_000 } }, b: { usage: { cacheRead: 1 } } } }]).some((f) => f.rule === "task"));
   });
@@ -135,7 +135,7 @@ test("checkLive usa i task ricevuti e l'orchestratore resta senza regole per pas
 
 test("limiti: null usa la configurazione, un numero non viene ignorato in silenzio", () => {
   assert.equal(limits(null).stepTokens, limits().stepTokens);
-  assert.throws(() => limits(50_000), /limiti: oggetto atteso/);
+  assert.throws(() => limits(50_000), /limits: object expected/);
 });
 
 test("hardStops A1 espone field/observed/from/ceiling su tetto passo e task (override incluso)", () => {

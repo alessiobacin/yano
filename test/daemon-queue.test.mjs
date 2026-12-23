@@ -198,7 +198,7 @@ test("add, list, remove: la voce completa; gli input invalidi non scrivono", asy
   assert.deepEqual(left, []);
   const unknown = await op({ op: "queue", action: "remove", id: "q9" });
   assert.equal(unknown.ok, false);
-  assert.match(unknown.error, /voce sconosciuta: q9/);
+  assert.match(unknown.error, /unknown entry: q9/);
 });
 
 test("max 2: due partenze su tre voci, la terza appena si libera un posto", async () => {
@@ -236,7 +236,7 @@ test("max 2: due partenze su tre voci, la terza appena si libera un posto", asyn
   for (const value of [0, 33, "abc", 2.5]) {
     const r = await op({ op: "queue", action: "max", value });
     assert.equal(r.ok, false);
-    assert.match(r.error, /^massimo non valido: serve un intero tra 1 e 32$/);
+    assert.match(r.error, /^invalid maximum: an integer between 1 and 32 is required$/);
   }
   assert.equal((await call({ op: "queue", action: "max" })).max, 16, "i rifiuti non scrivono");
   // Fonte unica (t146): chi scrive maxParallelGlobal via limits si legge anche con la scorciatoia,
@@ -303,7 +303,7 @@ test("task bloccato: la voce si ferma, avvisa una volta e non ferma le altre", a
   task.steps.plan.blockReason = "serve il tuo ok";
   await daemon.promote();
   assert.equal(item(stopped).status, "stopped");
-  assert.match(item(stopped).reason, /bloccato/);
+  assert.match(item(stopped).reason, /blocked/);
   assert.equal(item(waiting).status, "started", "il posto si è liberato subito");
   for (const end = Date.now() + 5000; !notices.some((n) => n.queueId === stopped) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
   const notice = notices.find((n) => n.queueId === stopped);
@@ -327,7 +327,7 @@ test("chiuso il task, la voce si toglie dalla coda", async () => {
   const taskId = item(id).taskId;
   const refused = await op({ op: "queue", action: "remove", id });
   assert.equal(refused.ok, false, "finché il task è vivo la voce resta");
-  assert.match(refused.error, /ha già un task/);
+  assert.match(refused.error, /already has a task/);
 
   await call({ op: "close", taskId });
   await daemon.promote();
@@ -413,7 +413,7 @@ test("riavvio: voci tutte presenti, nessuna avviata due volte", async () => {
   assert.deepEqual(after.map((i) => i.id), ids, "nessuna voce persa");
   assert.equal(after.find((i) => i.id === crashedWithTask.id).status, "started", "task su disco: creazione finita");
   assert.equal(after.find((i) => i.id === withBranch.id).status, "stopped");
-  assert.match(after.find((i) => i.id === withBranch.id).reason, /branch yano\/t97 resta nel progetto/);
+  assert.match(after.find((i) => i.id === withBranch.id).reason, /branch yano\/t97 stays in the project/);
   assert.match(git(branchProject, "branch", "--list", "yano/t97"), /yano\/t97/, "branch intatto");
   assert.equal(after.find((i) => i.id === retry.id).status, "started");
   assert.equal(after.find((i) => i.id === retry.id).taskId, "t98", "stesso taskId, mai un secondo task");
@@ -435,7 +435,7 @@ test("la coda non è raggiungibile dai team", async () => {
   await client.send("yano/teams/dev/engine/inbox", { op: "queue", action: "list", reqId });
   const r = await got;
   assert.equal(r.ok, false);
-  assert.match(r.error, /il team dev non può eseguire queue/);
+  assert.match(r.error, /team dev cannot run queue/);
 });
 
 // --- Contratto v27: un guasto d'ambiente non ferma le voci ---
@@ -465,7 +465,7 @@ test("guasto d'ambiente: le voci restano in attesa, la coda si ferma e avvisa un
 
   const blocked = queue.load().blocked;
   assert.ok(blocked, "la coda è ferma su file");
-  assert.match(blocked.reason, /^servizi non pronti, task non creato:/);
+  assert.match(blocked.reason, /services not ready, task not created:/);
   assert.match(blocked.reason, /GUASTO llmproxy/);
   assert.match(blocked.reason, /GUASTO modello opencode-go:muse-spark/, "il motivo non si tronca alla prima riga");
   assert.ok(Date.parse(blocked.at));
@@ -484,7 +484,7 @@ test("guasto d'ambiente: le voci restano in attesa, la coda si ferma e avvisa un
   assert.equal(list.blocked.reason, blocked.reason);
   const cli = await new Promise((res) => execFile(process.execPath, [fileURLToPath(new URL("../bin/yano.mjs", import.meta.url)), "queue", "list"], { encoding: "utf8", env: process.env, timeout: 20_000 }, (_e, stdout) => res(stdout)));
   assert.ok(cli.includes(`coda ferma: ${blocked.reason}`), cli);
-  assert.match(cli, /le voci restano in attesa; si riprova da sola quando il controllo torna ok/);
+  assert.match(cli, /entries stay waiting; it retries by itself when the check is ok again/);
 
   // Giri successivi: la coda non riavvisa e l'istante del guasto resta quello.
   await daemon.promote();

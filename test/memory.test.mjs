@@ -303,7 +303,7 @@ test("ambiente dell'agente: gateway col token del team, oppure spento in modo es
   // dalla ricerca. Un `YANO_MEMORY=off` qui nasconderebbe lo strumento all'agente.
   assert.deepEqual(memory.agentEnv({ token: null, port: 7046 }), {});
   // Il motivo si scrive una volta sola, e solo quando il token manca.
-  assert.match(memory.agentWarning("dev"), /nessun token per il team dev: l'agente parte senza memoria/);
+  assert.match(memory.agentWarning("dev"), /no token for team dev: the agent starts without memory/);
   assert.match(memory.agentWarning("dev", "file illeggibile"), /\(file illeggibile\)/);
 });
 
@@ -430,10 +430,10 @@ test("la ricerca dell'agente con elenco vuoto rifiuta con un motivo, non sparisc
   // Nessuno spazio in questo incarico: lo strumento c'è (toolSpaces → []) e la richiesta è rifiutata.
   assert.deepEqual(memory.toolSpaces([], {}), []);
   const none = memory.toolQuery([], "ruolo_dev_backend");
-  assert.match(none.error, /namespace non consentito: ruolo_dev_backend \(ammessi: nessuno\)/);
+  assert.match(none.error, /namespace not allowed: ruolo_dev_backend \(allowed: none\)/);
   assert.equal(none.ns, undefined);
   // Anche senza namespace esplicito non si inventa niente.
-  assert.match(memory.toolQuery([], undefined).error, /\(ammessi: nessuno\)/);
+  assert.match(memory.toolQuery([], undefined).error, /\(allowed: none\)/);
   // Con gli spazi: il primo è il predefinito, e un namespace fuori elenco è rifiutato.
   const spaces = ["ruolo_dev_backend", "progetto_app", "utente"];
   assert.deepEqual(memory.toolQuery(spaces), { ns: "ruolo_dev_backend" });
@@ -461,9 +461,9 @@ test("agente al lavoro senza token: errore esplicito, nessuna richiesta senza cr
   try {
     const r = await memory.search("utente", "x");
     assert.equal(r.ok, false);
-    assert.match(r.error, /token del team/);
+    assert.match(r.error, /the team token for memory is missing/);
     assert.equal(paths.length, before, "non si prova nemmeno: 401 silenzioso no");
-    assert.match((await memory.ping()).detail, /token del team/);
+    assert.match((await memory.ping()).detail, /the team token for memory is missing/);
   } finally {
     delete process.env.YANO_AGENT;
   }

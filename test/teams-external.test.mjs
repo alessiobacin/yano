@@ -65,7 +65,7 @@ test("import --outside scrive fuori dalla repo; rm elimina anche un team esterno
   assert.ok(fs.existsSync(path.join(OUTSIDE_TEAMS, "mio", "Dockerfile")), "il Dockerfile lo scrive yano");
   assert.ok(config.listTeams().some((t) => t.name === "mio"));
   assert.equal(config.loadTeam("mio").name, "mio");
-  assert.throws(() => teams.importTeam(teams.readSource(pkg)[0], { outside: true }), /c'è già/);
+  assert.throws(() => teams.importTeam(teams.readSource(pkg)[0], { outside: true }), /team[\s\S]*already exists \(yano team diff[\s\S]*, or import it under another name: --as\)/);
 
   teams.removeTeam("mio", { home: path.join(tmp, "home") });
   assert.ok(!fs.existsSync(path.join(OUTSIDE_TEAMS, "mio")));

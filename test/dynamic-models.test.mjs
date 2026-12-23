@@ -102,7 +102,7 @@ test("c'è un'opzione migliore (kimi torna): upgrade, ma solo quando nessun task
   d.tasks.set("t1", { id: "t1", status: "running", assignments: {} });
   await d.modelFallback();
   assert.equal(readActive(), null, "a metà lavoro non si cambia (si perderebbe la cache)");
-  assert.ok(logs.some((l) => /aspetto la fine dei task/.test(l)));
+  assert.ok(logs.some((l) => /model fallback: change ready \([\s\S]*\), waiting for the tasks to end/.test(l)));
   d.tasks.get("t1").status = "done";
   await d.liveTick();
   const a = readActive();
@@ -249,5 +249,5 @@ test("task in corso, 402 senza alcun sostituto valido: lo dice una volta sola", 
   fs.appendFileSync(f, line);
   await d.liveFailures();
   assert.equal(t.models.agents.qa, NEMO);
-  assert.equal(raised.filter((r) => /nessun sostituto valido/.test(r.t)).length, 1);
+  assert.equal(raised.filter((r) => /no valid replacement for/.test(r.t)).length, 1);
 });

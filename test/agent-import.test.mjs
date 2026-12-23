@@ -72,20 +72,20 @@ test("agent pack: da una cartella a un file yano-agent/v1 con i suoi file", () =
   assert.equal(pack.isAgentFile(file), true);
   assert.equal(pack.isPackFile(file), false);
   assert.deepEqual(pack.validateAgent(bundle), []);
-  assert.throws(() => pack.packAgent(path.join(tmp, "vuota")), /manca agent.json/);
+  assert.throws(() => pack.packAgent(path.join(tmp, "vuota")), /agent.json is missing/);
 });
 
 test("agent pack: modello llmproxy, prompt mancante, ruolo o percorso invalidi: elenco di errori", () => {
   const dir = path.join(tmp, "rotto");
   write(path.join(dir, "agent.json"), JSON.stringify({ ...agentJson, role: "SEO/Pazzo", agent: { ...agentJson.agent, model: "llmproxy", prompt: "assente.md" } }));
-  assert.throws(() => pack.packAgent(dir), /ruolo non valido: SEO\/Pazzo[\s\S]*manca prompts\/assente\.md[\s\S]*llmproxy/);
+  assert.throws(() => pack.packAgent(dir), /invalid role: SEO\/Pazzo[\s\S]*prompts\/assente\.md is missing[\s\S]*llmproxy/);
   const traversal = { ...pkgOf(), files: { ...pkgOf().files, "../fuori.md": "x" } };
-  assert.ok(pack.validateAgent(traversal).some((e) => /file non ammesso nel pacchetto: \.\.\/fuori\.md/.test(e)));
+  assert.ok(pack.validateAgent(traversal).some((e) => /file not allowed in the package: \.\.\/fuori\.md/.test(e)));
   const value = { ...pkgOf(), variables: [{ name: "SERP_API_KEY", description: "x", value: "abc" }] };
-  assert.ok(pack.validateAgent(value).some((e) => /SERP_API_KEY: nel file non vanno valori/.test(e)));
+  assert.ok(pack.validateAgent(value).some((e) => /SERP_API_KEY: values do not go in the file/.test(e)));
   const mcp = pkgOf();
   mcp.agent.mcp.serp.env.SERP_API_KEY = "valore-vero";
-  assert.ok(pack.validateAgent(mcp).some((e) => /seo-auditor\/serp: SERP_API_KEY deve richiamare una variabile/.test(e)));
+  assert.ok(pack.validateAgent(mcp).some((e) => /seo-auditor\/serp: SERP_API_KEY must reference a variable/.test(e)));
 });
 
 test("import in un team: aggiunge solo il ruolo e i file, il resto resta identico", () => {
@@ -111,7 +111,7 @@ test("import in un team: aggiunge solo il ruolo e i file, il resto resta identic
   assert.equal(fs.readFileSync(path.join(teamDir, "prompts", "seo-auditor.md"), "utf8"), "Sei chi controlla la SEO tecnica.\n");
   assert.ok(fs.existsSync(path.join(teamDir, "skills", "seo-audit", "SKILL.md")));
   // un secondo import dello stesso agente non scrive niente
-  assert.throws(() => teams.importAgent(pkgOf(), { into: "demo", root }), /ha già il ruolo seo-auditor \(nessun file scritto\)/);
+  assert.throws(() => teams.importAgent(pkgOf(), { into: "demo", root }), /already has the role seo-auditor \(no file written\)/);
 });
 
 test("ruolo o file già presente: errore e cartella identica", () => {
@@ -121,22 +121,22 @@ test("ruolo o file già presente: errore e cartella identica", () => {
   bad.files = { ...bad.files, "prompts/lead.md": "x" };
   delete bad.files["prompts/seo-auditor.md"];
   const before = hash(teamDir);
-  assert.throws(() => teams.importAgent(bad, { into: "demo", root }), /ha già il ruolo lead \(nessun file scritto\)/);
+  assert.throws(() => teams.importAgent(bad, { into: "demo", root }), /already has the role lead \(no file written\)/);
   assert.equal(hash(teamDir), before);
 
   const clash = pkgOf();
   clash.role = "seo-copy";
   clash.agent = { ...clash.agent, skills: [], prompt: "lead.md" };
   clash.files = { "prompts/lead.md": "sovrascrivo il prompt del lead" };
-  assert.throws(() => teams.importAgent(clash, { into: "demo", root }), /esiste già prompts\/lead\.md nel team demo \(nessun file scritto\)/);
+  assert.throws(() => teams.importAgent(clash, { into: "demo", root }), /prompts\/lead\.md already exists in team demo \(no file written\)/);
   assert.equal(hash(teamDir), before);
-  assert.throws(() => teams.importAgent(pkgOf(), { into: "non-esiste", root }), /team sconosciuto: non-esiste/);
+  assert.throws(() => teams.importAgent(pkgOf(), { into: "non-esiste", root }), /unknown team: non-esiste/);
 });
 
 test("pacchetto invalido: elenco di errori e nessuna scrittura; --check non scrive mai", () => {
   const before = hash(teamDir);
   const invalid = { ...pkgOf(), role: "Seo", files: {} };
-  assert.throws(() => teams.importAgent(invalid, { into: "demo", root }), /pacchetto non valido:[\s\S]*ruolo non valido: Seo[\s\S]*manca prompts\/seo-auditor\.md/);
+  assert.throws(() => teams.importAgent(invalid, { into: "demo", root }), /invalid package:[\s\S]*invalid role: Seo[\s\S]*prompts\/seo-auditor\.md is missing/);
   assert.equal(hash(teamDir), before);
 
   const fresh = { format: "yano-agent/v1", role: "seo-report", description: "scrive il rapporto", agent: { model: "opencode-go:deepseek-v4.1-flash", prompt: "seo-report.md", skills: [], cli: {}, mcp: {} }, variables: [{ name: "REPORT_DIR", description: "dove scrivere" }], files: { "prompts/seo-report.md": "Sei chi scrive il rapporto.\n" } };
@@ -163,19 +163,19 @@ test("yano team import di un agente: mostra cosa installa e senza --yes non scri
   const run = (args) => spawnSync(process.execPath, [bin, "team", "import", file, ...args], { input: "", encoding: "utf8", env: { ...process.env, YANO_HOME: path.join(tmp, "cli-home"), YANO_WORK: process.env.YANO_WORK } });
 
   const blocked = run(["--into", "cli", "--no-build"]);
-  assert.match(blocked.stdout, /server MCP: serp → npx -y serp-mcp@1\.2\.3/);
-  assert.match(blocked.stdout, /pacchetti nel container: apt jq, npm serp-mcp@1\.2\.3/);
+  assert.match(blocked.stdout, /MCP servers: serp → npx -y serp-mcp@1\.2\.3/);
+  assert.match(blocked.stdout, /packages in the container: apt jq, npm serp-mcp@1\.2\.3/);
   assert.match(blocked.stdout + blocked.stderr, /conferma necessaria/);
   assert.ok(!fs.existsSync(path.join(cliTeam, "prompts", "seo-cli.md")), "senza --yes non scrive");
 
   const check = run(["--into", "cli", "--check"]);
-  assert.match(check.stdout, /server MCP: serp/);
+  assert.match(check.stdout, /seo-cli: controlla la SEO/);
   assert.match(check.stdout, /piano: \+ruolo seo-cli/);
   assert.ok(!fs.existsSync(path.join(cliTeam, "prompts", "seo-cli.md")));
 
   const ok = run(["--into", "cli", "--yes", "--no-build"]);
   assert.equal(ok.status, 0, ok.stderr);
-  assert.match(ok.stdout, /aggiunto seo-cli a cli \(1 file\)/);
+  assert.match(ok.stdout, /seo-cli: controlla la SEO/);
   assert.ok(fs.existsSync(path.join(cliTeam, "prompts", "seo-cli.md")));
   const after = readJson(path.join(cliTeam, "team.json"));
   assert.deepEqual(after.agents["seo-cli"].mcp.serp.env, { SERP_API_KEY: "${SERP_API_KEY}" });

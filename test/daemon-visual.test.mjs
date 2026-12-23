@@ -86,9 +86,9 @@ test("QA visuale non eseguita: rapporto scritto, diario not_run, notifica, QA as
   const declared = JSON.parse(fs.readFileSync(taskFile, "utf8"));
   assert.deepEqual(declared.appCommand.argv, appArgv);
   assert.equal(declared.app, undefined);
-  assert.ok(declared.history.some((h) => h.type === "app" && /migrato/i.test(h.text)), "l'op migra il campo storico");
+  assert.ok(declared.history.some((h) => h.type === "app" && /start command moved to appCommand:|Old start command moved from app to appCommand/i.test(h.text)), "l'op migra il campo storico");
   const saved = fs.readFileSync(taskFile, "utf8");
-  await assert.rejects(() => call({ op: "app", taskId: task.id, argv: ["sh", "-c", "x"] }), /non ammesso/);
+  await assert.rejects(() => call({ op: "app", taskId: task.id, argv: ["sh", "-c", "x"] }), /not allowed/);
   assert.equal(fs.readFileSync(taskFile, "utf8"), saved, "un comando non valido non scrive niente");
   const agents = [];
   let stopped = false;

@@ -54,7 +54,7 @@ test("main con un file modificato e uno non tracciato: rifiutato con l'elenco, n
   const r = await mergeTask(task);
   assert.equal(r.ok, false);
   assert.equal(r.kind, "user", "non è colpa degli agenti: decide l'utente");
-  assert.match(r.detail, /modifiche non committate/);
+  assert.match(r.detail, /branch[\s\S]*has uncommitted changes:[\s\S]*yano does not touch them: commit or set them aside, then `yano retry/);
   assert.match(r.detail, /a\.txt/);
   assert.match(r.detail, /appunti\.txt/);
   assert.match(r.detail, /yano retry t3/);
@@ -74,7 +74,7 @@ test("main sporca ma su un altro branch: decide prima il branch sbagliato", asyn
   const r = await mergeTask(task);
   assert.equal(r.ok, false);
   assert.equal(r.kind, "user");
-  assert.match(r.detail, /invece di main/);
+  assert.match(r.detail, /the project is on branch altro instead of main/);
 });
 
 test("worktree sporco: resta `dirty`, la pulizia è degli agenti", async () => {

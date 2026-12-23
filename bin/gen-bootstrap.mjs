@@ -73,7 +73,7 @@ show_docker() { # show_docker <obbligatorio> <testo>
   elif [ "$1" = 1 ]; then printf '  ✗ docker: manca o il demone non risponde, obbligatorio — %s\\n' "$2"
   else printf '  ! docker: manca o il demone non risponde, facoltativo — %s\\n' "$2"; fi
 }
-unsupported() { printf '\\nsistema non supportato: %s\\n' "$1"; exit 1; }
+unsupported() { printf '\\nunsupported system: %s\\n' "$1"; exit 1; }
 
 # --- riepilogo per sistema: generato dal catalogo dei requisiti ---
 ${summaries.join("\n\n")}
@@ -163,7 +163,7 @@ function ShowDocker($required, $text) {
     else { Write-Host "  ! docker : manca o il demone non risponde, facoltativo — $text" }
 }
 function NotApplicable($id) { Write-Host "  ✓ $id  non applicabile" }
-function Unsupported($why) { Write-Host ""; Write-Host "sistema non supportato: $why"; exit 1 }
+function Unsupported($why) { Write-Host ""; Write-Host "unsupported system: $why"; exit 1 }
 
 $build = [Environment]::OSVersion.Version.Build
 $version = if ($build -ge 22000) { "11" } else { "10" }

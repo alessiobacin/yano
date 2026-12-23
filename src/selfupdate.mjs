@@ -163,9 +163,9 @@ export async function execute(state, { root = ROOT, deps = (files) => install(fi
   try {
     head(root);
   } catch (err) {
-    const reason = `la cartella del motore non è un repository git (${err.message})`;
+    const reason = `the engine folder is not a git repository (${err.message})`;
     const next = save(testsFailed(state, reason));
-    await notify(next, `yano non si aggiorna: ${reason}. La coda è ferma.${advise(next.phase)}`);
+    await notify(next, `yano is not updating: ${reason}. The queue is stopped.${advise(next.phase)}`);
     return next;
   }
   let report;
@@ -174,23 +174,23 @@ export async function execute(state, { root = ROOT, deps = (files) => install(fi
   } catch (err) {
     const reason = depReason(err);
     const next = save(testsFailed(state, reason));
-    await notify(next, `yano non si aggiorna: ${reason}. Il motore resta sul codice che sta funzionando e la coda è ferma.${advise(next.phase)}`);
+    await notify(next, `yano is not updating: ${reason}. The engine stays on the working code and the queue is stopped.${advise(next.phase)}`);
     return next;
   }
   try {
     report = (await suite(root)) ?? {};
   } catch (err) {
     // Una suite che non parte non è un test superato: la coda si ferma e l'utente lo sa.
-    const reason = `la suite su main non è eseguibile: ${err.message}`;
+    const reason = `the suite on main cannot run: ${err.message}`;
     const next = save(testsFailed(state, reason));
-    await notify(next, `yano non si aggiorna: ${reason}. Il motore resta sul codice che sta funzionando e la coda è ferma.${advise(next.phase)}`);
+    await notify(next, `yano is not updating: ${reason}. The engine stays on the working code and the queue is stopped.${advise(next.phase)}`);
     return next;
   }
   log(`aggiornamento: suite ${report.status} su main (${short(state.commit)})${report.flaky?.length ? ` — instabili, ripassati da soli: ${report.flaky.join("; ")}` : ""}`);
   if (report?.status !== "passed") {
-    const reason = `la suite su main non passa (${report?.status ?? "not_run"}) sul commit ${short(state.commit)}`;
+    const reason = `the suite on main does not pass (${report?.status ?? "not_run"}) on commit ${short(state.commit)}`;
     const next = save(testsFailed(state, reason));
-    await notify(next, `yano non si aggiorna: ${reason}. Il motore resta sul codice che sta funzionando e la coda è ferma.${advise(next.phase)}`);
+    await notify(next, `yano is not updating: ${reason}. The engine stays on the working code and the queue is stopped.${advise(next.phase)}`);
     return next;
   }
   // La suite può scrivere in main file dell'update: senza commit bloccherebbero il prossimo merge.
@@ -202,9 +202,9 @@ export async function execute(state, { root = ROOT, deps = (files) => install(fi
       log(`update: suite changes committed in ${short(state.commit)}`);
     }
   } catch (err) {
-    const reason = `commit delle modifiche della suite non riuscito: ${err.message}`;
+    const reason = `committing the suite changes failed: ${err.message}`;
     const next = save(testsFailed(state, reason));
-    await notify(next, `yano non si aggiorna: ${reason}. La coda è ferma.${advise(next.phase)}`);
+    await notify(next, `yano is not updating: ${reason}. The queue is stopped.${advise(next.phase)}`);
     return next;
   }
   if (state.images && images) {
@@ -212,8 +212,8 @@ export async function execute(state, { root = ROOT, deps = (files) => install(fi
       await images();
     } catch (err) {
       // Un'immagine vecchia non deve far girare gli agenti sul codice nuovo del motore.
-      const next = save(testsFailed(state, `immagini dei team non costruite: ${err.message}`));
-      await notify(next, `yano non si aggiorna: immagini dei team non costruite (${err.message}). La coda è ferma.${advise(next.phase)}`);
+      const next = save(testsFailed(state, `team images not built: ${err.message}`));
+      await notify(next, `yano is not updating: team images not built (${err.message}). The queue is stopped.${advise(next.phase)}`);
       return next;
     }
   }
@@ -222,9 +222,9 @@ export async function execute(state, { root = ROOT, deps = (files) => install(fi
       // Gestore segreti (processo staccato) e broker: senza questo il motore nuovo troverebbe i vecchi.
       await services();
     } catch (err) {
-      const reason = `servizi non riavviati: ${err.message}`;
+      const reason = `services not restarted: ${err.message}`;
       const next = save(testsFailed(state, reason));
-      await notify(next, `yano non si aggiorna: ${reason}. Il motore resta sul codice che sta funzionando e la coda è ferma.${advise(next.phase)}`);
+      await notify(next, `yano is not updating: ${reason}. The engine stays on the working code and the queue is stopped.${advise(next.phase)}`);
       return next;
     }
   }
@@ -235,8 +235,8 @@ export async function execute(state, { root = ROOT, deps = (files) => install(fi
     await restart();
   } catch (err) {
     // Un riavvio che non parte lascerebbe la coda ferma per sempre: si dice e si può riprovare.
-    const next = save(broken(state, `riavvio non riuscito: ${err.message}`));
-    await notify(next, `yano non è riuscito a riavviarsi: ${err.message}. La coda è ferma.${advise(next.phase)}`);
+    const next = save(broken(state, `restart failed: ${err.message}`));
+    await notify(next, `yano could not restart: ${err.message}. The queue is stopped.${advise(next.phase)}`);
     return next;
   }
   return load();
@@ -264,9 +264,9 @@ export async function settle(state, { root = ROOT, health = () => checkAll({ pro
     }
   } catch (err) {
     // Un controllo che lancia non è un servizio sano. Nessun comando git: non si sa cosa sia guasto.
-    const next = save(broken(state, `health dopo il riavvio non eseguibile: ${err.message}`));
+    const next = save(broken(state, `health after the restart cannot run: ${err.message}`));
     log(`update: health cannot run (${err.message})`);
-    await notify(next, `yano si è aggiornato ma il controllo dei servizi non è eseguibile (${err.message}). La coda è ferma.${advise(next.phase)}`);
+    await notify(next, `yano updated but the service check cannot run (${err.message}). The queue is stopped.${advise(next.phase)}`);
     return next;
   }
   if (!fails.length) {
@@ -274,20 +274,20 @@ export async function settle(state, { root = ROOT, health = () => checkAll({ pro
     await notify(next, `yano aggiornato: il motore gira sul commit ${short(next.lastGood.commit)} e i servizi vitali rispondono.`);
     return next;
   }
-  const reason = `health dopo il riavvio non superato: ${fails.join("; ")}`;
+  const reason = `health after the restart not passed: ${fails.join("; ")}`;
   if (!rollbackAllowed(state, { root })) {
     const next = save(broken(state, reason));
     log(`update: ${reason} (no rollback)`);
-    await notify(next, `yano si è aggiornato ma ${reason}. Nessun rollback automatico: la coda è ferma.${advise(next.phase)}`);
+    await notify(next, `yano updated but ${reason}. No automatic rollback: the queue is stopped.${advise(next.phase)}`);
     return next;
   }
   try {
     execFileSync("git", ["reset", "--hard", state.from], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
   } catch (err) {
     // Un rollback che non riesce non deve lasciare la coda appesa su "restarting" per sempre.
-    const next = save(broken(state, `${reason}: rollback non eseguito (${err.message})`));
+    const next = save(broken(state, `${reason}: rollback not run (${err.message})`));
     log(`update: rollback not executed (${err.message})`);
-    await notify(next, `yano si è aggiornato ma ${reason}. Il rollback automatico non è riuscito (${err.message}): la coda è ferma.${advise(next.phase)}`);
+    await notify(next, `yano updated but ${reason}. Automatic rollback failed (${err.message}): the queue is stopped.${advise(next.phase)}`);
     return next;
   }
   const next = save({ ...state, attempts: (state.attempts ?? 0) + 1, reason: `${reason}: tornato al commit ${short(state.from)}`, at: at() });
@@ -299,10 +299,10 @@ export async function settle(state, { root = ROOT, health = () => checkAll({ pro
     const depErr = depReason(err);
     const failed = save(broken(next, `${depErr} dopo il rollback`));
     log(`update: ${depErr} after the rollback`);
-    await notify(failed, `rollback eseguito ma ${depErr}: la coda è ferma.${advise(failed.phase)}`);
+    await notify(failed, `rollback eseguito ma ${depErr}: the queue is stopped.${advise(failed.phase)}`);
     return failed;
   }
-  await notify(next, `rollback: yano è tornato al commit ${short(state.from)} che funzionava, perché ${reason}. Nuovo tentativo in corso: se anche questo fallisce la coda resta ferma.${advise("broken")}`);
+  await notify(next, `rollback: yano went back to commit ${short(state.from)} which worked, because ${reason}. Retrying: if this fails too the queue resta ferma.${advise("broken")}`);
   await restart?.();
   return next;
 }

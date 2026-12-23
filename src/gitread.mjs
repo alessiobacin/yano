@@ -53,9 +53,9 @@ function argv(action, { rev, rel, lines }) {
 
 export function gitRead({ project, action = "status", path: rel, rev = "HEAD", lines = 50 } = {}) {
   const root = projectRoot(project);
-  if (!fs.existsSync(path.join(root, ".git"))) throw new Error(`il progetto non è un repository git: ${root}`);
-  if (rev !== undefined && !validRev(rev)) throw new Error(`opzione non ammessa: ${rev}`);
-  if (rel !== undefined && !validPath(rel)) throw new Error(`opzione non ammessa: ${rel}`);
+  if (!fs.existsSync(path.join(root, ".git"))) throw new Error(`the project is not a git repository: ${root}`);
+  if (rev !== undefined && !validRev(rev)) throw new Error(`option not allowed: ${rev}`);
+  if (rel !== undefined && !validPath(rel)) throw new Error(`option not allowed: ${rel}`);
   const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat" };
   delete env.GIT_EXTERNAL_DIFF;
   delete env.PAGER;

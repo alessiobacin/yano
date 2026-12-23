@@ -161,7 +161,7 @@ test("punto dentro il rettangolo vero non è rilievo; fuori sì; absent su un el
     plan: PLAN,
     handler: (_m, label) => (label === "Fuori" ? { x: 50, y: 50 } : label === "Salva" ? { x: 50, y: 50 } : { absent: true }),
   });
-  assert.deepEqual(report.findings.map((f) => f.text), ["il punto (64,40) non cade dentro «Fuori»"]);
+  assert.deepEqual(report.findings.map((f) => f.text), ["point (64,40) does not fall inside «Fuori»"]);
   assert.equal(report.findings[0].measure, "desktop-1280x800");
   // Un rilievo del modello boccia la misura e quindi il rapporto: mai "ok".
   assert.equal(report.measures.find((m) => m.id === "desktop-1280x800").status, "failed");
@@ -177,8 +177,8 @@ test("coordinate per un elemento assente sono un rilievo; absent per un elemento
     handler: (_m, label) => (label === "Salva" ? { absent: true } : { x: 5, y: 5 }),
   });
   const texts = report.findings.map((f) => f.text);
-  assert.ok(texts.some((t) => /non vede «Salva»/.test(t)), texts.join("\n"));
-  assert.ok(texts.some((t) => /assente: «Assente»/.test(t)), texts.join("\n"));
+  assert.ok(texts.some((t) => /does not see «Salva»/.test(t)), texts.join("\n"));
+  assert.ok(texts.some((t) => /missing element: «Assente»/.test(t)), texts.join("\n"));
 });
 
 test("un rilievo desktop ferma il touch: sei misure not_run, mai superate, stato partial", async () => {

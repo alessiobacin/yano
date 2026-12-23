@@ -87,7 +87,7 @@ export function targetOf(s) {
   if (s.kind === 'ssh') return `${s.user}@${s.host}:${s.port}`;
   if (s.kind === 'web' || s.kind === 'api') return s.origin;
   if (s.kind === 'db') return `${s.engine}://${s.host}:${s.port}/${s.database}`;
-  return '(custodito)';
+  return '(stored)';
 }
 
 // Fonde il patch con il segreto custodito (anche i campi annidati): è l'unico merge, usato sia
@@ -310,7 +310,7 @@ export async function check({ rev } = {}) {
     const served = body.rev ?? null;
     // Un processo vecchio risponde bene ma esegue il codice di prima: è un guasto per l'aggiornamento.
     if (!sameRev(served, rev ?? REV)) {
-      return { ok: false, stale: true, rev: served, detail: `gira ${shortRev(served)}, atteso ${shortRev(rev ?? REV)} (yano up)` };
+      return { ok: false, stale: true, rev: served, detail: `running ${shortRev(served)}, expected ${shortRev(rev ?? REV)} (yano up)` };
     }
     return { ok: body.ok === true, rev: served, detail: `${url()} · ${shortRev(served)} · ${(await list()).length} secrets` };
   } catch (e) {

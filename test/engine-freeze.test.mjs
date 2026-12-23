@@ -35,7 +35,7 @@ test("congelamento: un ruolo diverso da baseline non tocca i file congelati", ()
 
 test("congelamento: lo sblocco richiede un motivo", () => {
   const task = frozenTask();
-  assert.equal(engine.unfreeze(task, { by: "ale", why: "" }).error, "manca il motivo");
+  assert.equal(engine.unfreeze(task, { by: "ale", why: "" }).error, "the reason is missing");
   assert.equal(engine.unfreeze(task, { by: "ale", why: "x".repeat(200) }).error, "motivo troppo lungo (max 120)");
 });
 
@@ -54,5 +54,5 @@ test("congelamento: unfreeze azzera baseline/parity/frozen e rimette baseline in
 
 test("congelamento: nessun file congelato da sbloccare", () => {
   const task = mk();
-  assert.equal(engine.unfreeze(task, { by: "ale", why: "x" }).error, "nessun file congelato");
+  assert.equal(engine.unfreeze(task, { by: "ale", why: "x" }).error, "no frozen file");
 });

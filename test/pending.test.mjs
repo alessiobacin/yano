@@ -29,7 +29,7 @@ test("elenco vuoto: una riga sola, exit 0, nessun file scritto", () => {
   const before = walk(home);
   const data = collected(home);
   assert.deepEqual(data.waiting, []);
-  assert.deepEqual(pending.lines(data.waiting), ["niente in attesa: tutto va avanti da solo"]);
+  assert.deepEqual(pending.lines(data.waiting), ["nothing waiting: everything goes on by itself"]);
   assert.equal(pending.json(data.waiting, data.generatedAt).count, 0);
   assert.deepEqual(walk(home), before);
 });
@@ -157,12 +157,12 @@ test("approvazione e coda: approvazione ha approve/--no, coda ha queue start", (
 test("sovrapposizione: pending kind overlap produce voce overlap con approve/--no (t146 D1)", () => {
   const home = mkHome();
   const task = makeTask("t11", [{ id: "work", role: "dev", needs: [] }]);
-  task.pending = { kind: "overlap", by: "t1", paths: ["src/a.mjs"], label: "stessi file di t1: ok?", at: iso(4) };
+  task.pending = { kind: "overlap", by: "t1", paths: ["src/a.mjs"], label: "same files as t1: ok?", at: iso(4) };
   save(home, task);
   const w = one(home, "t11");
   assert.equal(w.kind, "overlap");
-  assert.equal(pending.KIND_LABEL.overlap, "sovrapposizione");
-  assert.match(w.why, /stessi file/);
+  assert.equal(pending.KIND_LABEL.overlap, "overlap");
+  assert.match(w.why, /same files/);
   assert.deepEqual(w.commands, ["yano approve t11", "yano approve t11 --no"]);
 });
 

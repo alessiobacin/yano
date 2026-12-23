@@ -80,9 +80,9 @@ const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH']);
 /** Rischio di una richiesta HTTP fatta dal broker. */
 export function classifyHttp(method, path) {
   const m = String(method ?? 'GET').toUpperCase();
-  if (m === 'DELETE') return { level: 'dangerous', why: 'cancella una risorsa' };
+  if (m === 'DELETE') return { level: 'dangerous', why: "deletes a resource" };
   if (WRITE_METHODS.has(m) && RISKY_PATH.test(String(path ?? ''))) {
-    return { level: 'dangerous', why: 'può pagare, cancellare o togliere accessi' };
+    return { level: 'dangerous', why: "can pay, delete or remove access" };
   }
   return { level: 'safe', why: '' };
 }
@@ -97,7 +97,7 @@ export function classifyDb(op, text) {
   if (op === 'query' || op === 'command') {
     return DB_WRITE.test(raw) ? { level: 'dangerous', why: 'scrive o cancella dati' } : { level: 'safe', why: '' };
   }
-  return { level: 'dangerous', why: 'operazione non riconosciuta' };
+  return { level: 'dangerous', why: "operation not recognised" };
 }
 
 const sortEntries = (o) => Object.entries(o ?? {}).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -128,9 +128,9 @@ export function dbReadOnly(body = {}) {
   if (body.op === 'find') return { ok: true, why: '' };
   if (body.op === 'query') {
     const sql = String(body.sql ?? '').trim();
-    if (!/^(select|show|explain|values|table|with)\b/i.test(sql)) return { ok: false, why: 'solo query di lettura' };
-    if (DB_WRITE.test(sql)) return { ok: false, why: 'la query scrive dati' };
-    if (/;\s*\S/.test(sql)) return { ok: false, why: 'una sola istruzione per richiesta' };
+    if (!/^(select|show|explain|values|table|with)\b/i.test(sql)) return { ok: false, why: "read queries only" };
+    if (DB_WRITE.test(sql)) return { ok: false, why: "the query writes data" };
+    if (/;\s*\S/.test(sql)) return { ok: false, why: "one statement per request" };
     return { ok: true, why: '' };
   }
   if (body.op === 'command') {
@@ -139,11 +139,11 @@ export function dbReadOnly(body = {}) {
     if (!names.length) return { ok: false, why: 'comando vuoto' };
     // il primo campo è il comando; gli altri sono le sue opzioni (pipeline, cursor, ...)
     const name = names[0].toLowerCase();
-    if (!MONGO_READ.has(name)) return { ok: false, why: `comando non di lettura: ${names[0]}` };
-    if (name === 'aggregate' && /\$(out|merge)\b/i.test(JSON.stringify(command))) return { ok: false, why: 'aggregazione che scrive' };
+    if (!MONGO_READ.has(name)) return { ok: false, why: `not a read command: ${names[0]}` };
+    if (name === 'aggregate' && /\$(out|merge)\b/i.test(JSON.stringify(command))) return { ok: false, why: "aggregation that writes" };
     return { ok: true, why: '' };
   }
-  return { ok: false, why: 'operazione non riconosciuta' };
+  return { ok: false, why: "operation not recognised" };
 }
 
 /** Chiave dell'approvazione: comando identico, su quel segreto. */

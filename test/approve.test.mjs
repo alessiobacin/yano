@@ -58,7 +58,7 @@ test('autorizzazione: solo il comando identico approvato passa, e il broker la r
   assert.doesNotMatch(fs.readFileSync(scripts[0], 'utf8'), /YANO_REMOTE|YANO_SSH_USERS/);
 
   const guard = (command, server = 'web1') => call({ op: 'guard', taskId: task.id, role: 'triage', server, command, why: 'cancella file' });
-  await assert.rejects(call({ op: 'approve', taskId: task.id }), /nulla da autorizzare/);
+  await assert.rejects(call({ op: 'approve', taskId: task.id }), /task[\s\S]*has nothing to authorize|a credential is missing:[\s\S]*\(there is nothing to authorize\)/);
   assert.deepEqual(await guard('comando A'), { allowed: false });
   const pending = (await call({ op: 'status', taskId: task.id })).pending;
   assert.equal(pending.label, '[web1] comando A');
@@ -73,7 +73,7 @@ test('autorizzazione: solo il comando identico approvato passa, e il broker la r
   assert.deepEqual(await guard('comando A'), { allowed: true, denied: false });
   assert.deepEqual(await guard('comando A', 'web2'), { allowed: false }, 'lo stesso comando su un altro server non è approvato');
   // Una richiesta diversa non sostituisce quella in attesa: prima si decide quella.
-  await assert.rejects(guard('comando A --altro'), /già una richiesta in attesa/);
+  await assert.rejects(guard('comando A --altro'), /a request is already waiting \(\[web2\] comando A\): solve it before asking for another/);
   assert.equal((await call({ op: 'status', taskId: task.id })).pending.label, '[web2] comando A');
   await call({ op: 'approve', taskId: task.id, ok: false, by: 'MCP monitor' });
   assert.deepEqual(await guard('comando A --altro'), { allowed: false });

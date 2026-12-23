@@ -183,7 +183,7 @@ test("daemon: stability blocca una normalize.drop invalida, senza far cadere il 
   });
   assert.ok(t, "stability non conclusa");
   assert.equal(t.steps.stability.status, "blocked");
-  assert.match(t.steps.stability.blockReason, /normalize.drop non valida/);
+  assert.match(t.steps.stability.blockReason, /invalid normalize.drop/);
 });
 
 test("daemon: stability rifiuta un percorso che esce dal progetto", async () => {

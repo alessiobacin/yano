@@ -105,7 +105,7 @@ async function usageCommand(args = []) {
   if (args.includes("--json")) { console.log(JSON.stringify({ limits: lim, findings: state.findings, roles: rows }, null, 2)); }
   else {
     console.log(`compaction threshold ${formatTokens(lim.threshold)} tokens · tasks considered: ${recent.length} (${args.includes("--all") ? "all" : "last " + days + " days"})`);
-    console.log("\nruolo          consegne  inferenze   letti/inferenza   cache   output");
+    console.log("\nrole       deliveries inferences    read/inference   cache   output");
     for (const r of rows) console.log(`${r.role.padEnd(14)} ${String(r.deliveries).padStart(8)} ${String(r.usage.inferences).padStart(10)} ${formatTokens(r.avgReadPerInference).padStart(16)} ${(Math.round(r.cacheRatio * 100) + "%").padStart(7)} ${formatTokens(r.usage.output).padStart(8)}`);
     console.log(state.findings.length ? `\nPROBLEMI APERTI (${state.findings.length}):` : "\nno open problem");
     for (const f of state.findings) console.log(`  [${f.severity}] ${f.text}`);
@@ -121,11 +121,11 @@ async function contextCommand(args = []) {
   const models = readModels(file);
   const compaction = compactionFor(models, threshold);
   const saved = path.join(HOME, "context.json");
-  console.log(`soglia di compattazione: ${threshold} token (YANO_CONTEXT_TOKENS)`);
+  console.log(`compaction threshold: ${threshold} tokens (YANO_CONTEXT_TOKENS)`);
   if (!models.length) console.log(`models: none in ${file} (llmProxy is not configured here)`);
   for (const m of models) {
     const override = compaction.modelOverrides?.[`llmproxy/${m.id}`];
-    console.log(`  ${m.id}  finestra ${m.contextWindow} → compatta sopra ${effectiveThreshold(m.contextWindow, override)}${override ? ` (reserveTokens ${override.reserveTokens})` : " (default di pi)"}`);
+    console.log(`  ${m.id}  window ${m.contextWindow} → compacts above ${effectiveThreshold(m.contextWindow, override)}${override ? ` (reserveTokens ${override.reserveTokens})` : " (pi default)"}`);
   }
   console.log("sessions: yano-<task>-<role>-<step>, one per step and the same one in correction rounds");
   if (probe) {
@@ -280,7 +280,7 @@ async function memoryCommand(...rest) {
     const saved = count("salvato");
     const pending = count("pending");
     const failed = count("failed");
-    console.log(`memoria: ${p.ok ? "attiva" : "ferma"} (${memory.baseUrl()})${p.ok ? "" : ` — ${p.detail}`}`);
+    console.log(`memory: ${p.ok ? "active" : "stopped"} (${memory.baseUrl()})${p.ok ? "" : ` — ${p.detail}`}`);
     console.log(`memories: ${rows.length}${rows.length ? "" : " (none written so far)"}`);
     for (const [name, n] of Object.entries(byNs).sort()) console.log(`  ${name}: ${n}`);
     console.log(`saved: ${saved} · waiting: ${pending} · failed: ${failed}`);
@@ -368,7 +368,7 @@ async function memoryCommand(...rest) {
   if (action === "stats") {
     const data = memory.stats(readTasks());
     if (json) return console.log(JSON.stringify(data, null, 2));
-    const line = (label, g) => `${label}: ${g.steps} passi, ${g.tokens} token medi, ${g.rounds} giri medi, ${g.chars} caratteri di memoria`;
+    const line = (label, g) => `${label}: ${g.steps} steps, ${g.tokens} average tokens, ${g.rounds} average rounds, ${g.chars} characters of memory`;
     console.log(line("with memory", data.on));
     console.log(line("without memory", data.off));
     console.log("comparison: two identical tasks, one started with YANO_MEMORY=off");
@@ -431,7 +431,7 @@ async function celerisCommand(...rest) {
     console.log(`Key: ${s.key ? "present" : "missing (CELERIS_API_KEY in ~/.yano/.env)"}`);
     console.log(`Project: ${s.project ? "enabled" : "off (only the yano repo, or: yano celeris allow <project>)"}`);
     console.log(`Mode: ${s.shadow ? "shadow (the engine decides, Celeris records)" : "live"}`);
-    for (const [use, u] of Object.entries(s.uses)) console.log(`  ${use.padEnd(8)} ${u.enabled ? "acceso" : "spento "} soglia ${u.threshold}`);
+    for (const [use, u] of Object.entries(s.uses)) console.log(`  ${use.padEnd(8)} ${u.enabled ? "on " : "off"} threshold ${u.threshold}`);
     console.log(`Today: ${s.today.calls} calls, ${s.today.inputTokens} tokens, ${s.today.usd.toFixed(6)} USD (cap ${s.caps.callsPerDay} calls / ${s.caps.inputTokensPerDay} tokens / ${s.caps.usdPerDay} USD)`);
     if (s.fallbacks.length) console.log(`Latest fallbacks: ${s.fallbacks.map((f) => `${f.use}:${f.fallback}`).join(", ")}`);
     return;
@@ -450,7 +450,7 @@ async function celerisCommand(...rest) {
     const r = celeris.activate(arg, { force });
     if (!r.ok) {
       process.exitCode = 1;
-      console.log(`${arg} resta spento: ${r.reasons.join("; ")}`);
+      console.log(`${arg} stays off: ${r.reasons.join("; ")}`);
       return;
     }
     console.log(`${arg}: on${r.forced ? " (forced below threshold, recorded in the log)" : ""}`);
@@ -458,7 +458,7 @@ async function celerisCommand(...rest) {
   }
   if (sub === "off") {
     celeris.deactivate(arg);
-    console.log(`${arg}: spento`);
+    console.log(`${arg}: off`);
     return;
   }
   if (sub === "allow") {
@@ -510,7 +510,7 @@ async function updateCommand(...rest) {
     await services();
     return;
   }
-  console.log(`aggiornamento di yano: ${s.phase}${s.reason ? ` — ${s.reason}` : ""}`);
+  console.log(`yano update: ${s.phase}${s.reason ? ` — ${s.reason}` : ""}`);
   if (s.taskId) console.log(`task that triggered it: ${s.taskId}`);
   if (s.commit) console.log(`commit da attivare: ${sha(s.commit)}${s.from ? ` (da ${sha(s.from)})` : ""}`);
   if (s.files?.length) console.log(`files that change the engine: ${s.files.join(", ")}`);
@@ -606,7 +606,7 @@ async function queueCommand(...rest) {
     const { max, items, update, blocked } = await engine({ op: "queue", action: "list" }, { print: false });
     console.log(`at most ${max} tasks at a time`);
     // Un aggiornamento in sospeso ferma la coda: la riga dice perché e cosa fare (v14, D2).
-    if (update) console.log(`aggiornamento di yano: ${update.phase}${update.reason ? ` — ${update.reason}` : ""} (yano update)`);
+    if (update) console.log(`yano update: ${update.phase}${update.reason ? ` — ${update.reason}` : ""} (yano update)`);
     // Coda ferma per un guasto d'ambiente: il motivo intero, multi-riga, e cosa succede (v27, E).
     if (blocked) {
       console.log(`queue stopped: ${blocked.reason}`);
@@ -616,7 +616,7 @@ async function queueCommand(...rest) {
     // Le concluse di solito non interessano: si nascondono e la riga finale dice quante sono e come vederle.
     const { lines, concluded } = queueFile.listing(items, { all });
     for (const line of lines) console.log(line);
-    if (!all && concluded) console.log(`${concluded} concluse: yano queue list --all`);
+    if (!all && concluded) console.log(`${concluded} done: yano queue list --all`);
     return;
   }
   if (action === "add") {
@@ -732,7 +732,7 @@ async function analystCommand(...rest) {
     const cfg = analyst.loadConfig();
     const next = analyst.nextAt(cfg);
     const spend = analyst.spendOf(cfg);
-    console.log(`analista: ${cfg.enabled ? "acceso" : "spento"}, alle ${cfg.at}${next ? ` — prossima: ${Date.parse(next) <= Date.now() ? "adesso" : when(next)}` : ""}`);
+    console.log(`analyst: ${cfg.enabled ? "on" : "off"}, at ${cfg.at}${next ? ` — next: ${Date.parse(next) <= Date.now() ? "now" : when(next)}` : ""}`);
     console.log(`today's spending: ${spend.input + spend.output} tokens (${spend.input} in / ${spend.output} out), cap ${cfg.caps.tokensPerDay}`);
     console.log(`last analysis: ${cfg.lastRun ? when(cfg.lastRun) : "never"}${cfg.lastDay ? ` (day ${cfg.lastDay})` : ""}`);
     const open = analyst.loadProposals().items.filter((i) => ["hypothesis", "running", "proposed", "accepted", "postponed"].includes(i.status));
@@ -778,7 +778,7 @@ async function analystCommand(...rest) {
   }
   if (action === "at") {
     const r = await engine({ op: "analyst", action: "at", value: more[0] }, { print: false });
-    console.log(`analisi alle ${r.at} — prossima: ${when(r.next)}`);
+    console.log(`analysis at ${r.at} — next: ${when(r.next)}`);
     return;
   }
   if (action === "on" || action === "off") {
@@ -825,8 +825,8 @@ async function modelCommand(sub, ...rest) {
     const { taskId, role, control, model } = parseModelTask(rest);
     const r = await engine({ op: "modelTask", taskId, ...(control !== undefined ? { model: control } : role ? { role, model } : {}) });
     if (r.changed?.length) console.log(`changed: ${r.changed.join(", ")} (this task only)`);
-    console.log(`task ${r.taskId} (${r.state}): chi ha lavorato ${r.authors.map((a) => `${a.model} [${a.steps.join(", ")}]`).join("; ") || "(nessuno)"}`);
-    for (const c of r.controls) console.log(`  ${c.role.padEnd(12)}${c.kind.padEnd(7)}${c.model ?? "(nessuno)"}  controlla ${c.checks.join(", ") || "(niente)"}${c.conflicts.length ? `  CONFLITTO: ${c.conflicts.join(", ")}` : ""}`);
+    console.log(`task ${r.taskId} (${r.state}): who worked ${r.authors.map((a) => `${a.model} [${a.steps.join(", ")}]`).join("; ") || "(none)"}`);
+    for (const c of r.controls) console.log(`  ${c.role.padEnd(12)}${c.kind.padEnd(7)}${c.model ?? "(none)"}  checks ${c.checks.join(", ") || "(nothing)"}${c.conflicts.length ? `  CONFLITTO: ${c.conflicts.join(", ")}` : ""}`);
     console.log(`independent: ${r.independent ? "yes" : "no"}`);
     console.log(`candidates: ${r.candidates.map((c) => `${c.model} (${c.per.join(", ")})`).join("; ") || "(none)"}`);
     if (r.restart?.length) console.log(`al prossimo dispatch: ${r.restart.map((x) => `${x.role} su ${x.step}`).join(", ")} — poi yano retry ${r.taskId}`);
@@ -838,7 +838,7 @@ async function modelCommand(sub, ...rest) {
   if (active && active.base === levelsHash()) console.log(`  FALLBACK ACTIVE since ${active.since}: ${active.swaps.map((x) => `${x.level} ${x.from} → ${x.to}`).join("; ")} (it goes back by itself when the models answer)`);
   console.log(`  ${"orchestrator".padEnd(13)}${levels.orchestrator}`);
   console.log(`  ${"manager".padEnd(13)}${levels.manager}`);
-  console.log(`  ${"workers".padEnd(13)}${levels.workers[0] ?? "-"} (controllori), ${levels.workers.slice(1).join(", ") || "-"} (autori)`);
+  console.log(`  ${"workers".padEnd(13)}${levels.workers[0] ?? "-"} (reviewers), ${levels.workers.slice(1).join(", ") || "-"} (authors)`);
   console.log(`  ${"advisor".padEnd(13)}${levels.advisor}`);
   for (const t of listTeams()) {
     console.log(`team ${t.name}:`);
@@ -856,7 +856,7 @@ async function modelCommand(sub, ...rest) {
         const declared = t.agents[role] ?? {};
         resolved.set(role, [a.model, declared.model ? "esplicito" : declared.level ?? (role === playbook.escalateTo ? "manager" : "worker")]);
       }
-      resolved.set("advisor", [view.advisor?.model ?? "(spento)", t.advisor?.model ? "esplicito" : "livello"]);
+      resolved.set("advisor", [view.advisor?.model ?? "(off)", t.advisor?.model ? "explicit" : "level"]);
     }
     for (const [role, [model, how]] of resolved) console.log(`  ${role.padEnd(13)}${how.padEnd(10)}${model}`);
     for (const e of teamRuleErrors(t)) console.log(`  ATTENZIONE ${e}`);
@@ -873,7 +873,7 @@ async function askVariables(name) {
   console.log(`    Variabili di ${name} (Invio = salta; restano in ${env.file}):`);
   for (const v of missing) {
     const secret = v.secret ?? /KEY|TOKEN|SECRET|PASS|PWD/.test(v.name);
-    const answer = await ask(`    ${v.name}${v.required ? " (necessaria)" : ""}${v.description ? ` — ${v.description}` : ""}${v.example ? ` es. ${v.example}` : ""}: `, { secret });
+    const answer = await ask(`    ${v.name}${v.required ? " (required)" : ""}${v.description ? ` — ${v.description}` : ""}${v.example ? ` e.g. ${v.example}` : ""}: `, { secret });
     if (answer) env.set(v.name, answer);
     else if (v.required) console.log(`    missing ${v.name}: yano env set ${v.name}`);
   }
@@ -883,7 +883,7 @@ async function teamCommand(sub, ...rest) {
   const lastSource = fs.existsSync(sourcesFile) ? readJson(sourcesFile).last : undefined;
   const where = (name) => (teamDir(name).startsWith(OUTSIDE_TEAMS + path.sep) ? "~/yano-work/teams" : "repo");
   if (!sub) {
-    for (const t of listTeams()) console.log(`${t.name.padEnd(32)} ${Object.keys(t.agents).length} agenti${t.onDemand ? ", su richiesta" : ""}${t.origin ? ", importato" : ""} — ${where(t.name)}\n    playbook: ${(t.playbooks ?? [t.playbook]).join(", ")}`);
+    for (const t of listTeams()) console.log(`${t.name.padEnd(32)} ${Object.keys(t.agents).length} agents${t.onDemand ? ", on demand" : ""}${t.origin ? ", imported" : ""} — ${where(t.name)}\n    playbook: ${(t.playbooks ?? [t.playbook]).join(", ")}`);
     return;
   }
   if (sub === "pack") {
@@ -976,7 +976,7 @@ async function teamCommand(sub, ...rest) {
           if (!/^[ys]/i.test(await ask("Install it? [y/N] "))) throw new Error("cancelled");
         }
         const r = teams.importTeam(p, { as, outside });
-        console.log(`${r.name}: importato (${r.agents.length} agenti, ${r.playbooks.length} playbook)`);
+        console.log(`${r.name}: imported (${r.agents.length} agents, ${r.playbooks.length} playbooks)`);
         for (const n of r.notes) console.log(`    ${n}`);
         if (p.kind !== "paperclip") await askVariables(r.name);
         if (build) {
@@ -1130,7 +1130,10 @@ function flags(list) {
 }
 
 function cron(sub = "list", id, ...rest) {
-  if (sub === "list") {
+  if (sub === "--json") return cron("list", "--json");
+  if (sub === "list" && [id, ...rest].includes("--json")) {
+    console.log(JSON.stringify(recurring.list().map((r) => ({ ...r, next: recurring.nextRun(r)?.toISOString() ?? null }))));
+  } else if (sub === "list") {
     const items = recurring.list();
     console.log(items.length ? items.map(recurring.describe).join("\n") : 'no recurring request (yano cron add "09:00" "…")');
   } else if (sub === "add") {
@@ -1142,7 +1145,7 @@ function cron(sub = "list", id, ...rest) {
     console.log(recurring.describe(recurring.edit(id, change)));
   } else if (sub === "rm") {
     recurring.remove(id);
-    console.log(`${id} eliminata`);
+    console.log(`${id} deleted`);
   } else if (sub === "run") {
     recurring.runNow(id);
     console.log(enginePid() ? `${id}: parte entro pochi secondi` : `${id}: it will start when yano is running`);
@@ -1476,10 +1479,10 @@ async function vaultCommand(sub, ...rest) {
     const running = vault.pid();
     console.log(`vault: ${vault.initialized() ? vault.home : "not initialized (yano vault init)"}`);
     console.log(`secrets broker: ${running ? `running (pid ${running}) on ${vault.url()}` : "stopped (yano up)"}`);
-    console.log(`permessi: ${path.join(vault.dir, "policy.json")}`);
+    console.log(`permissions: ${path.join(vault.dir, "policy.json")}`);
     if (!vault.initialized()) return;
     const policy = vault.loadPolicy(vault.dir);
-    for (const warning of vault.legacyWarnings(policy)) console.log(`  attenzione: ${warning}`);
+    for (const warning of vault.legacyWarnings(policy)) console.log(`  warning: ${warning}`);
     for (const [agent, rules] of Object.entries(policy.agents)) console.log(`  ${agent.padEnd(24)} secrets: ${rules.secrets.join(", ") || "-"}${rules.web ? " · web login" : ""}`);
     if (policy.orchestrator) console.log(`  ${"orchestrator".padEnd(24)} secrets: ${policy.orchestrator.secrets.join(", ") || "-"} (no web)`);
     return;
@@ -1508,7 +1511,7 @@ async function vaultCommand(sub, ...rest) {
     if (!name) throw new Error("usage: yano vault import-env <NAME>");
     const use = useFromFlags(secretFlags(args));
     const r = vault.importEnv(name, use ? { use } : {});
-    console.log(`${name} spostata in cassaforte (generic). Agenti: ${r.mode ?? "no"}`);
+    console.log(`${name} moved into the vault (generic). Agents: ${r.mode ?? "no"}`);
     return;
   }
   if (sub === "list") {
@@ -1654,7 +1657,7 @@ async function vaultCommand(sub, ...rest) {
   }
   if (sub === "audit") {
     const entries = vault.readLog(Number(rest[0]) || 20);
-    console.log(entries.length ? entries.map((e) => JSON.stringify(e)).join("\n") : "registro vuoto");
+    console.log(entries.length ? entries.map((e) => JSON.stringify(e)).join("\n") : "empty log");
     return;
   }
   throw new Error("usage: yano vault [init|status|add|use|import-env|list|edit|rm|allow|deny|web|token|hostkey|audit]");
@@ -1955,7 +1958,7 @@ function scanCommand(...rest) {
   const result = scan(dir, tools ? { tools } : {});
   const files = writeScan(path.join(dir, ".yano", "scan"), result);
   if (json) process.stdout.write(JSON.stringify(result.report, null, 2) + "\n");
-  else console.log(`${result.summary}\nRapporto: ${path.relative(process.cwd(), files.report)}`);
+  else console.log(`${result.summary}\nReport: ${path.relative(process.cwd(), files.report)}`);
   const { report } = result;
   const broken = report.errors.length || report.tools.some((t) => t.status === "missing" || t.status === "failed");
   process.exitCode = report.clean ? 0 : broken ? 2 : 1;
@@ -2033,7 +2036,7 @@ try {
     process.exitCode = spawnSync(process.execPath, [path.join(ROOT, "bin", "install.mjs"), cmd, ...args], { stdio: "inherit" }).status ?? 1;
   }
   else if (cmd === "health" || cmd === "doctor") process.exitCode = (await check()).every((c) => c.ok) ? 0 : 1;
-  else if (cmd === "logs") process.stdout.write(fs.readFileSync(logFile, "utf8").split("\n").slice(-60).join("\n"));
+  else if (cmd === "logs") { if (!fs.existsSync(logFile)) console.log("no log yet (yano up starts the engine)"); else process.stdout.write(fs.readFileSync(logFile, "utf8").split("\n").slice(-60).join("\n")); }
   else if (cmd === "demo") demo(a);
   else if (cmd === "cli") cli(...args);
   else if (cmd === "model") await modelCommand(...args);

@@ -66,8 +66,8 @@ test("due 503: errore vero con codice, uscita, tentativi e durata; mai l'avviso"
   const f = fakePi(`echo '${warn}' >&2\necho '${failure('503 {"error":{"code":"OVERLOADED"}}')}'`);
   const err = await askAdvisor({ model: "group:forte", text: "t", command: f.pi, retryDelayMs: 10 }).then(() => assert.fail("doveva fallire"), (e) => e.message);
   assert.match(err, /503/);
-  assert.match(err, /uscita 0/);
-  assert.match(err, /2 tentativi/);
+  assert.match(err, /503 \{"error":\{"code":"OVERLOADED"\}\} \(exit 0, 2 attempts, \d+,\d s\)/);
+  assert.match(err, /503 \{"error":\{"code":"OVERLOADED"\}\} \(exit 0, 2 attempts, \d+,\d s\)/);
   assert.match(err, /, \d+,\d s\)$/);
   assert.doesNotMatch(err, /Warning: Model/);
   assert.equal(f.attempts(), 2);
@@ -78,7 +78,7 @@ test("404 UNKNOWN_MODEL_GROUP non è temporaneo: un tentativo, nessuna attesa", 
   const start = Date.now();
   const err = await askAdvisor({ model: "group:forte", text: "t", command: f.pi }).then(() => assert.fail("doveva fallire"), (e) => e.message);
   assert.match(err, /UNKNOWN_MODEL_GROUP/);
-  assert.match(err, /1 tentativo,/);
+  assert.match(err, /404 \{"error":\{"code":"UNKNOWN_MODEL_GROUP"\}\} \(exit 0, 1 attempt, \d+,\d s\)/);
   assert.doesNotMatch(err, /Warning: Model/);
   assert.equal(f.attempts(), 1);
   assert.ok(Date.now() - start < 1400, "nessuna attesa fra i tentativi");
@@ -90,7 +90,7 @@ test("processo ucciso dal limite di tempo: segnale, secondo tentativo e motivo v
   // quindi 200 ms uccideva il primo tentativo prima del conteggio. Non è semantica retry:
   // il timeout resta stretto rispetto a `sleep 5`.
   const err = await askAdvisor({ model: "group:forte", text: "t", command: f.pi, timeoutMs: 2000, retryDelayMs: 10 }).then(() => assert.fail("doveva fallire"), (e) => e.message);
-  assert.match(err, /nessuna risposta \(uscita segnale SIGTERM, 2 tentativi, \d+,\d s\)/);
+  assert.match(err, /no answer \(exit signal SIGTERM, 2 attempts, \d+,\d s\)/);
   assert.doesNotMatch(err, /Warning: Model/);
   assert.equal(f.attempts(), 2);
 });
@@ -98,6 +98,6 @@ test("processo ucciso dal limite di tempo: segnale, secondo tentativo e motivo v
 test("solo l'avviso su stderr e nessuna risposta: il motivo è 'nessuna risposta', non l'avviso", async () => {
   const f = fakePi(`echo '${warn}' >&2`);
   const err = await askAdvisor({ model: "group:forte", text: "t", command: f.pi, retryDelayMs: 10 }).then(() => assert.fail("doveva fallire"), (e) => e.message);
-  assert.match(err, /^nessuna risposta \(uscita 0, 2 tentativi, \d+,\d s\)$/);
+  assert.match(err, /^no answer \(exit 0, 2 attempts, \d+,\d s\)$/);
   assert.doesNotMatch(err, /Warning: Model/);
 });

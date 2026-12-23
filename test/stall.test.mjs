@@ -110,7 +110,7 @@ test("agente fermo con incarico aperto: richiamato e poi bloccato con la diagnos
   await daemon.guard();
   const status = await call({ op: "status", taskId: task.id });
   assert.deepEqual(status.blocked, ["plan"]);
-  assert.match(status.blockReasons.plan, /fermo.*ultimo strumento: bash npm test.*ultimo errore: timeout/);
+  assert.match(status.blockReasons.plan, /last tool: bash npm test.*last error: timeout/);
   assert.equal(alerts.length, 1);
 
   // Consulenze: concesse a chi esegue, con un tetto per passo, e registrate.
@@ -124,7 +124,7 @@ test("agente fermo con incarico aperto: richiamato e poi bloccato con la diagnos
   await call({ op: "consulted", taskId: task.id, consultId: grant.consultId, ok: true, model: "forte", usage: { input: 1, output: 1 } });
   assert.deepEqual(t.steps.plan.advisorModels, ["forte"]);
   await ask();
-  assert.match((await ask()).why, /2 consulenze/);
+  assert.match((await ask()).why, /2 consultations/);
   // Tempo scaduto: il motore chiede la consulenza da solo (v35: oltre 2× il limite del passo).
   got.length = 0;
   t.consults = [];
@@ -133,7 +133,7 @@ test("agente fermo con incarico aperto: richiamato e poi bloccato con la diagnos
   await wait();
   await daemon.guard();
   await wait();
-  assert.ok(got.some((m) => m.type === "advise" && /limite 10/.test(m.reason)));
+  assert.ok(got.some((m) => m.type === "advise" && /limit 10/.test(m.reason)));
 
   await h.close();
 });
@@ -158,7 +158,7 @@ test("comando appeso: prima si chiude, l'advisor non si consulta; a passo finito
   assert.ok(unstick, "il motore interrompe il comando");
   assert.equal(unstick.toolCallId, "call_1");
   assert.match(unstick.reason, /appeso da 10 min/);
-  assert.match(unstick.text, /timeout esplicito|a pezzi/);
+  assert.match(unstick.text, /The command has been hanging for[\s\S]*min: it was interrupted\. Run it again in pieces, with an explicit timeout, or in the background\./);
   assert.ok(!got.some((m) => m.type === "advise"), "niente consulenza finché il comando è appeso");
 
   // L'agente riparte: il comando non c'è più, la consulenza torna come in v3.
@@ -167,7 +167,7 @@ test("comando appeso: prima si chiude, l'advisor non si consulta; a passo finito
   await wait();
   await daemon.guard();
   await wait();
-  assert.ok(got.some((m) => m.type === "advise" && /limite 10/.test(m.reason)));
+  assert.ok(got.some((m) => m.type === "advise" && /limit 10/.test(m.reason)));
 
   // Riavvio dell'agente: pulizia prima di riaprire la tab.
   cleaned.length = 0;
@@ -200,13 +200,13 @@ test("una consulenza fallita non consuma il tetto, non lascia lezioni e si legge
   t.advisor.maxPerStep = 1;
   const open = await ask();
   assert.ok(open.allowed);
-  assert.match((await ask()).why, /finite le 1 consulenze di questo passo/);
+  assert.match((await ask()).why, /the 1 consultations of this step are used up/);
   // Fallita: libera il posto subito, e non aggiunge modelli né lezioni in memoria.
   await fail(open.consultId);
   assert.deepEqual(t.steps.plan.advisorModels, [], "una fallita non aggiunge il modello al passo");
   assert.deepEqual(t.memory.written, []);
   assert.deepEqual(t.memory.queue, [], "una fallita non accoda lezioni");
-  assert.match(t.log.at(-1).text, /^advisor non disponibile: 503 .*\(uscita 0, 2 tentativi, 3,0 s\)$/);
+  assert.match(t.log.at(-1).text, /^advisor not available: 503 .*\(uscita 0, 2 tentativi, 3,0 s\)$/);
   assert.match(h.alerts.at(-1), /advisor non risponde: 503/);
   const again = await ask();
   assert.ok(again.allowed, "una fallita non consuma il tetto del passo");
@@ -294,7 +294,7 @@ test("tempo del passo: una consulenza sola, oltre 2× il limite, anche con un in
   a.since = minutesAgo(25);
   await workTick(h);
   assert.equal(advises(h).length, 1, "oltre 2× il limite si consulta");
-  assert.match(advises(h)[0].reason, /passo al lavoro da 2[0-9] min, limite 10/);
+  assert.match(advises(h)[0].reason, /time: step at work for 25 min, limit 10/);
   assert.equal(task.steps.plan.timeConsulted, true, "il passo ricorda di averlo fatto");
 
   // Tick successivi sopra soglia: nessuna seconda consulenza.
@@ -430,7 +430,7 @@ test("consulenza fallita (429): l'agente prosegue, il tetto non si consuma, nien
   task.advisorDown.at = new Date(minutesAgo(11)).toISOString();
   await workTick(h);
   assert.equal(advises(h).length, 1, "dopo il cooldown si ritenta");
-  assert.match(advises(h)[0].reason, /limite 10/);
+  assert.match(advises(h)[0].reason, /limit 10/);
 });
 
 test("il fallimento di un'altra consulenza non riabilita quella temporale", { timeout: 30_000 }, async (t) => {
@@ -478,7 +478,7 @@ test("il fallimento di un'altra consulenza non riabilita quella temporale", { ti
   a.since = minutesAgo(61);
   await workTick(h);
   assert.equal(advises(h).length, 1, "il passo backend ha un limite suo (30) e il suo «una volta»");
-  assert.match(advises(h)[0].reason, /limite 30/);
+  assert.match(advises(h)[0].reason, /limit 30/);
   const backendAsk = await consult(advises(h)[0].reason);
   assert.equal(task.consults.at(-1).origin, "time");
   await fail429(backendAsk.consultId);

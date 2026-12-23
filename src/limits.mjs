@@ -11,9 +11,9 @@ export const OVERLAP_POLICIES = ["wait", "start-and-review", "ask"];
 export const PARALLEL_RANGES = { maxParallelGlobal: [1, 32], maxParallelSameProject: [1, 32], maxParallelOverlapping: [1, 8] };
 export const DEFAULT_PARALLEL = { maxParallelGlobal: 8, maxParallelSameProject: 4, maxParallelOverlapping: 1, overlapPolicy: "wait" };
 const PARALLEL_POLICY_DESCRIPTIONS = {
-  wait: "il secondo task che tocca gli stessi file resta fermo finché gli anteriori non finiscono",
-  "start-and-review": "i task che toccano gli stessi file partono insieme; al merge il secondo ribasa sul primo e il revisore vede il conflitto",
-  ask: "il secondo task si ferma e chiede il tuo ok (yano approve <task>) prima di partire",
+  wait: "the second task touching the same files holds until the earlier ones finish",
+  "start-and-review": "tasks touching the same files start together; at merge the second rebases on the first and the reviewer sees the conflict",
+  ask: "the second task stops and asks for your ok (yano approve <task>) before starting",
 };
 const FIELD_KEYS = ["description", "unit", "effect", "env", "default", "levels", "roles", "rounds", "teams"];
 const LEVELS = ["L0", "L1", "L2", "L3"];

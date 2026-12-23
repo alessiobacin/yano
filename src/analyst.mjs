@@ -245,11 +245,11 @@ export function applyAnswer(reg, { id, action, note = "" }, now = new Date()) {
   // Le novità non sono proposte: non si accettano e non diventano voci di coda (prove prima di proporre).
   if (action === "accept" && item.kind === "news") throw new Error("a novelty is not a proposal that can be accepted");
   if (action === "accept") {
-    if (!["proposed", "postponed", "hypothesis"].includes(item.status)) throw new Error(`la proposta ${id} è già ${STATUS_IT[item.status] ?? item.status}`);
+    if (!["proposed", "postponed", "hypothesis"].includes(item.status)) throw new Error(`proposal ${id} is already ${item.status}`);
     item.needsApproval = []; // il tuo ok è l'unico modo per proseguire
     transition(item, "accepted");
   } else if (action === "reject" || action === "postpone") {
-    if (!["proposed", "postponed"].includes(item.status)) throw new Error(`la proposta ${id} è già ${STATUS_IT[item.status] ?? item.status}`);
+    if (!["proposed", "postponed"].includes(item.status)) throw new Error(`proposal ${id} is already ${item.status}`);
     transition(item, action === "reject" ? "rejected" : "postponed");
   } else throw new Error(`unknown action: ${action}`);
   item.answer = { action, note, at: now.toISOString() };

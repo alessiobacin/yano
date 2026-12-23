@@ -95,7 +95,7 @@ test("okReview: solo un task da verificare si conferma, e si chiude una volta so
   assert.ok(t.approved.at);
   assert.deepEqual(r.effects.map((e) => [e.type, e.event]), [["notify", "task_done"]]);
   assert.equal(engine.okReview(t, { by: "Maria" }).ok, false, "ripetuto: errore");
-  assert.match(engine.okReview(t, { by: "Maria" }).error, /non è da verificare/);
+  assert.match(engine.okReview(t, { by: "Maria" }).error, /task[\s\S]*is not waiting for your check \(status:|task[\s\S]*is not waiting for your check/);
 });
 
 test("suspendReview: sospende solo alla scadenza, non prima, e una volta sola", () => {
@@ -129,7 +129,7 @@ test("resumeCheck: ruoli ammessi dal playbook, non i passi di controllo", () => 
   assert.deepEqual(engine.resumeCheck(t, { roles: ["backend"] }).steps, ["backend"]);
   const bad = engine.resumeCheck(t, { roles: ["qa"] });
   assert.equal(bad.ok, false);
-  assert.equal(bad.error, "ruolo sconosciuto: qa (ammessi: backend, frontend)");
+  assert.equal(bad.error, "unknown role: qa (allowed: backend, frontend)");
   assert.ok(engine.resumeCheck(t, { roles: ["frontend"] }).ok);
 });
 

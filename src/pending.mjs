@@ -9,14 +9,14 @@ import { addUsage, emptyUsage, managerUse } from "./usage.mjs";
 const ORDER = ["review", "approval", "overlap", "scan", "credentials", "question", "blocked", "queue"];
 const CLOSED = new Set(["review_pending", "done", "cancelled"]);
 export const KIND_LABEL = {
-  approval: "autorizzazione",
-  credentials: "credenziali",
-  scan: "scansione",
-  question: "domanda",
-  blocked: "bloccato",
-  review: "verifica",
-  queue: "coda",
-  overlap: "sovrapposizione",
+  approval: "approval",
+  credentials: "credentials",
+  scan: "scan",
+  question: "question",
+  blocked: "blocked",
+  review: "review",
+  queue: "queue",
+  overlap: "overlap",
 };
 
 /** L'ultima voce di history per un passo, di qualunque tipo: un tipo nuovo non fa sparire un'attesa. */
@@ -179,7 +179,7 @@ export function collect({ home = HOME, redact = diaryRedact } = {}) {
   return { version: 1, generatedAt, tasks, queue, waiting: sortWaiting(waiting), totals };
 }
 
-const EMPTY = "niente in attesa: tutto va avanti da solo";
+const EMPTY = "nothing waiting: everything goes on by itself";
 
 /** Righe per il terminale: id, tipo, titolo · progetto · motivo, poi il comando. */
 export function lines(waiting) {

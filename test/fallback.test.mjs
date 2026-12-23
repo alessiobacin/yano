@@ -47,7 +47,7 @@ test("risponde un solo modello: lo usa per tutto, senza advisor, e lo dice", () 
   assert.deepEqual(r.levels.workers, [K, K]);
   assert.equal(r.levels.advisor, null);
   assert.match(modeText(r), /un solo modello/);
-  assert.match(effectiveLevels(declared, () => false, rules).error, /nessun modello dei livelli risponde/);
+  assert.match(effectiveLevels(declared, () => false, rules).error, /no model of the levels answers/);
 });
 
 test("la riserva dichiarata copre un modello giù", () => {

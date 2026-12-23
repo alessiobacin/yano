@@ -114,12 +114,12 @@ test("JSON rotto e schema non valido: errori chiari, niente ripiego", () => {
 
   const extraTop = { ...structuredClone(template), extra: true };
   writeActive(extraTop);
-  assert.throws(() => limitsConfig(), /chiave sconosciuta|sconosciut/i);
+  assert.throws(() => limitsConfig(), /unknown/i);
 
   const extraField = structuredClone(template);
   extraField.fields.altraSoglia = structuredClone(template.fields.contextTokens);
   writeActive(extraField);
-  assert.throws(() => limitsConfig(), /sconosciut/i);
+  assert.throws(() => limitsConfig(), /unknown/i);
 
   const missingField = structuredClone(template);
   delete missingField.fields.taskTokens;
@@ -129,7 +129,7 @@ test("JSON rotto e schema non valido: errori chiari, niente ripiego", () => {
   const extraMeta = structuredClone(template);
   extraMeta.fields.contextTokens.boh = 1;
   writeActive(extraMeta);
-  assert.throws(() => limitsConfig(), /chiave sconosciuta/i);
+  assert.throws(() => limitsConfig(), /unknown key/i);
 
   const badValue = structuredClone(template);
   badValue.fields.contextTokens.levels.L1 = 0;
@@ -195,8 +195,8 @@ test("envOverride: solo interi decimali positivi e sicuri, assente o invalido no
   }
   assert.equal(envOverride("stepTokens", { env: {}, config: cfg }), null);
   assert.equal(envOverride("planInferences", { env: { ALTRA: "99" }, config: cfg }), null);
-  assert.throws(() => envOverride("boh", { env: {}, config: cfg }), /sconosciut|non noto/i);
-  assert.throws(() => envOverride("stepTokens", { env: {}, config: cfg, file: "/tmp/x" }), /opzione|sconosciut/i);
+  assert.throws(() => envOverride("boh", { env: {}, config: cfg }), /unknown/i);
+  assert.throws(() => envOverride("stepTokens", { env: {}, config: cfg, file: "/tmp/x" }), /option|unknown/i);
 });
 
 test("setLimit: livello, round, ruolo e team, conservando schema e altri campi", () => {
@@ -239,19 +239,19 @@ test("setLimit: livello, round, ruolo e team, conservando schema e altri campi",
 test("setLimit rifiuta input non validi prima di qualunque I/O", () => {
   const home = freshHome();
   const oops = (fn, re) => assert.throws(fn, re);
-  oops(() => setLimit("boh", 10, { level: "L1" }), /sconosciut|non noto/i);
-  oops(() => setLimit("stepTokens", 10, { level: "L9" }), /livello/i);
+  oops(() => setLimit("boh", 10, { level: "L1" }), /unknown/i);
+  oops(() => setLimit("stepTokens", 10, { level: "L9" }), /option|object/i);
   oops(() => setLimit("stepTokens", 10, { round: 4 }), /round/i);
   oops(() => setLimit("stepTokens", 10, { level: "L1", round: 1 }), /incompatibil/i);
   oops(() => setLimit("stepTokens", 10, { level: "L1", role: "researcher", team: "beta" }), /incompatibil/i);
   oops(() => setLimit("stepTokens", 10, {}), /livello|round/i);
-  oops(() => setLimit("stepTokens", 10, { level: "L1", file: "/tmp/altro.json" }), /opzione|sconosciut/i);
-  oops(() => setLimit("stepTokens", 10, { level: "L1", home: "/tmp" }), /opzione|sconosciut/i);
-  oops(() => setLimit("stepTokens", 10, { level: "L1", path: "/tmp/x.json" }), /opzione|sconosciut/i);
+  oops(() => setLimit("stepTokens", 10, { level: "L1", file: "/tmp/altro.json" }), /option|unknown/i);
+  oops(() => setLimit("stepTokens", 10, { level: "L1", home: "/tmp" }), /option|unknown/i);
+  oops(() => setLimit("stepTokens", 10, { level: "L1", path: "/tmp/x.json" }), /option|unknown/i);
   for (const bad of [0, -1, 1.5, NaN, Infinity, "5", null, undefined, Number.MAX_SAFE_INTEGER + 2]) {
     oops(() => setLimit("stepTokens", bad, { level: "L1" }), /intero|valore/i);
   }
-  oops(() => setLimit("stepTokens", 10, null), /opzioni|oggetto/i);
+  oops(() => setLimit("stepTokens", 10, null), /level/i);
   oops(() => setLimit("stepTokens", 10, { level: "L1", role: "../x" }), /ruolo|identificatore/i);
   oops(() => setLimit("stepTokens", 10, { level: "L1", team: "a/b" }), /team|identificatore/i);
   assert.equal(fs.existsSync(home), false, "nessuna directory creata dagli input rifiutati");
@@ -276,12 +276,12 @@ test("livelli duplicati: default sul primo livello, setLimit sincronizza solo qu
 test("effectiveLimits: opzioni sconosciute, selettori non validi e config malformata rifiutati", () => {
   freshHome();
   limitsConfig();
-  assert.throws(() => effectiveLimits({ level: "L1", file: "/tmp/x" }), /opzione|sconosciut/i);
-  assert.throws(() => effectiveLimits({ level: "L9" }), /livello/i);
+  assert.throws(() => effectiveLimits({ level: "L1", file: "/tmp/x" }), /option|unknown/i);
+  assert.throws(() => effectiveLimits({ level: "L9" }), /level/i);
   assert.throws(() => effectiveLimits({ round: 9 }), /round/i);
   assert.throws(() => effectiveLimits({ level: "L1", role: "a/b" }), /ruolo|identificatore/i);
   assert.throws(() => effectiveLimits({ level: "L1", team: "__proto__" }), /team|identificatore/i);
-  assert.throws(() => effectiveLimits({ level: "L1", config: { version: 1, fields: {} } }), /manca|sconosciut|soglia|campo/i);
+  assert.throws(() => effectiveLimits({ level: "L1", config: { version: 1, fields: {} } }), /missing|unknown|threshold|field/i);
 });
 
 test("parallelo: template con descrizione per campo, politica di default wait e limiti effettivi", () => {
@@ -313,8 +313,8 @@ test("parallelo: setParallelLimit scrive sul file attivo, range per campo (globa
   setParallelLimit("overlapPolicy", "ask");
   assert.equal(parallelLimits().overlapPolicy, "ask");
   assert.equal(limitsConfig().parallel.overlapPolicy.default, "ask");
-  for (const bad of [0, 33, 2.5, "3"]) assert.throws(() => setParallelLimit("maxParallelGlobal", bad), /1 e 32|intero/i);
-  for (const bad of [0, 9, 2.5]) assert.throws(() => setParallelLimit("maxParallelOverlapping", bad), /1 e 8|intero/i);
+  for (const bad of [0, 33, 2.5, "3"]) assert.throws(() => setParallelLimit("maxParallelGlobal", bad), /1 and 32|integer/i);
+  for (const bad of [0, 9, 2.5]) assert.throws(() => setParallelLimit("maxParallelOverlapping", bad), /1 and 8|integer/i);
   // t165: env fuori scala parallela clampato entro PARALLEL_RANGES, non accettato tal quale; env Override segue stessa strada.
   assert.equal(parallelLimits({ env: { YANO_MAX_PARALLEL_GLOBAL: "999999" } }).maxParallelGlobal, 32, "env global fuori scala clamp 32");
   assert.equal(parallelLimits({ env: { YANO_MAX_PARALLEL_SAME_PROJECT: "999" } }).maxParallelSameProject, 32, "env same fuori scala clamp 32");

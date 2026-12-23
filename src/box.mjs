@@ -21,7 +21,7 @@ import { neutralGitEnv } from "./git.mjs";
 export const AGENTS_MAX = 16;
 export const agentSlots = (team) => Object.keys(loadTeam(team).agents ?? {}).sort();
 export const slotUid = (slot) => {
-  if (slot < 0 || slot >= AGENTS_MAX) throw new Error(`l'immagine prevede al massimo ${AGENTS_MAX} agenti per team (un utente per agente): questo è lo slot ${slot + 1}`);
+  if (slot < 0 || slot >= AGENTS_MAX) throw new Error(`the image allows at most ${AGENTS_MAX} agents per team (one user per agent): this is slot ${slot + 1}`);
   return 2001 + slot;
 };
 export const agentUid = (team, role) => {
@@ -102,14 +102,14 @@ export async function buildImage(team, { log = console.log } = {}) {
   if (await hasImage(team)) return tag;
   const base = baseTag();
   if ((await tryDocker(["image", "inspect", base])).status !== 0) {
-    log(`costruisco l'immagine comune ${base} (la prima volta richiede qualche minuto)`);
-    if ((await run("docker", buildArgs(base, ENGINE_ROOT, ["yano-base:latest"]), { stdio: "inherit" })).status !== 0) throw new Error("immagine comune yano-base non costruita");
+    log(`building the common image ${base} (the first time takes a few minutes)`);
+    if ((await run("docker", buildArgs(base, ENGINE_ROOT, ["yano-base:latest"]), { stdio: "inherit" })).status !== 0) throw new Error("common image yano-base not built");
   }
   log(`costruisco l'immagine ${tag}`);
   const { context, dockerfile, cleanup } = buildContext(team);
   try {
     const r = await run("docker", ["build", "-f", dockerfile, "-t", tag, "--build-arg", `TEAM=${path.basename(teamDir(team))}`, "--build-arg", `YANO_BASE=${base}`, context], { stdio: "inherit" });
-    if (r.status !== 0) throw new Error(`immagine del team ${team} non costruita`);
+    if (r.status !== 0) throw new Error(`image of team ${team} not built`);
   } finally {
     cleanup();
   }
@@ -370,7 +370,7 @@ export async function publishBranch(task) {
 export async function createBoxWorktree(team, project, id) {
   const root = hostGit(project, "rev-parse", "--show-toplevel");
   const base = hostGit(root, "branch", "--show-current");
-  if (!base) throw new Error("il progetto è in detached HEAD: passa su un branch");
+  if (!base) throw new Error("the project is in detached HEAD: move to a branch");
   hostGit(root, "rev-parse", "--verify", "HEAD");
   const task = { team, root, base, worktree: `/work/tasks/${id}`, branch: `yano/${id}` };
   const repo = repoDir(root);
@@ -429,7 +429,7 @@ export async function resumeBoxWorktree(task) {
     // Niente stato a metà: merge annullato e worktree tolto, il task resta com'era.
     await tryDocker(["exec", boxName(task.team), "git", "-C", task.worktree, "merge", "--abort"]);
     await git_("worktree", "remove", "--force", task.worktree);
-    throw new Error(`la base ${task.base} va in conflitto con ${task.branch}: ${String(err.stdout || err.stderr || err.message).slice(0, 600)}`);
+    throw new Error(`base ${task.base} conflicts with ${task.branch}: ${String(err.stdout || err.stderr || err.message).slice(0, 600)}`);
   }
 }
 

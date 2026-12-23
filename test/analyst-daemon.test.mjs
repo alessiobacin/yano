@@ -126,7 +126,7 @@ test("l'analisi parte una volta al giorno: messaggio con il costo, poi silenzio"
   await daemon.analystTick();
   const again = await call({ op: "analyst", action: "run" });
   assert.equal(again.ran, false);
-  assert.match(again.reason, /oggi/);
+  assert.match(again.reason, /already analysed today/);
   assert.equal(sessions.length, 1);
   assert.equal(answers.length, 1);
 });
@@ -192,11 +192,11 @@ test("una novità non si accetta: nessuna voce di coda, nessun task, rifiuto chi
   assert.equal(after.queueId, null);
   assert.equal(after.answeredAt, null);
   assert.equal(answers.length, sent + 1, "l'utente riceve una risposta");
-  assert.match(answers.at(-1), /novità non è una proposta accettabile/);
+  assert.match(answers.at(-1), /a novelty is not a proposal that can be accepted/);
   // Anche per la via di ops.analyst: stessa guardia.
   const viaOp = await op({ op: "analyst", action: "answer", id: news.id, verdict: "accept" });
   assert.equal(viaOp.ok, false);
-  assert.match(viaOp.error, /novità non è una proposta accettabile/);
+  assert.match(viaOp.error, /a novelty is not a proposal that can be accepted/);
 });
 
 test("risposta da Telegram: accetta crea la voce una volta e non arriva all'orchestratore", async () => {
@@ -232,7 +232,7 @@ test("rifiuta e rimanda non creano voci; id sconosciuto risponde in chiaro", asy
   assert.equal(rejected.answer.note, "perché costa troppo");
   assert.match(answers.at(-1), /rifiutata/);
   await daemon.external.telegram("accetta p99");
-  assert.match(answers.at(-1), /nessuna proposta p99/);
+  assert.match(answers.at(-1), /no proposal p99/);
 });
 
 test("una voce esperimento non parte con una voce normale in coda", async () => {
@@ -291,7 +291,7 @@ test("ops.analyst: stato, statistiche, azioni sconosciute rifiutate", async () =
   assert.equal(typeof stats.totals.runs, "number");
   const bad = await op({ op: "analyst", action: "nope" });
   assert.equal(bad.ok, false);
-  assert.match(bad.error, /azione sconosciuta: nope/);
+  assert.match(bad.error, /unknown action: nope/);
   const at = await call({ op: "analyst", action: "at", value: "06:30" });
   assert.equal(at.at, "06:30");
   const budget = await call({ op: "analyst", action: "budget", value: 50000 });
