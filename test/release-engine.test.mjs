@@ -41,7 +41,7 @@ function doneUpToMerge(task) {
 test("criterio 1: app:true senza progetto configurato, merge senza flag, app senza merge", () => {
   assert.throws(() => engine.createTask(playbook(), { ...meta(), app: undefined, enforceApp: true }), /the app is missing: no environment configuration/);
   const noFlag = { ...playbook(), app: undefined };
-  assert.throws(() => engine.createTask(noFlag, meta()), /è l'app sito: usa un playbook che rilascia \(app: true\)/);
+  assert.throws(() => engine.createTask(noFlag, meta()), /is the app sito: use a playbook that releases \(app: true\)/);
   assert.throws(() => engine.createTask({ app: true, steps: [{ id: "backend", fixes: ["backend"] }] }, meta()), /app playbook without a merge/);
   assert.throws(() => engine.createTask({ app: true, steps: [{ id: "merge", type: "merge" }] }, meta()), /app playbook without correctable steps/);
   // Senza app e senza merge: flusso v29 identico.

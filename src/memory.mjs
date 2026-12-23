@@ -178,7 +178,7 @@ async function http(method, url, body, timeoutMs = 3000) {
     return { ok: res.ok, status: res.status, data, error: res.ok ? undefined : `HTTP ${res.status}` };
   } catch (err) {
     if (++breaker.fails >= BREAKER_FAILS && breakerOn()) breaker.until = Date.now() + BREAKER_MS;
-    return { ok: false, status: 0, data: {}, error: `network: ${/ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|EAI_AGAIN/.exec(String(err?.cause?.code ?? err?.cause?.message ?? err?.message ?? ""))?.[0] ?? "errore di rete"}` };
+    return { ok: false, status: 0, data: {}, error: `network: ${/ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|EAI_AGAIN/.exec(String(err?.cause?.code ?? err?.cause?.message ?? err?.message ?? ""))?.[0] ?? "network error"}` };
   }
 }
 
@@ -301,7 +301,7 @@ async function runFlush(task, { save, onError } = {}) {
     if (typeof rec.text !== "string" || !rec.text) continue;
     let r;
     try { r = await document(rec.ns, { text: rec.text, meta: metaOf(task, rec) }); }
-    catch (err) { r = { ok: false, error: `POST /ns/${rec.ns}/document → rete: ${/ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|EAI_AGAIN/.exec(String(err?.cause?.code ?? err?.cause?.message ?? err?.message ?? ""))?.[0] ?? "errore di rete"}` }; }
+    catch (err) { r = { ok: false, error: `POST /ns/${rec.ns}/document → network: ${/ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|EAI_AGAIN/.exec(String(err?.cause?.code ?? err?.cause?.message ?? err?.message ?? ""))?.[0] ?? "network error"}` }; }
     if (r.ok && r.id) {
       mem.queue = mem.queue.filter((q) => q !== rec);
       mem.written.push({ ns: rec.ns, id: r.id, hash: rec.hash, kind: rec.kind, at: rec.at });
@@ -312,7 +312,7 @@ async function runFlush(task, { save, onError } = {}) {
     rec.error = r.error ?? "scrittura rifiutata";
     // Un errore di rete o il servizio fermo non consumano i tentativi: la voce resta nel buffer locale
     // finché om torna su. Solo un rifiuto vero del server (es. 400) conta come tentativo.
-    if (!/→ rete:/.test(rec.error)) rec.attempts = (rec.attempts ?? 0) + 1;
+    if (!/→ (network|rete):/.test(rec.error)) rec.attempts = (rec.attempts ?? 0) + 1;
     rec.status = rec.attempts >= MAX_WRITE_ATTEMPTS ? "failed" : "pending";
     if (/interruttore aperto/.test(rec.error)) { touched = true; failCount += 1; break; }
     touched = true;

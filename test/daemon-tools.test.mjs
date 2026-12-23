@@ -94,7 +94,7 @@ test("motore: service, logs, design, import e argomenti di create/queue", { time
     boxes.running = () => false;
     const off = await call({ op: "logs", team: "scatola" });
     assert.equal(off.ok, false);
-    assert.match(off.error, /non è avviato/);
+    assert.match(off.error, /container yano-scatola is not running/);
     boxes.running = () => true;
 
     // --- design ---
@@ -122,7 +122,7 @@ test("motore: service, logs, design, import e argomenti di create/queue", { time
     assert.equal(fs.existsSync(path.join(outsideDir, "DESIGN.md")), false, "design è uscito dal progetto con un link");
     const designAction = await call({ op: "design", action: "copia" });
     assert.equal(designAction.ok, false);
-    assert.match(designAction.error, /azione sconosciuta: copia/);
+    assert.match(designAction.error, /unknown action: copia/);
 
     // --- import: piano senza scritture, token monouso ---
     const source = path.join(tmp, "team-src");
