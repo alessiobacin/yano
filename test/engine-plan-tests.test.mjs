@@ -66,7 +66,7 @@ test("prove fuori dal piano e voci non valide", () => {
   }
   const skip = staged([{ id: "frontend", role: "frontend", needs: ["plan"], review: "reviewer", optional: true, goal: "f" }]);
   const skipped = send(skip, "backend", "done", { skip: ["frontend"], tests: [proof("frontend")] });
-  assert.match(skipped.error, /passo saltato/);
+  assert.match(skipped.error, /skipped step/);
   const dup = staged();
   const res = send(dup, "backend", "done", { tests: [proof(), proof()] });
   assert.match(res.error, /duplicato/);

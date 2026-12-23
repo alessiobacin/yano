@@ -69,7 +69,7 @@ const resident = () => box.boxTeams().filter((t) => !loadTeam(t).onDemand);
 
 async function check({ boxes = true } = {}) {
   const checks = await health.checkAll({ probe: true, boxes });
-  console.log(health.report(checks));
+  console.log(health.report(checks).replace(/^(ok|FAILED|GUASTO)(\s+)(segreti|memoria)\b/gm, (_, s, g, n) => `${s}${g}${n === "segreti" ? "vault" : "memory"}`).replace(/non salvati/g, "not saved"));
   console.log(`${enginePid() ? "ok    " : "DOWN  "} engine`);
   console.log((await import("../src/consumption.mjs")).summaryLine((await import("../src/consumption.mjs")).readState()));
   return checks;
@@ -869,7 +869,7 @@ const sourcesFile = path.join(HOME, "sources.json");
 async function askVariables(name) {
   const missing = env.teamVariables(loadTeam(name)).filter((v) => !env.read()[v.name] && !env.CORE.some((c) => c.name === v.name));
   if (!missing.length) return;
-  if (!process.stdin.isTTY) return console.log(`    variabili da impostare: ${missing.map((v) => `yano env set ${v.name}`).join("; ")}`);
+  if (!process.stdin.isTTY) return console.log(`    variables to set: ${missing.map((v) => `yano env set ${v.name}`).join("; ")}`);
   console.log(`    Variabili di ${name} (Invio = salta; restano in ${env.file}):`);
   for (const v of missing) {
     const secret = v.secret ?? /KEY|TOKEN|SECRET|PASS|PWD/.test(v.name);
@@ -888,12 +888,12 @@ async function teamCommand(sub, ...rest) {
   }
   if (sub === "pack") {
     if (!rest[0]) throw new Error("usage: yano team pack <folder> [file]");
-    console.log(`creato: ${packFile.pack(rest[0], rest[1])}`);
+    console.log(`created: ${packFile.pack(rest[0], rest[1])}`);
   } else if (sub === "list") {
     const source = rest[0] ?? lastSource;
     if (!source) throw new Error("usage: yano team list <folder or package>");
     const have = new Set(listTeams().map((t) => t.origin?.pack ?? t.name));
-    for (const p of teams.readSource(source)) console.log(`${have.has(p.name) ? "✓" : " "} ${p.name.padEnd(32)} ${p.kind === "yano-agent" ? " 1 agente" : `${String(p.agents).padStart(2)} agenti`}  ${p.description.slice(0, 90)}`);
+    for (const p of teams.readSource(source)) console.log(`${have.has(p.name) ? "✓" : " "} ${p.name.padEnd(32)} ${p.kind === "yano-agent" ? " 1 agent" : `${String(p.agents).padStart(2)} agents`}  ${p.description.slice(0, 90)}`);
     writeJson(sourcesFile, { last: path.resolve(source) });
   } else if (sub === "import") {
     const names = [];
@@ -1115,7 +1115,7 @@ async function releaseCommand(sub = "status", taskId, ...rest) {
 
 function agentCommand(sub, ...rest) {
   if (sub !== "pack" || !rest[0]) throw new Error("usage: yano agent pack <folder> [file]");
-  console.log(`creato: ${packFile.packAgent(rest[0], rest[1])}`);
+  console.log(`created: ${packFile.packAgent(rest[0], rest[1])}`);
 }
 
 function flags(list) {
