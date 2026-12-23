@@ -12,6 +12,15 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-daemon-limits-"));
+// Repo tmp per i task seedati: createWorktree scrive branch nel bare comune;
+// sul worktree vero del task (bare in /work/repos, refs/heads/yano 2755 di node)
+// l'agente non può creare yano/* -> split/postpone falliscono per permessi.
+const { execFileSync: _exec } = await import("node:child_process");
+const projectRoot = path.join(tmp, "proj");
+fs.mkdirSync(projectRoot);
+const _g = (...a) => _exec("git", a, { cwd: projectRoot, encoding: "utf8" });
+_g("init", "-b", "main"); _g("config", "user.email", "t@t"); _g("config", "user.name", "t");
+fs.writeFileSync(path.join(projectRoot, "a.txt"), "a\n"); _g("add", "-A"); _g("commit", "-m", "init");
 process.env.YANO_HOME = path.join(tmp, "home");
 delete process.env.YANO_TOPICS;
 process.env.YANO_WORK = path.join(tmp, "work");
@@ -61,7 +70,7 @@ const playbook = {
   steps: [{ id: "backend", role: "backend", needs: [] }],
 };
 function seedTask(id) {
-  const { task } = engine.createTask(structuredClone(playbook), { id, project: root, team: "dev", title: "Prova" });
+  const { task } = engine.createTask(structuredClone(playbook), { id, project: projectRoot, team: "dev", title: "Prova" });
   task.title = "Prova daemon limits";
   daemon.tasks.set(id, task);
   return task;
@@ -82,9 +91,9 @@ const blockedWithUsage = (task, input, grants = 0) => {
 // prima di partire, per pattern e non per elenco di id.
 async function cleanFollowups() {
   const { execFileSync } = await import("node:child_process");
-  const git = (...a) => { try { return execFileSync("git", a, { cwd: root, stdio: ["ignore", "pipe", "ignore"] }).toString(); } catch { return ""; } };
+  const git = (...a) => { try { return execFileSync("git", a, { cwd: projectRoot, stdio: ["ignore", "pipe", "ignore"] }).toString(); } catch { return ""; } };
   for (const b of git("branch", "--list", "yano/t90*-followup-*", "--format=%(refname:short)").split("\n").map((x) => x.trim()).filter(Boolean)) {
-    git("worktree", "remove", "--force", path.join(root, ".yano", "worktrees", b.replace(/^yano\//, "")));
+    git("worktree", "remove", "--force", path.join(projectRoot, ".yano", "worktrees", b.replace(/^yano\//, "")));
   }
   git("worktree", "prune");
   for (const b of git("branch", "--list", "yano/t90*-followup-*", "--format=%(refname:short)").split("\n").map((x) => x.trim()).filter(Boolean)) git("branch", "-D", b);
@@ -233,7 +242,7 @@ const playbookLead = {
   ],
 };
 function seedLead(id) {
-  const { task } = engine.createTask(structuredClone(playbookLead), { id, project: root, team: "dev", title: "Prova" });
+  const { task } = engine.createTask(structuredClone(playbookLead), { id, project: projectRoot, team: "dev", title: "Prova" });
   task.title = "Prova daemon limits";
   daemon.tasks.set(id, task);
   return task;
@@ -388,16 +397,16 @@ test("limitsAnswer split: la seconda create fallisce -> origine intatta, nessun 
   const before = readDisk("t9024");
   // Precrea il branch del secondo successore: git worktree add -b fallisce davvero.
   const { execFileSync } = await import("node:child_process");
-  execFileSync("git", ["branch", "yano/t9024-followup-2", "HEAD"], { cwd: root, stdio: "ignore" });
+  execFileSync("git", ["branch", "yano/t9024-followup-2", "HEAD"], { cwd: projectRoot, stdio: "ignore" });
   const r = await call({ op: "limitsAnswer", taskId: "t9024", action: "split", tasks: [{ title: "Ok" }, { title: "Boom" }] });
-  try { execFileSync("git", ["branch", "-D", "yano/t9024-followup-2"], { cwd: root, stdio: "ignore" }); } catch { /* già via */ }
+  try { execFileSync("git", ["branch", "-D", "yano/t9024-followup-2"], { cwd: projectRoot, stdio: "ignore" }); } catch { /* già via */ }
   assert.equal(r.ok, false, JSON.stringify(r));
   assert.match(r.error, /LIMIT_INPUT_INVALID|creazione successori fallita/);
   assert.equal(task.status, before.status);
   assert.equal(task.pending?.id, before.pending?.id);
   assert.ok(!daemon.tasks.has("t9024-followup-1"), "primo successore compensato: niente mappa");
   assert.ok(!fs.existsSync(path.join(process.env.YANO_HOME, "tasks", "t9024-followup-1.json")), "niente disco");
-  assert.equal(fs.existsSync(path.join(root, ".yano", "worktrees", "t9024-followup-1")), false, "worktree rimosso");
+  assert.equal(fs.existsSync(path.join(projectRoot, ".yano", "worktrees", "t9024-followup-1")), false, "worktree rimosso");
   assert.deepEqual(readDisk("t9024"), before);
 });
 
@@ -457,8 +466,8 @@ test("limitsAnswer split reale: successori su disco, origine cancelled", async (
   const { execFileSync } = await import("node:child_process");
   for (const id of task.followupIds) {
     daemon.tasks.delete(id);
-    try { execFileSync("git", ["worktree", "remove", "--force", path.join(root, ".yano", "worktrees", id)], { cwd: process.cwd(), stdio: "ignore" }); } catch { /* gia' via */ }
-    try { execFileSync("git", ["branch", "-D", `yano/${id}`], { cwd: process.cwd(), stdio: "ignore" }); } catch { /* gia' via */ }
+    try { execFileSync("git", ["worktree", "remove", "--force", path.join(projectRoot, ".yano", "worktrees", id)], { cwd: projectRoot, stdio: "ignore" }); } catch { /* gia' via */ }
+    try { execFileSync("git", ["branch", "-D", `yano/${id}`], { cwd: projectRoot, stdio: "ignore" }); } catch { /* gia' via */ }
   }
 });
 
@@ -466,7 +475,7 @@ test("limitsAnswer split reale: successori su disco, origine cancelled", async (
 // una voce ledger, mai extraTokens. Giri esauriti -> decide il capo (kind escalation).
 test("submit escalation PROSEGUI PROROGA: una voce ledger, extraTokens intatto", async () => {
   const pb = { id: "limits-prova", title: "Prova daemon limits", escalateTo: "cto", steps: [{ id: "backend", role: "backend", needs: [], review: "reviewer" }] };
-  const { task } = engine.createTask(structuredClone(pb), { id: "t9026", project: root, team: "dev", title: "Prova" });
+  const { task } = engine.createTask(structuredClone(pb), { id: "t9026", project: projectRoot, team: "dev", title: "Prova" });
   daemon.tasks.set("t9026", task);
   engine.reschedule(task);
   const sendE = (role, verdict, extra = {}) => {
@@ -504,7 +513,7 @@ test("daemon limits A1: openLimits delega a openLimitsHold, level e blockedBy eq
   assert.match(openLimitsSrc, /\.pending\.level/, "level letto dalla primitiva");
   const lv = (n) => config.fields.stepTokens.levels[`L${n}`];
   const directTask = (id, usage, extra) => {
-    const { task } = engine.createTask(structuredClone(playbook), { id, project: root, team: "dev", title: "Prova" });
+    const { task } = engine.createTask(structuredClone(playbook), { id, project: projectRoot, team: "dev", title: "Prova" });
     if (extra !== undefined) task.stepExtra = { backend: extra };
     const a = task.assignments.backend;
     assert.ok(a, "serve un incarico backend attivo");
