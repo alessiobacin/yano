@@ -178,11 +178,10 @@ yano page key add <nome> | yano page key rm <nome>
 yano page serve [--port N] [--host 127.0.0.1]   primo piano (QA e prove)
 yano memory                  memoria degli agenti: stato, indirizzo, ricordi per namespace
 yano memory list [--ns N] [--task ID] [--limit N]   cosa ha scritto yano, e cosa non è ancora salvato (indice locale, anche offline)
-yano memory search "<testo>" [--ns N] [--limit N]    ricerca vera in supermemory
+yano memory search "<testo>" [--ns N] [--limit N]    ricerca vera in omni-memory
 yano memory retry [--task ID]                         recupera i testi persi e riscrive i ricordi in attesa
 yano memory rm <id> [--ns N]                          cancella a monte (DELETE /v3/documents/<id>) e nell'indice
 yano memory stats [--json]                            token e giri con e senza memoria
-yano memory start            avvia supermemory (lo fa anche yano up)
 yano down                    ferma motore, orchestratore e broker`;
 
 const engineFile = path.join(HOME, "run", "engine.json");
@@ -276,7 +275,7 @@ async function up({ foreground = false } = {}) {
   if (enginePid()) throw new Error("yano è già attivo (yano health per lo stato, yano down per fermarlo)");
   env.migrateVault();
   herdr.prepareAgentDirs();
-  // Il file ~/.yano/memory-off spegne la memoria di supermemory (legacy) per questo processo e per il motore.
+  // Il file ~/.yano/memory-off spegne la memoria degli agenti per questo processo e per il motore.
   if (process.env.YANO_MEMORY === undefined && fs.existsSync(path.join(os.homedir(), ".yano", "memory-off"))) process.env.YANO_MEMORY = "off";
   await applyEnv({ quiet: true });
   await health.startBroker();
@@ -1299,7 +1298,7 @@ function sourceTeams() {
   }
 }
 
-// Porta i valori del .env dove servono (pi, supermemory, Telegram).
+// Porta i valori del .env dove servono (pi, Telegram).
 async function applyEnv({ quiet = false } = {}) {
   const values = env.read();
   const say = (text) => quiet || console.log(text);

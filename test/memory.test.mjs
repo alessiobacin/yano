@@ -1,5 +1,5 @@
 // Memoria degli agenti (contratto v19): namespace, eventi, filtro dei segreti, ordine e tetti.
-// supermemory è finto: un server HTTP su porta effimera, come quello vero sul Mac.
+// memory service è finto: un server HTTP su porta effimera, come quello vero sul Mac.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -18,7 +18,7 @@ fs.writeFileSync(path.join(process.env.YANO_HOME, ".env"), `FINTA_API_KEY=${NOTO
 const memory = await import("../src/memory.mjs");
 const { redact, secretLike } = await import("../src/diary.mjs");
 
-// --- supermemory finto SEVERO: come il server vero 0.0.9 (contratto v26, A) ---
+// --- memory service finto SEVERO: come il server vero 0.0.9 (contratto v26, A) ---
 // `document` accetta solo content+metadata (400 unrecognized_keys per ogni altra chiave),
 // DELETE esiste solo su /v3/documents/<id> (404 su /ns/.../document/<id>).
 const docs = [];
@@ -610,38 +610,3 @@ test("stats: token e giri divisi tra task con e senza memoria", () => {
   assert.equal(s.on.chars, 200);
 });
 
-test("avvio: già attivo, comando esplicito, comando che non risponde", async () => {
-  const url = process.env.YANO_MEMORY_URL;
-  const cmd = process.env.YANO_MEMORY_CMD;
-  // Già attivo: non si avvia niente.
-  const a = await memory.start({ timeoutMs: 500 });
-  assert.deepEqual([a.started, a.reason], [false, "già attivo"]);
-  // Comando esplicito (YANO_MEMORY_CMD): il servizio parte e risponde. Esce da solo dopo poco.
-  const free = http.createServer(() => {});
-  await new Promise((r) => free.listen(0, "127.0.0.1", r));
-  const port = free.address().port;
-  free.closeAllConnections();
-  await new Promise((r) => free.close(r));
-  const script = path.join(tmp, "start.mjs");
-  fs.writeFileSync(script, `import http from "node:http";
-http.createServer((req, res) => (req.url === "/health" ? res.end("ok") : res.writeHead(404).end("{}"))).listen(${port}, "127.0.0.1");
-setTimeout(() => process.exit(0), 5000);
-`);
-  process.env.YANO_MEMORY_URL = `http://127.0.0.1:${port}`;
-  process.env.YANO_MEMORY_CMD = `${process.execPath} ${script}`;
-  const b = await memory.start({ timeoutMs: 8000 });
-  assert.equal(b.started, true, b.reason);
-  // Un comando che esce senza aprire la porta: nessuna eccezione, solo "non risponde".
-  const second = http.createServer(() => {});
-  await new Promise((r) => second.listen(0, "127.0.0.1", r));
-  const port2 = second.address().port;
-  second.closeAllConnections();
-  await new Promise((r) => second.close(r));
-  process.env.YANO_MEMORY_URL = `http://127.0.0.1:${port2}`;
-  process.env.YANO_MEMORY_CMD = `${process.execPath} -e "setTimeout(() => {}, 30)"`;
-  const c = await memory.start({ timeoutMs: 600 });
-  assert.deepEqual([c.started, c.reason], [false, "non risponde"]);
-  process.env.YANO_MEMORY_URL = url;
-  if (cmd === undefined) delete process.env.YANO_MEMORY_CMD;
-  else process.env.YANO_MEMORY_CMD = cmd;
-});

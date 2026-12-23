@@ -24,7 +24,7 @@ yano up                        # avvia ciò che è spento
 
 ```bash
 yano up                        # controlla i servizi, avvia broker, motore e orchestratore
-yano down                      # ferma motore, orchestratore e broker (supermemory resta acceso)
+yano down                      # ferma motore, orchestratore e broker 
 yano health                    # controlla davvero tutti i servizi
 yano doctor                    # sinonimo di health
 yano autostart status          # avvio automatico al login: attivo o no
@@ -230,12 +230,11 @@ yano memory                                  # stato, indirizzo, ricordi per nam
 yano memory list --limit 20                  # cosa ha scritto yano (anche offline)
 yano memory list --ns progetto_yano
 yano memory list --task t7
-yano memory search "timeout dei test"        # ricerca vera in supermemory
+yano memory search "timeout dei test"        # ricerca vera in omni-memory
 yano memory search "merge" --ns progetto_yano --limit 5
 yano memory rm <id> --ns progetto_yano       # cancella un ricordo
 yano memory stats                            # token e giri con e senza memoria
 yano memory stats --json
-yano memory start                            # avvia supermemory
 ```
 
 ## Analista giornaliero

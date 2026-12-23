@@ -1,7 +1,6 @@
 // Memoria degli agenti (contratto v19): solo eventi deterministici, tetti stretti, mai segreti.
-// Unico punto che conosce i payload di supermemory: il resto del motore parla di ricordi.
+// Unico punto che conosce i payload del servizio di memoria: il resto del motore parla di ricordi.
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -25,16 +24,8 @@ import { omConfig, yanoScope } from "./omshim.mjs";
 const omConfigured = () => Boolean(omConfig() && yanoScope());
 export const enabled = (e = process.env) => !/^(off|0|false)$/i.test(String(e.YANO_MEMORY ?? ""));
 export const baseUrl = () => (process.env.YANO_MEMORY_URL || "http://127.0.0.1:6767").replace(/\/+$/, "");
-export const apiKey = () => {
-  try {
-    return fs.readFileSync(path.join(os.homedir(), ".supermemory", "data", "api-key"), "utf8").trim().split(/\s+/).pop() ?? "";
-  } catch {
-    return "";
-  }
-};
-
-// Radice delle rotte per namespace: supermemory vuole /ns/<ns>/..., il gateway /memory/<ns>/...
-// YANO_MEMORY_URL è già la radice giusta (Mac: supermemory, container: gateway): non si raddoppia.
+// Radice delle rotte per namespace: il motore vuole /ns/<ns>/..., il gateway /memory/<ns>/...
+// YANO_MEMORY_URL è già la radice giusta (Mac: motore, container: gateway): non si raddoppia.
 /**
  * Ambiente di memoria di un agente: col token del team passa dal gateway. Senza token non dichiara
  * né acceso né spento (`{}`): lo strumento resta disponibile e la ricerca risponde con l'errore
@@ -148,7 +139,7 @@ async function http(method, url, body, timeoutMs = 3000) {
   if (!team && process.env.YANO_AGENT && process.env.YANO_TASK_ID) {
     return { ok: false, status: 0, data: {}, error: "manca il token del team per la memoria" };
   }
-  const key = team || apiKey();
+  const key = team ?? "";
   const probe = /\/health$|\/profile$/.test(url);
   if (!probe && breakerOn() && Date.now() < breaker.until) {
     // Half-open: uno solo fra le chiamate reali prova la strada dopo BREAKER_MS/10, così un om
@@ -553,46 +544,8 @@ export function stats(tasks = []) {
   return { on: one(groups.on), off: one(groups.off) };
 }
 
-/** Avvio del servizio: comando esplicito, PATH, ~/.supermemory/bin, ~/.supermemory/start.sh. */
-export async function start({ timeoutMs = 20_000, log = () => {} } = {}) {
-  if (!enabled()) return { started: false, reason: "spenta (YANO_MEMORY=off)" };
-  // Con omni-memory configurato la memoria la serve il motore (src/omshim.mjs): supermemory non si avvia.
-  if (omConfigured()) return { started: false, reason: "omni-memory (servita dal motore)" };
-  try {
-    if ((await ping()).ok) return { started: false, reason: "già attivo" };
-    const custom = process.env.YANO_MEMORY_CMD?.trim();
-    const candidates = custom
-      ? [custom.split(/\s+/)]
-      : [["supermemory"], [path.join(os.homedir(), ".supermemory", "bin", "supermemory")], [path.join(os.homedir(), ".supermemory", "start.sh")]];
-    const file = path.join(HOME, "memory.log");
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    for (const [bin, ...rest] of candidates) {
-      if (bin.startsWith("/") && !fs.existsSync(bin)) continue;
-      let out;
-      let failed = null;
-      try {
-        out = fs.openSync(file, "a");
-        // staccato e senza argv proprio: la chiave non passa dai comandi dei processi
-        const child = spawn(bin, rest, { detached: true, stdio: ["ignore", out, out] });
-        // Comando inesistente: errore asincrono, mai un'eccezione non gestita.
-        child.on("error", (err) => { failed = err; });
-        child.unref();
-      } catch (err) {
-        log(`memoria: ${bin} non avviato: ${err.message}`);
-        continue;
-      }
-      for (const end = Date.now() + timeoutMs; Date.now() < end && !failed; ) {
-        if ((await ping({ timeoutMs: 500 })).ok) return { started: true, reason: bin };
-        await new Promise((r) => setTimeout(r, 500));
-      }
-      if (failed) {
-        log(`memoria: ${bin} non avviato: ${failed.message}`);
-        continue;
-      }
-      return { started: false, reason: "non risponde" };
-    }
-    return { started: false, reason: "comando non trovato" };
-  } catch (err) {
-    return { started: false, reason: String(err?.message ?? err) };
-  }
+/** La memoria la serve il motore con omni-memory dietro (src/omshim.mjs): non c'è un servizio da avviare. */
+export async function start() {
+  if (!enabled()) return { started: false, reason: "off (YANO_MEMORY=off)" };
+  return { started: false, reason: omConfigured() ? "omni-memory, served by the engine" : "omni-memory is not configured (see ~/.yano/.env)" };
 }

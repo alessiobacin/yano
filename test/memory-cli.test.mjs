@@ -15,7 +15,7 @@ const user = path.join(tmp, "user");
 fs.mkdirSync(path.join(home, "tasks"), { recursive: true });
 fs.mkdirSync(user, { recursive: true });
 
-// supermemory finto SEVERO (contratto v26, A): corpo con solo content+metadata, delete solo su /v3.
+// servizio di memoria finto SEVERO (contratto v26, A): corpo con solo content+metadata, delete solo su /v3.
 const docs = [];
 let refuseDelete = false;
 let nextId = 1;
@@ -57,7 +57,7 @@ const MEM = `http://127.0.0.1:${server.address().port}`;
 test.after(() => { server.closeAllConnections(); server.close(); });
 
 const env = (over = {}) => ({ ...process.env, YANO_HOME: home, HOME: user, YANO_MEMORY_URL: MEM, ...over });
-// Asincrono: il supermemory finto vive in questo processo e deve poter rispondere.
+// Asincrono: il servizio di memoria finto vive in questo processo e deve poter rispondere.
 const spawnYano = (args, over = {}) =>
   new Promise((resolve) => {
     const child = spawn(process.execPath, [BIN, "memory", ...args], { env: env(over) });
@@ -122,7 +122,7 @@ test("status dice se la memoria è attiva, quanti ricordi ha e quali non sono sa
   assert.match(down.stdout, /memoria: ferma/);
 });
 
-test("search interroga supermemory; se è fermo lo dice e esce 1", async () => {
+test("search interroga il servizio di memoria; se è fermo lo dice e esce 1", async () => {
   const r = await yano("search", "caso limite");
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /manca il caso limite/);
@@ -161,12 +161,6 @@ test("stat: un ricordo sconosciuto è un errore, non un silenzio", async () => {
   const r = await yano("rm", "non-esiste");
   assert.equal(r.status, 1);
   assert.match(r.stderr, /ricordo sconosciuto/);
-});
-
-test("start: già attivo non avvia niente", async () => {
-  const r = await yano("start");
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /memoria: già attivo/);
 });
 
 test("stats: token e giri medi con e senza memoria, anche --json", async () => {

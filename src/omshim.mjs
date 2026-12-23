@@ -1,5 +1,5 @@
 // Memoria di yano su omni-memory.
-// Stesse rotte di supermemory (/ns/<ns>/document|search|profile, /v3/documents/<id>, /health) servite
+// Rotte della memoria (/ns/<ns>/document|search|profile, /v3/documents/<id>, /health) servite
 // dal motore su 127.0.0.1:6767: memory.mjs, il gateway e gli agenti non cambiano. Dietro le rotte c'è
 // omni-memory: il progetto yano è lo scope, il namespace (progetto_*, ruolo_*, utente) è il `subject`.
 import https from "node:https";

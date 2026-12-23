@@ -1335,7 +1335,7 @@ Variabili: `YANO_TESTS_TIMEOUT_MS` (600000), `YANO_TESTS_CMD` (assente: vale lo 
 
 ## Memoria degli agenti
 
-Gli agenti non si ripetono gli stessi errori: yano scrive in **supermemory** (`127.0.0.1:6767`) solo
+Gli agenti non si ripetono gli stessi errori: yano scrive in **omni-memory** (`127.0.0.1:6767`) solo
 eventi strutturati, mai trascrizioni, diff o file.
 
 - **Namespace**: `utente` (preferenze e decisioni), `progetto_<slug>` (architettura, convenzioni,
@@ -1353,9 +1353,9 @@ eventi strutturati, mai trascrizioni, diff o file.
   *indicazioni che possono essere vecchie, il codice prevale*. Chi controlla (review, gate) non riceve
   le memorie di ruolo dell'autore.
 - **Lo strumento** `yano_memory` cerca soltanto, e solo nei namespace dell'incarico: scrive il motore.
-  Gli agenti non vedono mai la chiave di supermemory: passano dal gateway di yano col token del team
+  Gli agenti non vedono mai la chiave di il servizio di memoria: passano dal gateway di yano col token del team
   (sul Mac come in container), quindi un agente non legge le memorie di un altro team.
-- **Se supermemory è fermo** il task prosegue: nel brief c'è una riga «memoria non disponibile»,
+- **Se il servizio di memoria è fermo** il task prosegue: nel brief c'è una riga «memoria non disponibile»,
   `yano health` lo segnala come guasto non vitale, niente si blocca. `YANO_MEMORY=off` spegne tutto.
 - **Un ricordo non arriva a monte**: la voce resta in coda (non è data per scritta), il registro scrive
   una riga `memoria non scritta: <metodo> <rotta> → <stato>` senza il testo, si ritenta al prossimo
@@ -1364,7 +1364,7 @@ eventi strutturati, mai trascrizioni, diff o file.
   dagli eventi del task. `yano memory rm` cancella a monte con `DELETE /v3/documents/<id>`: se a monte
   fallisce non tocca niente in locale.
 - **Avvio**: `yano up` lo avvia (anche dopo un riavvio del Mac, perché `yano boot` passa da lì), con
-  `YANO_MEMORY_CMD` per un comando esplicito. `yano down` non lo ferma: supermemory non è di yano.
+  `YANO_MEMORY_CMD` per un comando esplicito. `yano down` non lo ferma: il servizio di memoria non è di yano.
 - **Misura**: `yano memory stats` divide i passi dei task con e senza memoria e stampa token
   (`input + output`) e giri medi, più i caratteri di memoria iniettati. Il confronto onesto è su due
   task uguali, uno con `YANO_MEMORY=off`.

@@ -147,9 +147,8 @@ export function migrateVault() {
   return items.length;
 }
 
-// --- La chiave di llmProxy vive anche nei file di chi la usa (pi e supermemory) ---
+// --- La chiave di llmProxy vive anche nei file di chi la usa (pi) ---
 const modelsFile = (home) => path.join(home, ".pi", "agent", "models.json");
-const memoryFile = (home) => path.join(home, ".supermemory", "env");
 
 function rewrite(target, content) {
   const real = fs.realpathSync(target);
@@ -194,15 +193,5 @@ export async function applyLlmProxy({ url, key, home = os.homedir(), fetcher = f
     fs.writeFileSync(target, content, { mode: 0o600 });
   }
   const changed = ["pi (~/.pi/agent/models.json)"];
-  const env = memoryFile(home);
-  if (key && fs.existsSync(env)) {
-    const text = fs.readFileSync(env, "utf8");
-    // Solo se supermemory parla con lo stesso llmProxy.
-    const used = /^OPENAI_BASE_URL=["']?([^"'\n]+)/m.exec(text)?.[1];
-    if (used && new URL(used).host === new URL(base).host && /^OPENAI_API_KEY=/m.test(text)) {
-      rewrite(env, text.replace(/^OPENAI_API_KEY=.*$/m, () => `OPENAI_API_KEY=${key}`));
-      changed.push("supermemory (~/.supermemory/env, vale dopo il suo riavvio)");
-    }
-  }
   return changed;
 }

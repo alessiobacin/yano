@@ -281,7 +281,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const diaryFile = (task) => (task.root ? diary.fileFor(task) : undefined);
   const owned = (text) => text.replaceAll("{{owner}}", env.owner());
   // Sul Mac l'agente legge la memoria dal gateway col token del team: stessi permessi dei container,
-  // e la chiave master di supermemory non esce mai dal motore. Senza token lo si dice e la memoria
+  // e nessuna chiave master di memoria esce mai dal motore. Senza token lo si dice e la memoria
   // resta spenta per quell'agente (mai un silenzio: sembrerebbe un servizio fermo).
   // Token del team per la memoria degli agenti: `error` dice perché manca, se è un errore.
   // Memorizzato (vedi memory.tokenMemo): il brief non rilegge secrets.json a ogni incarico.
@@ -1702,7 +1702,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
     const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url(), role);
     const command = herdr.agentCommand({ id, role, step, session: assignment?.kind === "review" ? assignment.id : undefined, team: task.team, spec: { ...spec, mcp: herdrApi.usableMcp(spec.mcp, { ...secrets, ...codeEnv }, { vault: vaultInfo }) }, extensions: team.extensions, ...where });
-    // L'agente non vede la HOME del motore: la chiave di supermemory (`~/.supermemory/...`) non è
+    // L'agente non vede la HOME del motore: una chiave di memoria del Mac non è
     // raggiungibile per costruzione, non per una blacklist di comandi. Il container ha già la sua.
     const agentHome = !task.box ? sanitizedHome(task) : null;
     Object.assign(command.env, {
@@ -4304,7 +4304,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     gateway.on("exit", () => !stopping && setTimeout(startGateway, 5000));
   };
   startGateway();
-  // Memoria degli agenti: omni-memory dietro le rotte di sempre (supermemory è legacy).
+  // Memoria degli agenti: omni-memory dietro le rotte di sempre.
   const omShim = memory.enabled() && omConfig() && yanoScope() ? startOmShim({ log }) : null;
   if (omShim) log("memoria: omni-memory (rotte locali su 127.0.0.1:6767)");
   const daemon = startDaemon({ log });

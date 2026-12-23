@@ -22,8 +22,7 @@ export function llmUpstream() {
 
 export function memoryUpstream() {
   const base = process.env.YANO_MEMORY_URL || "http://127.0.0.1:6767";
-  const file = path.join(os.homedir(), ".supermemory", "data", "api-key");
-  return { base, key: fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split(/\s+/).pop() : "" };
+  return { base, key: "" };
 }
 
 // Solo inferenza: llmProxy ha anche funzioni di gestione che un team non deve toccare.

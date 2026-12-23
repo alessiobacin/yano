@@ -29,7 +29,7 @@ process.env.YANO_TESTS_CMD = "node suite.mjs";
 process.env.YANO_SCAN_TOOLS = path.join(FIX, "tools.json");
 process.env.YANO_SCAN_FAKE = path.join(FIX, "cases", "clean");
 
-// --- supermemory finto SEVERO: come il server vero 0.0.9 (contratto v26, A) ---
+// --- servizio di memoria finto SEVERO: come il server vero 0.0.9 (contratto v26, A) ---
 const docs = [];
 const searches = [];
 let docSeq = 0;
@@ -490,7 +490,7 @@ test("yano_memory (estensione vera): spazi vuoti → rifiuto esplicito, memoria 
     const refused = toolText(await tool.execute("c1", { query: "x", namespace: "ruolo_dev_backend" }));
     assert.match(refused, /namespace non consentito: ruolo_dev_backend \(ammessi: nessuno\)/);
 
-    // 2. Con gli spazi: la ricerca vera passa dal supermemory finto e formatta i ricordi.
+    // 2. Con gli spazi: la ricerca vera passa dal servizio di memoria finto e formatta i ricordi.
     setEnv({ YANO_MEMORY_SPACES: "utente,progetto-x" });
     docs.push({ ns: "utente", content: "[decisione] usa i test prima del codice", metadata: { task: "t1", kind: "decisione" } });
     const withSpaces = (await loadExtension("spazi")).tools;
@@ -568,7 +568,7 @@ test("guard dell'estensione: il quoting della shell non fa leggere la chiave mas
     for (const command of commands) {
       const res = await run(command);
       assert.equal(res?.block, true, `comando non bloccato: ${command}`);
-      assert.match(res.reason, /supermemory|gateway/);
+      assert.match(res.reason, /memory keys|gateway/);
     }
     // Un comando normale non viene fermato (nessuna chiamata al motore).
     assert.equal(await run("cat package.json"), undefined);

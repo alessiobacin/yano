@@ -79,22 +79,17 @@ test("yano env: il valore arriva da stdin, mai come argomento, mai stampato", ()
   assert.equal(yano(["rm", "GITHUB_TOKEN"]).status, 0);
 });
 
-test("chiave llmProxy: salvata solo se funziona, anche per supermemory", async () => {
+test("chiave llmProxy: salvata solo se funziona", async () => {
   const home = path.join(tmp, "user");
   fs.mkdirSync(path.join(home, ".pi", "agent"), { recursive: true });
-  fs.mkdirSync(path.join(home, ".supermemory"));
   const models = path.join(home, ".pi", "agent", "models.json");
-  const memory = path.join(home, ".supermemory", "env");
   fs.writeFileSync(models, JSON.stringify({ providers: { llmproxy: { baseUrl: "http://10.0.0.1:7045", apiKey: "vecchia" }, altro: { apiKey: "z" } } }), { mode: 0o600 });
-  fs.writeFileSync(memory, "OPENAI_BASE_URL=http://10.0.0.1:7045/v1\nOPENAI_API_KEY=vecchia\nX=1\n", { mode: 0o600 });
   await assert.rejects(env.applyLlmProxy({ key: "sbagliata", home, fetcher: async () => ({ ok: false, status: 401 }) }), /non salvata/);
-  assert.match(fs.readFileSync(memory, "utf8"), /OPENAI_API_KEY=vecchia/);
   const changed = await env.applyLlmProxy({ key: "nuova$&", home, fetcher: async () => ({ ok: true }) });
-  assert.equal(changed.length, 2);
+  assert.equal(changed.length, 1);
   const after = JSON.parse(fs.readFileSync(models, "utf8"));
   assert.equal(after.providers.llmproxy.apiKey, "nuova$&");
   assert.equal(after.providers.altro.apiKey, "z");
-  assert.equal(fs.readFileSync(memory, "utf8"), "OPENAI_BASE_URL=http://10.0.0.1:7045/v1\nOPENAI_API_KEY=nuova$&\nX=1\n");
   assert.equal(fs.statSync(models).mode & 0o777, 0o600);
   // Macchina nuova: il provider si crea da zero.
   const fresh = path.join(tmp, "nuovo");

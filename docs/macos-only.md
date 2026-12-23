@@ -33,8 +33,6 @@ su Ubuntu e Windows senza sorprese. Riferimenti `file:riga` al 1/12 (task t56).
 
 | Dove | Cosa | Effetto fuori da macOS |
 |---|---|---|
-| `src/memory.mjs:27,510-517` | `~/.supermemory/data/api-key`, `~/.supermemory/bin/supermemory`, `~/.supermemory/start.sh` | il servizio memoria non parte: nessun percorso Windows equivalente |
-| `src/gateway.mjs:22` | stessa chiave `~/.supermemory/data/api-key` | idem |
 | `src/mcp.mjs:76` | progetto di default `~/Development` | cartella che su Windows non esiste |
 | `src/scan/tools.json` | `sha256` di `gitleaks` e `osv-scanner` **solo** `linux-arm64` | `src/scan.mjs:62` risponde "nessuna impronta fissata per <piattaforma>": la scansione di sicurezza fallisce su macOS, Ubuntu x64 e Windows finché non si aggiungono le impronte |
 | `src/requirements.mjs:206` | `sw_vers -productVersion` | solo macOS (usato per la versione nel riepilogo; altrove si usano `/etc/os-release` e `os.release()`) |

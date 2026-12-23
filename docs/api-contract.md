@@ -4163,7 +4163,7 @@ percorsi. `yano status` aggiunge `paths` e `paused` alla fotografia del task.
 # Contratto v19 — memoria degli agenti: tentativi, fallimenti e lezioni (task t31)
 
 Versione: **19** (task t31, fase piano). Le v1–v18 restano **vincolanti e invariate** dove non
-toccate qui. Supermemory è già installato (`127.0.0.1:6767`) e il gateway ha già i namespace per team
+toccate qui. il servizio di memoria è già installato (`127.0.0.1:6767`) e il gateway ha già i namespace per team
 (`src/gateway.mjs`, v2/I): questo contratto dice **cosa** il motore ci scrive, **cosa** entra
 nell'incarico e **come** si spegne senza fermare i task. Nessuna implementazione in questo passo.
 
@@ -4175,18 +4175,18 @@ nell'incarico e **come** si spegne senza fermare i task. Nessuna implementazione
 | `progetto_<slug>` | motore | architettura, convenzioni, trappole; tentativi, fallimenti e soluzioni del progetto | `r` a tutti i team |
 | `ruolo_<team>_<ruolo>` | motore | lezioni di mestiere di quel ruolo | `rw` al team, solo `ruolo_<team>_<ruolo>` |
 
-### Chi può leggere la chiave di supermemory
+### Chi può leggere la chiave di il servizio di memoria
 
 - Gli agenti **non hanno la HOME del motore**: allo spawn (sul Mac) `HOME` e `YANO_HOME` puntano a
   `<tmp di sistema>/yano-agenti/<task>` (`0700`, con un `.gitconfig` minimo per i commit di
   risoluzione dei conflitti). È **fuori** da `~/.yano` e dalla HOME vera, quindi risalire con `..` non
-  porta a `~/.yano/secrets.json` né a `~/.supermemory/data/api-key`: non sono raggiungibili **per
+  porta a `~/.yano/secrets.json` né a la vecchia cartella di memoria: non sono raggiungibili **per
   percorso**, non per una lista di comandi vietati. I team in container hanno già la loro HOME
   (`/home/node`).
 - La chiave resta al motore e alla CLI: `YANO_AGENT` esclude il fallback alla chiave, e l'unico client
   della memoria per un agente è il gateway (token di team, ACL per namespace).
-- supermemory resta in ascolto su `127.0.0.1:6767` (mai su interfacce esterne); il suo file di chiave è
-  dell'utente (`0600`, creato da supermemory), e yano non lo copia né lo riscrive.
+- il servizio di memoria resta in ascolto su `127.0.0.1:6767` (mai su interfacce esterne); il suo file di chiave è
+  dell'utente (`0600`, creato da il servizio di memoria), e yano non lo copia né lo riscrive.
 - Il guard dei comandi resta una seconda rete (normalizzazione di quote/`$`/`+`, composizione con
   variabili, `secrets.json`/`api-key`/`.env` per nome, traversal `..` con `$HOME`/`$YANO_*` o cartelle
   di yano, strumenti di rete, porta diretta `6767`), non la difesa principale: la difesa è che la
@@ -4249,7 +4249,7 @@ Regole:
   senza mai propagare errori; `testsStep`, l'advisor che risponde e le decisioni usano la stessa
   funzione. `remember` filtra, taglia e registra l'indice in modo sincrono, poi scrive a monte senza
   attesa: la rete non blocca il motore e un suo errore non arriva al task.
-- Supermemory spento, lento o che risponde 5xx: `memory.*` ritorna `{ok:false}` entro il timeout e il
+- il servizio di memoria spento, lento o che risponde 5xx: `memory.*` ritorna `{ok:false}` entro il timeout e il
   task prosegue identico. Nessun `throw` arriva al motore.
 
 ## C. Filtro dei segreti, lunghezze, niente doppioni
@@ -4297,7 +4297,7 @@ dei «Risultato di …»):
 - [consulenza · progetto_x · qa] ...
 ```
 
-Se supermemory non risponde: una sola riga `# Memoria degli agenti: non disponibile (il servizio non
+Se il servizio di memoria non risponde: una sola riga `# Memoria degli agenti: non disponibile (il servizio non
 risponde). Prosegui con il codice.` e il task continua. Se `YANO_MEMORY=off`: nessun blocco e nessuna
 scrittura.
 
@@ -4321,14 +4321,14 @@ yano_memory({ query: string, namespace?: string, limit?: number }) → testo
 - Endpoint: `YANO_MEMORY_URL` + `/<namespace>/search`, con `authorization: Bearer $YANO_TEAM_TOKEN`.
   **Ogni agente passa dal gateway**, in container (`host.docker.internal:7046/memory`) e sul Mac
   (`127.0.0.1:7046/memory`): il gateway applica l'ACL del team, quindi un agente non legge il ruolo di
-  un altro team nemmeno conoscendone il nome. La chiave master di supermemory
-  (`~/.supermemory/data/api-key`) resta al motore e alla CLI: non entra nell'ambiente di un agente
+  un altro team nemmeno conoscendone il nome. La chiave master di il servizio di memoria
+  (la vecchia cartella di memoria) resta al motore e alla CLI: non entra nell'ambiente di un agente
   (`YANO_AGENT` esclude il fallback alla chiave in `src/memory.mjs`: senza token la ricerca risponde
   `manca il token del team per la memoria`, non un 401 silenzioso) e `guard.localBlock` rifiuta i
-  comandi che leggono `~/.supermemory`: il confronto avviene sul comando **normalizzato** (virgolette,
+  comandi che leggono la vecchia cartella di memoria: il confronto avviene sul comando **normalizzato** (virgolette,
   apici, backslash, `$(`, `${`, `+`), quindi `~/.super"memory"/data/api-key` e la concatenazione dentro
   un interprete (`"~/.super"+"memory"`) sono bloccate come la forma piana; in più `api-key` in un
-  comando con un interprete (`python`, `node`, `perl`, …) è fermato. La porta di supermemory (`6767`)
+  comando con un interprete (`python`, `node`, `perl`, …) è fermato. La porta di il servizio di memoria (`6767`)
   è riservata: una connessione diretta è rifiutata con qualunque strumento (basta un indirizzo
   `IP:6767`, `localhost:6767`, una URL con quella porta, o la forma con spazio con un tool di rete:
   `curl`, `socat`, socket di un interprete…), quindi **la memoria si raggiunge solo dal gateway**. Una
@@ -4351,7 +4351,7 @@ yano_memory({ query: string, namespace?: string, limit?: number }) → testo
   `secrets.json` per ogni incarico.
   `YANO_MEMORY_URL` è la radice dei namespace, non un prefisso
   da allungare: gli agenti vedono il gateway (`/memory`, che vuole `/<ns>/...`), il motore e la CLI
-  vedono supermemory diretto (che vuole `/ns/<ns>/...`). L'adapter riconosce la forma (fine con `/ns`
+  vedono il servizio di memoria diretto (che vuole `/ns/<ns>/...`). L'adapter riconosce la forma (fine con `/ns`
   o `/memory`) e non la raddoppia mai: `.../ns/ns/...` sarebbe un 404 silenzioso. Timeout 5 s. Se il servizio è fermo: `memoria non disponibile: <motivo>`. Nessun
   segreto nel testo restituito (i ricordi sono già redatti in scrittura).
 - Lo strumento **non scrive**: scrive solo il motore. Un agente non può avvelenare la memoria con una
@@ -4362,18 +4362,18 @@ yano_memory({ query: string, namespace?: string, limit?: number }) → testo
 `src/memory.mjs`:
 
 - `ping({ timeoutMs = 3000 })` → `{ok, detail}`: `GET {baseUrl()}/health` senza chiave; se non c'è,
-  `POST {nsBase()}/utente/profile`. `nsBase()` aggiunge `/ns` verso supermemory diretto e lascia
+  `POST {nsBase()}/utente/profile`. `nsBase()` aggiunge `/ns` verso il servizio di memoria diretto e lascia
   `/memory` quando `YANO_MEMORY_URL` è il gateway: il fallback vale in entrambi i casi
   (`/ns/utente/profile` oppure `/memory/utente/profile`). Autenticazione: se esiste il token del team
-  (`YANO_TEAM_TOKEN`) o la chiave di `~/.supermemory/data/api-key` la richiesta manda
+  (`YANO_TEAM_TOKEN`) o la chiave di la vecchia cartella di memoria la richiesta manda
   `authorization: Bearer …`; se non c'è nessuno dei due parte **senza** header (il servizio locale può
   non chiederlo: non si inventa una credenziale). Mai un'eccezione: solo `{ok:false, detail}`.
 - `start()`: se `ping` è ok → `{started:false, reason:"già attivo"}`. Altrimenti avvia il servizio con
-  il primo che esiste: `YANO_MEMORY_CMD` (comando esplicito, split senza shell), `supermemory` nel
-  `PATH`, `~/.supermemory/bin/supermemory`, `~/.supermemory/start.sh`. Processo staccato, log in
+  il primo che esiste: `YANO_MEMORY_CMD` (comando esplicito, split senza shell), `il servizio di memoria` nel
+  `PATH`, la vecchia cartella di memoria, la vecchia cartella di memoria. Processo staccato, log in
   `~/.yano/memory.log`, `stdio` su file: la chiave non passa da argv né dai log. Attende `ping` per
   massimo 20 s; se non risponde → `{started:false, reason:"non risponde"}` e **nessuna eccezione**.
-- `stop()` non esiste: supermemory non è nostro e `yano down` non lo ferma.
+- `stop()` non esiste: il servizio di memoria non è nostro e `yano down` non lo ferma.
 
 Il gateway (`src/gateway.mjs`) è avviato dal motore **sempre**, non solo con team in container: è
 l'unica porta degli agenti verso la memoria, sul Mac come in container. Il motore crea i token dei team
@@ -4381,7 +4381,7 @@ l'unica porta degli agenti verso la memoria, sul Mac come in container. Il motor
 
 `yano up` chiama `memory.start()` subito dopo `health.startVault()` e stampa una riga sola. `yano boot`
 (LaunchAgent) passa da `yano up`: dopo il riavvio del Mac riparte anche lui. Nessun nuovo
-`vitalFails`: **se supermemory è fermo yano parte lo stesso** e i task proseguono.
+`vitalFails`: **se il servizio di memoria è fermo yano parte lo stesso** e i task proseguono.
 
 `yano health` aggiunge il controllo `memoria` (`checkMemory()` in `src/health.mjs`), nome fisso,
 `ok`/`GUASTO` come gli altri, **fuori** da `vitalNames()`.
@@ -4391,17 +4391,17 @@ Comandi (`bin/yano.mjs`, `USAGE`, modulo `src/memory.mjs`):
 ```
 yano memory                        stato: attiva/ferma, indirizzo, ricordi per namespace
 yano memory list [--ns N] [--task ID] [--limit N]     cosa ha scritto yano (indice nel task.json)
-yano memory search "<testo>" [--ns N] [--limit N]     ricerca vera in supermemory
-yano memory rm <id> [--ns N]                          cancella: supermemory e indice
+yano memory search "<testo>" [--ns N] [--limit N]     ricerca vera in omni-memory
+yano memory rm <id> [--ns N]                          cancella: il servizio di memoria e indice
 yano memory stats [--json]                            token e giri con e senza memoria (§H)
 yano memory start                                     avvia (lo fa anche `yano up`)
 ```
 
 `list` legge `~/.yano/tasks/*.json` (indice `task.memory.written`): funziona anche a servizio fermo.
-`search` interroga supermemory: fermo → messaggio e uscita 1. `rm` chiama la cancellazione a monte; se
+`search` interroga il servizio di memoria: fermo → messaggio e uscita 1. `rm` chiama la cancellazione a monte; se
 il servizio la rifiuta o non risponde, toglie comunque il ricordo dall'indice e da ogni lettura futura
-e lo dice (`rimosso da yano, non da supermemory: <motivo>`), con uscita 1.
-`shortcut: cancellazione locale se supermemory non la supporta, da togliere quando l'API a monte la espone`.
+e lo dice (`rimosso da yano, non da il servizio di memoria: <motivo>`), con uscita 1.
+`shortcut: cancellazione locale se il servizio di memoria non la supporta, da togliere quando l'API a monte la espone`.
 
 ## G. Dati persistiti (niente file nuovi)
 
@@ -4438,7 +4438,7 @@ memoria iniettati; con `--json` la stessa cosa in forma leggibile da script. Due
 - `engine.submit`/`ops.*`: stessa forma; in più solo `{type:"memory"}` negli effetti quando
   `task.memory.enabled`.
 - Gateway: nessuna rotta nuova (`/memory/<ns>/search|profile|document` già ci sono,
-  `src/gateway.mjs` invariato). La CLI parla con supermemory direttamente sul Mac, non passa dal
+  `src/gateway.mjs` invariato). La CLI parla con il servizio di memoria direttamente sul Mac, non passa dal
   gateway.
 - Messaggi MQTT verso gli agenti: nessun tipo nuovo (`assign` porta il blocco dentro `text`). Un solo
   campo in più: `consulted` porta `advice`, il testo del consiglio che finisce nel ricordo.
@@ -4465,10 +4465,10 @@ Test (solo i file toccati):
 | File | Casi |
 |---|---|
 | `test/memory.test.mjs` (nuovo) | A: namespace e slug, allowlist; B: entry per ogni evento con `kind` giusto e `[fallito]`; C: redazione (segreto finto costruito a pezzi), scarto se resta un pattern, cap 700, dedup per hash; D: ordine (task→progetto→ruolo→utente, falliti prima), controllore senza ruolo autore, tetti 5/350/1200, `section` con intestazione e riga «non disponibile»; servizio giù: `search` ritorna `{ok:false}` e `remember` non lancia e non scrive, tutto entro il timeout; `deleted` filtrato |
-| `test/memory-cli.test.mjs` (nuovo) | F/G: `list` dall'indice con e senza servizio, `search` su un supermemory finto, `rm` (cancella a monte e in locale; servizio che rifiuta → locale + messaggio), `start` (già attivo / avvia `YANO_MEMORY_CMD` finto / non risponde → nessuna eccezione), `ping`; H: `stats` con due task (uno `enabled:false`) → medie di token e giri |
+| `test/memory-cli.test.mjs` (nuovo) | F/G: `list` dall'indice con e senza servizio, `search` su un il servizio di memoria finto, `rm` (cancella a monte e in locale; servizio che rifiuta → locale + messaggio), `start` (già attivo / avvia `YANO_MEMORY_CMD` finto / non risponde → nessuna eccezione), `ping`; H: `stats` con due task (uno `enabled:false`) → medie di token e giri |
 | `test/health.test.mjs` (aggiornato) | `checkMemory` ok/guasto, e `vitalFails` non contiene `memoria` |
 | `test/engine.test.mjs` (aggiornato) | brief con `mems`: posizione fissa, tetti, controllore senza ruolo autore; `submit` di una bocciatura restituisce l'effetto `memory` con `kind:"fallito"` e nessun effetto se `task.memory.enabled !== true` |
-| `test/daemon-memory.test.mjs` (nuovo, porta **3420**) | motore + MQTT veri, progetto git finto, agenti finti, supermemory finto su porta effimera (`YANO_MEMORY_URL`): bocciatura → documento `fallito` nel namespace giusto (progetto e ruolo autore); consulenza → `consulenza`; suite fallita poi passata → `fallito` + `risolto`; servizio fermo → il task consegna e prosegue, brief con la riga «non disponibile»; task ripreso → i `fallito` prima di tutto nel testo dell'`assign`; incarico di controllo senza il marcatore del ruolo dell'autore; `YANO_MEMORY=off` → nessuna scrittura |
+| `test/daemon-memory.test.mjs` (nuovo, porta **3420**) | motore + MQTT veri, progetto git finto, agenti finti, il servizio di memoria finto su porta effimera (`YANO_MEMORY_URL`): bocciatura → documento `fallito` nel namespace giusto (progetto e ruolo autore); consulenza → `consulenza`; suite fallita poi passata → `fallito` + `risolto`; servizio fermo → il task consegna e prosegue, brief con la riga «non disponibile»; task ripreso → i `fallito` prima di tutto nel testo dell'`assign`; incarico di controllo senza il marcatore del ruolo dell'autore; `YANO_MEMORY=off` → nessuna scrittura |
 
 `test/scrub-env.mjs` già isola le `YANO_*`: i test non toccano mai `~/.yano` vero (usano un `HOME`
 temporaneo) né `~/.ssh`.
@@ -6079,14 +6079,14 @@ prova: `yano_t39`.
 # Contratto v26 — memoria: le scritture arrivano davvero (task t43)
 
 Versione: **26** (task t43, fase piano). Le v1–v25 restano **vincolanti e invariate** dove non
-toccate qui. Il difetto verificato: con supermemory-server 0.0.9 `POST /ns/<ns>/document` rifiuta la
+toccate qui. Il difetto verificato: con il servizio di memoria-server 0.0.9 `POST /ns/<ns>/document` rifiuta la
 chiave `text` con `400 unrecognized_keys`; `src/memory.mjs` la mandava, `writeAll` ignorava l'errore e
 la riga restava «scritta» senza id. Risultato: 150 voci nell'indice locale, zero documenti a monte, e
 `steps[x].memory.chars` sempre 0. Questo contratto fissa il corpo accettato, la rotta di
 cancellazione, come si registra e si ritenta un guasto, e come si distinguono i ricordi salvati da
 quelli no. Nessuna implementazione in questo passo.
 
-## A. Contratto con supermemory-server 0.0.9 (a monte, non nostro)
+## A. Contratto con il servizio di memoria-server 0.0.9 (a monte, non nostro)
 
 È il server vero su `127.0.0.1:6767` (motore/CLI diretti) e, per gli agenti, il gateway
 `/memory/<ns>/…` che inoltra lo stesso corpo. Il corpo è **questo e solo questo**: qualunque chiave in
@@ -6506,7 +6506,7 @@ scritta e canonica):
 | `~/.yano` | segreti, broker, `.env`, token Telegram, MCP, cassaforte |
 | `~/.ssh` | chiavi e `known_hosts` |
 | `~/.pi/agent` | configurazione di pi, `models.json` con la chiave vera di llmProxy, `auth.json` |
-| `~/.supermemory` | chiave master della memoria |
+| la vecchia cartella di memoria | chiave master della memoria |
 | `~/.paperclip-secrets` | credenziali di importazione |
 | `~/Library/Keychains`, `~/Library/Application Support/com.apple.security*` | portachiavi di sistema |
 | `~/.config/llmproxy`, `~/.llmproxy*`, `~/.cache/llmproxy` | configurazione e token di llmProxy |
@@ -7649,7 +7649,7 @@ comandi o argomenti liberi.
 - `status` → `{ name, ok, detail }` (lo stesso controllo di `yano_health` per quel servizio).
 - `restart` → `{ name, ok, detail }`. Azioni fisse: `broker` = `health.startBroker()`, `vault` =
   `health.restartVault()`, `gateway` = `health` del gateway e nuovo avvio se fermo, `memory` = avvio
-  supermemory, `orchestrator` = chiusura della sua tab e nuovo script di lancio (`spawnOrchestrator`).
+  il servizio di memoria, `orchestrator` = chiusura della sua tab e nuovo script di lancio (`spawnOrchestrator`).
 - Errori: `servizio sconosciuto: x (ammessi: …)`, `azione sconosciuta: x`, e per `engine`:
   `il motore non si riavvia da solo: yano up nel terminale` (riavviarsi da dentro ucciderebbe la risposta).
 
