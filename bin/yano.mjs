@@ -641,7 +641,7 @@ async function queueCommand(...rest) {
   if (action === "start") {
     if (!more[0]) throw new Error("usage: yano queue start <id>");
     const { item } = await engine({ op: "queue", action: "start", id: more[0] }, { print: false });
-    console.log(`${item.id}: rilasciata (${item.status})`);
+    console.log(`${item.id}: released (${item.status})`);
     return;
   }
   if (action === "max") {
@@ -667,12 +667,12 @@ async function limitsCommand(...rest) {
     for (const name of Object.keys(shown.fields)) {
       const f = shown.fields[name];
       console.log(`${name}: ${shown.effective[name]} ${f.unit} — ${f.description}`);
-      console.log(`  effetto: ${f.effect}`);
+      console.log(`  effect: ${f.effect}`);
     }
     for (const name of PARALLEL_FIELDS) {
       const p = shown.parallel[name];
       console.log(`${name}: ${p.value} — ${p.description}`);
-      console.log(`  effetto: ${p.field.effect}`);
+      console.log(`  effect: ${p.field.effect}`);
     }
     const pol = shown.parallel.overlapPolicy;
     console.log(`overlapPolicy: ${pol.value} — ${pol.description}`);
@@ -849,19 +849,19 @@ async function modelCommand(sub, ...rest) {
       try {
         view = resolveTeam(t, playbook, levels);
       } catch (err) {
-        console.log(`  ATTENZIONE ${err.message}`);
+        console.log(`  WARNING ${err.message}`);
         continue;
       }
       for (const [role, a] of Object.entries(view.agents)) {
         const declared = t.agents[role] ?? {};
-        resolved.set(role, [a.model, declared.model ? "esplicito" : declared.level ?? (role === playbook.escalateTo ? "manager" : "worker")]);
+        resolved.set(role, [a.model, declared.model ? "explicit" : declared.level ?? (role === playbook.escalateTo ? "manager" : "worker")]);
       }
       resolved.set("advisor", [view.advisor?.model ?? "(off)", t.advisor?.model ? "explicit" : "level"]);
     }
     for (const [role, [model, how]] of resolved) console.log(`  ${role.padEnd(13)}${how.padEnd(10)}${model}`);
-    for (const e of teamRuleErrors(t)) console.log(`  ATTENZIONE ${e}`);
+    for (const e of teamRuleErrors(t)) console.log(`  WARNING ${e}`);
   }
-  console.log(`\ndisponibili su llmProxy:\n  ${(await health.listModels()).join("\n  ")}`);
+  console.log(`\navailable on llmProxy:\n  ${(await health.listModels()).join("\n  ")}`);
 }
 
 const sourcesFile = path.join(HOME, "sources.json");
@@ -1250,12 +1250,12 @@ async function applyEnv({ quiet = false } = {}) {
       if (changed.length) console.log(`llmProxy provato e configurato in: ${changed.join(", ")}`);
       else say("llmProxy: already configured");
     } catch (err) {
-      console.log(`ATTENZIONE llmProxy: ${err.message}`);
+      console.log(`WARNING llmProxy: ${err.message}`);
     }
   }
   const token = values.TELEGRAM_BOT_TOKEN;
   if (token && notify.readConfig()?.token !== token) {
-    if (process.stdin.isTTY) await setupTelegram(token).catch((err) => console.log(`ATTENZIONE Telegram: ${err.message}`));
+    if (process.stdin.isTTY) await setupTelegram(token).catch((err) => console.log(`WARNING Telegram: ${err.message}`));
     else console.log("Telegram: new token, link it from a terminal with: yano env apply");
   }
 }
