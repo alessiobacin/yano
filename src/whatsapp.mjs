@@ -90,7 +90,7 @@ function audit(key, line) {
 
 export function normalizePhone(value) {
   const phone = String(value ?? "").replace(/[\s-]/g, "");
-  if (!/^\+\d{8,15}$/.test(phone)) throw new Error(`numero non valido: ${value} (E.164, es. +393331234567)`);
+  if (!/^\+\d{8,15}$/.test(phone)) throw new Error(`invalid number: ${value} (E.164, e.g. +393331234567)`);
   return phone;
 }
 
@@ -98,14 +98,14 @@ export const mask = (phone) => `${String(phone).slice(0, 3)}***${String(phone).s
 
 const channelRules = (channel) => {
   const rules = CHANNELS[channel];
-  if (!rules) throw new Error("canale non valido: usa evolution o cloud");
+  if (!rules) throw new Error("invalid channel: use evolution or cloud");
   return rules;
 };
 
 const validInterval = (value, channel) => {
   if (value === undefined || value === null) return CHANNELS[channel].interval;
   const n = Number(value);
-  if (!Number.isInteger(n) || n < 1 || n > 86_400) throw new Error("intervallo non valido: intero tra 1 e 86400 secondi");
+  if (!Number.isInteger(n) || n < 1 || n > 86_400) throw new Error("invalid interval: integer between 1 and 86400 seconds");
   return n;
 };
 
@@ -113,7 +113,7 @@ const validCap = (value, channel) => {
   const rules = CHANNELS[channel];
   if (value === undefined || value === null) return rules.cap;
   const n = Number(value);
-  if (!Number.isInteger(n) || n < 1 || n > rules.max) throw new Error("tetto non valido: evolution 1..150, cloud 1..1000");
+  if (!Number.isInteger(n) || n < 1 || n > rules.max) throw new Error("invalid cap: evolution 1..150, cloud 1..1000");
   return n;
 };
 
@@ -121,19 +121,19 @@ const localHost = (host) => host === "127.0.0.1" || host === "localhost" || host
 
 function validBaseUrl(value) {
   let url;
-  try { url = new URL(String(value)); } catch { throw new Error("serve --base-url (https://host) per il canale evolution"); }
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && localHost(url.hostname))) throw new Error("il canale non ufficiale vuole https");
+  try { url = new URL(String(value)); } catch { throw new Error("--base-url (https://host) is required for the evolution channel"); }
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && localHost(url.hostname))) throw new Error("the unofficial channel wants https");
   return `${url.protocol}//${url.host}`;
 }
 
 const validInstance = (value) => {
   const instance = value ?? "yano";
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(instance))) throw new Error("istanza non valida");
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(instance))) throw new Error("invalid instance");
   return String(instance);
 };
 
 const validPhoneNumberId = (value) => {
-  if (!value || !/^\d{5,32}$/.test(String(value))) throw new Error("phone_number_id non valido");
+  if (!value || !/^\d{5,32}$/.test(String(value))) throw new Error("invalid phone_number_id");
   return String(value);
 };
 
@@ -147,14 +147,14 @@ const safeName = (name) => {
 function resolveDir(project) {
   const given = String(project ?? "");
   const registered = (dir) => {
-    try { return projectsApi.resolveProject(dir); } catch (err) { throw new Error(`progetto non trovato: ${given} (${err.message})`); }
+    try { return projectsApi.resolveProject(dir); } catch (err) { throw new Error(`project not found: ${given} (${err.message})`); }
   };
   if (fs.existsSync(given)) return registered(given);
   const byKey = readConfig().projects?.[given];
   if (byKey?.project) return registered(byKey.project);
   const matches = (projectsApi.load().dirs ?? []).filter((d) => path.basename(d) === given);
   if (matches.length === 1) return registered(matches[0]);
-  throw new Error(`progetto non trovato: ${given}`);
+  throw new Error(`project not found: ${given}`);
 }
 
 function findEntry(cfg, projectDirPath) {
@@ -174,7 +174,7 @@ function configured(project) {
   const target = resolveDir(project);
   const cfg = readConfig();
   const found = findEntry(cfg, target);
-  if (!found) throw new Error(`WhatsApp non configurato per ${path.basename(target)} (yano whatsapp setup …)`);
+  if (!found) throw new Error(`WhatsApp not configured for ${path.basename(target)} (yano whatsapp setup …)`);
   return { ...found, cfg, dir: target };
 }
 
@@ -238,13 +238,13 @@ async function acquire(file, { now = Date.now, staleMs, waitMs = 0, sleepFn = sl
 
 const withQueueLock = async (key, deps, fn) => {
   const release = await acquire(queueLockFile(key), { now: deps.now ?? Date.now, staleMs: 10_000, waitMs: 2000, sleepFn: deps.sleep });
-  if (!release) throw new Error("coda occupata: riprova");
+  if (!release) throw new Error("queue busy: retry");
   try { return await fn(); } finally { release(); }
 };
 
 const withSendLock = async (key, deps, waitMs, fn) => {
   const release = await acquire(sendLockFile(key), { now: deps.now ?? Date.now, staleMs: 60_000, waitMs, sleepFn: deps.sleep, heartbeat: true });
-  if (!release) throw new Error("coda occupata: riprova");
+  if (!release) throw new Error("queue busy: retry");
   try { return await fn(); } finally { release(); }
 };
 
@@ -257,11 +257,11 @@ export async function setup(project, opts = {}, deps = {}) {
   const intervalSec = validInterval(opts.interval, channel);
   const dailyCap = validCap(opts.cap, channel);
   const secret = String(opts.secret ?? "").trim();
-  if (!secret) throw new Error("serve --secret <nome> (yano vault list)");
+  if (!secret) throw new Error("--secret <name> is required (yano vault list)");
   const vault = await secretsFrom(deps);
   const known = (await vault.list()).find((s) => s.name === secret);
-  if (!known) throw new Error(`segreto sconosciuto: ${secret} (yano vault add …)`);
-  if (known.kind && !["api", "generic"].includes(known.kind)) throw new Error(`segreto sconosciuto: ${secret} (yano vault add …)`);
+  if (!known) throw new Error(`unknown secret: ${secret} (yano vault add …)`);
+  if (known.kind && !["api", "generic"].includes(known.kind)) throw new Error(`unknown secret: ${secret} (yano vault add …)`);
 
   const entry = {
     project: target, channel, enabled: true, intervalSec, dailyCap, secret,
@@ -281,14 +281,14 @@ export async function setup(project, opts = {}, deps = {}) {
   saveConfig(cfg);
   ensureDir(projectDir(key));
   const label = `${channel}, intervallo ${intervalSec}s, tetto ${dailyCap}/giorno, segreto ${secret}`;
-  return { key, entry, line: `WhatsApp per ${key}: ${label}` };
+  return { key, entry, line: `WhatsApp for ${key}: ${label}` };
 }
 
 export function off(project) {
   const { key, cfg, entry } = configured(project);
   entry.enabled = false;
   saveConfig(cfg);
-  return { key, line: `WhatsApp per ${key}: spento (coda intatta)` };
+  return { key, line: `WhatsApp for ${key}: off (queue untouched)` };
 }
 
 // ---------------------------------------------------------------- destinatari
@@ -297,18 +297,18 @@ export async function consent(project, phone, opts = {}, deps = {}) {
   const { key } = configured(project);
   const to = normalizePhone(phone);
   const source = String(opts.source ?? "").trim();
-  if (!source) throw new Error('fonte del consenso mancante: --source "<come>"');
+  if (!source) throw new Error('consent source missing: --source "<how>"');
   return withSendLock(key, deps, 30_000, () => {
     const now = deps.now ?? Date.now;
     const r = loadRecipients(key);
     const prev = r.items[to];
     if (prev?.optedOutAt && !/^ri-consenso\s*:/i.test(source)) {
-      throw new Error("destinatario in opt-out: serve un nuovo consenso esplicito (ri-consenso: <come>)");
+      throw new Error("recipient opted out: a new explicit consent is needed (re-consent: <how>)");
     }
     r.items[to] = { phone: to, name: opts.name ?? prev?.name ?? null, consentAt: iso(nowMs(now)), consentSource: source, optedOutAt: null };
     saveRecipients(key, r);
     audit(key, { event: "consent", phone: to, reason: source });
-    return { phone: to, line: `${to} con consenso (fonte: ${source})` };
+    return { phone: to, line: `${to} with consent (source: ${source})` };
   });
 }
 
@@ -320,7 +320,7 @@ export async function optout(project, phone, deps = {}) {
     const now = deps.now ?? Date.now;
     const r = loadRecipients(key);
     const rec = r.items[to];
-    if (!rec) throw new Error(`destinatario sconosciuto: ${to}`);
+    if (!rec) throw new Error(`unknown recipient: ${to}`);
     rec.optedOutAt = iso(nowMs(now));
     saveRecipients(key, r);
     const q = loadQueue(key, now);
@@ -335,7 +335,7 @@ export async function optout(project, phone, deps = {}) {
     }
     saveQueue(key, q);
     audit(key, { event: "optout", phone: to, reason: "opt-out", cancelled, waitedMs: Date.now() - started });
-    return { cancelled, line: `${to} in opt-out; annullate ${cancelled} voci in coda` };
+    return { cancelled, line: `${to} opted out; ${cancelled} queued entries cancelled` };
   });
 }
 
@@ -352,12 +352,12 @@ export async function enqueue(project, input = {}, deps = {}) {
     const now = deps.now ?? Date.now;
     const r = loadRecipients(key);
     const rec = r.items[to];
-    if (!rec?.consentAt) throw new Error("destinatario senza consenso registrato");
+    if (!rec?.consentAt) throw new Error("recipient without a recorded consent");
     if (rec.optedOutAt) throw new Error("destinatario in opt-out");
     const q = loadQueue(key, now);
     if (idempotencyKey) {
       const same = q.items.find((i) => i.idempotencyKey === idempotencyKey);
-      if (same) return { id: same.id, created: false, line: `già accodato ${same.id} per ${to}` };
+      if (same) return { id: same.id, created: false, line: `${same.id} already queued for ${to}` };
     }
     const id = `w${q.nextId}`;
     q.nextId += 1;
@@ -368,7 +368,7 @@ export async function enqueue(project, input = {}, deps = {}) {
     });
     saveQueue(key, q);
     audit(key, { id, event: "enqueued", phone: to });
-    return { id, created: true, line: `accodato ${id} per ${to}: aspetta la tua approvazione (yano whatsapp approve ${key} ${id})` };
+    return { id, created: true, line: `${id} queued for ${to}: it waits for your approval (yano whatsapp approve ${key} ${id})` };
   });
 }
 
@@ -402,11 +402,11 @@ function approvableTargets(key, all, target, now = Date.now) {
   const q = loadQueue(key, now);
   const r = loadRecipients(key);
   const targets = all ? q.items.filter((i) => i.status === "pending_approval") : q.items.filter((i) => i.id === target);
-  if (!targets.length) throw new Error(all ? "nessuna voce in attesa di approvazione" : `id sconosciuto: ${target}`);
+  if (!targets.length) throw new Error(all ? "no entry waiting for approval" : `unknown id: ${target}`);
   for (const item of targets) {
     // L'opt-out viene prima: una voce annullata dall'opt-out resta rifiutata per il motivo giusto.
     if (r.items[item.to]?.optedOutAt) throw new Error("destinatario in opt-out");
-    if (item.status !== "pending_approval") throw new Error(`la voce ${item.id} non aspetta l'approvazione`);
+    if (item.status !== "pending_approval") throw new Error(`entry ${item.id} is not waiting for approval`);
   }
   return targets;
 }
@@ -415,7 +415,7 @@ function approvableTargets(key, all, target, now = Date.now) {
 // con `--code` lo si verifica e si approvano esattamente le voci che quel codice copriva.
 export async function approve(project, target, opts = {}, deps = {}) {
   const by = String(opts.by ?? "").trim();
-  if (!by) throw new Error('serve --by "<chi>"');
+  if (!by) throw new Error('--by "<who>" is required');
   const { key } = configured(project);
   const now = deps.now ?? Date.now;
   const all = target === "--all" || target === true;
@@ -441,7 +441,7 @@ export async function approve(project, target, opts = {}, deps = {}) {
     };
     if (typeof deps.deliver !== "function") {
       discard();
-      throw new Error("il codice arriva solo su Telegram: configura gli avvisi con yano telegram setup");
+      throw new Error("the code only arrives on Telegram: set up notifications with yano telegram setup");
     }
     const what = record.ids.length === 1 ? `la voce ${record.ids[0]}` : `${record.ids.length} voci (${record.ids.join(",")})`;
     const text = `yano: codice ${value} per approvare ${what} WhatsApp di ${key}. Scade alle ${hhmm(record.expiresAt)} `
@@ -450,12 +450,12 @@ export async function approve(project, target, opts = {}, deps = {}) {
       await deps.deliver(text);
     } catch (err) {
       discard();
-      throw new Error(`codice non inviato (Telegram): ${err.message}`);
+      throw new Error(`code not sent (Telegram): ${err.message}`);
     }
-    return { requested: true, ids: record.ids, line: "codice inviato su Telegram: rilancia con --code <codice> (scade fra 5 minuti)" };
+    return { requested: true, ids: record.ids, line: "code sent on Telegram: run again with --code <code> (expires in 5 minutes)" };
   }
 
-  if (!CODE_FORMAT.test(code)) throw new Error("codice non valido: copia il codice dal messaggio Telegram");
+  if (!CODE_FORMAT.test(code)) throw new Error("invalid code: copy the code from the Telegram message");
   const at = nowMs(now);
   const store = loadApprovals();
   pruneApprovals(store, at);
@@ -474,16 +474,16 @@ export async function approve(project, target, opts = {}, deps = {}) {
     if (burned.length) store.items = store.items.filter((i) => !burned.includes(i.id));
     saveApprovals(store);
     throw new Error(candidates.some((c) => c.attempts >= MAX_CODE_ATTEMPTS)
-      ? `troppi tentativi sbagliati: il codice è annullato, richiedine uno nuovo`
-      : "codice non valido o scaduto (richiedine uno nuovo)");
+      ? `too many wrong attempts: the code is cancelled, ask for a new one`
+      : "invalid or expired code (ask for a new one)");
   }
   const q = loadQueue(key, now);
   const r = loadRecipients(key);
   for (const id of record.ids) {
     const item = q.items.find((i) => i.id === id);
-    if (!item) throw new Error(`id sconosciuto: ${id}`);
+    if (!item) throw new Error(`unknown id: ${id}`);
     if (r.items[item.to]?.optedOutAt) throw new Error("destinatario in opt-out");
-    if (item.status !== "pending_approval") throw new Error(`la voce ${id} non aspetta l'approvazione`);
+    if (item.status !== "pending_approval") throw new Error(`entry ${id} is not waiting for approval`);
   }
   record.usedAt = iso(at);
   saveApprovals(store);
@@ -493,16 +493,16 @@ export async function approve(project, target, opts = {}, deps = {}) {
     for (const id of record.ids) {
       const item = current.items.find((i) => i.id === id);
       // Fra la verifica e il lock un opt-out può aver annullato la voce: si ricontrolla qui.
-      if (!item) throw new Error(`id sconosciuto: ${id}`);
+      if (!item) throw new Error(`unknown id: ${id}`);
       if (recipients.items[item.to]?.optedOutAt) throw new Error("destinatario in opt-out");
-      if (item.status !== "pending_approval") throw new Error(`la voce ${id} non aspetta l'approvazione`);
+      if (item.status !== "pending_approval") throw new Error(`entry ${id} is not waiting for approval`);
       item.status = "queued";
       item.approvedAt = iso(nowMs(now));
       item.approvedBy = by;
       audit(key, { id: item.id, event: "approved", phone: item.to, reason: by });
     }
     saveQueue(key, current);
-    return { ids: record.ids, line: `approvate ${record.ids.length} voci: ${record.ids.join(",")}` };
+    return { ids: record.ids, line: `${record.ids.length} entries approved: ${record.ids.join(",")}` };
   });
 }
 
@@ -511,8 +511,8 @@ export async function cancel(project, id, deps = {}) {
   return withSendLock(key, deps, 30_000, () => {
     const q = loadQueue(key, deps.now ?? Date.now);
     const item = q.items.find((i) => i.id === id);
-    if (!item) throw new Error(`id sconosciuto: ${id}`);
-    if (item.status === "sending" || item.status === "sent") throw new Error(`la voce ${id} non si annulla (${item.status})`);
+    if (!item) throw new Error(`unknown id: ${id}`);
+    if (item.status === "sending" || item.status === "sent") throw new Error(`entry ${id} cannot be cancelled (${item.status})`);
     item.status = "cancelled";
     item.lastError = "annullata";
     saveQueue(key, q);
@@ -523,10 +523,10 @@ export async function cancel(project, id, deps = {}) {
 
 function describeWarn(entry, q, today) {
   const queued = q.items.filter((i) => i.status === "queued").length;
-  if (q.limitWarn?.day === today && q.limitWarn.state === "delivered") return `tetto raggiunto oggi: ${queued} in coda (avviso dato alle ${hhmm(q.limitWarn.deliveredAt)})`;
-  if (q.limitWarn?.day === today && q.limitWarn.state === "pending") return `tetto raggiunto oggi: ${queued} in coda (avviso in attesa)`;
-  if (q.sentToday >= entry.dailyCap && queued) return `tetto raggiunto oggi: ${queued} in coda (da avvisare)`;
-  return "tetto raggiunto oggi: 0 in coda";
+  if (q.limitWarn?.day === today && q.limitWarn.state === "delivered") return `today's cap reached: ${queued} queued (warning sent at ${hhmm(q.limitWarn.deliveredAt)})`;
+  if (q.limitWarn?.day === today && q.limitWarn.state === "pending") return `today's cap reached: ${queued} queued (warning pending)`;
+  if (q.sentToday >= entry.dailyCap && queued) return `today's cap reached: ${queued} queued (to be warned)`;
+  return "today's cap reached: 0 queued";
 }
 
 const fmtWhen = (value) => {
@@ -541,7 +541,7 @@ export function status(project, deps = {}) {
   const keys = project
     ? [configured(project).key]
     : Object.keys(cfg.projects ?? {}).sort();
-  if (project && !keys.length) throw new Error(`WhatsApp non configurato per ${project}`);
+  if (project && !keys.length) throw new Error(`WhatsApp not configured for ${project}`);
   const lines = [];
   for (const key of keys) {
     const entry = cfg.projects[key];
@@ -552,7 +552,7 @@ export function status(project, deps = {}) {
     const pending = q.items.filter((i) => i.status === "pending_approval").length;
     const queued = q.items.filter((i) => i.status === "queued").length;
     const optedOut = Object.values(r.items).filter((x) => x.optedOutAt).length;
-    lines.push(`WhatsApp ${key}: ${entry.channel}, ${entry.enabled === false ? "spento" : "attivo"}, intervallo ${entry.intervalSec}s, tetto ${entry.dailyCap}/giorno, inviati oggi: ${q.sentToday}/${entry.dailyCap}, da approvare: ${pending}, in coda: ${queued}, opt-out: ${optedOut}, ${describeWarn(entry, q, today)}`);
+    lines.push(`WhatsApp ${key}: ${entry.channel}, ${entry.enabled === false ? "off" : "on"}, interval ${entry.intervalSec}s, cap ${entry.dailyCap}/day, sent today: ${q.sentToday}/${entry.dailyCap}, to approve: ${pending}, queued: ${queued}, opt-out: ${optedOut}, ${describeWarn(entry, q, today)}`);
   }
   return lines;
 }
@@ -605,7 +605,7 @@ async function postJson(where, url, init, { fetch = globalThis.fetch, timeoutMs 
   } catch (err) {
     const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
     const code = err?.cause?.code ?? err?.code;
-    throw fail(where, timedOut ? `timeout dopo ${Math.round(timeoutMs / 1000)}s` : `rete: ${code ?? err?.message}`, { code: 0 });
+    throw fail(where, timedOut ? `timeout after ${Math.round(timeoutMs / 1000)}s` : `rete: ${code ?? err?.message}`, { code: 0 });
   }
   const raw = await res.text().catch(() => "");
   if (res.status === 429) {
@@ -616,7 +616,7 @@ async function postJson(where, url, init, { fetch = globalThis.fetch, timeoutMs 
   let body = null;
   try { body = JSON.parse(raw || "null"); } catch {}
   const providerId = idOf?.(body);
-  if (!providerId) throw fail(where, "risposta senza id", { code: 502 });
+  if (!providerId) throw fail(where, "answer without an id", { code: 502 });
   return { providerId: String(providerId) };
 }
 
@@ -679,9 +679,9 @@ function warnText(key, entry, queued, ms) {
   const when = new Date(ms);
   const day = when.toLocaleDateString("it-IT", { day: "numeric", month: "short" });
   const time = when.toTimeString().slice(0, 5);
-  return `yano: WhatsApp ${key}: tetto di ${entry.dailyCap} messaggi al giorno raggiunto, ${queued} in coda (${day}, ${time}).\n`
-    + "I messaggi restano in coda e ripartono domani. Per volumi più alti passa al canale ufficiale\n"
-    + `(WhatsApp Business, Cloud API), dal terminale: yano whatsapp setup ${key} --channel cloud`;
+  return `yano: WhatsApp ${key}: daily cap of ${entry.dailyCap} messages reached, ${queued} queued (${day}, ${time}).\n`
+    + "The messages stay queued and restart tomorrow. For higher volumes move to the official channel\n"
+    + `(WhatsApp Business, Cloud API), from the terminal: yano whatsapp setup ${key} --channel cloud`;
 }
 
 // Ogni scrittura della coda passa dal lock breve, anche dentro il `send.lock`: `enqueue` non prende
@@ -747,7 +747,7 @@ async function runProject({ key, entry, opts, today }) {
     };
   });
   if (phase.emit) {
-    try { await opts.emit?.(phase.emit); } catch (err) { log(`whatsapp ${key}: evento non emesso: ${sanitize(err.message, entry)}`); }
+    try { await opts.emit?.(phase.emit); } catch (err) { log(`whatsapp ${key}: event not emitted: ${sanitize(err.message, entry)}`); }
     audit(key, { event: "limit_warn", phone: null, reason: `queued: ${phase.queued}` });
   }
 
@@ -865,7 +865,7 @@ export async function step(opts = {}) {
     try {
       const release = await acquire(sendLockFile(key), { now, staleMs: 60_000, waitMs: 0, heartbeat: true });
       if (!release) {
-        log(`whatsapp ${key}: coda occupata, salto questo giro`);
+        log(`whatsapp ${key}: queue busy, skipping this round`);
         continue;
       }
       try {

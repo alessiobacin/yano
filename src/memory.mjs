@@ -93,7 +93,7 @@ export const tokenMemo = (read, stamp = () => "", { intervalMs = 0, now = Date.n
  */
 export const toolQuery = (exposed = [], requested) => {
   const ns = String(requested ?? exposed[0] ?? "");
-  if (!ns || !exposed.includes(ns)) return { error: `namespace non consentito: ${ns || "(nessuno)"} (ammessi: ${exposed.join(", ") || "nessuno"})` };
+  if (!ns || !exposed.includes(ns)) return { error: `namespace not allowed: ${ns || "(none)"} (allowed: ${exposed.join(", ") || "none"})` };
   return { ns };
 };
 
@@ -137,7 +137,7 @@ async function http(method, url, body, timeoutMs = 3000) {
   // ereditato senza incarico è il motore: la chiave resta disponibile.
   const team = process.env.YANO_TEAM_TOKEN;
   if (!team && process.env.YANO_AGENT && process.env.YANO_TASK_ID) {
-    return { ok: false, status: 0, data: {}, error: "manca il token del team per la memoria" };
+    return { ok: false, status: 0, data: {}, error: "the team token for memory is missing" };
   }
   const key = team ?? "";
   const probe = /\/health$|\/profile$/.test(url);
@@ -159,10 +159,10 @@ async function http(method, url, body, timeoutMs = 3000) {
         if (res.ok) { breaker.fails = 0; breaker.until = 0; return { ok: true, status: res.status, data }; }
         return { ok: false, status: res.status, data, error: `HTTP ${res.status}` };
       } catch {
-        return { ok: false, status: 0, data: {}, error: "rete: servizio fermo (interruttore aperto)" };
+        return { ok: false, status: 0, data: {}, error: "network: service stopped (circuit open)" };
       } finally { breaker.probing = false; }
     }
-    return { ok: false, status: 0, data: {}, error: "rete: servizio fermo (interruttore aperto)" };
+    return { ok: false, status: 0, data: {}, error: "network: service stopped (circuit open)" };
   }
   try {
     const res = await fetch(url, {
@@ -200,7 +200,7 @@ const items = (data) => {
 // l'interruttore si apriva e le voci restavano non salvate (guasto del 18/12).
 export const WRITE_MS = Number(process.env.YANO_MEMORY_WRITE_MS) || 30_000;
 export async function document(ns, { text, meta = {} } = {}, { timeoutMs = WRITE_MS } = {}) {
-  if (!/^[a-z0-9_-]+$/.test(ns ?? "")) return { ok: false, error: "namespace non valido" };
+  if (!/^[a-z0-9_-]+$/.test(ns ?? "")) return { ok: false, error: "invalid namespace" };
   const route = `/ns/${ns}/document`;
   const r = await http("POST", `${nsBase()}/${ns}/document`, { content: text, metadata: meta }, timeoutMs);
   if (!r.ok) return { ok: false, error: `POST ${route} → ${r.error}` };
@@ -209,7 +209,7 @@ export async function document(ns, { text, meta = {} } = {}, { timeoutMs = WRITE
 }
 
 export async function search(ns, query, { limit = 5, timeoutMs = 3000 } = {}) {
-  if (!/^[a-z0-9_-]+$/.test(ns ?? "")) return { ok: false, error: "namespace non valido", items: [] };
+  if (!/^[a-z0-9_-]+$/.test(ns ?? "")) return { ok: false, error: "invalid namespace", items: [] };
   const r = await http("POST", `${nsBase()}/${ns}/search`, { query: String(query ?? "").slice(0, 300), limit }, timeoutMs);
   return r.ok ? { ok: true, items: items(r.data) } : { ok: false, error: r.error, items: [] };
 }
@@ -222,7 +222,7 @@ export async function ping({ timeoutMs = 3000 } = {}) {
   const health = await http("GET", `${baseUrl()}/health`, undefined, timeoutMs);
   if (health.ok) return { ok: true, detail: baseUrl() };
   const p = await http("POST", `${nsBase()}/utente/profile`, {}, timeoutMs);
-  return p.ok ? { ok: true, detail: baseUrl() } : { ok: false, detail: health.error ?? p.error ?? "non risponde" };
+  return p.ok ? { ok: true, detail: baseUrl() } : { ok: false, detail: health.error ?? p.error ?? "does not answer" };
 }
 
 // Radice del servizio: la rotta di cancellazione è a livello di servizio (/v3), non di namespace.
@@ -521,7 +521,7 @@ export function unsaved({ home = process.env.YANO_HOME || path.join(process.env.
     for (const w of task.memory?.written ?? []) if (!w.id) count += 1;
     for (const q of task.memory?.queue ?? []) {
       count += 1;
-      last = { task: task.id, ns: q.ns, kind: q.kind, error: q.error ?? "in attesa di scrittura" };
+      last = { task: task.id, ns: q.ns, kind: q.kind, error: q.error ?? "waiting to be written" };
     }
   }
   return { count, last };

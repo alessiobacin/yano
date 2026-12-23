@@ -18,10 +18,10 @@ const hash = (key) => createHash("sha256").update(key).digest("hex");
 
 // Si conserva solo l'impronta: la chiave si vede una volta, quando la crei.
 export function addKey(name, team) {
-  if (!/^[a-z0-9-]{1,40}$/.test(name ?? "")) throw new Error("nome chiave: minuscole, numeri e trattini");
-  if (team && !listTeams().some((t) => t.name === team)) throw new Error(`team sconosciuto: ${team}`);
+  if (!/^[a-z0-9-]{1,40}$/.test(name ?? "")) throw new Error("key name: lowercase letters, digits and dashes");
+  if (team && !listTeams().some((t) => t.name === team)) throw new Error(`unknown team: ${team}`);
   const config = readConfig();
-  if (config.keys.some((k) => k.name === name)) throw new Error(`esiste già una chiave "${name}"`);
+  if (config.keys.some((k) => k.name === name)) throw new Error(`a key "${name}" already exists`);
   const key = `yano_${randomBytes(32).toString("base64url")}`;
   config.keys.push({ name, scope: team ? `team:${team}` : "orchestrator", hash: hash(key), createdAt: new Date().toISOString() });
   writeConfig(config);
@@ -30,7 +30,7 @@ export function addKey(name, team) {
 
 export function removeKey(name) {
   const config = readConfig();
-  if (!config.keys.some((k) => k.name === name)) throw new Error(`nessuna chiave "${name}"`);
+  if (!config.keys.some((k) => k.name === name)) throw new Error(`no key "${name}"`);
   writeConfig({ ...config, keys: config.keys.filter((k) => k.name !== name) });
 }
 
@@ -62,7 +62,7 @@ const APPROVE = tool("approve", "Autorizza o nega il comando in attesa (campo pe
 export const TOOLS = {
   orchestrator: [
     tool("send_request", "Invia un messaggio all'orchestratore (una richiesta o la risposta a una sua domanda). Le risposte si leggono con read_replies", { text: str("messaggio") }, ["text"]),
-    tool("read_replies", "Messaggi dell'orchestratore successivi a `after`. Con waitSeconds aspetta la risposta", { after: { type: "number", description: "numero dell'ultimo messaggio già letto" }, waitSeconds: { type: "number", description: "massimo 60" } }),
+    tool("read_replies", "Messaggi dell'orchestratore successivi a `after`. Con waitSeconds aspetta la risposta", { after: { type: "number", description: "number of the last message already read" }, waitSeconds: { type: "number", description: "massimo 60" } }),
     ...COMMON,
   ],
   team: [
@@ -74,17 +74,17 @@ export const TOOLS = {
 
 // I progetti raggiungibili da fuori stanno sotto una sola cartella.
 export function checkProject(project, root = readConfig().root ?? path.join(os.homedir(), "Development")) {
-  if (!project || !path.isAbsolute(project)) throw new Error("serve il percorso assoluto del progetto");
+  if (!project || !path.isAbsolute(project)) throw new Error("the absolute path of the project is required");
   const real = fs.realpathSync(project);
   const base = fs.realpathSync(root);
-  if (!real.startsWith(base + path.sep)) throw new Error(`il progetto deve stare sotto ${base}`);
+  if (!real.startsWith(base + path.sep)) throw new Error(`the project must be under ${base}`);
   return real;
 }
 
 export async function callTool(api, key, team, name, args) {
   const own = async (taskId) => {
     const task = await api.status(taskId);
-    if (team && task.team !== team) throw new Error(`task sconosciuto: ${taskId}`);
+    if (team && task.team !== team) throw new Error(`unknown task: ${taskId}`);
     return task;
   };
   if (name === "status") {
@@ -95,7 +95,7 @@ export async function callTool(api, key, team, name, args) {
   if (team && name === "approve") {
     // Solo sui task chiesti da questo stesso canale.
     const task = await own(args.taskId);
-    if (task.requestedBy && task.requestedBy !== `MCP ${key.name}`) throw new Error("questo task non è stato chiesto da te");
+    if (task.requestedBy && task.requestedBy !== `MCP ${key.name}`) throw new Error("this task was not requested by you");
     return api.approve({ taskId: args.taskId, ok: args.ok === true, by: `MCP ${key.name}` });
   }
   if (name === "cancel") {
@@ -105,7 +105,7 @@ export async function callTool(api, key, team, name, args) {
   if (!team && name === "send_request") return api.request(key.name, String(args.text ?? ""));
   if (!team && name === "read_replies") return api.replies(Number(args.after) || 0, Math.min(Number(args.waitSeconds) || 0, 60));
   if (team && name === "create_task") return api.create({ project: args.project ? checkProject(args.project) : undefined, title: args.title, description: args.description, playbook: args.playbook, ...(args.development ? { development: args.development } : {}), credentials: args.credentials, team, requestedBy: `MCP ${key.name}` });
-  throw new Error(`strumento sconosciuto: ${name}`);
+  throw new Error(`unknown tool: ${name}`);
 }
 
 export function handler(api, log = console.log) {
@@ -116,13 +116,13 @@ export function handler(api, log = console.log) {
     };
     const route = /^\/mcp(?:\/team\/([a-z0-9-]+))?\/?$/.exec(req.url.split("?")[0]);
     // Un browser manda sempre Origin: qui non deve entrare.
-    if (req.headers.origin) return reply(403, { error: "origine non ammessa" });
+    if (req.headers.origin) return reply(403, { error: "origin not allowed" });
     const key = findKey(req.headers.authorization);
-    if (!key) return reply(401, { error: "chiave mancante o non valida" });
-    if (!route) return reply(404, { error: "non trovato" });
+    if (!key) return reply(401, { error: "missing or invalid key" });
+    if (!route) return reply(404, { error: "not found" });
     const team = route[1];
-    if (key.scope !== (team ? `team:${team}` : "orchestrator")) return reply(403, { error: "chiave non valida per questo indirizzo" });
-    if (req.method !== "POST") return reply(405, { error: "solo POST" });
+    if (key.scope !== (team ? `team:${team}` : "orchestrator")) return reply(403, { error: "key not valid for this address" });
+    if (req.method !== "POST") return reply(405, { error: "POST only" });
     let message;
     try {
       let size = 0;
@@ -133,7 +133,7 @@ export function handler(api, log = console.log) {
       }
       message = JSON.parse(Buffer.concat(chunks));
     } catch {
-      return reply(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "JSON non valido" } });
+      return reply(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "invalid JSON" } });
     }
     const { id, method, params = {} } = message ?? {};
     if (id === undefined) return reply(202);
@@ -141,7 +141,7 @@ export function handler(api, log = console.log) {
     if (method === "initialize") return ok({ protocolVersion: params.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: team ? `yano-${team}` : "yano", version: "0.1.0" } });
     if (method === "ping") return ok({});
     if (method === "tools/list") return ok({ tools: TOOLS[team ? "team" : "orchestrator"] });
-    if (method !== "tools/call") return reply(200, { jsonrpc: "2.0", id, error: { code: -32601, message: "metodo sconosciuto" } });
+    if (method !== "tools/call") return reply(200, { jsonrpc: "2.0", id, error: { code: -32601, message: "unknown method" } });
     log(`mcp ${key.name}: ${params.name}${team ? ` (team ${team})` : ""}`);
     try {
       const result = await callTool(api, key, team, params.name, params.arguments ?? {});
@@ -162,7 +162,7 @@ export function startMcp(api, { log = console.log, port = PORT, address = tailsc
     server?.close();
     server = null;
     bound = "";
-    if (!host) return log("mcp: chiuso");
+    if (!host) return log("mcp: closed");
     const s = createServer(handler(api, log));
     s.on("error", (err) => {
       log(`mcp: ${err.message}`);

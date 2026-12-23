@@ -33,7 +33,7 @@ export { loadPolicy, savePolicy, revoke, setWeb, addAgentToken, removeAgentToken
 export function grant(home, key, secrets) {
   const reserved = list().filter((s) => s.agentOnly).map((s) => s.name);
   if (secrets.includes("*") && reserved.length) {
-    throw new Error(`i segreti riservati al singolo ruolo (${reserved.join(", ")}) non entrano in "*": concedili per nome`);
+    throw new Error(`secrets reserved to a single role (${reserved.join(", ")}) are not part of "*": grant them by name`);
   }
   return policyGrant(home, key, secrets);
 }
@@ -43,7 +43,7 @@ export const initialized = () => fs.existsSync(vaultFile(home)) && fs.existsSync
 /** Passphrase del servizio: dal file 0600, oppure dall'ambiente per prove e automazione. */
 export function passphrase() {
   if (process.env.YANO_VAULT_PASSPHRASE) return process.env.YANO_VAULT_PASSPHRASE;
-  if (!fs.existsSync(keyFile)) throw new Error("cassaforte non inizializzata: yano vault init");
+  if (!fs.existsSync(keyFile)) throw new Error("vault not initialized: yano vault init");
   return fs.readFileSync(keyFile, "utf8").trim();
 }
 
@@ -52,7 +52,7 @@ export function passphrase() {
 const load = (pass) => structuredClone(loadVault(home, pass));
 
 export function init({ secret } = {}) {
-  if (fs.existsSync(vaultFile(home))) throw new Error(`cassaforte già esistente: ${vaultFile(home)}`);
+  if (fs.existsSync(vaultFile(home))) throw new Error(`vault already exists: ${vaultFile(home)}`);
   const pass = secret ?? randomBytes(32).toString("base64");
   if (pass.length < 8) throw new Error("passphrase troppo corta (minimo 8 caratteri)");
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -116,13 +116,13 @@ export async function checkApiTarget(name, def, existing) {
 /** Solo per i generic: dichiara come il programma usa il valore (resta dov'è). */
 export function useSecret(name, use) {
   const s = secret(name);
-  if (!s) throw new Error(`segreto "${name}" non registrato`);
-  if (s.kind !== 'generic') throw new Error(`solo un segreto generic ha un modo d'uso: ${name} è ${s.kind}`);
+  if (!s) throw new Error(`secret "${name}" not registered`);
+  if (s.kind !== 'generic') throw new Error(`only a generic secret has a way of use: ${name} is ${s.kind}`);
   return editSecret(name, { use });
 }
 
 const sameSecret = (name, data) => {
-  if (data.secrets[name]) throw new Error(`segreto "${name}" già esistente: modificalo con yano vault edit ${name}`);
+  if (data.secrets[name]) throw new Error(`secret "${name}" already exists: change it with yano vault edit ${name}`);
 };
 
 /** Il segreto come è custodito: solo la CLI locale lo legge, il broker è l'unico altro a poterlo fare. */
@@ -133,7 +133,7 @@ export function secret(name) {
 /** Capacità di un server: chiede al broker, che è l'unico a poter usare le credenziali. */
 export async function checkServer(name) {
   const tokens = fs.existsSync(path.join(dir, "agent-tokens.json")) ? readJson(path.join(dir, "agent-tokens.json")) : {};
-  if (!tokens.__host) throw new Error("cassaforte non inizializzata: yano vault init");
+  if (!tokens.__host) throw new Error("vault not initialized: yano vault init");
   let res;
   try {
     res = await fetch(`${url()}/v1/check`, {
@@ -143,7 +143,7 @@ export async function checkServer(name) {
       signal: AbortSignal.timeout(130000),
     });
   } catch (e) {
-    return { ok: false, code: "BROKER_DOWN", reason: "gestore segreti non attivo — yano up", detail: e.message };
+    return { ok: false, code: "BROKER_DOWN", reason: "secrets broker not running — yano up", detail: e.message };
   }
   const body = await res.json().catch(() => null);
   if (!res.ok) return { ok: false, code: body?.error?.code ?? `HTTP ${res.status}`, reason: body?.error?.message ?? `HTTP ${res.status}` };
@@ -169,7 +169,7 @@ export async function missingCredentials(names) {
     if (registered.has(name)) {
       const r = await checkServer(name);
       if (r.ok) continue;
-      if (registered.get(name) === "web") out.push(`${name}: credenziale non pronta — yano vault edit ${name}`);
+      if (registered.get(name) === "web") out.push(`${name}: credential not ready — yano vault edit ${name}`);
       else if (r.code === "BROKER_DOWN") out.push(`${name}: ${r.reason}`);
       else out.push(`${name}: controllo fallito (deploy ${r.state ?? r.code}) — yano server check ${name}`);
       continue;
@@ -177,7 +177,7 @@ export async function missingCredentials(names) {
     if (envGet(name)) continue;
     out.push(ENV_NAME.test(name)
       ? `${name}: variabile assente — yano env set ${name}`
-      : `${name}: server non registrato — yano server add ${name} (oppure yano vault add ${name} …)`);
+      : `${name}: server not registered — yano server add ${name} (or yano vault add ${name} …)`);
   }
   return out;
 }
@@ -212,7 +212,7 @@ export function editSecret(name, patch) {
   const pass = passphrase();
   const data = load(pass);
   const old = data.secrets[name];
-  if (!old) throw new Error(`segreto "${name}" non registrato`);
+  if (!old) throw new Error(`secret "${name}" not registered`);
   data.secrets[name] = normalizeSecret(name, mergeSecret(old, patch));
   writeVault(home, pass, data);
   return name;
@@ -221,7 +221,7 @@ export function editSecret(name, patch) {
 export function removeSecret(name) {
   const pass = passphrase();
   const data = load(pass);
-  if (!data.secrets[name]) throw new Error(`segreto "${name}" non registrato`);
+  if (!data.secrets[name]) throw new Error(`secret "${name}" not registered`);
   delete data.secrets[name];
   writeVault(home, pass, data);
   // un permesso su un segreto che non esiste più è rumore: si toglie a ogni agente che lo aveva
@@ -231,8 +231,8 @@ export function removeSecret(name) {
 
 export function addHostKey(target, lines) {
   const parsed = lines.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-  if (!parsed.length) throw new Error('nessuna riga known_hosts: incolla quella di ssh-keyscan');
-  for (const line of parsed) if (line.split(/\s+/).length < 3) throw new Error(`riga known_hosts non valida: ${line.slice(0, 40)}`);
+  if (!parsed.length) throw new Error('no known_hosts line: paste the one from ssh-keyscan');
+  for (const line of parsed) if (line.split(/\s+/).length < 3) throw new Error(`invalid known_hosts line: ${line.slice(0, 40)}`);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const file = path.join(home, 'known_hosts');
   fs.appendFileSync(file, parsed.map((l) => [...l.split(/\s+/).slice(0, 3), target].join(' ')).join('\n') + '\n', { mode: 0o600 });
@@ -250,7 +250,7 @@ export const recordApproval = ({ secret, command, ok, by, taskId, agent }) => re
 /** Chiamata del Mac al broker: identità `host`, l'unica che il rilascio accetta (contratto t67, D). */
 export async function call(pathname, body = {}, { timeoutMs = 600000 } = {}) {
   const token = agentToken(dir, "__host");
-  if (!token) throw new Error("token del Mac assente: yano vault init");
+  if (!token) throw new Error("Mac token missing: yano vault init");
   const res = await fetch(`${url()}${pathname}`, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -302,7 +302,7 @@ const hostToken = () => (fs.existsSync(path.join(dir, "agent-tokens.json")) ? re
 
 export async function check({ rev } = {}) {
   const token = hostToken();
-  if (!token) return { ok: false, detail: "cassaforte non inizializzata (yano vault init)" };
+  if (!token) return { ok: false, detail: "vault not initialized (yano vault init)" };
   try {
     const res = await fetch(`${url()}/v1/health`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000) });
     if (!res.ok) return { ok: false, detail: `HTTP ${res.status}` };
@@ -312,9 +312,9 @@ export async function check({ rev } = {}) {
     if (!sameRev(served, rev ?? REV)) {
       return { ok: false, stale: true, rev: served, detail: `gira ${shortRev(served)}, atteso ${shortRev(rev ?? REV)} (yano up)` };
     }
-    return { ok: body.ok === true, rev: served, detail: `${url()} · ${shortRev(served)} · ${(await list()).length} segreti` };
+    return { ok: body.ok === true, rev: served, detail: `${url()} · ${shortRev(served)} · ${(await list()).length} secrets` };
   } catch (e) {
-    return { ok: false, detail: pid() ? e.message : "non è in esecuzione (yano up)" };
+    return { ok: false, detail: pid() ? e.message : "not running (yano up)" };
   }
 }
 
@@ -335,11 +335,11 @@ async function healthBody() {
 }
 
 export async function start() {
-  if (!initialized()) return { started: false, reason: "cassaforte non inizializzata: yano vault init" };
+  if (!initialized()) return { started: false, reason: "vault not initialized: yano vault init" };
   if (pid()) {
     // `check()` è rosso anche quando il processo è vivo ma esegue un altro commit: così
     // `yano up` dopo un `git pull` manuale porta su il gestore nuovo.
-    if ((await check()).ok) return { started: false, reason: "già attivo" };
+    if ((await check()).ok) return { started: false, reason: "already running" };
     await stop();
   }
   fs.mkdirSync(path.dirname(pidFile), { recursive: true });
@@ -356,7 +356,7 @@ export async function start() {
     if (alive(await healthBody())) return { started: true, pid: child.pid };
     await new Promise((r) => setTimeout(r, 250));
   }
-  throw new Error(`il gestore segreti non ha risposto su ${url()} (vedi ${logFile})`);
+  throw new Error(`the secrets broker did not answer on ${url()} (see ${logFile})`);
 }
 
 export async function stop() {
@@ -414,7 +414,7 @@ function inferUse(name, teams) {
       forms.set(JSON.stringify([command, args]), { command, args });
     }
   }
-  if (forms.size > 1) throw new Error(`più MCP usano ${name}: indica il programma con --use-program/--use-env`);
+  if (forms.size > 1) throw new Error(`several MCPs use ${name}: say which program with --use-program/--use-env`);
   const only = [...forms.values()][0];
   return only ? { type: 'program', mode: 'mcp', command: only.command, args: only.args, env: name } : null;
 }
@@ -426,10 +426,10 @@ function inferUse(name, teams) {
 export function importEnv(name, { use, teams = listTeams() } = {}) {
   envFile.checkName(name);
   const value = envFile.read()[name];
-  if (!value) throw new Error(`${name} non è impostata in ${envFile.file}`);
+  if (!value) throw new Error(`${name} is not set in ${envFile.file}`);
   const pass = passphrase();
   const before = load(pass);
-  if (before.secrets[name]) throw new Error(`segreto "${name}" già in cassaforte: usa yano vault edit ${name}`);
+  if (before.secrets[name]) throw new Error(`secret "${name}" already in the vault: use yano vault edit ${name}`);
 
   // il modo d'uso si deduce prima di scrivere: se è ambiguo, .env resta intatto
   const mode = use ?? inferUse(name, teams);
@@ -443,7 +443,7 @@ export function importEnv(name, { use, teams = listTeams() } = {}) {
     const undo = load(pass);
     delete undo.secrets[name];
     writeVault(home, pass, undo);
-    throw new Error(`verifica fallita: ${name} non è stata spostata (.env intatto)`);
+    throw new Error(`verification failed: ${name} was not moved (.env untouched)`);
   }
 
   envFile.remove(name);

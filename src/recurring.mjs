@@ -13,11 +13,11 @@ function field(text, [min, max, name]) {
   const values = new Set();
   for (const part of text.split(",")) {
     const m = /^(\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/.exec(part);
-    if (!m) throw new Error(`orario non valido (${name}): ${part}`);
+    if (!m) throw new Error(`invalid time (${name}): ${part}`);
     const [, all, from, to, step] = m;
     const a = all === "*" ? min : Number(from);
     const b = all === "*" ? max : to !== undefined ? Number(to) : step ? max : a;
-    if (a < min || b > max || a > b || Number(step) === 0) throw new Error(`orario non valido (${name}): ${part}`);
+    if (a < min || b > max || a > b || Number(step) === 0) throw new Error(`invalid time (${name}): ${part}`);
     for (let v = a; v <= b; v += Number(step ?? 1)) values.add(v);
   }
   return values;
@@ -27,7 +27,7 @@ function field(text, [min, max, name]) {
 export function normalize(when) {
   const daily = /^(\d{1,2}):(\d{2})$/.exec(String(when).trim());
   const expr = daily ? `${Number(daily[2])} ${Number(daily[1])} * * *` : String(when).trim().replace(/\s+/g, " ");
-  if (expr.split(" ").length !== 5) throw new Error(`orario non valido: "${when}" (usa "HH:MM" oppure cron: minuti ore giorno mese giorno-settimana)`);
+  if (expr.split(" ").length !== 5) throw new Error(`invalid time: "${when}" (use "HH:MM" or cron: minute hour day month weekday)`);
   parse(expr);
   return expr;
 }
@@ -64,12 +64,12 @@ export function next(expr, after) {
 
 const find = (items, id) => {
   const item = items.find((r) => r.id === id);
-  if (!item) throw new Error(`richiesta ricorrente sconosciuta: ${id}`);
+  if (!item) throw new Error(`unknown recurring request: ${id}`);
   return item;
 };
 
 export function add(when, text, now = new Date()) {
-  if (!text?.trim()) throw new Error("serve il testo della richiesta");
+  if (!text?.trim()) throw new Error("the text of the request is required");
   const items = list();
   const n = Math.max(0, ...items.map((r) => Number(r.id.slice(1)))) + 1;
   const item = { id: `r${n}`, when: normalize(when), text: text.trim(), enabled: true, since: now.toISOString() };
@@ -81,7 +81,7 @@ export function edit(id, { when, text, enabled }, now = new Date()) {
   const items = list();
   const item = find(items, id);
   if (text !== undefined) {
-    if (!text.trim()) throw new Error("serve il testo della richiesta");
+    if (!text.trim()) throw new Error("the text of the request is required");
     item.text = text.trim();
   }
   if (when !== undefined) item.when = normalize(when);
@@ -120,5 +120,5 @@ export function ran(id, now = new Date()) {
 
 export const describe = (r) => {
   const at = nextRun(r);
-  return `${r.id}  ${r.when.padEnd(14)} ${r.enabled ? `prossima: ${at ? at.toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" }) : "mai"}` : "sospesa"}\n    ${r.text}`;
+  return `${r.id}  ${r.when.padEnd(14)} ${r.enabled ? `next: ${at ? at.toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short" }) : "never"}` : "paused"}\n    ${r.text}`;
 };

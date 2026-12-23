@@ -9,18 +9,18 @@ import { HOME, readJson } from "./config.mjs";
 // `repair`: l'id della riparazione automatica che il motore sa fare.
 export const CAUSES = {
   permessi: { label: "permessi sui file", infra: true, repair: "permessi" },
-  immagine: { label: "immagine del container mancante", infra: true, repair: "immagine" },
-  duplicati: { label: "copie duplicate di un agente", infra: true, repair: "duplicati" },
-  collegamento: { label: "agente non collegato", infra: false, repair: null },
-  provider: { label: "fornitore del modello", infra: false, repair: null },
+  immagine: { label: "missing container image", infra: true, repair: "immagine" },
+  duplicati: { label: "duplicate copies of an agent", infra: true, repair: "duplicati" },
+  collegamento: { label: "agent not connected", infra: false, repair: null },
+  provider: { label: "model provider", infra: false, repair: null },
   test: { label: "test o consegna rifiutata", infra: false, repair: null },
   dipendenza: { label: "dipendenze (npm)", infra: false, repair: null },
   consumo: { label: "tetto di consumo", infra: false, repair: null },
   limiti: { label: "limiti configurati", infra: false, repair: null },
   indipendenza: { label: "controllo di indipendenza", infra: false, repair: null },
-  sovrapposizione: { label: "sovrapposizione con un altro task", infra: false, repair: null },
+  sovrapposizione: { label: "overlap with another task", infra: false, repair: null },
   domanda: { label: "domanda all'utente", infra: false, repair: null },
-  sconosciuta: { label: "causa non riconosciuta", infra: false, repair: null },
+  sconosciuta: { label: "cause not recognized", infra: false, repair: null },
 };
 
 // L'ordine conta: la prima regola che combacia vince (i permessi prima delle dipendenze: `npm ci` fallito per EACCES è un problema di permessi).
@@ -81,7 +81,7 @@ export function anomaliesOf(row) {
   const out = [];
   for (const b of row.blocked) out.push({ key: `${row.id}.${b.step}.${b.cause}`, task: row.id, step: b.step, cause: b.cause, infra: b.infra, repair: b.repair, minutes: b.minutes, text: `${row.id}.${b.step}: ${b.label}${b.minutes != null ? ` da ${b.minutes} min` : ""}` });
   if (row.waitingUser && (row.waitingUser.minutes ?? 0) >= 60) out.push({ key: `${row.id}.attesa`, task: row.id, cause: "domanda", infra: false, repair: null, minutes: row.waitingUser.minutes, text: `${row.id}: aspetta l'utente da ${row.waitingUser.minutes} min` });
-  if (row.idleMinutes != null && row.idleMinutes >= 10) out.push({ key: `${row.id}.fermo`, task: row.id, cause: "sconosciuta", infra: false, repair: null, minutes: row.idleMinutes, text: `${row.id}: fermo senza nessuno al lavoro da ${row.idleMinutes} min` });
+  if (row.idleMinutes != null && row.idleMinutes >= 10) out.push({ key: `${row.id}.fermo`, task: row.id, cause: "sconosciuta", infra: false, repair: null, minutes: row.idleMinutes, text: `${row.id}: stopped with nobody working for ${row.idleMinutes} min` });
   return out;
 }
 
@@ -108,9 +108,9 @@ export function digest(tasks, { now = Date.now() } = {}) {
 }
 
 function lineOf(rows, anomalies) {
-  if (!rows.length) return "nessun task aperto";
+  if (!rows.length) return "no open task";
   const head = `${rows.length} task aperti, ${rows.filter((r) => r.working.length).length} al lavoro, ${rows.filter((r) => r.paused).length} in pausa`;
-  if (!anomalies.length) return `${head}: nessuna anomalia`;
+  if (!anomalies.length) return `${head}: no anomaly`;
   return `${head}; anomalie: ${anomalies.map((a) => a.text).join("; ")}`;
 }
 
@@ -141,9 +141,9 @@ export function createGuard({ title = "", description = "", requestedBy = "orche
   if (requestedBy !== "orchestratore" || replaces) return null;
   const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9àèéìòù ]+/g, " ").replace(/\s+/g, " ").trim();
   const same = openTasks.find((t) => !CLOSED.has(t.status) && norm(t.title) === norm(title));
-  if (same) return `esiste già ${same.id} con lo stesso titolo: non creo un doppione`;
+  if (same) return `${same.id} already exists with the same title: not creating a duplicate`;
   const c = classify(`${title} ${description}`);
-  if (c.infra && anomalies.some((a) => a.infra && a.cause === c.cause)) return `causa di infrastruttura (${c.label}): la ripara il motore da solo, non serve un task`;
+  if (c.infra && anomalies.some((a) => a.infra && a.cause === c.cause)) return `infrastructure cause (${c.label}): the engine repairs it by itself, no task needed`;
   return null;
 }
 

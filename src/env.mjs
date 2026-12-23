@@ -9,11 +9,11 @@ export const file = path.join(HOME, ".env");
 
 // Variabili di yano stesso: le usa il motore, non arrivano ai team.
 export const CORE = [
-  { name: "YANO_OWNER", description: "Il tuo nome: così gli agenti si rivolgono a te" },
+  { name: "YANO_OWNER", description: "Your name: it is how the agents address you" },
   { name: "LLMPROXY_BASE_URL", description: "Indirizzo di llmProxy, es. http://100.x.y.z:7045" },
-  { name: "LLMPROXY_API_KEY", description: "Chiave di llmProxy", secret: true },
-  { name: "TELEGRAM_BOT_TOKEN", description: "Facoltativo: token del bot per gli avvisi quando non sei al Mac", secret: true },
-  { name: "CELERIS_API_KEY", description: "Chiave di Celeris (decisioni veloci del motore), solo motore", secret: true },
+  { name: "LLMPROXY_API_KEY", description: "llmProxy key", secret: true },
+  { name: "TELEGRAM_BOT_TOKEN", description: "Optional: bot token for notifications when you are away from the Mac", secret: true },
+  { name: "CELERIS_API_KEY", description: "Celeris key (fast decisions of the engine), engine only", secret: true },
   { name: "CELERIS_BASE_URL", description: "Facoltativo: indirizzo di Celeris (default https://inference.celeris.ai/celeris-1-decision)" },
 ];
 const ENGINE_ONLY = new Set(["LLMPROXY_API_KEY", "LLMPROXY_BASE_URL", "TELEGRAM_BOT_TOKEN", "CELERIS_API_KEY", "CELERIS_BASE_URL", "OMNI_CODE_KEY", "OMNI_CODE_URL"]);
@@ -21,8 +21,8 @@ const ENGINE_ONLY = new Set(["LLMPROXY_API_KEY", "LLMPROXY_BASE_URL", "TELEGRAM_
 // Nomi che cambierebbero il comportamento dei processi.
 const RESERVED = /^(YANO_(?!OWNER$)|PI_|LD_|DYLD_)|^(PATH|HOME|SHELL|USER|NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV)$/;
 export function checkName(name) {
-  if (!/^[A-Z][A-Z0-9_]{1,80}$/.test(name ?? "")) throw new Error("nome della variabile: MAIUSCOLE, numeri e _ (es. GITHUB_TOKEN)");
-  if (RESERVED.test(name)) throw new Error(`${name} è un nome riservato`);
+  if (!/^[A-Z][A-Z0-9_]{1,80}$/.test(name ?? "")) throw new Error("variable name: CAPITALS, digits and _ (e.g. GITHUB_TOKEN)");
+  if (RESERVED.test(name)) throw new Error(`${name} is a reserved name`);
   return name;
 }
 
@@ -56,8 +56,8 @@ const format = (v) => (v !== v.trim() || unquote(v) !== v ? (v.includes('"') ? `
 
 export function set(name, value) {
   checkName(name);
-  if (!value) throw new Error("valore vuoto");
-  if (/[\r\n\0]/.test(value)) throw new Error("il valore deve stare su una riga sola");
+  if (!value) throw new Error("empty value");
+  if (/[\r\n\0]/.test(value)) throw new Error("the value must be on a single line");
   const lines = fs.existsSync(file) ? fs.readFileSync(file, "utf8").replace(/\n$/, "").split("\n") : [];
   const at = lines.findIndex((l) => new RegExp(`^\\s*(export\\s+)?${name}\\s*=`).test(l));
   if (at >= 0) lines[at] = `${name}=${format(value)}`;
@@ -66,7 +66,7 @@ export function set(name, value) {
 }
 
 export function remove(name) {
-  if (!read()[name]) throw new Error(`${name} non è impostata`);
+  if (!read()[name]) throw new Error(`${name} is not set`);
   save(fs.readFileSync(file, "utf8").split("\n").filter((l) => !new RegExp(`^\\s*(export\\s+)?${name}\\s*=`).test(l)).join("\n"));
 }
 
@@ -109,7 +109,7 @@ export function writeTemplate(extra = []) {
     lines.push(`# ${v.description ?? "usata dagli MCP"} [${v.teams.slice(0, 6).join(", ")}${v.teams.length > 6 ? ", …" : ""}]`, `${v.name}=${format(values[v.name] ?? "")}`, "");
   }
   const others = Object.keys(values).filter((k) => !known.some((v) => v.name === k));
-  if (others.length) lines.push("# Aggiunte da te", ...others.map((k) => `${k}=${format(values[k])}`), "");
+  if (others.length) lines.push("# Added by you", ...others.map((k) => `${k}=${format(values[k])}`), "");
   save(lines.join("\n"));
   return known;
 }
@@ -165,23 +165,23 @@ async function probe(base, key, fetcher) {
   try {
     r = await fetcher(`${base}/v1/messages`, { method: "POST", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": key, authorization: `Bearer ${key}` }, body: JSON.stringify({ model: "llmproxy", max_tokens: 1, messages: [{ role: "user", content: "ok" }] }), signal: AbortSignal.timeout(60_000) });
   } catch {
-    throw new Error("llmProxy non raggiungibile: configurazione non salvata");
+    throw new Error("llmProxy not reachable: configuration not saved");
   }
-  if (!r.ok) throw new Error(`llmProxy rifiuta la prova (HTTP ${r.status}): configurazione non salvata`);
+  if (!r.ok) throw new Error(`llmProxy rejects the test (HTTP ${r.status}): configuration not saved`);
 }
 
 // Scrive (o crea) il provider llmproxy di pi. Prima si prova: una chiave sbagliata fermerebbe tutti.
 export async function applyLlmProxy({ url, key, home = os.homedir(), fetcher = fetch } = {}) {
-  if (key && /\s/.test(key)) throw new Error("chiave non valida");
+  if (key && /\s/.test(key)) throw new Error("invalid key");
   const target = modelsFile(home);
   const config = fs.existsSync(target) ? readJson(target) : { providers: {} };
   config.providers ??= {};
   const provider = config.providers.llmproxy ?? { api: "anthropic-messages", models: [{ id: "llmproxy", name: "llmProxy", contextWindow: 1000000, input: ["text", "image"] }] };
   const base = bare(url || provider.baseUrl || "");
   const secret = key || provider.apiKey;
-  if (!base || !secret) throw new Error("servono LLMPROXY_BASE_URL e LLMPROXY_API_KEY");
+  if (!base || !secret) throw new Error("LLMPROXY_BASE_URL and LLMPROXY_API_KEY are required");
   if (base === bare(provider.baseUrl || "") && secret === provider.apiKey) return [];
-  if (!/^https?:\/\//.test(base)) throw new Error("LLMPROXY_BASE_URL deve iniziare con http:// o https://");
+  if (!/^https?:\/\//.test(base)) throw new Error("LLMPROXY_BASE_URL must start with http:// or https://");
   await probe(base, secret, fetcher);
   provider.baseUrl = base;
   provider.apiKey = secret;

@@ -34,10 +34,10 @@ const writePage = (home, config) => {
 
 // Si conserva solo l'impronta: la chiave si vede una volta, quando la crei.
 export function addKey(name, home = HOME) {
-  if (!/^[a-z0-9-]{1,40}$/.test(name ?? "")) throw new Error("nome chiave: minuscole, numeri e trattini");
+  if (!/^[a-z0-9-]{1,40}$/.test(name ?? "")) throw new Error("key name: lowercase letters, digits and dashes");
   const config = readPage(home);
-  if (config.keys.some((k) => k.name === name)) throw new Error(`esiste già una chiave "${name}"`);
-  if (config.keys.length >= MAX_KEYS) throw new Error(`massimo ${MAX_KEYS} chiavi: revocane una`);
+  if (config.keys.some((k) => k.name === name)) throw new Error(`a key "${name}" already exists`);
+  if (config.keys.length >= MAX_KEYS) throw new Error(`at most ${MAX_KEYS} keys: revoke one`);
   const key = `yano_page_${randomBytes(32).toString("base64url")}`;
   config.keys.push({ name, hash: hash(key).toString("hex"), createdAt: new Date().toISOString() });
   writePage(home, config);
@@ -46,7 +46,7 @@ export function addKey(name, home = HOME) {
 
 export function removeKey(name, home = HOME) {
   const config = readPage(home);
-  if (!config.keys.some((k) => k.name === name)) throw new Error(`nessuna chiave "${name}"`);
+  if (!config.keys.some((k) => k.name === name)) throw new Error(`no key "${name}"`);
   writePage(home, { ...config, keys: config.keys.filter((k) => k.name !== name) });
 }
 
@@ -61,7 +61,7 @@ export const findKey = (keys, key) => {
 // Solo IPv4 Tailscale o loopback esplicito: mai 0.0.0.0, mai un indirizzo di LAN.
 export function bindHost({ interfaces = os.networkInterfaces(), host } = {}) {
   if (host) {
-    if (host !== "127.0.0.1" && host !== "::1") throw new Error(`host non ammesso: ${host} (solo Tailscale o 127.0.0.1)`);
+    if (host !== "127.0.0.1" && host !== "::1") throw new Error(`host not allowed: ${host} (Tailscale or 127.0.0.1 only)`);
     return host;
   }
   return tailscaleAddress(interfaces);
@@ -90,7 +90,7 @@ function waitingList(waiting) {
 
 function queueSection(queue) {
   const blocked = queue.blocked ? `<p class="blocked">coda ferma: ${esc(queue.blocked.reason)}</p>` : "";
-  if (!queue.items.length) return `${blocked}<p class="empty">coda vuota</p>`;
+  if (!queue.items.length) return `${blocked}<p class="empty">empty queue</p>`;
   return `${blocked}<ul class="queue">${queue.items.map((i) => `<li>
         <span class="who">${esc(i.id)}</span>
         <span class="status">${esc(i.status ?? "")}</span>
@@ -136,10 +136,10 @@ function handler({ home, sessions, log, open = false, collectData }) {
       res.end(body);
     };
     const fail = (status, error) => send(status, JSON.stringify({ error }), { "content-type": "application/json; charset=utf-8" });
-    if (req.method !== "GET") return fail(405, "solo GET");
+    if (req.method !== "GET") return fail(405, "GET only");
     const url = new URL(req.url ?? "/", "http://localhost");
     const pathname = url.pathname;
-    if (!["/", "/api/status", "/page.css"].includes(pathname)) return fail(404, "non trovato");
+    if (!["/", "/api/status", "/page.css"].includes(pathname)) return fail(404, "not found");
     if (!open) {
       const { keys } = readPage(home);
       const queried = url.searchParams.get("k");
@@ -161,7 +161,7 @@ function handler({ home, sessions, log, open = false, collectData }) {
       const sessionOk = stored && stored.until > Date.now() && keys.some((k) => k.hash === stored.key);
       if (session && !sessionOk) sessions.delete(session);
       const ok = sessionOk || (bearer && find(bearer));
-      if (!ok) return fail(401, "chiave mancante o non valida");
+      if (!ok) return fail(401, "missing or invalid key");
     }
     if (pathname === "/page.css") return send(200, pageCss, { "content-type": "text/css; charset=utf-8" });
     const data = collectData(home);
@@ -225,7 +225,7 @@ export function demoData() {
   ];
   const queue = {
     max: 2,
-    blocked: { at: "2026-12-02T06:00:00.000Z", reason: "docker non risponde" },
+    blocked: { at: "2026-12-02T06:00:00.000Z", reason: "docker does not answer" },
     items: [
       { id: "q3", title: "restyling del sito", status: "waiting_user", reason: "aspetta te", project: "sito" },
       { id: "q4", title: "backup settimanale", status: "queued", reason: null, project: "ops" },
@@ -252,7 +252,7 @@ export function startPage({ log = console.log, port = PORT, host, home = HOME, a
     server?.close();
     server = null;
     bound = "";
-    if (!wanted) return log("page: chiusa (nessuna chiave o Tailscale assente)");
+    if (!wanted) return log("page: closed (no key or no Tailscale)");
     listenPage({ port, host: wanted, home, log })
       .then((s) => {
         s.on("error", (err) => {

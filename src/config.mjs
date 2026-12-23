@@ -33,12 +33,12 @@ export const listTeams = () => {
     .filter((t) => !seen.has(t.name) && seen.add(t.name));
 };
 export const loadTeam = (name) => {
-  if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`nome team non valido: ${name}`);
+  if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`invalid team name: ${name}`);
   return readJson(path.join(teamDir(name), "team.json"));
 };
 // Un team può portarsi i propri playbook; altrimenti si usano quelli comuni.
 export const loadPlaybook = (name, team) => {
-  if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`nome playbook non valido: ${name}`);
+  if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`invalid playbook name: ${name}`);
   const own = team && path.join(teamDir(team), "playbooks", `${name}.json`);
   return readJson(own && fs.existsSync(own) ? own : path.join(ROOT, "playbooks", `${name}.json`));
 };
@@ -84,7 +84,7 @@ export const validModelId = (id) => typeof id === "string" && MODEL_ID.test(id);
 // Gratuito = id che finisce con `:free` (la convenzione di src/visual/models.json). Si guarda il nome
 // senza provider né `@account`: `group:x:free@account` è lo stesso modello gratuito di `group:x:free`.
 export const isFreeModel = (id) => /:free$/.test(String(bareModel(id) ?? ""));
-export const freeModelError = (id) => `il modello ${id} è gratuito: orchestratore, manager e advisor vogliono un modello più capace`;
+export const freeModelError = (id) => `model ${id} is free: orchestrator, manager and advisor need a more capable model`;
 
 // File assente o chiave assente: valori di partenza. Version diversa o JSON rotto: errore, mai un ripiego.
 export function loadLevels(file = levelsFile) {
@@ -93,9 +93,9 @@ export function loadLevels(file = levelsFile) {
   try {
     raw = readJson(file);
   } catch (err) {
-    throw new Error(`levels.json non è JSON valido: ${err.message}`);
+    throw new Error(`levels.json is not valid JSON: ${err.message}`);
   }
-  if (raw?.version !== 1) throw new Error(`levels.json: version ${raw?.version ?? "assente"} non supportata (serve 1)`);
+  if (raw?.version !== 1) throw new Error(`levels.json: version ${raw?.version ?? "missing"} not supported (1 is required)`);
   const pick = (k) => raw[k] ?? DEFAULT_LEVELS[k];
   const declared = { orchestrator: pick("orchestrator"), manager: pick("manager"), workers: Array.isArray(raw.workers) ? [...raw.workers] : [...DEFAULT_LEVELS.workers], advisor: pick("advisor"), ...(Array.isArray(raw.reserve) ? { reserve: [...raw.reserve] } : {}) };
   // Fallback attivo (src/fallback.mjs): vale solo se è stato calcolato su questo stesso levels.json.
@@ -146,14 +146,14 @@ export function levelsErrors(levels) {
   for (const k of ["orchestrator", "manager", "advisor"]) {
     const m = levels[k];
     if (k === "advisor" && m === null && levels.mode) continue;
-    if (!validModelId(m)) errors.push(`${k}: modello non valido: ${m ?? "(manca)"}`);
-    else if (m === AUTO_MODEL) errors.push(`${k}: serve un modello esplicito (con "${AUTO_MODEL}" non si sa chi risponde)`);
+    if (!validModelId(m)) errors.push(`${k}: invalid model: ${m ?? "(missing)"}`);
+    else if (m === AUTO_MODEL) errors.push(`${k}: an explicit model is required (with "${AUTO_MODEL}" there is no knowing who answers)`);
     else if (isFreeModel(m)) errors.push(freeModelError(m));
   }
   const workers = levels.workers ?? [];
-  if ((levels.reserve ?? []).some((m) => !validModelId(m))) errors.push("reserve: modello non valido");
+  if ((levels.reserve ?? []).some((m) => !validModelId(m))) errors.push("reserve: invalid model");
   if (!workers.length || workers.length > 8 || workers.some((m) => !validModelId(m)) || (levels.mode !== "solo" && new Set(workers.map(bareModel)).size !== workers.length))
-    errors.push("servono almeno un modello lavoratore, senza doppioni");
+    errors.push("at least one worker model is required, without duplicates");
   return errors;
 }
 
@@ -200,7 +200,7 @@ export function resolveTeam(team, playbook, levels = loadLevels()) {
     else left.push(role);
   }
   // Nessun ruolo resta senza modello: una risoluzione incompleta è un errore, mai un ripiego.
-  if (left.length) throw new Error(`servono più di ${workers.length} modelli lavoratori: ${left.join(", ")}`);
+  if (left.length) throw new Error(`more than ${workers.length} worker models are required: ${left.join(", ")}`);
   for (const [role, model] of taken) agents[role].model = model;
   const advisorModel = team.advisor?.model === null ? null : (team.advisor?.model ?? levels.advisor ?? null);
   const advisor = advisorModel === null ? null : { maxPerStep: 2, maxPerTask: 5, ...team.advisor, model: advisorModel };
@@ -222,7 +222,7 @@ export function snapshotModels(team, playbook, levels = loadLevels()) {
 // Un nome servito per esteso, o il nome senza provider se è univoco: l'errore dice cosa manca.
 export function pickModel(served, wanted) {
   const matches = validModelId(wanted) ? served.filter((m) => m === wanted || m.endsWith(`:${wanted}`)) : [];
-  if (matches.length !== 1) throw new Error(matches.length ? `nome ambiguo: ${matches.join(", ")}` : `modello non disponibile: ${wanted} (vedi yano model)`);
+  if (matches.length !== 1) throw new Error(matches.length ? `ambiguous name: ${matches.join(", ")}` : `model not available: ${wanted} (see yano model)`);
   return matches[0];
 }
 
@@ -239,28 +239,28 @@ export function levelsRuleErrors(levels) {
 export async function setModel(args, { listModels, probeModel, levels = loadDeclaredLevels() } = {}) {
   const LEVELS = ["orchestrator", "manager", "workers", "advisor"];
   const [what, ...rest] = args;
-  if (!what) throw new Error("uso: yano model set orchestrator|manager|advisor|workers <modello> | <team> <ruolo> <modello|off>");
+  if (!what) throw new Error("usage: yano model set orchestrator|manager|advisor|workers <model> | <team> <role> <model|off>");
   let served;
   try {
     served = await listModels();
   } catch (err) {
-    throw new Error(`lista dei modelli non leggibile: ${err.message}`);
+    throw new Error(`model list not readable: ${err.message}`);
   }
   // Basta il nome senza provider, se è univoco.
   const model = (wanted) => pickModel(served, wanted);
   const responds = async (m) => {
     const probe = await probeModel(m);
-    if (!probe?.ok) throw new Error(`il modello non risponde come richiesto: ${probe?.detail ?? "nessuna risposta"}`);
+    if (!probe?.ok) throw new Error(`the model does not answer as required: ${probe?.detail ?? "no answer"}`);
   };
   const rules = (errors, what) => {
-    if (errors.length) throw new Error(`il cambio romperebbe il controllo incrociato: ${errors.join("; ")}`);
+    if (errors.length) throw new Error(`the change would break the cross-check: ${errors.join("; ")}`);
     return what;
   };
   if (LEVELS.includes(what)) {
     const candidate = { ...levels };
     if (what === "workers") candidate.workers = rest.map(model);
     else {
-      if (!rest.length) throw new Error(`uso: yano model set ${what} <modello>`);
+      if (!rest.length) throw new Error(`usage: yano model set ${what} <model>`);
       candidate[what] = model(rest[0]);
     }
     const errors = levelsErrors(candidate);
@@ -273,8 +273,8 @@ export async function setModel(args, { listModels, probeModel, levels = loadDecl
     return what === "workers" ? `workers -> ${candidate.workers.join(", ")}` : `${what} -> ${candidate[what]}`;
   }
   // Due argomenti sono la forma del livello, tre quella dell'eccezione: così l'errore dice cosa mancava.
-  if (rest.length < 2) throw new Error(`livello sconosciuto: ${what} (orchestrator, manager, workers, advisor)`);
-  if (!existsTeam(what)) throw new Error(`team sconosciuto: ${what}`);
+  if (rest.length < 2) throw new Error(`unknown level: ${what} (orchestrator, manager, workers, advisor)`);
+  if (!existsTeam(what)) throw new Error(`unknown team: ${what}`);
   const team = loadTeam(what);
   const [role, wanted] = rest;
   const candidate = structuredClone(team);
@@ -285,7 +285,7 @@ export async function setModel(args, { listModels, probeModel, levels = loadDecl
   // Il capo del team è `escalateTo` del playbook, o un ruolo che dichiara il livello manager.
   const isManager = (name) => candidate.agents[name]?.level === "manager" || teamPlaybooks(candidate).some((p) => p.escalateTo === name);
   if (role === "advisor") {
-    if (!wanted) throw new Error(`uso: yano model set ${what} advisor <modello|off>`);
+    if (!wanted) throw new Error(`usage: yano model set ${what} advisor <model|off>`);
     if (wanted === "off") candidate.advisor = { ...candidate.advisor, model: null };
     else {
       const m = model(wanted);
@@ -294,7 +294,7 @@ export async function setModel(args, { listModels, probeModel, levels = loadDecl
       candidate.advisor = { maxPerStep: 2, maxPerTask: 5, ...candidate.advisor, model: m };
     }
   } else {
-    if (!role || !validModelId(role) || !candidate.agents?.[role]) throw new Error(`ruolo sconosciuto: ${role}`);
+    if (!role || !validModelId(role) || !candidate.agents?.[role]) throw new Error(`unknown role: ${role}`);
     const m = model(wanted);
     if (isManager(role)) notFree(m);
     await responds(m);
@@ -361,20 +361,20 @@ function ruleErrors(team, playbook) {
   const errors = [...freeOversightErrors(team, playbook)];
   const model = (role) => team.agents[role]?.model;
   for (const [role, agent] of Object.entries(team.agents)) {
-    if (!agent.model || agent.model === AUTO_MODEL) errors.push(`${role}: serve un modello esplicito (con "${AUTO_MODEL}" non si sa chi risponde)`);
+    if (!agent.model || agent.model === AUTO_MODEL) errors.push(`${role}: an explicit model is required (with "${AUTO_MODEL}" there is no knowing who answers)`);
   }
   const pair = (author, checker, step) => {
     if (team.mode === "solo") return;
-    if (!checker) errors.push(`passo ${step}: nessuno controlla il lavoro di ${author}`);
-    else if (bareModel(model(author)) === bareModel(model(checker))) errors.push(`passo ${step}: ${author} e ${checker} usano lo stesso modello (${model(author)})`);
+    if (!checker) errors.push(`step ${step}: nobody checks the work of ${author}`);
+    else if (bareModel(model(author)) === bareModel(model(checker))) errors.push(`step ${step}: ${author} and ${checker} use the same model (${model(author)})`);
   };
   const gates = playbook.steps.filter((s) => s.kind === "gate");
   for (const s of playbook.steps) {
     if (s.type === "merge") pair(playbook.escalateTo, s.review, s.id);
     else if (ENGINE_TYPES.has(s.type)) {
       // Inventario, stabilità e parità li esegue il motore: nessun agente, nessun modello da confrontare.
-      if (s.type === "scan" && !s.fixes?.length) errors.push(`passo ${s.id}: la scansione deve dire in fixes a chi torna un esito grave`);
-      for (const g of gates) if (g.fixes?.includes(s.id)) errors.push(`passo ${g.id}: il passo ${s.id} non si corregge, va rieseguito`);
+      if (s.type === "scan" && !s.fixes?.length) errors.push(`step ${s.id}: the scan must say in fixes who a serious finding goes back to`);
+      for (const g of gates) if (g.fixes?.includes(s.id)) errors.push(`step ${g.id}: step ${s.id} cannot be corrected, it must be run again`);
     } else if (s.kind !== "gate") {
       // La QA del blocco si controlla da sé (independent): nessun revisore in più.
       if (!s.independent) pair(s.role, s.review, s.id);
@@ -383,10 +383,10 @@ function ruleErrors(team, playbook) {
   }
   const advisor = team.advisor?.model;
   if (advisor) {
-    if (advisor === AUTO_MODEL) errors.push(`advisor: serve un modello esplicito`);
+    if (advisor === AUTO_MODEL) errors.push(`advisor: an explicit model is required`);
     const checkers = playbook.steps.flatMap((s) => (s.kind === "gate" ? [s.role] : s.review ? [s.review] : [])).filter(Boolean);
     // Il capo del team (escalateTo) e l'advisor sono entrambi "i modelli più capaci": possono coincidere.
-    for (const role of new Set(checkers)) if (role !== playbook.escalateTo && bareModel(model(role)) === bareModel(advisor)) errors.push(`advisor e ${role} (che controlla) usano lo stesso modello (${advisor})`);
+    for (const role of new Set(checkers)) if (role !== playbook.escalateTo && bareModel(model(role)) === bareModel(advisor)) errors.push(`advisor and ${role} (who checks) use the same model (${advisor})`);
   }
   return [...new Set(errors)];
 }

@@ -92,19 +92,19 @@ export function experimentDir(dir, home = HOME) {
 // yano si sviluppa. Resta fuori dal perimetro di lettura dell'orchestratore (`add`, `projectRoot`).
 export function checkProject(project, { task = false } = {}) {
   const given = String(project ?? "");
-  if (!given) throw new Error("progetto non ammesso: manca il percorso");
-  if (!fs.existsSync(given)) throw new Error(`progetto non ammesso: non esiste (${given})`);
-  if (!fs.statSync(given).isDirectory()) throw new Error(`progetto non ammesso: non è una cartella (${given})`);
+  if (!given) throw new Error("project not allowed: the path is missing");
+  if (!fs.existsSync(given)) throw new Error(`project not allowed: it does not exist (${given})`);
+  if (!fs.statSync(given).isDirectory()) throw new Error(`project not allowed: not a folder (${given})`);
   const dir = real(given);
-  if (inside(real(ROOT), dir) && !(task && dir === real(ROOT))) throw new Error(`progetto non ammesso: è la repo di yano (${dir})`);
-  if (reservedDir(dir) && !experimentDir(dir)) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
+  if (inside(real(ROOT), dir) && !(task && dir === real(ROOT))) throw new Error(`project not allowed: it is the yano repo (${dir})`);
+  if (reservedDir(dir) && !experimentDir(dir)) throw new Error(`project not allowed: reserved folder (${dir})`);
   return dir;
 }
 
 export function add(project) {
   const dir = checkProject(project);
   // Il perimetro di lettura resta quello di prima: né la home, né ~/.yano, né i cloni degli esperimenti.
-  if (reservedDir(dir)) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
+  if (reservedDir(dir)) throw new Error(`project not allowed: reserved folder (${dir})`);
   const state = load();
   // Una cartella già coperta da un progetto registrato non si aggiunge: niente percorsi duplicati.
   if (state.dirs.some((d) => inside(real(d), dir))) return dir;
@@ -132,18 +132,18 @@ export function register(project) {
 }
 
 export function checkImages(images = []) {
-  if (!Array.isArray(images)) throw new Error("immagine non ammessa: serve un elenco di percorsi");
-  if (images.length > 10) throw new Error(`immagine non ammessa: massimo 10 immagini (${images.length})`);
+  if (!Array.isArray(images)) throw new Error("image not allowed: a list of paths is required");
+  if (images.length > 10) throw new Error(`image not allowed: at most 10 images (${images.length})`);
   return images.map((f) => {
     const given = String(f);
-    if (!IMAGE.test(given)) throw new Error(`immagine non ammessa: tipo non supportato (${given})`);
-    if (!fs.existsSync(given) || !fs.statSync(given).isFile()) throw new Error(`immagine non ammessa: file non trovato (${given})`);
+    if (!IMAGE.test(given)) throw new Error(`image not allowed: unsupported type (${given})`);
+    if (!fs.existsSync(given) || !fs.statSync(given).isFile()) throw new Error(`image not allowed: file not found (${given})`);
     // `real` segue il link: quello che conta è il bersaglio, non il nome innocuo del collegamento.
     const dir = real(given);
-    if (!fs.existsSync(dir) || !fs.statSync(dir).isFile()) throw new Error(`immagine non ammessa: file non trovato (${given})`);
-    if (secretPath(path.basename(dir)) || secretPath(path.relative(os.homedir(), dir))) throw new Error(`immagine non ammessa: nome riservato (${given})`);
-    if (reservedDir(dir)) throw new Error(`immagine non ammessa: cartella riservata (${given})`);
-    if (inside(real(ROOT), dir)) throw new Error(`immagine non ammessa: è nella repo di yano (${given})`);
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isFile()) throw new Error(`image not allowed: file not found (${given})`);
+    if (secretPath(path.basename(dir)) || secretPath(path.relative(os.homedir(), dir))) throw new Error(`image not allowed: reserved name (${given})`);
+    if (reservedDir(dir)) throw new Error(`image not allowed: reserved folder (${given})`);
+    if (inside(real(ROOT), dir)) throw new Error(`image not allowed: it is inside the yano repo (${given})`);
     return given;
   });
 }
@@ -151,14 +151,14 @@ export function checkImages(images = []) {
 // Un progetto leggibile: deve stare dentro una cartella registrata (dopo realpath).
 export function projectRoot(project) {
   const given = String(project ?? "");
-  if (!given) throw new Error(`progetto non registrato: (vuoto) (yano projects add <cartella>)`);
+  if (!given) throw new Error(`project not registered: (empty) (yano projects add <folder>)`);
   const dir = real(given);
   const roots = load().dirs.map(real);
   const root = roots.find((r) => inside(r, dir));
-  if (!root) throw new Error(`progetto non registrato: ${given} (yano projects add ${given})`);
+  if (!root) throw new Error(`project not registered: ${given} (yano projects add ${given})`);
   // Un registro vecchio o modificato a mano non rende leggibile la repo di yano né i segreti.
-  if (inside(real(ROOT), dir)) throw new Error(`progetto non ammesso: è la repo di yano (${dir})`);
-  if (reservedDir(dir) || reservedDir(root)) throw new Error(`progetto non ammesso: cartella riservata (${dir})`);
+  if (inside(real(ROOT), dir)) throw new Error(`project not allowed: it is the yano repo (${dir})`);
+  if (reservedDir(dir) || reservedDir(root)) throw new Error(`project not allowed: reserved folder (${dir})`);
   return root;
 }
 
@@ -166,7 +166,7 @@ export function projectRoot(project) {
 export function resolveProject(project) {
   const root = projectRoot(project);
   const dir = real(String(project));
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`progetto non ammesso: non è una cartella (${project})`);
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`project not allowed: not a folder (${project})`);
   if (secretPath(path.relative(root, dir))) throw new Error(`percorso riservato: ${project}`);
   return dir;
 }
@@ -178,17 +178,17 @@ function relPath(root, abs) {
 // Risolve un percorso relativo dentro il progetto: fuori, `..` e segreti sono errori.
 function resolve(root, sub) {
   const rel = String(sub ?? "");
-  if (path.isAbsolute(rel)) throw new Error(`percorso fuori dal progetto: ${rel}`);
+  if (path.isAbsolute(rel)) throw new Error(`path outside the project: ${rel}`);
   const abs = path.resolve(root, rel);
-  if (!inside(root, abs)) throw new Error(`percorso fuori dal progetto: ${rel}`);
+  if (!inside(root, abs)) throw new Error(`path outside the project: ${rel}`);
   if (secretPath(rel)) throw new Error(`percorso riservato: ${rel}`);
   let dir = abs;
   try {
     dir = fs.realpathSync(abs);
   } catch {
-    throw new Error(`file non leggibile: ${rel}`);
+    throw new Error(`file not readable: ${rel}`);
   }
-  if (!inside(root, dir)) throw new Error(`percorso fuori dal progetto: ${rel}`);
+  if (!inside(root, dir)) throw new Error(`path outside the project: ${rel}`);
   if (secretPath(path.relative(root, dir))) throw new Error(`percorso riservato: ${rel}`);
   return dir;
 }
@@ -196,9 +196,9 @@ function resolve(root, sub) {
 export function read({ project, path: sub } = {}) {
   const root = projectRoot(project);
   const file = resolve(root, sub);
-  if (!fs.statSync(file).isFile()) throw new Error(`file non leggibile: ${sub}`);
+  if (!fs.statSync(file).isFile()) throw new Error(`file not readable: ${sub}`);
   const buf = fs.readFileSync(file);
-  if (buf.subarray(0, 8000).includes(0)) throw new Error(`file non leggibile: ${sub} (binario)`);
+  if (buf.subarray(0, 8000).includes(0)) throw new Error(`file not readable: ${sub} (binary)`);
   const lines = buf.toString("utf8").split("\n");
   const cutLines = lines.length > READ_LINES;
   const cutBytes = buf.length > READ_BYTES;
@@ -211,7 +211,7 @@ export function read({ project, path: sub } = {}) {
 export function search({ project, query, limit = 50 } = {}) {
   const root = projectRoot(project);
   const needle = String(query ?? "").toLowerCase();
-  if (!needle) throw new Error("serve il testo da cercare (query)");
+  if (!needle) throw new Error("the text to search for is required (query)");
   const max = Math.min(FILE_LIMIT, Math.max(1, Number.isInteger(limit) ? limit : 50));
   const matches = [];
   const walk = (dir) => {

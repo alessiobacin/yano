@@ -60,7 +60,7 @@ const scratch = () => {
 
 export function readSource(source, work = scratch()) {
   const abs = path.resolve(source);
-  if (!fs.existsSync(abs)) throw new Error(`sorgente non trovata: ${abs}`);
+  if (!fs.existsSync(abs)) throw new Error(`source not found: ${abs}`);
   const one = inspect(abs, work);
   const found = one ? [{ ...one, source: abs }] : fs.statSync(abs).isDirectory()
     ? fs.readdirSync(abs).sort().map((f) => {
@@ -70,7 +70,7 @@ export function readSource(source, work = scratch()) {
         } catch { return null; }
       }).filter(Boolean)
     : [];
-  if (!found.length) throw new Error(`nessun team in ${abs} (servono file .yano-team.json, pacchetti Paperclip .zip o cartelle con team.json)`);
+  if (!found.length) throw new Error(`no team in ${abs} (.yano-team.json files, Paperclip .zip packages or folders with team.json are needed)`);
   return found;
 }
 
@@ -187,10 +187,10 @@ function convertPaperclip(pkg, out, { name, dockerfile }) {
   const keys = new Set();
   for (const a of pack.agents ?? []) {
     const key = slug(a.key ?? a.name);
-    if (!NAME.test(key) || keys.has(key)) throw new Error(`ruolo non valido o doppio nel pacchetto: ${a.key}`);
+    if (!NAME.test(key) || keys.has(key)) throw new Error(`invalid or duplicate role in the package: ${a.key}`);
     keys.add(key);
     const dir = path.resolve(pkg.dir, a.dir ?? `agents/${key}`);
-    if (!dir.startsWith(path.resolve(pkg.dir) + path.sep)) throw new Error(`percorso fuori dal pacchetto: ${a.dir}`);
+    if (!dir.startsWith(path.resolve(pkg.dir) + path.sep)) throw new Error(`path outside the package: ${a.dir}`);
     const skills = [];
     for (const raw of a.skills ?? []) {
       if (raw === "ponytail") extensions.add("ponytail");
@@ -198,7 +198,7 @@ function convertPaperclip(pkg, out, { name, dockerfile }) {
       const skill = slug(raw);
       const from = path.join(pkg.dir, "skills", raw);
       if (skill !== raw || !fs.existsSync(path.join(from, "SKILL.md"))) {
-        notes.push(`${key}: skill "${raw}" non presente nel pacchetto`);
+        notes.push(`${key}: skill "${raw}" not present in the package`);
         continue;
       }
       if (!copied.has(skill)) copyTree(from, path.join(out, "skills", skill));
@@ -225,13 +225,13 @@ function convertPaperclip(pkg, out, { name, dockerfile }) {
     }
     agents[key] = { prompt: `${key}.md`, skills, cli: { git: "storia e stato dei file", rg: "ricerca nei file" }, mcp: {} };
   }
-  if (!Object.keys(agents).length) throw new Error("il pacchetto non ha agenti");
+  if (!Object.keys(agents).length) throw new Error("the package has no agents");
   const declared = pack.coordinator && slug(pack.coordinator);
   const coordinator = agents[declared] ? declared : slug(((pack.agents ?? []).find((a) => !a.reportsTo) ?? pack.agents[0]).key);
   if (Object.keys(agents).length === 1) {
     agents["yano-reviewer"] = { prompt: "yano-reviewer.md", skills: [], cli: { git: "vedere le differenze", rg: "ricerca nei file" }, mcp: {}, excludeTools: ["edit", "write"] };
     fs.writeFileSync(path.join(out, "prompts", "yano-reviewer.md"), "Controlli il lavoro di un altro agente rispetto al brief e ai criteri indicati. Non modifichi nulla. Boccia solo problemi concreti, con la prova.\n");
-    notes.push("il team ha un solo ruolo: aggiunto un revisore (yano-reviewer)");
+    notes.push("the team has a single role: a reviewer added (yano-reviewer)");
   }
   const roles = Object.keys(agents);
   const reviewerFor = (role) => (role !== coordinator ? coordinator : roles.find((r) => r !== coordinator && /qa|review|critic|audit/.test(r)) ?? roles.find((r) => r !== coordinator));
@@ -247,7 +247,7 @@ function convertPaperclip(pkg, out, { name, dockerfile }) {
       { id: "lavoro", role: coordinator, review: reviewerFor(coordinator), limitMin: 30, goal: "Svolgi il brief. I risultati vanno in file nella cartella di lavoro (documenti in consegne/).", reviewGoal: "Verifica che il brief sia soddisfatto. Boccia solo problemi concreti." },
       { id: "merge", type: "merge", needs: ["lavoro"], review: reviewerFor(coordinator) },
     ] });
-    notes.push("il pacchetto non ha flussi di lavoro: creato un playbook semplice");
+    notes.push("the package has no workflows: a simple playbook was created");
   }
   const levels = assignLevels(roles, playbooks);
   for (const role of roles) agents[role].level = levels[role].level;
@@ -263,7 +263,7 @@ function convertPaperclip(pkg, out, { name, dockerfile }) {
   writeJson(path.join(out, "team.json"), team);
   fs.writeFileSync(path.join(out, "Dockerfile"), dockerfile);
   const mentions = [...copied].filter((s) => /paperclip/i.test(read(path.join(out, "skills", s, "SKILL.md"))));
-  if (mentions.length) notes.push(`skill che citano ancora Paperclip, da rivedere: ${mentions.join(", ")}`);
+  if (mentions.length) notes.push(`skills that still mention Paperclip, to review: ${mentions.join(", ")}`);
   if (Object.keys(mcpAvailable).length) notes.push(`server MCP importati ma spenti: ${Object.keys(mcpAvailable).join(", ")} (yano team enable ${name} <mcp>)`);
   for (const p of playbooks) for (const e of modelRuleErrors(resolveTeam(team, p), p)) notes.push(`ATTENZIONE ${e}`);
   return notes;
@@ -308,9 +308,9 @@ export function describeAgent(pkg) {
 const teamsDir = (root) => path.join(root, "teams");
 // Un team sta nella repo o fuori: si cerca in tutte e due, con l'alias del vecchio nome.
 export const installed = (name, root = ROOT) => {
-  if (!NAME.test(name ?? "")) throw new Error(`nome team non valido: ${name}`);
+  if (!NAME.test(name ?? "")) throw new Error(`invalid team name: ${name}`);
   const dir = [teamsDir(root), OUTSIDE_TEAMS].map((d) => path.join(d, canonicalTeam(name))).find((d) => fs.existsSync(path.join(d, "team.json")));
-  if (!dir) throw new Error(`team sconosciuto: ${name}`);
+  if (!dir) throw new Error(`unknown team: ${name}`);
   return dir;
 };
 
@@ -366,8 +366,8 @@ function exclude(name, root) {
 
 export function importTeam(pkg, { as, root = ROOT, outside = false } = {}) {
   const name = canonicalTeam(as ?? pkg.name);
-  if (!NAME.test(name)) throw new Error(`nome team non valido: ${name}`);
-  if ([teamsDir(root), OUTSIDE_TEAMS].some((d) => fs.existsSync(path.join(d, name)))) throw new Error(`il team ${name} c'è già (yano team diff ${name}, oppure importalo con un altro nome: --as)`);
+  if (!NAME.test(name)) throw new Error(`invalid team name: ${name}`);
+  if ([teamsDir(root), OUTSIDE_TEAMS].some((d) => fs.existsSync(path.join(d, name)))) throw new Error(`team ${name} already exists (yano team diff ${name}, or import it under another name: --as)`);
   // Fuori dalla repo: niente git di yano da aggiornare.
   const dir = path.join(outside ? OUTSIDE_TEAMS : teamsDir(root), name);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-team-"));
@@ -387,14 +387,14 @@ export function importTeam(pkg, { as, root = ROOT, outside = false } = {}) {
 
 // Un agente si aggiunge a un team esistente: solo la sua voce e i suoi file, mai sovrascritture.
 export function importAgent(pkg, { into, check = false, root = ROOT } = {}) {
-  if (!into) throw new Error("per un agente serve --into <team>");
+  if (!into) throw new Error("an agent needs --into <team>");
   const errors = validateAgent(pkg);
-  if (errors.length) throw new Error(`pacchetto non valido:\n- ${errors.join("\n- ")}`);
+  if (errors.length) throw new Error(`invalid package:\n- ${errors.join("\n- ")}`);
   const dir = installed(into, root);
   const team = readJson(path.join(dir, "team.json"));
-  if (team.agents?.[pkg.role]) throw new Error(`il team ${into} ha già il ruolo ${pkg.role} (nessun file scritto)`);
+  if (team.agents?.[pkg.role]) throw new Error(`team ${into} already has the role ${pkg.role} (no file written)`);
   const written = Object.keys(pkg.files ?? {});
-  for (const f of written) if (fs.existsSync(path.join(dir, f))) throw new Error(`esiste già ${f} nel team ${into} (nessun file scritto)`);
+  for (const f of written) if (fs.existsSync(path.join(dir, f))) throw new Error(`${f} already exists in team ${into} (no file written)`);
   const union = (a = [], b = []) => [...new Set([...a, ...b])];
   const variables = (pkg.variables ?? []).filter((v) => !(team.variables ?? []).some((x) => x.name === v.name));
   const plan = `piano: +ruolo ${pkg.role}, +${written.length} file${variables.length ? `, +variabili ${variables.map((v) => v.name).join(",")}` : ""} (niente scritto)`;
@@ -417,7 +417,7 @@ export function importAgent(pkg, { into, check = false, root = ROOT } = {}) {
 function origin(name, root) {
   const dir = installed(name, root);
   const team = readJson(path.join(dir, "team.json"));
-  if (!team.origin) throw new Error(`il team ${name} non è stato importato: non ha un'origine con cui confrontarlo`);
+  if (!team.origin) throw new Error(`team ${name} was not imported: it has no origin to compare with`);
   return { dir, team, origin: team.origin };
 }
 
@@ -453,11 +453,11 @@ export function diffTeam(name, { root = ROOT } = {}) {
 export function updateTeam(name, wanted, { root = ROOT } = {}) {
   const { dir, origin: from } = origin(name, root);
   const source = fresh(name, from, root);
-  if (!source) throw new Error(`la sorgente non è più disponibile: ${from.source}`);
+  if (!source) throw new Error(`the source is no longer available: ${from.source}`);
   try {
     for (const file of wanted) {
-      if (file === "team.json") throw new Error("team.json contiene le tue scelte (modelli, MCP): modificalo a mano o reimporta il team");
-      if (!files(source).includes(file)) throw new Error(`nell'origine non c'è ${file}`);
+      if (file === "team.json") throw new Error("team.json holds your choices (models, MCP): edit it by hand or import the team again");
+      if (!files(source).includes(file)) throw new Error(`${file} is not in the origin`);
     }
     const team = readJson(path.join(dir, "team.json"));
     for (const file of wanted) {
@@ -475,7 +475,7 @@ export function removeTeam(name, { root = ROOT, home = HOME } = {}) {
   const { dir } = origin(name, root);
   const tasks = path.join(home, "tasks");
   const open = fs.existsSync(tasks) ? fs.readdirSync(tasks).map((f) => readJson(path.join(tasks, f))).filter((t) => t.team === name && t.status === "running") : [];
-  if (open.length) throw new Error(`il team ha task aperti (${open.map((t) => t.id).join(", ")}): prima yano close`);
+  if (open.length) throw new Error(`the team has open tasks (${open.map((t) => t.id).join(", ")}): first yano close`);
   fs.rmSync(dir, { recursive: true });
 }
 
@@ -483,10 +483,10 @@ export function enableMcp(name, server, secretsFor, { root = ROOT } = {}) {
   const dir = installed(name, root);
   const team = readJson(path.join(dir, "team.json"));
   const entry = team.mcpAvailable?.[server];
-  if (!entry) throw new Error(`il team ${name} non ha un MCP disponibile "${server}" (${Object.keys(team.mcpAvailable ?? {}).join(", ") || "nessuno"})`);
-  if (entry.config.command && entry.config.command !== "npx" && entry.config.command !== "node") throw new Error(`"${entry.config.command}" non è nell'immagine del team: aggiungilo prima a teams/${name}/Dockerfile e a team.json`);
+  if (!entry) throw new Error(`team ${name} has no available MCP "${server}" (${Object.keys(team.mcpAvailable ?? {}).join(", ") || "none"})`);
+  if (entry.config.command && entry.config.command !== "npx" && entry.config.command !== "node") throw new Error(`"${entry.config.command}" is not in the team image: add it first to teams/${name}/Dockerfile and to team.json`);
   const missing = entry.needs.filter((k) => !(k in secretsFor(name)));
-  if (missing.length) throw new Error(`mancano segreti: ${missing.map((k) => `yano env set ${k}`).join("; ")}`);
+  if (missing.length) throw new Error(`missing secrets: ${missing.map((k) => `yano env set ${k}`).join("; ")}`);
   for (const role of entry.roles) team.agents[role].mcp[server] = entry.config;
   writeJson(path.join(dir, "team.json"), team);
   return entry.roles;

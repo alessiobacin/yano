@@ -44,7 +44,7 @@ const isPlain = (v) => {
 
 function checkId(value, what) {
   if (typeof value !== "string" || DANGEROUS.has(value) || !SAFE_ID.test(value)) {
-    fail(`${what} non valido: identificatore rifiutato (${typeof value === "string" ? value : typeof value})`);
+    fail(`invalid ${what}: identifier rejected (${typeof value === "string" ? value : typeof value})`);
   }
   return value;
 }
@@ -59,16 +59,16 @@ function positiveInt(value, where) {
 function exactKeys(obj, allowed, where) {
   if (!isPlain(obj)) fail(`${where}: oggetto atteso`);
   for (const key of Object.keys(obj)) {
-    if (DANGEROUS.has(key)) fail(`${where}: chiave pericolosa ${key}`);
-    if (!allowed.includes(key)) fail(`${where}: chiave sconosciuta ${key}`);
+    if (DANGEROUS.has(key)) fail(`${where}: dangerous key ${key}`);
+    if (!allowed.includes(key)) fail(`${where}: unknown key ${key}`);
   }
   for (const key of allowed) {
-    if (!own(obj, key)) fail(`${where}: manca ${key}`);
+    if (!own(obj, key)) fail(`${where}: missing ${key}`);
   }
 }
 
 function text(value, where) {
-  if (typeof value !== "string" || value.trim() === "") fail(`${where}: stringa non vuota richiesta`);
+  if (typeof value !== "string" || value.trim() === "") fail(`${where}: a non-empty string is required`);
   return value;
 }
 
@@ -80,7 +80,7 @@ function validateLevelMap(map, where) {
 function validateOverrides(map, where) {
   if (!isPlain(map)) fail(`${where}: oggetto atteso`);
   for (const key of Object.keys(map)) {
-    if (DANGEROUS.has(key)) fail(`${where}: chiave pericolosa ${key}`);
+    if (DANGEROUS.has(key)) fail(`${where}: dangerous key ${key}`);
     checkId(key, where);
     validateLevelMap(map[key], `${where}.${key}`);
   }
@@ -92,30 +92,30 @@ function validateField(name, field) {
   text(field.description, `${where}.description`);
   text(field.unit, `${where}.unit`);
   text(field.effect, `${where}.effect`);
-  if (typeof field.env !== "string" || !ENV_NAME.test(field.env)) fail(`${where}.env: nome variabile non valido`);
+  if (typeof field.env !== "string" || !ENV_NAME.test(field.env)) fail(`${where}.env: invalid variable name`);
   validateLevelMap(field.levels, `${where}.levels`);
   if (PARALLEL_FIELDS.includes(name)) {
     const [lo, hi] = PARALLEL_RANGES[name];
     const inRange = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= lo && value <= hi;
     for (const value of [field.default, ...Object.values(field.levels)]) {
-      if (!inRange(value)) fail(`${where}: intero tra ${lo} e ${hi} richiesto per i limiti di parallelismo`);
+      if (!inRange(value)) fail(`${where}: integer between ${lo} and ${hi} required for the parallelism limits`);
     }
     for (const map of [field.roles, field.teams]) {
       for (const entry of Object.values(map)) for (const value of Object.values(entry)) {
-        if (!inRange(value)) fail(`${where}: intero tra ${lo} e ${hi} richiesto per i limiti di parallelismo`);
+        if (!inRange(value)) fail(`${where}: integer between ${lo} and ${hi} required for the parallelism limits`);
       }
     }
   }
   positiveInt(field.default, `${where}.default`);
   if (!LEVELS.some((lvl) => field.levels[lvl] === field.default)) {
-    fail(`${where}.default: deve corrispondere a un livello`);
+    fail(`${where}.default: must match a level`);
   }
   validateOverrides(field.roles, `${where}.roles`);
   validateOverrides(field.teams, `${where}.teams`);
   exactKeys(field.rounds, ROUND_KEYS, `${where}.rounds`);
   for (const round of ROUND_KEYS) {
     const lvl = field.rounds[round];
-    if (typeof lvl !== "string" || !LEVELS.includes(lvl)) fail(`${where}.rounds.${round}: round non valido (${String(lvl)})`);
+    if (typeof lvl !== "string" || !LEVELS.includes(lvl)) fail(`${where}.rounds.${round}: invalid round (${String(lvl)})`);
   }
 }
 
@@ -132,13 +132,13 @@ function validateParallel(config) {
   if (!Array.isArray(policy.values) || policy.values.length === 0 || policy.values.some((v) => typeof v !== "string" || !OVERLAP_POLICIES.includes(v))) {
     fail(`${where}.overlapPolicy.values: valori ammessi ${OVERLAP_POLICIES.join(", ")}`);
   }
-  if (!OVERLAP_POLICIES.includes(policy.default)) fail(`${where}.overlapPolicy.default: valore non ammesso (${String(policy.default)})`);
+  if (!OVERLAP_POLICIES.includes(policy.default)) fail(`${where}.overlapPolicy.default: value not allowed (${String(policy.default)})`);
 }
 
 function validateConfig(config) {
   if (!isPlain(config)) fail("limits.json: oggetto atteso");
   exactKeys(config, LIMITS_KEYS, "limits.json");
-  if (config.version !== 1) fail(`limits.json: version non supportata (${String(config.version)})`);
+  if (config.version !== 1) fail(`limits.json: unsupported version (${String(config.version)})`);
   exactKeys(config.fields, FIELD_NAMES, "limits.json: fields");
   for (const name of FIELD_NAMES) validateField(name, config.fields[name]);
   validateParallel(config);
@@ -161,7 +161,7 @@ function readRegular(file, { label, enforceMode = false, missingOk = false }) {
     if (err.code === "ENOENT" && missingOk) return null;
     fail(`${label}: lettura impossibile (${err.code || err.message})`);
   }
-  if (st.isSymbolicLink()) fail(`${label}: symlink rifiutato, serve un file regolare`);
+  if (st.isSymbolicLink()) fail(`${label}: symlink rejected, a regular file is required`);
   if (!st.isFile()) fail(`${label}: file regolare richiesto`);
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
   let fd;
@@ -169,7 +169,7 @@ function readRegular(file, { label, enforceMode = false, missingOk = false }) {
     fd = fs.openSync(file, flags);
   } catch (err) {
     if (err.code === "ENOENT" && missingOk) return null;
-    if (err.code === "ELOOP") fail(`${label}: symlink rifiutato, serve un file regolare`);
+    if (err.code === "ELOOP") fail(`${label}: symlink rejected, a regular file is required`);
     fail(`${label}: lettura impossibile (${err.code || err.message})`);
   }
   try {
@@ -188,7 +188,7 @@ function readTemplate() {
   try {
     raw = JSON.parse(body);
   } catch (err) {
-    fail(`template limits.json non valido: ${err.message}`);
+    fail(`invalid limits.json template: ${err.message}`);
   }
   return validateConfig(raw);
 }
@@ -198,12 +198,12 @@ function ensureDir(dir) {
   try {
     st = fs.lstatSync(dir);
   } catch (err) {
-    if (err.code !== "ENOENT") fail(`limits.json: cartella attiva non accessibile (${err.code || err.message})`);
+    if (err.code !== "ENOENT") fail(`limits.json: active folder not accessible (${err.code || err.message})`);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.chmodSync(dir, 0o700);
     return;
   }
-  if (st.isSymbolicLink() || !st.isDirectory()) fail(`percorso attivo non è una directory: ${dir}`);
+  if (st.isSymbolicLink() || !st.isDirectory()) fail(`the active path is not a directory: ${dir}`);
   fs.chmodSync(dir, 0o700);
 }
 
@@ -226,7 +226,7 @@ function withLock(dir, fn) {
         const st = fs.lstatSync(lock);
         if (Date.now() - st.mtimeMs > LOCK_STALE_MS) fs.unlinkSync(lock);
       } catch {}
-      if (Date.now() >= deadline) fail("limits.json occupato: lock non acquisito, riprova");
+      if (Date.now() >= deadline) fail("limits.json busy: lock not acquired, retry");
       Atomics.wait(LOCK_WAIT, 0, 0, delay);
       delay = Math.min(delay * 2, 50);
     }
@@ -254,7 +254,7 @@ function readActiveUnlocked(file) {
   try {
     raw = JSON.parse(body);
   } catch (err) {
-    fail(`limits.json non valido (JSON): ${err.message}`);
+    fail(`invalid limits.json (JSON): ${err.message}`);
   }
   return validateConfig(migrateMissing(raw));
 }
@@ -290,7 +290,7 @@ function writeAtomic(target, textBody) {
     let offset = 0;
     while (offset < buf.length) {
       const written = fs.writeSync(fd, buf, offset, buf.length - offset);
-      if (!(written > 0)) fail("scrittura incompleta");
+      if (!(written > 0)) fail("incomplete write");
       offset += written;
     }
     fs.fsyncSync(fd);
@@ -320,29 +320,29 @@ function writeAtomic(target, textBody) {
 }
 
 function optsObject(opts, allowed, where) {
-  if (!isPlain(opts)) fail(`${where}: opzioni non valide, oggetto atteso`);
+  if (!isPlain(opts)) fail(`${where}: invalid options, an object is expected`);
   for (const key of Object.keys(opts)) {
-    if (DANGEROUS.has(key) || !allowed.includes(key)) fail(`${where}: opzione sconosciuta ${key}`);
+    if (DANGEROUS.has(key) || !allowed.includes(key)) fail(`${where}: unknown option ${key}`);
   }
   return opts;
 }
 
 function defaultLevelName(field) {
   // Con livelli duplicati il default vive sul primo livello corrispondente (nel template sempre L0).
-  return LEVELS.find((lvl) => field.levels[lvl] === field.default) ?? fail("default non corrisponde a un livello");
+  return LEVELS.find((lvl) => field.levels[lvl] === field.default) ?? fail("default does not match a level");
 }
 
 function levelFor(field, opts) {
   if (opts.level !== undefined && opts.round !== undefined) fail("opzioni incompatibili: livello e round insieme");
   if (opts.level !== undefined) {
-    if (typeof opts.level !== "string" || !LEVELS.includes(opts.level)) fail(`livello non valido: ${String(opts.level)}`);
+    if (typeof opts.level !== "string" || !LEVELS.includes(opts.level)) fail(`invalid level: ${String(opts.level)}`);
     return opts.level;
   }
   if (opts.round !== undefined) {
     const key = typeof opts.round === "number" && Number.isInteger(opts.round) ? String(opts.round) : opts.round;
-    if (typeof key !== "string" || !ROUND_KEYS.includes(key)) fail(`round non valido: ${String(opts.round)}`);
+    if (typeof key !== "string" || !ROUND_KEYS.includes(key)) fail(`invalid round: ${String(opts.round)}`);
     const lvl = field.rounds[key];
-    if (typeof lvl !== "string" || !LEVELS.includes(lvl)) fail(`round non valido: ${String(opts.round)}`);
+    if (typeof lvl !== "string" || !LEVELS.includes(lvl)) fail(`invalid round: ${String(opts.round)}`);
     return lvl;
   }
   return null;
@@ -356,7 +356,7 @@ export function parseEnvNumber(raw) {
 }
 
 function envValue(name, field, env) {
-  if (!env || typeof env !== "object") fail("env non valido: oggetto atteso");
+  if (!env || typeof env !== "object") fail("invalid env: an object is expected");
   if (!own(env, field.env)) return null;
   const value = parseEnvNumber(env[field.env]);
   if (value === null) return null;
@@ -366,7 +366,7 @@ function envValue(name, field, env) {
 }
 
 export function limitsConfig(opts) {
-  if (opts !== undefined) fail("limitsConfig: nessuna opzione ammessa");
+  if (opts !== undefined) fail("limitsConfig: no option allowed");
   const file = activeFile();
   return withLock(path.dirname(file), () => readActiveUnlocked(file));
 }
@@ -404,27 +404,27 @@ export function effectiveLimits(opts = {}) {
 
 export function envOverride(fieldName, opts = {}) {
   optsObject(opts, ENV_KEYS, "envOverride");
-  if (typeof fieldName !== "string" || !FIELD_NAMES.includes(fieldName)) fail(`soglia sconosciuta: ${String(fieldName)}`);
+  if (typeof fieldName !== "string" || !FIELD_NAMES.includes(fieldName)) fail(`unknown threshold: ${String(fieldName)}`);
   const cfg = opts.config === undefined ? limitsConfig() : validateConfig(opts.config);
   const env = opts.env === undefined ? process.env : opts.env;
   return envValue(fieldName, cfg.fields[fieldName], env);
 }
 
 export function setLimit(fieldName, value, opts = {}) {
-  if (typeof fieldName !== "string" || !FIELD_NAMES.includes(fieldName)) fail(`soglia sconosciuta: ${String(fieldName)}`);
+  if (typeof fieldName !== "string" || !FIELD_NAMES.includes(fieldName)) fail(`unknown threshold: ${String(fieldName)}`);
   positiveInt(value, "valore");
   optsObject(opts, SET_KEYS, "setLimit");
   if (opts.role !== undefined && opts.team !== undefined) fail("opzioni incompatibili: ruolo e team insieme");
   if (opts.role !== undefined) checkId(opts.role, "ruolo");
   if (opts.team !== undefined) checkId(opts.team, "team");
   if (opts.level !== undefined && opts.round !== undefined) fail("opzioni incompatibili: livello e round insieme");
-  if (opts.level === undefined && opts.round === undefined) fail("serve livello o round");
+  if (opts.level === undefined && opts.round === undefined) fail("a level or a round is required");
   if (opts.level !== undefined && (typeof opts.level !== "string" || !LEVELS.includes(opts.level))) {
-    fail(`livello non valido: ${String(opts.level)}`);
+    fail(`invalid level: ${String(opts.level)}`);
   }
   if (opts.round !== undefined) {
     const key = typeof opts.round === "number" && Number.isInteger(opts.round) ? String(opts.round) : opts.round;
-    if (typeof key !== "string" || !ROUND_KEYS.includes(key)) fail(`round non valido: ${String(opts.round)}`);
+    if (typeof key !== "string" || !ROUND_KEYS.includes(key)) fail(`invalid round: ${String(opts.round)}`);
   }
   // Tutto l'input è validato prima dell'I/O: nessun file creato per richieste rifiutate.
   const file = activeFile();
@@ -521,7 +521,7 @@ export function limitsShow(opts = {}) {
 
 export function setParallelLimit(fieldName, value, opts = {}) {
   if (fieldName === "overlapPolicy") {
-    if (!OVERLAP_POLICIES.includes(value)) fail(`politica di sovrapposizione non valida: ${String(value)} (ammesse: ${OVERLAP_POLICIES.join(", ")})`);
+    if (!OVERLAP_POLICIES.includes(value)) fail(`invalid overlap policy: ${String(value)} (allowed: ${OVERLAP_POLICIES.join(", ")})`);
     const file = activeFile();
     return withLock(path.dirname(file), () => {
       const cfg = opts.config === undefined ? readActiveUnlocked(file) : validateConfig(opts.config);
@@ -531,9 +531,9 @@ export function setParallelLimit(fieldName, value, opts = {}) {
       return cfg;
     });
   }
-  if (!PARALLEL_FIELDS.includes(fieldName)) fail(`campo di parallelismo sconosciuto: ${String(fieldName)} (ammessi: ${PARALLEL_FIELDS.join(", ")}, overlapPolicy)`);
+  if (!PARALLEL_FIELDS.includes(fieldName)) fail(`unknown parallelism field: ${String(fieldName)} (allowed: ${PARALLEL_FIELDS.join(", ")}, overlapPolicy)`);
   const [lo, hi] = PARALLEL_RANGES[fieldName];
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < lo || value > hi) fail(`valore: intero tra ${lo} e ${hi} richiesto per ${fieldName}`);
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < lo || value > hi) fail(`value: integer between ${lo} and ${hi} required for ${fieldName}`);
   optsObject(opts, ["config"], "setParallelLimit");
   const file = activeFile();
   return withLock(path.dirname(file), () => {

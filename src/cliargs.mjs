@@ -2,7 +2,7 @@
 // test la coprono. I sottocomandi che parsano dentro src/*.mjs hanno là i loro test.
 import { normalizeType } from "./development.mjs";
 import { PARALLEL_RANGES } from "./limits.mjs";
-const uso = (m) => new Error(`uso: ${m}`);
+const uso = (m) => new Error(`usage: ${m}`);
 
 // --nome: true vuole un valore, false è un booleano. Un flag non dichiarato è un errore, mai scartato.
 export function splitArgs(argv, spec = {}) {
@@ -15,10 +15,10 @@ export function splitArgs(argv, spec = {}) {
       positional.push(token);
       continue;
     }
-    if (!Object.hasOwn(flags, token)) throw uso(`flag sconosciuto: ${token}`);
+    if (!Object.hasOwn(flags, token)) throw uso(`unknown flag: ${token}`);
     if (flags[token]) {
       const value = argv[i + 1];
-      if (value === undefined) throw uso(`${token} vuole un valore`);
+      if (value === undefined) throw uso(`${token} wants a value`);
       values[token] = value;
       i += 1;
     } else values[token] = true;
@@ -35,7 +35,7 @@ export function parseTask(argv) {
   const design = values["--design"] === undefined ? undefined : JSON.parse(values["--design"]);
   // Credenziali: solo nomi. Un elenco vuoto non è "nessuna credenziale": è un errore di battitura.
   const credentials = values["--credentials"] === undefined ? undefined : String(values["--credentials"]).split(",").map((x) => x.trim()).filter(Boolean);
-  if (values["--credentials"] !== undefined && !credentials.length) throw uso("--credentials A,B (nomi delle credenziali, mai valori)");
+  if (values["--credentials"] !== undefined && !credentials.length) throw uso("--credentials A,B (credential names, never values)");
   const [team = "dev", playbook] = positional;
   // Il tipo di sviluppo è una scelta dell'utente: qui si valida, prima di toccare il task.
   const development = values["--dev"] === undefined ? undefined : normalizeType(values["--dev"]);
@@ -72,7 +72,7 @@ const SCAN = { flags: { "--json": false, "--tools": true, "--list": false } };
 export function parseScan(argv) {
   const { values, positional } = splitArgs(argv, SCAN);
   const [target] = positional;
-  if (!target) throw uso("yano scan <cartella> [--json] [--tools <file>]");
+  if (!target) throw uso("yano scan <folder> [--json] [--tools <file>]");
   return { target, json: values["--json"] === true, tools: values["--tools"] };
 }
 
@@ -97,7 +97,7 @@ export function parseApp(argv) {
   const { values, positional } = splitArgs(at < 0 ? argv : argv.slice(0, at), APP);
   const [taskId] = positional;
   if (!taskId) throw uso("yano app <task> [--remove] -- <comando…>");
-  if (values["--remove"] && command.length) throw uso("--remove non vuole un comando");
+  if (values["--remove"] && command.length) throw uso("--remove does not take a command");
   if (!values["--remove"] && !command.length) throw uso("yano app <task> -- <comando…> (oppure --remove)");
   return { taskId, remove: values["--remove"] === true, argv: command };
 }
@@ -183,7 +183,7 @@ export function parseApprove(argv) {
     } else if (token === "--unfreeze") {
       why = rest[++i];
       if (why === undefined) throw uso('--unfreeze "motivo"');
-    } else throw uso(`flag sconosciuto: ${token}`);
+    } else throw uso(`unknown flag: ${token}`);
   }
   return { taskId, ok, ...(decide.length ? { decide } : {}), ...(why !== undefined ? { unfreeze: why } : {}) };
 }
@@ -220,7 +220,7 @@ const LIMITS_SUBCOMMAND_FLAGS = {
 };
 const LIMITS_SET_RANGES = PARALLEL_RANGES; // fonte unica: parser e motore non possono divergere
 const limitsId = (value, what) => {
-  if (typeof value !== "string" || LIMITS_DANGEROUS.has(value) || !LIMITS_ID.test(value)) throw uso(`${what} non valido: ${String(value)}`);
+  if (typeof value !== "string" || LIMITS_DANGEROUS.has(value) || !LIMITS_ID.test(value)) throw uso(`invalid ${what}: ${String(value)}`);
   return value;
 };
 const limitsPositiveInt = (value, what) => {
@@ -240,20 +240,20 @@ function parseLimitsArgs(argv) {
     const eq = token.indexOf("=");
     const flag = eq < 0 ? token : token.slice(0, eq);
     const inline = eq < 0 ? undefined : token.slice(eq + 1);
-    if (!Object.hasOwn(LIMITS_FLAGS, flag)) throw uso(`flag sconosciuto: ${flag}`);
+    if (!Object.hasOwn(LIMITS_FLAGS, flag)) throw uso(`unknown flag: ${flag}`);
     if (seen.has(flag)) throw uso(`flag ripetuto: ${flag}`);
     seen.add(flag);
     if (LIMITS_FLAGS[flag]) {
       let value = inline;
       if (value === undefined) {
         value = argv[i + 1] === undefined ? undefined : String(argv[i + 1]);
-        if (value === undefined || value.startsWith("--")) throw uso(`${flag} vuole un valore`);
+        if (value === undefined || value.startsWith("--")) throw uso(`${flag} wants a value`);
         i += 1;
       }
-      if (value === "") throw uso(`${flag} vuole un valore`);
+      if (value === "") throw uso(`${flag} wants a value`);
       values[flag] = value;
     } else {
-      if (inline !== undefined) throw uso(`${flag} non vuole un valore`);
+      if (inline !== undefined) throw uso(`${flag} does not take a value`);
       values[flag] = true;
     }
   }
@@ -261,7 +261,7 @@ function parseLimitsArgs(argv) {
 }
 function limitsCheckFlags(action, values) {
   const allowed = LIMITS_SUBCOMMAND_FLAGS[action];
-  for (const flag of Object.keys(values)) if (!allowed.includes(flag)) throw uso(`flag ${flag} non pertinente per yano limits ${action}`);
+  for (const flag of Object.keys(values)) if (!allowed.includes(flag)) throw uso(`flag ${flag} does not apply to yano limits ${action}`);
 }
 function limitsGrantPayload(values, { direct = false } = {}) {
   const out = {};
@@ -286,29 +286,29 @@ export function parseLimits(argv) {
     return { action, json };
   }
   if (action === "set") {
-    if (args.length !== 2) throw uso("yano limits set <campo> <valore> [--level L0|L1|L2|L3 | --round 0|1|2|3] [--role <ruolo> | --team <team>] [--json]");
+    if (args.length !== 2) throw uso("yano limits set <field> <value> [--level L0|L1|L2|L3 | --round 0|1|2|3] [--role <role> | --team <team>] [--json]");
     const [field, rawValue] = args;
     const configurable = [...LIMITS_FIELDS, ...LIMITS_PARALLEL];
-    if (!configurable.includes(field)) throw uso(`campo non valido per yano limits set: ${field} (validi: ${configurable.join(", ")})`);
+    if (!configurable.includes(field)) throw uso(`invalid field for yano limits set: ${field} (valid: ${configurable.join(", ")})`);
     const scopedFlags = ["--level", "--round", "--role", "--team"].filter((flag) => values[flag] !== undefined);
-    if ((values["--level"] !== undefined && values["--round"] !== undefined) || (values["--role"] !== undefined && values["--team"] !== undefined)) throw uso("opzioni alternative (--level/--round e --role/--team sono alternativi)");
-    if (LIMITS_PARALLEL.includes(field) && scopedFlags.length) throw uso(`flag ${scopedFlags[0]} non si applicano al campo ${field}`);
+    if ((values["--level"] !== undefined && values["--round"] !== undefined) || (values["--role"] !== undefined && values["--team"] !== undefined)) throw uso("alternative options (--level/--round and --role/--team are alternatives)");
+    if (LIMITS_PARALLEL.includes(field) && scopedFlags.length) throw uso(`flag ${scopedFlags[0]} does not apply to field ${field}`);
     let value;
     if (field === "overlapPolicy") {
-      if (!LIMITS_POLICIES.includes(rawValue)) throw uso(`overlapPolicy non valida: ${rawValue} (valide: ${LIMITS_POLICIES.join(", ")})`);
+      if (!LIMITS_POLICIES.includes(rawValue)) throw uso(`invalid overlapPolicy: ${rawValue} (valid: ${LIMITS_POLICIES.join(", ")})`);
       value = rawValue;
     } else {
       value = limitsPositiveInt(rawValue, `valore di ${field}`);
       const range = LIMITS_SET_RANGES[field];
-      if (range && (value < range[0] || value > range[1])) throw uso(`valore di ${field} fuori intervallo: intero tra ${range[0]} e ${range[1]}`);
+      if (range && (value < range[0] || value > range[1])) throw uso(`value of ${field} out of range: integer between ${range[0]} and ${range[1]}`);
     }
     const out = { action, field, value, json };
     if (LIMITS_FIELDS.includes(field)) {
       if (values["--level"] !== undefined) {
-        if (!LIMITS_LEVELS.includes(values["--level"])) throw uso(`livello non valido: ${values["--level"]}`);
+        if (!LIMITS_LEVELS.includes(values["--level"])) throw uso(`invalid level: ${values["--level"]}`);
         out.level = values["--level"];
       } else if (values["--round"] !== undefined) {
-        if (!LIMITS_ROUNDS.includes(values["--round"])) throw uso(`round non valido: ${values["--round"]}`);
+        if (!LIMITS_ROUNDS.includes(values["--round"])) throw uso(`invalid round: ${values["--round"]}`);
         out.round = Number(values["--round"]);
       } else out.level = "L0";
       if (values["--role"] !== undefined) out.role = limitsId(values["--role"], "ruolo");
@@ -320,10 +320,10 @@ export function parseLimits(argv) {
     if (args.length !== 2) throw uso('yano limits grant <task> <campo> (--to N | --amount N) --why "motivo" [--role <ruolo>] [--close-task] [--json]');
     const [taskId, field] = args;
     limitsId(taskId, "task");
-    if (!LIMITS_FIELDS.includes(field)) throw uso(`campo non valido per yano limits grant: ${field} (validi: ${LIMITS_FIELDS.join(", ")})`);
-    if ((values["--to"] !== undefined) === (values["--amount"] !== undefined)) throw uso("per yano limits grant serve esattamente uno tra --to e --amount");
+    if (!LIMITS_FIELDS.includes(field)) throw uso(`invalid field for yano limits grant: ${field} (valid: ${LIMITS_FIELDS.join(", ")})`);
+    if ((values["--to"] !== undefined) === (values["--amount"] !== undefined)) throw uso("yano limits grant needs exactly one of --to and --amount");
     const why = values["--why"];
-    if (typeof why !== "string" || why.trim() === "") throw uso('yano limits grant vuole --why "motivo" non vuota');
+    if (typeof why !== "string" || why.trim() === "") throw uso('yano limits grant needs a non-empty --why "reason"');
     const payload = limitsGrantPayload(values, { direct: true });
     return { action, taskId, field, ...payload, json };
   }
@@ -331,18 +331,18 @@ export function parseLimits(argv) {
   if (args.length < 2 || args.length > 3) throw uso('yano limits answer <task> <resume|grant|split|postpone|cancel> [<campo>] [--proposal <id>] [--role <ruolo>] [--to N | --amount N] [--why "…"] [--close-task] [--json]');
   const [taskId, answerAction, maybeField] = args;
   limitsId(taskId, "task");
-  if (!LIMITS_ANSWER_ACTIONS.includes(answerAction)) throw uso(`azione answer non valida: ${answerAction} (valide: ${LIMITS_ANSWER_ACTIONS.join("|")})`);
+  if (!LIMITS_ANSWER_ACTIONS.includes(answerAction)) throw uso(`invalid answer action: ${answerAction} (valid: ${LIMITS_ANSWER_ACTIONS.join("|")})`);
   const grantFlags = ["--role", "--to", "--amount", "--why", "--close-task"];
   const hasGrantPayload = maybeField !== undefined || grantFlags.some((flag) => values[flag] !== undefined);
-  if (answerAction !== "grant" && hasGrantPayload) throw uso(`yano limits answer ${answerAction} non accetta parametri di grant`);
-  if (values["--to"] !== undefined && values["--amount"] !== undefined) throw uso("--to e --amount sono alternativi");
+  if (answerAction !== "grant" && hasGrantPayload) throw uso(`yano limits answer ${answerAction} does not accept grant parameters`);
+  if (values["--to"] !== undefined && values["--amount"] !== undefined) throw uso("--to and --amount are alternatives");
   if (values["--proposal"] !== undefined) limitsId(values["--proposal"], "proposal");
   const out = { action, taskId, answerAction, json };
   if (values["--proposal"] !== undefined) out.proposalId = values["--proposal"];
   if (answerAction === "grant") {
-    if (maybeField !== undefined && !LIMITS_FIELDS.includes(maybeField)) throw uso(`campo non valido per yano limits answer grant: ${maybeField} (validi: ${LIMITS_FIELDS.join(", ")})`);
+    if (maybeField !== undefined && !LIMITS_FIELDS.includes(maybeField)) throw uso(`invalid field for yano limits answer grant: ${maybeField} (valid: ${LIMITS_FIELDS.join(", ")})`);
     if (maybeField !== undefined) out.field = maybeField;
-    if (values["--why"] !== undefined && values["--why"].trim() === "") throw uso("--why non vuota");
+    if (values["--why"] !== undefined && values["--why"].trim() === "") throw uso("--why must not be empty");
     Object.assign(out, limitsGrantPayload(values));
     if (!Object.keys(out).some((k) => !["action", "taskId", "answerAction", "proposalId", "json"].includes(k))) out.closeTask = false;
   }

@@ -17,13 +17,13 @@ export function parseReleaseCommand(text) {
   const m = /^\/rilascio(?:\s+(ok|no))?(?:\s+(\S+))?(?:\s+([\s\S]*))?$/i.exec(line);
   if (!m) return null;
   const [, verb, id, rest = ""] = m;
-  if (!verb) return { error: "Uso: /rilascio ok <task> | /rilascio no <task> <nota>" };
+  if (!verb) return { error: "Usage: /rilascio ok <task> | /rilascio no <task> <note>" };
   const taskId = /^t\d+$/i.test(id ?? "") ? id.toLowerCase() : null;
-  if (!taskId) return { error: "Serve il task: /rilascio ok t42 | /rilascio no t42 <nota>" };
+  if (!taskId) return { error: "The task is required: /rilascio ok t42 | /rilascio no t42 <note>" };
   const note = rest.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim();
   if (note.length > NOTE_MAX) return { error: `Nota troppo lunga (massimo ${NOTE_MAX} caratteri)` };
   if (verb.toLowerCase() === "ok") return { ok: true, taskId, note };
-  if (!note) return { error: `Serve la nota: /rilascio no ${taskId} <cosa non va>` };
+  if (!note) return { error: `The note is required: /rilascio no ${taskId} <what is wrong>` };
   return { ok: false, taskId, note };
 }
 const STALE_SECONDS = 15 * 60;
@@ -33,7 +33,7 @@ export async function handleUpdate(update, { chatId, api, reply, pending = () =>
   const m = update.message;
   if (!m) return;
   // Chiunque può scrivere al bot: vale solo la tua chat privata.
-  if (m.chat?.type !== "private" || m.chat.id !== chatId || m.from?.id !== chatId) return log("telegram: messaggio di uno sconosciuto ignorato");
+  if (m.chat?.type !== "private" || m.chat.id !== chatId || m.from?.id !== chatId) return log("telegram: message from a stranger ignored");
   if (now() / 1000 - m.date > STALE_SECONDS) return reply("Questo messaggio è arrivato mentre ero spento: se vale ancora, rimandalo.");
   if (!m.text) return reply("Per ora leggo solo il testo.");
   // Le decisioni sul rilascio le prende il codice: non passano dall'orchestratore.
@@ -83,12 +83,12 @@ export function startTelegram(api, { log = console.log, call = telegram, config 
     for (let attempt = 1; ; attempt++) {
       try {
         await handleUpdate(update, { ...ctx, attempt });
-        if (attempt > 1) log(`telegram: risposta consegnata dopo ${attempt} tentativi (${Math.round((now() - since) / 1000)}s)`);
+        if (attempt > 1) log(`telegram: answer delivered after ${attempt} attempts (${Math.round((now() - since) / 1000)}s)`);
         return true;
       } catch (err) {
         if (attempt === 1) {
           since = now();
-          log(`telegram: risposta non consegnata: ${err.message} — riprovo`);
+          log(`telegram: answer not delivered: ${err.message} — retrying`);
         }
         await wait(Math.min(RETRY_MAX, 5000 * 2 ** (attempt - 1)));
         if (stopped) return false;

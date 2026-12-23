@@ -78,7 +78,7 @@ export const left = (cfg, now = new Date()) => {
   return Math.max(0, (cfg.caps?.tokensPerDay ?? 0) - s.input - s.output);
 };
 export function setBudget(cfg, value) {
-  if (!Number.isInteger(value) || value < 1000 || value > 10_000_000) throw new Error("tetto di token non valido: serve un intero tra 1000 e 10000000");
+  if (!Number.isInteger(value) || value < 1000 || value > 10_000_000) throw new Error("invalid token cap: an integer between 1000 and 10000000 is required");
   cfg.caps = { ...cfg.caps, tokensPerDay: value };
   return cfg.caps;
 }
@@ -223,7 +223,7 @@ const NEXT = {
 };
 export function transition(item, status) {
   if (item.status === status) return item;
-  if (!NEXT[item.status]?.includes(status)) throw new Error(`transizione non ammessa: ${item.id} ${item.status} -> ${status}`);
+  if (!NEXT[item.status]?.includes(status)) throw new Error(`transition not allowed: ${item.id} ${item.status} -> ${status}`);
   item.status = status;
   return item;
 }
@@ -240,10 +240,10 @@ export function applyAnswer(reg, { id, action, note = "" }, now = new Date()) {
   const item = reg.items.find((i) => i.id === id);
   if (!item) {
     const open = reg.items.filter((i) => ["proposed", "postponed"].includes(i.status)).map((i) => i.id);
-    throw new Error(`nessuna proposta ${id}: aperte ${open.join(", ") || "nessuna"}`);
+    throw new Error(`no proposal ${id}: open ${open.join(", ") || "none"}`);
   }
   // Le novità non sono proposte: non si accettano e non diventano voci di coda (prove prima di proporre).
-  if (action === "accept" && item.kind === "news") throw new Error("una novità non è una proposta accettabile");
+  if (action === "accept" && item.kind === "news") throw new Error("a novelty is not a proposal that can be accepted");
   if (action === "accept") {
     if (!["proposed", "postponed", "hypothesis"].includes(item.status)) throw new Error(`la proposta ${id} è già ${STATUS_IT[item.status] ?? item.status}`);
     item.needsApproval = []; // il tuo ok è l'unico modo per proseguire
@@ -251,7 +251,7 @@ export function applyAnswer(reg, { id, action, note = "" }, now = new Date()) {
   } else if (action === "reject" || action === "postpone") {
     if (!["proposed", "postponed"].includes(item.status)) throw new Error(`la proposta ${id} è già ${STATUS_IT[item.status] ?? item.status}`);
     transition(item, action === "reject" ? "rejected" : "postponed");
-  } else throw new Error(`azione sconosciuta: ${action}`);
+  } else throw new Error(`unknown action: ${action}`);
   item.answer = { action, note, at: now.toISOString() };
   item.answeredAt = now.toISOString();
   return { item };
@@ -335,7 +335,7 @@ export function relatedHypothesis(a, b) {
 }
 
 export function validate(output, caps = {}, { readMeasure = measured } = {}) {
-  if (!output || typeof output !== "object") throw new Error("risposta dell'analista non valida");
+  if (!output || typeof output !== "object") throw new Error("invalid answer of the analyst");
   const kept = [];
   const dropped = [];
   const failed = [];
@@ -343,23 +343,23 @@ export function validate(output, caps = {}, { readMeasure = measured } = {}) {
     const paths = p?.numbers?.measured;
     const proofs = Array.isArray(paths) ? paths.map((f) => [insideExperiments(f), readMeasure(f)]) : [];
     if (!proofs.length || proofs.some(([, m]) => !m)) {
-      dropped.push({ ...p, reason: "proposta senza numeri da un result.json misurato" });
+      dropped.push({ ...p, reason: "proposal without numbers from a measured result.json" });
       continue;
     }
     // Fuori da experiments/ non è una prova: un result.json altrui non si prende in prestito.
     if (proofs.some(([where]) => !where)) {
-      dropped.push({ ...p, reason: "result.json fuori da experiments/: vale solo una prova registrata" });
+      dropped.push({ ...p, reason: "result.json outside experiments/: only a recorded test counts" });
       continue;
     }
     const foreign = proofs.find(([where, m]) => (m.experiment && m.experiment !== where.experiment) || !relatedHypothesis(m.hypothesis, p.hypothesis));
     if (foreign) {
-      dropped.push({ ...p, reason: "numeri di un altro esperimento: result.json non corrisponde alla proposta" });
+      dropped.push({ ...p, reason: "numbers of another experiment: result.json does not match the proposal" });
       continue;
     }
     // La prova c'è ma non passa la soglia: si annota nel registro, non si propone (contratto G4).
     const under = proofs.find(([, m]) => m.passed === false);
     if (under) {
-      failed.push({ ...p, numbers: numbersOf(under[1], under[0].full), reason: "sotto la soglia fissata prima della prova" });
+      failed.push({ ...p, numbers: numbersOf(under[1], under[0].full), reason: "below the threshold set before the test" });
       continue;
     }
     kept.push(p);
@@ -379,13 +379,13 @@ export function parseOutput(text = "") {
   const raw = String(text).replace(/```(?:json)?/gi, " ");
   const from = raw.indexOf("{");
   const to = raw.lastIndexOf("}");
-  if (from < 0 || to <= from) throw new Error("risposta dell'analista non valida: manca il JSON");
+  if (from < 0 || to <= from) throw new Error("invalid answer of the analyst: the JSON is missing");
   try {
     const out = JSON.parse(raw.slice(from, to + 1));
     if (!out || typeof out !== "object") throw new Error("vuoto");
     return out;
   } catch {
-    throw new Error("risposta dell'analista non valida: JSON rotto");
+    throw new Error("invalid answer of the analyst: broken JSON");
   }
 }
 
@@ -402,7 +402,7 @@ export const answerText = ({ item, queueItem }) => {
     return `yano: ${item.id} accettata. ${tail}`;
   }
   if (item.status === "rejected") return `yano: ${item.id} rifiutata${item.answer?.note ? `: ${item.answer.note}` : ""}.`;
-  return `yano: ${item.id} rimandata. Torna quando c'è una novità concreta.`;
+  return `yano: ${item.id} postponed. It comes back when there is something concrete.`;
 };
 
 // --- Il giro di controllo: task finito o result.json arrivato.

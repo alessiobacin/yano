@@ -17,11 +17,11 @@ export const empty = () => ({ version: 1, max: DEFAULT_MAX, items: [], blocked: 
 
 // Perché una voce aspetta, in una riga: chi la ferma e quali file (contratto v17, F).
 const waitingText = (w) => {
-  if (w.reason === "progetto occupato") return `fermo: progetto occupato da ${w.by}`;
-  if (w.reason === "dichiarazione mancante") return `fermo: ${w.by} non ha ancora chiuso il piano (dichiarazione mancante)`;
-  if (w.reason === "sovrapposizione: serve il tuo ok") return `fermo: sovrapposizione con ${w.by}${w.paths?.length ? ` (${w.paths.join(", ")})` : ""} — serve il tuo ok (yano queue start <voce>)`;
-  if (w.reason === "limite globale") return `fermo: limite globale raggiunto (${w.by})`;
-  return `fermo: ${w.reason} con ${w.by}${w.paths?.length ? ` (${w.paths.join(", ")})` : ""}`;
+  if (w.reason === "progetto occupato") return `waiting: project busy with ${w.by}`;
+  if (w.reason === "dichiarazione mancante") return `waiting: ${w.by} has not finished its plan yet (missing declaration)`;
+  if (w.reason === "sovrapposizione: serve il tuo ok") return `waiting: overlaps with ${w.by}${w.paths?.length ? ` (${w.paths.join(", ")})` : ""} — needs your ok (yano queue start <entry>)`;
+  if (w.reason === "limite globale") return `waiting: global limit reached (${w.by})`;
+  return `waiting: ${w.reason} with ${w.by}${w.paths?.length ? ` (${w.paths.join(", ")})` : ""}`;
 };
 
 // File attesi di una voce prima del lancio (t146): percorsi espliciti se presenti, poi i token-path
@@ -87,29 +87,29 @@ export const samePath = (a, b) => a === b || realOf(a) === realOf(b);
 
 export function add(state, { project, title, description, brief, team: teamName = "dev", playbook: wanted, design = null, images = [], after = [], needsUser = false, parallel = false, experiment = false, development = null, replaces = null }) {
   // Un errore qui non deve lasciare niente su file: si valida tutto prima di toccare lo stato.
-  if (!project) throw new Error("serve il percorso assoluto del progetto");
-  if (project === "-") throw new Error(`la coda vuole il percorso del progetto (non "-")`);
-  if (!path.isAbsolute(project)) throw new Error("serve il percorso assoluto del progetto");
+  if (!project) throw new Error("the absolute path of the project is required");
+  if (project === "-") throw new Error(`the queue wants the project path (not "-")`);
+  if (!path.isAbsolute(project)) throw new Error("the absolute path of the project is required");
   try {
     projectsApi.checkProject(project, { task: true });
   } catch (err) {
-    throw new Error(err.message.includes("non esiste") ? `progetto non trovato: ${project}` : err.message);
+    throw new Error(err.message.includes("non esiste") ? `project not found: ${project}` : err.message);
   }
-  if (!title?.trim()) throw new Error("serve un titolo");
+  if (!title?.trim()) throw new Error("a title is required");
   let team;
   try {
     team = loadTeam(teamName);
   } catch {
-    throw new Error(`team sconosciuto: ${teamName}`);
+    throw new Error(`unknown team: ${teamName}`);
   }
   const available = team.playbooks ?? [team.playbook];
-  if (wanted && !available.includes(wanted)) throw new Error(`il team ${teamName} non ha il playbook ${wanted} (${available.join(", ")})`);
-  for (const id of after) if (!state.items.some((i) => i.id === id)) throw new Error(`dopo sconosciuto: ${id}`);
+  if (wanted && !available.includes(wanted)) throw new Error(`team ${teamName} has no playbook ${wanted} (${available.join(", ")})`);
+  for (const id of after) if (!state.items.some((i) => i.id === id)) throw new Error(`unknown dependency: ${id}`);
   const replaced = replaces ? state.items.find((i) => i.id === replaces) : null;
-  if (replaces && !replaced) throw new Error(`sostituisce una voce sconosciuta: ${replaces}`);
+  if (replaces && !replaced) throw new Error(`replaces an unknown entry: ${replaces}`);
   // Tipo di sviluppo: si valida qui, prima di scrivere la voce (contratto v37, A).
   if (development !== null && development !== undefined) normalizeType(development);
-  for (const f of images) if (!IMAGE.test(f) || !fs.existsSync(f)) throw new Error(`immagine non trovata o di tipo non supportato: ${f}`);
+  for (const f of images) if (!IMAGE.test(f) || !fs.existsSync(f)) throw new Error(`image not found or of unsupported type: ${f}`);
   projectsApi.checkImages(images);
   const id = `q${Math.max(0, ...state.items.map((i) => numId(i.id))) + 1}`;
   const item = {
@@ -148,8 +148,8 @@ export function add(state, { project, title, description, brief, team: teamName 
 // Solo una voce senza task vivo si toglie: chiuso o unito il task, la voce non serve più.
 export function remove(state, id) {
   const item = state.items.find((i) => i.id === id);
-  if (!item) throw new Error(`voce sconosciuta: ${id}`);
-  if (item.status === "starting" || item.status === "started") throw new Error(`la voce ${id} ha già un task (${item.taskId}): chiudilo con "yano close ${item.taskId}"`);
+  if (!item) throw new Error(`unknown entry: ${id}`);
+  if (item.status === "starting" || item.status === "started") throw new Error(`entry ${id} already has a task (${item.taskId}): close it with "yano close ${item.taskId}"`);
   state.items = state.items.filter((i) => i.id !== id);
   return id;
 }
@@ -158,8 +158,8 @@ export function remove(state, id) {
 // t165: vale anche come ok esplicito all'overlap atteso in pick (voce senza task, pending/waiting_user).
 export function release(state, id) {
   const item = state.items.find((i) => i.id === id);
-  if (!item) throw new Error(`voce sconosciuta: ${id}`);
-  if (!item.needsUser && item.status !== "waiting_user" && !(item.status === "pending" && !item.taskId)) throw new Error(`la voce ${id} non aspetta l'utente`);
+  if (!item) throw new Error(`unknown entry: ${id}`);
+  if (!item.needsUser && item.status !== "waiting_user" && !(item.status === "pending" && !item.taskId)) throw new Error(`entry ${id} is not waiting for the user`);
   item.needsUser = false;
   item.overlapApproved = true;
   refresh(state);
@@ -168,7 +168,7 @@ export function release(state, id) {
 
 export function setMax(state, value) {
   if (value !== undefined) {
-    if (!Number.isInteger(value) || value < 1 || value > 32) throw new Error("massimo non valido: serve un intero tra 1 e 32");
+    if (!Number.isInteger(value) || value < 1 || value > 32) throw new Error("invalid maximum: an integer between 1 and 32 is required");
     state.max = value;
   }
   return state.max ?? DEFAULT_MAX;
@@ -231,11 +231,11 @@ export function idleStalled(state, occupants = []) {
 // Ricollega una voce non ancora partita a nuove dipendenze (anche nessuna): riparte da sola se può.
 export function rewire(state, id, after = []) {
   const item = state.items.find((i) => i.id === id);
-  if (!item) throw new Error(`voce sconosciuta: ${id}`);
-  if (item.taskId || ["starting", "started", "done"].includes(item.status)) throw new Error(`la voce ${id} è già partita`);
+  if (!item) throw new Error(`unknown entry: ${id}`);
+  if (item.taskId || ["starting", "started", "done"].includes(item.status)) throw new Error(`entry ${id} has already started`);
   for (const d of after) {
-    if (d === id) throw new Error("una voce non può aspettare se stessa");
-    if (!state.items.some((i) => i.id === d)) throw new Error(`dopo sconosciuto: ${d}`);
+    if (d === id) throw new Error("an entry cannot wait for itself");
+    if (!state.items.some((i) => i.id === d)) throw new Error(`unknown dependency: ${d}`);
   }
   item.after = [...new Set(after)];
   if (item.status === "stopped") { item.status = "pending"; item.reason = null; item.recoverable = false; }
@@ -306,7 +306,7 @@ export function whyWaiting(item, occupants = [], limits) {
   const busy = occupants.map((o) => ({ ...o, paths: safePaths([...(o.paths ?? []), ...(o.touched ?? []), ...(o.expectedPaths ?? [])]) }));
   const policy = limits?.overlapPolicy ?? "wait";
   const blocked = overlapBlocks(item, busy, limits);
-  if (blocked) return { by: blocked.occ.taskId ?? blocked.occ.root ?? blocked.occ.id, paths: blocked.paths, reason: policy === "ask" ? "sovrapposizione: serve il tuo ok" : "sovrapposizione" };
+  if (blocked) return { by: blocked.occ.taskId ?? blocked.occ.root ?? blocked.occ.id, paths: blocked.paths, reason: policy === "ask" ? "overlap: needs your ok" : "sovrapposizione" };
   if (item.parallel) return null;
   const live = occupants.filter((o) => !o.paused);
   const same = live.filter((o) => samePath(o.root, item.project));
@@ -319,11 +319,11 @@ export function whyWaiting(item, occupants = [], limits) {
 // Il motivo dice cosa si aspetta davvero: comando da autorizzare, credenziali, eccezioni alla scansione.
 const halted = (task) => {
   const p = task.pending;
-  if (p?.kind === "credentials") return `in attesa delle credenziali: ${p.label ?? "servono credenziali"}`;
-  if (p?.kind === "scan") return `in attesa della tua decisione sulle eccezioni alla scansione: ${p.label ?? "eccezioni alla scansione"}`;
-  if (p) return `in attesa della tua autorizzazione: ${p.label ?? p.command ?? "comando"}`;
+  if (p?.kind === "credentials") return `waiting for credentials: ${p.label ?? "credentials needed"}`;
+  if (p?.kind === "scan") return `waiting for your decision on the scan exceptions: ${p.label ?? "scan exceptions"}`;
+  if (p) return `waiting for your authorization: ${p.label ?? p.command ?? "command"}`;
   const step = Object.entries(task.steps ?? {}).find(([, s]) => s.status === "blocked");
-  if (step) return `passo ${step[0]} bloccato: ${step[1].blockReason ?? "serve il tuo intervento"}`;
+  if (step) return `step ${step[0]} blocked: ${step[1].blockReason ?? "needs your intervention"}`;
 };
 
 // Riavvio del motore: nessuna voce persa, nessuna avviata due volte (contratto v12, D).

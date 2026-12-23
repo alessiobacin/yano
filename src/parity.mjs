@@ -24,7 +24,7 @@ export function normalizeResults(list, { drop = [] } = {}) {
     try {
       return new RegExp(re);
     } catch {
-      throw new Error(`normalize.drop non valida: ${re}`);
+      throw new Error(`invalid normalize.drop: ${re}`);
     }
   });
   return [...list]
@@ -53,22 +53,22 @@ export function validateCoverage({ map, probes = [], inventoryIds = [], suiteIds
     try {
       new RegExp(re);
     } catch {
-      errors.push(`parity.config.json: normalize.drop non valida: ${re}`);
+      errors.push(`parity.config.json: invalid normalize.drop: ${re}`);
     }
   }
   const entries = Object.keys(map ?? {});
   const want = new Set(inventoryIds);
   const missing = inventoryIds.filter((id) => !Object.hasOwn(map ?? {}, id));
   const extra = entries.filter((id) => !want.has(id));
-  if (missing.length) errors.push(`coverage.json: voci mancanti: ${missing.slice(0, 5).join(", ")}`);
-  if (extra.length) errors.push(`coverage.json: voci in più: ${extra.slice(0, 5).join(", ")}`);
+  if (missing.length) errors.push(`coverage.json: missing entries: ${missing.slice(0, 5).join(", ")}`);
+  if (extra.length) errors.push(`coverage.json: extra entries: ${extra.slice(0, 5).join(", ")}`);
   const probeIds = new Set(probes.map((p) => p.id));
   const used = new Set();
   const kindOf = (id) => id.split(":")[0];
   for (const [entry, ref] of Object.entries(map ?? {})) {
     const probe = probes.find((p) => p.id === ref);
     if (!probe) {
-      errors.push(`coverage.json: la prova "${ref}" non esiste in parity.config.json (voce ${entry})`);
+      errors.push(`coverage.json: probe "${ref}" does not exist in parity.config.json (entry ${entry})`);
       continue;
     }
     used.add(ref);
@@ -77,10 +77,10 @@ export function validateCoverage({ map, probes = [], inventoryIds = [], suiteIds
       (k === "api" && probe.kind === "http") ||
       ((k === "db-table" || k === "db-column") && probe.kind === "db") ||
       (["page", "route", "job", "integration", "env"].includes(k) && probe.kind === "test");
-    if (!coherent) errors.push(`coverage.json: la voce ${entry} vuole una prova ${kindOf} ma ${ref} è ${probe.kind}`);
-    if (probe.kind === "test" && suiteIds.length && !suiteIds.includes(probe.ref)) errors.push(`coverage.json: il test "${probe.ref}" non è nella suite`);
+    if (!coherent) errors.push(`coverage.json: entry ${entry} wants a ${kindOf} probe but ${ref} is ${probe.kind}`);
+    if (probe.kind === "test" && suiteIds.length && !suiteIds.includes(probe.ref)) errors.push(`coverage.json: test "${probe.ref}" is not in the suite`);
   }
-  for (const p of probes) if (!used.has(p.id)) errors.push(`coverage.json: la prova "${p.id}" non è riferita da nessuna voce`);
+  for (const p of probes) if (!used.has(p.id)) errors.push(`coverage.json: probe "${p.id}" is not referenced by any entry`);
   return { errors, missing, extra };
 }
 
@@ -98,7 +98,7 @@ export function coverageOf({ map = {}, runs = { old: new Set(), new: new Set() }
 export function sideRoots(task) {
   const newRoot = task.worktree ?? task.root;
   const oldRoot = task.oldWorktree ?? (task.root && task.root !== newRoot ? task.root : null);
-  if (!oldRoot) return { error: "parità: manca la vecchia app: serve un worktree separato su task.base" };
+  if (!oldRoot) return { error: "parity: the old app is missing: a separate worktree on task.base is needed" };
   return { old: oldRoot, new: newRoot };
 }
 
@@ -151,7 +151,7 @@ export async function runSide({ side, config, appRoot, suiteDir, port, databaseU
       child = spawn("/bin/bash", ["-lc", config.start], { cwd: appRoot, env: gateEnv(env), detached: true, stdio: "ignore" });
       child.unref();
       const ready = config.ready ? String(config.ready).replace("$TARGET_URL", env.TARGET_URL) : `${env.TARGET_URL}/`;
-      if (!(await waitReady(ready, timeoutMs))) return { ok: false, results: [], values, ran, error: `il lato ${side} non risponde su TARGET_URL` };
+      if (!(await waitReady(ready, timeoutMs))) return { ok: false, results: [], values, ran, error: `side ${side} does not answer on TARGET_URL` };
     }
     // DB (G3): reset prima dello scenario, dump dopo. Un reset/dump fallito è un lato non eseguito.
     if (config.db?.reset) {

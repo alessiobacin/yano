@@ -17,17 +17,17 @@ export const skillNames = (cfg) => [...new Set(Object.values(cfg.types ?? {}))];
 
 // La scelta dell'intervista, normalizzata e congelata nel task: errori di §B del contratto.
 export function taskDesign(teamName, cfg, design = {}) {
-  if (!cfg?.types) throw new Error(`design non valido: il team ${teamName} non ha una mappa di design`);
+  if (!cfg?.types) throw new Error(`invalid design: team ${teamName} has no design map`);
   const allowed = skillNames(cfg);
   const library = design.library ?? null;
-  if (library !== null && !allowed.includes(library)) throw new Error(`design.library non valida: usa null o uno tra ${allowed.join(", ")}`);
+  if (library !== null && !allowed.includes(library)) throw new Error(`invalid design.library: use null or one of ${allowed.join(", ")}`);
   const style = design.style ?? "yano";
-  if (!STYLES.includes(style)) throw new Error("design.style non valido: usa yano, own, brand o reference");
+  if (!STYLES.includes(style)) throw new Error("invalid design.style: use yano, own, brand or reference");
   const choice = { library, style };
-  if (design.brand != null && style !== "brand") throw new Error(`design.brand non ammesso con style "${style}"`);
+  if (design.brand != null && style !== "brand") throw new Error(`design.brand not allowed with style "${style}"`);
   if (style === "brand") {
     if (!design.brand) throw new Error("design.brand mancante");
-    if (!(cfg.brands?.names ?? []).includes(design.brand)) throw new Error(`design.brand non ammesso: ${design.brand} (yano design list)`);
+    if (!(cfg.brands?.names ?? []).includes(design.brand)) throw new Error(`design.brand not allowed: ${design.brand} (yano design list)`);
     choice.brand = design.brand;
   }
   if (style === "reference") {
@@ -63,7 +63,7 @@ function ipv6Private(ip) {
 export const isPublicIp = (ip) => (net.isIP(ip) === 4 ? !ipv4Private(ip) : net.isIP(ip) === 6 ? !ipv6Private(ip) : false);
 
 export async function publicUrl(url, { lookup = dns.promises.lookup } = {}) {
-  const bad = () => new Error("url non valida: serve un indirizzo https pubblico");
+  const bad = () => new Error("invalid url: a public https address is required");
   const raw = String(url ?? "");
   if (!raw || /[\s\x00-\x1f]/.test(raw)) throw bad();
   let u;
@@ -74,24 +74,24 @@ export async function publicUrl(url, { lookup = dns.promises.lookup } = {}) {
   }
   if (u.protocol !== "https:" || (u.port && u.port !== "443") || u.username || u.password) throw bad();
   const host = u.hostname.replace(/^\[|\]$/g, "");
-  if (!host || /(^|\.)localhost$|\.local$|\.internal$/i.test(host)) throw new Error(`url non pubblica: ${host || "(vuoto)"}`);
+  if (!host || /(^|\.)localhost$|\.local$|\.internal$/i.test(host)) throw new Error(`url not public: ${host || "(empty)"}`);
   const found = net.isIP(host) ? [{ address: host }] : await lookup(host, { all: true }).catch(() => null);
-  if (!found?.length || found.some((a) => !isPublicIp(a.address))) throw new Error(`url non pubblica: ${host}`);
+  if (!found?.length || found.some((a) => !isPublicIp(a.address))) throw new Error(`url not public: ${host}`);
   return { host, url: u };
 }
 
 // --- DESIGN.md nel progetto: mai sovrascrivere, mai dentro la repo di yano ---
 function projectDir(project) {
-  if (!project) throw new Error("serve --project (cartella del progetto)");
+  if (!project) throw new Error("--project is required (project folder)");
   const dir = path.resolve(project);
-  if (dir === ROOT) throw new Error("la repo di yano non è un progetto: serve un'altra cartella");
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`cartella del progetto non trovata: ${dir}`);
+  if (dir === ROOT) throw new Error("the yano repo is not a project: another folder is needed");
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`project folder not found: ${dir}`);
   return dir;
 }
 
 function requireDesign(team, part) {
   const cfg = designConfig(team);
-  if (!cfg?.types || !cfg[part]) throw new Error(`design non configurato per il team ${team}`);
+  if (!cfg?.types || !cfg[part]) throw new Error(`design not configured for team ${team}`);
   return cfg;
 }
 
@@ -104,8 +104,8 @@ function target(dir) {
   } catch {
     st = null;
   }
-  if (st?.isSymbolicLink()) throw new Error(`DESIGN.md in ${dir} è un collegamento: non lo seguo`);
-  if (st) throw new Error(`DESIGN.md esiste già in ${dir}: non lo sovrascrivo`);
+  if (st?.isSymbolicLink()) throw new Error(`DESIGN.md in ${dir} is a link: not following it`);
+  if (st) throw new Error(`DESIGN.md already exists in ${dir}: not overwriting it`);
   return to;
 }
 
@@ -114,7 +114,7 @@ function writeNew(to, dir, text) {
   try {
     fs.writeFileSync(to, text, { flag: "wx" });
   } catch (err) {
-    if (err.code === "EEXIST") throw new Error(`DESIGN.md in ${dir} è un collegamento o esiste già: non lo scrivo`);
+    if (err.code === "EEXIST") throw new Error(`DESIGN.md in ${dir} is a link or already exists: not writing it`);
     throw err;
   }
   return to;
@@ -125,7 +125,7 @@ const tooBig = (n, max) => new Error(`DESIGN.md troppo grande: ${n} byte (max ${
 // Un solo GET, redirect rifiutati, tetto di dimensione. `fetchText` serve ai test.
 async function httpText(url, max) {
   const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(20_000) });
-  if (!res.ok) throw new Error(`download non riuscito: ${res.status}`);
+  if (!res.ok) throw new Error(`download failed: ${res.status}`);
   const declared = Number(res.headers.get("content-length") ?? 0);
   if (declared > max) throw tooBig(declared, max);
   const text = await res.text();
@@ -137,19 +137,19 @@ export async function brand({ team = "dev", name, project, base = process.env.YA
   const cfg = requireDesign(team, "brands");
   const dir = projectDir(project);
   // Il nome si valida solo sulla lista: niente percorsi arbitrari.
-  if (!NAME.test(String(name ?? "")) || String(name).includes("..")) throw new Error(`marchio non valido: ${name}`);
-  if (!cfg.brands.names.includes(name)) throw new Error(`marchio non ammesso: ${name} (yano design list)`);
+  if (!NAME.test(String(name ?? "")) || String(name).includes("..")) throw new Error(`invalid brand: ${name}`);
+  if (!cfg.brands.names.includes(name)) throw new Error(`brand not allowed: ${name} (yano design list)`);
   const to = target(dir);
   const url = `${base.replace(/\/+$/, "")}/${cfg.brands.repository}/${cfg.brands.commit}/${cfg.brands.path.replace("{marchio}", name)}`;
   const text = await fetchText(url, cfg.brands.maxBytes);
-  if (!text.startsWith("---")) throw new Error("DESIGN.md del marchio non valido");
+  if (!text.startsWith("---")) throw new Error("invalid DESIGN.md of the brand");
   return writeNew(to, dir, text);
 }
 
 // Estrae solo lo stile con dembrandt, nella cartella temporanea del container: da lì esce solo DESIGN.md.
 export async function extractStyle({ team, url, box }) {
   box ??= await import("./box.mjs");
-  if (!(await box.running(team))) throw new Error(`il team ${team} non è avviato: yano build ${team}`);
+  if (!(await box.running(team))) throw new Error(`team ${team} is not started: yano build ${team}`);
   const tmp = `/tmp/yano-design-${randomUUID()}`;
   // Argomenti fissi: nessun flag di export, nessun --stealth, nessuna cartella del progetto in mezzo.
   const script = 'mkdir -p "$1" && cd "$1" && dembrandt "$2" --design-md >/dev/null 2>&1; cat DESIGN.md 2>/dev/null; cd / && rm -rf "$1"';
@@ -165,7 +165,7 @@ export async function ref({ team = "dev", url, project, extract = extractStyle, 
   try {
     text = await extract({ team, url });
   } catch (err) {
-    throw new Error(`estrazione non riuscita: ${err.message}`);
+    throw new Error(`extraction failed: ${err.message}`);
   }
   // Nessun DESIGN.md (compresa la pagina di accesso o di pagamento) o uscita non zero: niente file.
   if (!text) throw new Error("pagina di accesso o pagamento: niente DESIGN.md");

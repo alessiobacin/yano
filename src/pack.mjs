@@ -90,82 +90,82 @@ function reachesMerge(playbook, team) {
 export function validateTeam(dir) {
   const errors = [];
   const fail = (text) => errors.push(text);
-  if (!fs.existsSync(path.join(dir, "team.json"))) return { errors: ["manca team.json"], files: [] };
+  if (!fs.existsSync(path.join(dir, "team.json"))) return { errors: ["team.json is missing"], files: [] };
   let team;
   try {
     team = readJson(path.join(dir, "team.json"));
   } catch (err) {
-    return { errors: [`team.json non è JSON valido: ${err.message}`], files: [] };
+    return { errors: [`team.json is not valid JSON: ${err.message}`], files: [] };
   }
   // Il Dockerfile di un team installato non viaggia: lo riscrive yano all'importazione.
   const files = walk(dir).filter((f) => f !== "Dockerfile");
   for (const f of files) {
-    if (!safePath(f)) fail(`file non ammesso: ${f} (solo team.json, README.md, prompts/, skills/, playbooks/)`);
+    if (!safePath(f)) fail(`file not allowed: ${f} (only team.json, README.md, prompts/, skills/, playbooks/)`);
     else if (fs.statSync(path.join(dir, f)).size > 400_000 || fs.readFileSync(path.join(dir, f)).includes(0)) fail(`file troppo grande o binario: ${f}`);
   }
   if (!NAME.test(team.name ?? "")) fail("name: minuscole, numeri e trattini");
-  if (!team.description) fail("manca description");
+  if (!team.description) fail("description is missing");
   const roles = Object.entries(team.agents ?? {});
-  if (!roles.length) fail("nessun agente in agents");
+  if (!roles.length) fail("no agent in agents");
   for (const [role, a] of roles) {
-    if (!NAME.test(role)) fail(`ruolo non valido: ${role}`);
-    if (!a.prompt || !files.includes(`prompts/${a.prompt}`)) fail(`${role}: manca prompts/${a.prompt}`);
+    if (!NAME.test(role)) fail(`invalid role: ${role}`);
+    if (!a.prompt || !files.includes(`prompts/${a.prompt}`)) fail(`${role}: prompts/${a.prompt} is missing`);
     // L'id del modello arriva da fuori: si valida qui, non diventa mai un comando né un percorso.
-    if (a.model && a.model !== AUTO_MODEL && !validModelId(a.model)) fail(`${role}: modello non valido: ${a.model}`);
-    for (const s of a.skills ?? []) if (!files.includes(`skills/${s}/SKILL.md`)) fail(`${role}: manca skills/${s}/SKILL.md`);
-    for (const [name, m] of Object.entries(a.mcp ?? {})) if (!m.command && !m.url) fail(`${role}: l'MCP ${name} non ha command né url`);
+    if (a.model && a.model !== AUTO_MODEL && !validModelId(a.model)) fail(`${role}: invalid model: ${a.model}`);
+    for (const s of a.skills ?? []) if (!files.includes(`skills/${s}/SKILL.md`)) fail(`${role}: skills/${s}/SKILL.md is missing`);
+    for (const [name, m] of Object.entries(a.mcp ?? {})) if (!m.command && !m.url) fail(`${role}: MCP ${name} has neither command nor url`);
   }
   // Mappa del design (§A del contratto v9): nomi di skill del team, mai percorsi arbitrari.
   if (team.design !== undefined) {
     const d = team.design && typeof team.design === "object" && !Array.isArray(team.design) ? team.design : null;
     const owned = new Set(roles.flatMap(([, a]) => a.skills ?? []));
     const slug = (v) => typeof v === "string" && /^[a-z0-9][a-z0-9-]*$/.test(v);
-    if (!d) fail("design: deve essere un oggetto");
+    if (!d) fail("design: it must be an object");
     else {
       const types = d.types ?? {};
-      if (!Object.keys(types).length || typeof types !== "object") fail("design.types: serve almeno un tipo");
+      if (!Object.keys(types).length || typeof types !== "object") fail("design.types: at least one type is required");
       for (const [kind, skill] of Object.entries(types)) {
-        if (!slug(kind)) fail(`design.types: tipo non valido: ${kind}`);
-        if (!slug(skill)) fail(`design.types.${kind}: nome di skill non valido: ${skill}`);
-        else if (!owned.has(skill)) fail(`design.types.${kind}: il team non ha la skill ${skill}`);
+        if (!slug(kind)) fail(`design.types: invalid type: ${kind}`);
+        if (!slug(skill)) fail(`design.types.${kind}: invalid skill name: ${skill}`);
+        else if (!owned.has(skill)) fail(`design.types.${kind}: the team does not have the skill ${skill}`);
       }
       if (d.reserve !== undefined) {
-        if (!slug(d.reserve)) fail(`design.reserve: nome di skill non valido: ${d.reserve}`);
-        else if (!owned.has(d.reserve)) fail(`design.reserve: il team non ha la skill ${d.reserve}`);
+        if (!slug(d.reserve)) fail(`design.reserve: invalid skill name: ${d.reserve}`);
+        else if (!owned.has(d.reserve)) fail(`design.reserve: the team does not have the skill ${d.reserve}`);
       }
       if (d.brands !== undefined) {
         const b = d.brands ?? {};
-        if (!/^[\w.-]+\/[\w.-]+$/.test(String(b.repository ?? ""))) fail("design.brands.repository non valido");
-        if (!/^[0-9a-f]{40}$/.test(String(b.commit ?? ""))) fail("design.brands.commit: serve un commit di 40 caratteri esadecimali");
+        if (!/^[\w.-]+\/[\w.-]+$/.test(String(b.repository ?? ""))) fail("invalid design.brands.repository");
+        if (!/^[0-9a-f]{40}$/.test(String(b.commit ?? ""))) fail("design.brands.commit: a commit of 40 hexadecimal characters is required");
         const tpl = String(b.path ?? "");
-        if (tpl.split("{marchio}").length !== 2 || tpl.includes("..")) fail("design.brands.path: serve {marchio} una volta, senza ..");
+        if (tpl.split("{marchio}").length !== 2 || tpl.includes("..")) fail("design.brands.path: {marchio} is required once, without ..");
         if (!Number.isInteger(b.maxBytes) || b.maxBytes < 1 || b.maxBytes > 1048576) fail("design.brands.maxBytes: intero fra 1 e 1048576");
         const names = b.names;
-        if (!Array.isArray(names) || !names.length) fail("design.brands.names: serve almeno un marchio");
+        if (!Array.isArray(names) || !names.length) fail("design.brands.names: at least one brand is required");
         else {
           if (new Set(names).size !== names.length) fail("design.brands.names: niente doppioni");
-          for (const n of names) if (!/^[a-z0-9][a-z0-9.]*$/.test(String(n)) || String(n).includes("..")) fail(`design.brands.names: marchio non valido: ${n}`);
+          for (const n of names) if (!/^[a-z0-9][a-z0-9.]*$/.test(String(n)) || String(n).includes("..")) fail(`design.brands.names: invalid brand: ${n}`);
         }
       }
       if (d.reference !== undefined) {
         const r = d.reference ?? {};
-        if (!slug(String(r.tool ?? ""))) fail("design.reference.tool: serve uno slug");
-        if (!/^[0-9a-z][0-9a-z.+-]*$/.test(String(r.version ?? ""))) fail("design.reference.version: serve una versione fissata");
+        if (!slug(String(r.tool ?? ""))) fail("design.reference.tool: a slug is required");
+        if (!/^[0-9a-z][0-9a-z.+-]*$/.test(String(r.version ?? ""))) fail("design.reference.version: a pinned version is required");
       }
     }
   }
-  for (const e of team.extensions ?? []) if (!EXTENSIONS[e]) fail(`estensione sconosciuta: ${e} (${Object.keys(EXTENSIONS).join(", ")})`);
-  for (const p of team.dependencies?.apt ?? []) if (!APT.test(p)) fail(`pacchetto apt non valido: ${p}`);
-  for (const p of team.dependencies?.npm ?? []) if (!NPM.test(p)) fail(`pacchetto npm non valido: ${p}`);
-  if (team.dependencies?.rust !== undefined && !RUST.test(String(team.dependencies.rust))) fail(`versione rust non valida: ${team.dependencies.rust} (serve x.y.z)`);
+  for (const e of team.extensions ?? []) if (!EXTENSIONS[e]) fail(`unknown extension: ${e} (${Object.keys(EXTENSIONS).join(", ")})`);
+  for (const p of team.dependencies?.apt ?? []) if (!APT.test(p)) fail(`invalid apt package: ${p}`);
+  for (const p of team.dependencies?.npm ?? []) if (!NPM.test(p)) fail(`invalid npm package: ${p}`);
+  if (team.dependencies?.rust !== undefined && !RUST.test(String(team.dependencies.rust))) fail(`invalid rust version: ${team.dependencies.rust} (x.y.z is required)`);
   for (const v of team.variables ?? []) {
     try {
       checkName(v.name);
     } catch (err) {
       fail(err.message);
     }
-    if (/^LLMPROXY_|^TELEGRAM_/.test(v.name ?? "")) fail(`${v.name} è riservata a yano`);
-    if (v.value || v.default) fail(`${v.name}: nel file non vanno valori, solo nome e descrizione`);
+    if (/^LLMPROXY_|^TELEGRAM_/.test(v.name ?? "")) fail(`${v.name} is reserved to yano`);
+    if (v.value || v.default) fail(`${v.name}: values do not go in the file, only name and description`);
   }
   // Valori scritti dove ci va ${NOME}: sarebbero segreti dentro il file.
   for (const [role, a] of roles) {
@@ -174,34 +174,34 @@ export function validateTeam(dir) {
     }
   }
   const names = team.playbooks ?? [team.playbook];
-  if (!names[0]) fail("manca playbook");
+  if (!names[0]) fail("playbook is missing");
   for (const name of names.filter(Boolean)) {
     const file = path.join(dir, "playbooks", `${name}.json`);
     if (!NAME.test(name) || !fs.existsSync(file)) {
-      fail(`manca playbooks/${name}.json`);
+      fail(`playbooks/${name}.json is missing`);
       continue;
     }
     try {
       const p = readJson(file);
       const ids = new Set(p.steps.map((s) => s.id));
-      if (p.steps.at(-1)?.type !== "merge") fail(`${name}: l'ultimo passo deve avere type merge`);
-      if (!team.agents?.[p.escalateTo]) fail(`${name}: escalateTo deve essere un ruolo del team`);
+      if (p.steps.at(-1)?.type !== "merge") fail(`${name}: the last step must have type merge`);
+      if (!team.agents?.[p.escalateTo]) fail(`${name}: escalateTo must be a role of the team`);
       for (const s of p.steps) {
-        for (const n of s.needs ?? []) if (!ids.has(n)) fail(`${name}/${s.id}: needs verso un passo inesistente (${n})`);
-        if (!ENGINE_TYPES.has(s.type) && s.type !== "merge" && (!team.agents?.[s.role] || !s.goal)) fail(`${name}/${s.id}: servono role (del team) e goal`);
-        if (!ENGINE_TYPES.has(s.type) && s.kind !== "gate" && !s.independent && !team.agents?.[s.review]) fail(`${name}/${s.id}: review deve essere un ruolo del team`);
+        for (const n of s.needs ?? []) if (!ids.has(n)) fail(`${name}/${s.id}: needs points to a step that does not exist (${n})`);
+        if (!ENGINE_TYPES.has(s.type) && s.type !== "merge" && (!team.agents?.[s.role] || !s.goal)) fail(`${name}/${s.id}: role (of the team) and goal are required`);
+        if (!ENGINE_TYPES.has(s.type) && s.kind !== "gate" && !s.independent && !team.agents?.[s.review]) fail(`${name}/${s.id}: review must be a role of the team`);
       }
       // Passi a blocchi (A3.3): id esistenti, perBlock, ruoli distinti, needs fuori dai blocchi.
       if (p.blocks !== undefined) {
         const list = p.blocks ?? [];
         if (!list.length) fail(`${name}: blocks vuoto`);
         const blockSteps = list.map((id) => p.steps.find((s) => s.id === id));
-        if (blockSteps.some((s) => !s)) fail(`${name}: blocks cita un passo inesistente (${list.filter((id) => !ids.has(id)).join(", ")})`);
+        if (blockSteps.some((s) => !s)) fail(`${name}: blocks names a step that does not exist (${list.filter((id) => !ids.has(id)).join(", ")})`);
         else {
-          for (const s of blockSteps) if (!s.perBlock) fail(`${name}/${s.id}: in blocks ma senza perBlock`);
+          for (const s of blockSteps) if (!s.perBlock) fail(`${name}/${s.id}: in blocks but without perBlock`);
           const roles = blockSteps.map((s) => s.role);
           if (new Set(roles).size !== roles.length) fail(`${name}: i passi di blocks devono avere ruoli distinti`);
-          for (const s of blockSteps) for (const n of s.needs ?? []) if (list.includes(n)) fail(`${name}/${s.id}: needs verso un altro passo di blocks`);
+          for (const s of blockSteps) for (const n of s.needs ?? []) if (list.includes(n)) fail(`${name}/${s.id}: needs points to another blocks step`);
         }
       }
       // Una sola vista risolta (v32, B-bis): la usano le regole e la simulazione, che con i livelli
@@ -215,7 +215,7 @@ export function validateTeam(dir) {
           continue;
         }
         for (const e of modelRuleErrors(view, p)) fail(`${name}: ${e}`);
-        if (!errors.length && !reachesMerge(p, view)) fail(`${name}: simulando il flusso non si arriva al merge (controlla needs, review e modelli)`);
+        if (!errors.length && !reachesMerge(p, view)) fail(`${name}: simulating the flow never reaches the merge (check needs, review and models)`);
       }
     } catch (err) {
       fail(`playbooks/${name}.json: ${err.message}`);
@@ -226,7 +226,7 @@ export function validateTeam(dir) {
 
 export function pack(dir, out) {
   const { errors, files, team } = validateTeam(dir);
-  if (errors.length) throw new Error(`team non valido:\n- ${errors.join("\n- ")}`);
+  if (errors.length) throw new Error(`invalid team:\n- ${errors.join("\n- ")}`);
   const target = path.resolve(out ?? path.join(path.dirname(path.resolve(dir)), `${team.name}.yano-team.json`));
   writeJson(target, { format: FORMAT, name: team.name, description: team.description, files: Object.fromEntries(files.map((f) => [f, fs.readFileSync(path.join(dir, f), "utf8")])) });
   return target;
@@ -255,23 +255,23 @@ export function validateAgent(pkg) {
   const errors = [];
   const fail = (text) => errors.push(text);
   const role = String(pkg?.role ?? "");
-  if (pkg?.format !== AGENT_FORMAT) fail(`formato non riconosciuto (serve ${FORMAT} o ${AGENT_FORMAT})`);
-  if (!NAME.test(role)) fail(`ruolo non valido: ${role}`);
+  if (pkg?.format !== AGENT_FORMAT) fail(`format not recognized (${FORMAT} or ${AGENT_FORMAT} is required)`);
+  if (!NAME.test(role)) fail(`invalid role: ${role}`);
   const files = pkg?.files ?? {};
   for (const [f, content] of Object.entries(files)) {
-    if (!safeAgentPath(f)) fail(`file non ammesso nel pacchetto: ${f}`);
+    if (!safeAgentPath(f)) fail(`file not allowed in the package: ${f}`);
     else if (typeof content !== "string" || Buffer.byteLength(content) > 400_000 || content.includes("\0")) fail(`file troppo grande o binario: ${f}`);
   }
   const agent = pkg?.agent ?? {};
-  if (!agent.prompt || !Object.hasOwn(files, `prompts/${agent.prompt}`)) fail(`${role}: manca prompts/${agent.prompt}`);
-  for (const s of agent.skills ?? []) if (!Object.hasOwn(files, `skills/${s}/SKILL.md`)) fail(`${role}: manca skills/${s}/SKILL.md`);
+  if (!agent.prompt || !Object.hasOwn(files, `prompts/${agent.prompt}`)) fail(`${role}: prompts/${agent.prompt} is missing`);
+  for (const s of agent.skills ?? []) if (!Object.hasOwn(files, `skills/${s}/SKILL.md`)) fail(`${role}: skills/${s}/SKILL.md is missing`);
   // Il livello è la scelta normale (v32); il modello esplicito resta l'eccezione dichiarata.
   if (agent.level !== undefined && !["manager", "worker"].includes(agent.level)) fail(`${role}: level deve essere manager o worker`);
-  if (!agent.level && !agent.model) fail(`${role}: serve un modello esplicito o un livello (manager, worker)`);
-  else if (agent.model === AUTO_MODEL) fail(`${role}: serve un modello esplicito (con "${AUTO_MODEL}" non si sa chi risponde)`);
-  if (agent.model && agent.model !== AUTO_MODEL && !validModelId(agent.model)) fail(`${role}: modello non valido: ${agent.model}`);
+  if (!agent.level && !agent.model) fail(`${role}: an explicit model or a level (manager, worker) is required`);
+  else if (agent.model === AUTO_MODEL) fail(`${role}: an explicit model is required (with "${AUTO_MODEL}" there is no knowing who answers)`);
+  if (agent.model && agent.model !== AUTO_MODEL && !validModelId(agent.model)) fail(`${role}: invalid model: ${agent.model}`);
   for (const [name, m] of Object.entries(agent.mcp ?? {})) {
-    if (!m.command && !m.url) fail(`${role}: l'MCP ${name} non ha command né url`);
+    if (!m.command && !m.url) fail(`${role}: MCP ${name} has neither command nor url`);
     for (const [k, v] of Object.entries({ ...m.env, ...m.headers })) if (/KEY|TOKEN|SECRET|PASS|AUTH|CRED/i.test(k) && !/\$\{\w+\}/.test(String(v))) fail(`${role}/${name}: ${k} deve richiamare una variabile con \${NOME}`);
   }
   for (const v of pkg?.variables ?? []) {
@@ -280,23 +280,23 @@ export function validateAgent(pkg) {
     } catch (err) {
       fail(err.message);
     }
-    if (v.value || v.default) fail(`${v.name}: nel file non vanno valori, solo nome e descrizione`);
+    if (v.value || v.default) fail(`${v.name}: values do not go in the file, only name and description`);
   }
-  for (const e of pkg?.extensions ?? []) if (!EXTENSIONS[e]) fail(`estensione sconosciuta: ${e} (${Object.keys(EXTENSIONS).join(", ")})`);
-  for (const p of pkg?.dependencies?.apt ?? []) if (!APT.test(p)) fail(`pacchetto apt non valido: ${p}`);
-  for (const p of pkg?.dependencies?.npm ?? []) if (!NPM.test(p)) fail(`pacchetto npm non valido: ${p}`);
-  if (pkg?.dependencies?.rust !== undefined && !RUST.test(String(pkg.dependencies.rust))) fail(`versione rust non valida: ${pkg.dependencies.rust} (serve x.y.z)`);
+  for (const e of pkg?.extensions ?? []) if (!EXTENSIONS[e]) fail(`unknown extension: ${e} (${Object.keys(EXTENSIONS).join(", ")})`);
+  for (const p of pkg?.dependencies?.apt ?? []) if (!APT.test(p)) fail(`invalid apt package: ${p}`);
+  for (const p of pkg?.dependencies?.npm ?? []) if (!NPM.test(p)) fail(`invalid npm package: ${p}`);
+  if (pkg?.dependencies?.rust !== undefined && !RUST.test(String(pkg.dependencies.rust))) fail(`invalid rust version: ${pkg.dependencies.rust} (x.y.z is required)`);
   return errors;
 }
 
 // La sorgente è una cartella con agent.json e i file accanto: si impacchetta come un team.
 export function packAgent(dir, out) {
-  if (!fs.existsSync(path.join(dir, "agent.json"))) throw new Error("manca agent.json");
+  if (!fs.existsSync(path.join(dir, "agent.json"))) throw new Error("agent.json is missing");
   const meta = readJson(path.join(dir, "agent.json"));
   const files = walk(dir).filter((f) => f !== "agent.json");
   const bundle = { format: AGENT_FORMAT, ...meta, files: Object.fromEntries(files.map((f) => [f, fs.readFileSync(path.join(dir, f), "utf8")])) };
   const errors = validateAgent(bundle);
-  if (errors.length) throw new Error(`pacchetto non valido:\n- ${errors.join("\n- ")}`);
+  if (errors.length) throw new Error(`invalid package:\n- ${errors.join("\n- ")}`);
   const target = path.resolve(out ?? `${path.resolve(dir)}.yano-agent.json`);
   writeJson(target, bundle);
   return target;
@@ -304,23 +304,23 @@ export function packAgent(dir, out) {
 
 export function unpack(file, dir) {
   const bundle = readJson(file);
-  if (bundle.format !== FORMAT) throw new Error(`formato non riconosciuto (serve ${FORMAT})`);
+  if (bundle.format !== FORMAT) throw new Error(`format not recognized (${FORMAT} is required)`);
   for (const [name, content] of Object.entries(bundle.files ?? {})) {
-    if (!safePath(name) || typeof content !== "string") throw new Error(`file non ammesso nel pacchetto: ${name}`);
+    if (!safePath(name) || typeof content !== "string") throw new Error(`file not allowed in the package: ${name}`);
     fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
     fs.writeFileSync(path.join(dir, name), content);
   }
   const { errors } = validateTeam(dir);
-  if (errors.length) throw new Error(`pacchetto non valido:\n- ${errors.join("\n- ")}`);
+  if (errors.length) throw new Error(`invalid package:\n- ${errors.join("\n- ")}`);
   return dir;
 }
 
 // Il Dockerfile lo scrive yano, dalle sole dipendenze dichiarate.
 export function dockerfileFor(dependencies = {}, template = fs.readFileSync(path.join(ROOT, "teams", "base.Dockerfile"), "utf8")) {
   const { apt = [], npm = [], rust } = dependencies;
-  if (rust !== undefined && !RUST.test(String(rust))) throw new Error(`versione rust non valida: ${rust}`);
-  for (const p of apt) if (!APT.test(p)) throw new Error(`pacchetto apt non valido: ${p}`);
-  for (const p of npm) if (!NPM.test(p)) throw new Error(`pacchetto npm non valido: ${p}`);
+  if (rust !== undefined && !RUST.test(String(rust))) throw new Error(`invalid rust version: ${rust}`);
+  for (const p of apt) if (!APT.test(p)) throw new Error(`invalid apt package: ${p}`);
+  for (const p of npm) if (!NPM.test(p)) throw new Error(`invalid npm package: ${p}`);
   let run = "";
   if (rust) {
     // La toolchain sta in /opt/rust: rustup la legge, il cargo dir lo scrive l'utente node.

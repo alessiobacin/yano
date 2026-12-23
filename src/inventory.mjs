@@ -85,7 +85,7 @@ function scanFile(rel, text, entries, unrecognized) {
       entries.push({ id: `api:${m[1]} ${routePath || "/"}`, kind: "api", name: `${m[1]} ${routePath || "/"}`, source: rel, meta: { method: m[1] } });
     }
     if (!found && /export\s+default/.test(text)) {
-      unrecognized.push({ source: `${rel}:1`, reason: "route handler senza metodo HTTP riconoscibile" });
+      unrecognized.push({ source: `${rel}:1`, reason: "route handler without a recognizable HTTP method" });
     }
   }
   // Rotte express/fastify: percorso letterale; un percorso calcolato è un costrutto non riconosciuto.
@@ -94,7 +94,7 @@ function scanFile(rel, text, entries, unrecognized) {
     const route = literalOrNull(text, at);
     const method = m[1].toUpperCase();
     if (route === null) {
-      unrecognized.push({ source: `${rel}:${lineOf(text, m.index)}`, reason: `rotta ${method} senza percorso letterale` });
+      unrecognized.push({ source: `${rel}:${lineOf(text, m.index)}`, reason: `route ${method} without a literal path` });
       continue;
     }
     const kind = route.startsWith("/api") ? "api" : "route";
@@ -106,7 +106,7 @@ function scanFile(rel, text, entries, unrecognized) {
     const at = m.index + m[0].length;
     const expr = literalOrNull(text, at);
     if (expr === null) {
-      unrecognized.push({ source: `${rel}:${lineOf(text, m.index)}`, reason: "job senza espressione cron letterale" });
+      unrecognized.push({ source: `${rel}:${lineOf(text, m.index)}`, reason: "job without a literal cron expression" });
       continue;
     }
     const name = base(rel);
@@ -131,7 +131,7 @@ function scanFile(rel, text, entries, unrecognized) {
 
 export function inventory(projectRoot) {
   const pkgFile = path.join(projectRoot, "package.json");
-  if (!fs.existsSync(pkgFile)) throw new Error(`inventario: ${projectRoot} non è un progetto (manca package.json)`);
+  if (!fs.existsSync(pkgFile)) throw new Error(`inventory: ${projectRoot} is not a project (package.json is missing)`);
   const pkg = JSON.parse(fs.readFileSync(pkgFile, "utf8"));
   // Perimetro dichiarato: `.refactor/inventory.json`, applicato prima dell'analisi.
   const scopeFile = path.join(projectRoot, ".refactor", "inventory.json");

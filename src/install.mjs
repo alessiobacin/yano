@@ -35,7 +35,7 @@ export async function fetchVerified({ url, sha256: expected, dest }, fetchImpl =
   if (!res.ok) throw new Error(`download fallito: ${url} (HTTP ${res.status})`);
   fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
   const got = sha256(dest);
-  if (got !== expected) throw new Error(`impronta diversa da quella attesa per ${url} (attesa ${expected}, trovata ${got})`);
+  if (got !== expected) throw new Error(`fingerprint differs from the expected one for ${url} (expected ${expected}, found ${got})`);
 }
 
 // tar legge anche gli zip su macOS/Linux e su Windows 10+ (bsdtar): un solo estrattore.
@@ -82,7 +82,7 @@ export const installDownload = async (instr, { home, bin, platform, download, ex
     // Il nome del comando può differire da quello del file (pi → pi-bolt).
     const links = [{ name: instr.launcher, file: findBinary(target, instr.binary) }, ...(instr.links ?? []).map((n) => ({ name: n, file: findBinary(target, n) }))];
     for (const link of links) {
-      if (!link.file) throw new Error(`${link.name} non trovato in ${target} dopo l'estrazione`);
+      if (!link.file) throw new Error(`${link.name} not found in ${target} after extraction`);
       fsApi.mkdirSync(bin, { recursive: true });
       const dest = path.join(bin, platform === "win32" ? `${link.name.replace(/\.exe$/, "")}.cmd` : link.name);
       fsApi.rmSync(dest, { force: true });
@@ -141,8 +141,8 @@ export async function runInstall({
   for (const req of missing.filter((r) => isRunnable(r))) {
     const instr = instructionsFor(system, req.id);
     if (!instr) continue;
-    if (!yes && !(await ask(`${req.id} non c'è. Eseguo: ${instr.text}?`))) {
-      log(`! ${req.id}: non installato su tua scelta`);
+    if (!yes && !(await ask(`${req.id} is missing. Run: ${instr.text}?`))) {
+      log(`! ${req.id}: not installed, as you chose`);
       log(`  ${instr.text}`);
       if (req.required) return 1;
       continue;
@@ -154,7 +154,7 @@ export async function runInstall({
         if (!r.ok) throw new Error(`${commandLine([step])}: ${r.err.trim() || `codice ${r.status}`}`);
       }
     } catch (err) {
-      log(`! ${req.id}: installazione non riuscita — ${err.message}`);
+      log(`! ${req.id}: installation failed — ${err.message}`);
       if (req.required) return 1;
       continue;
     }
@@ -168,7 +168,7 @@ export async function runInstall({
     return 1;
   }
   if (!after.ok) {
-    for (const r of after.requirements.filter((x) => x.required && !x.ok)) log(`✗ ${r.id}: ${r.detail || "manca"} — ${r.install?.text ?? "istruzioni non disponibili"}`);
+    for (const r of after.requirements.filter((x) => x.required && !x.ok)) log(`✗ ${r.id}: ${r.detail || "missing"} — ${r.install?.text ?? "no instructions available"}`);
     return 1;
   }
 
@@ -180,7 +180,7 @@ export async function runInstall({
   for (const step of npm) {
     const r = run("npm", step.args, { cwd: step.cwd, env });
     if (!r.ok) {
-      log(`! dipendenze non installate in ${step.cwd}: ${r.err.trim()}`);
+      log(`! dependencies not installed in ${step.cwd}: ${r.err.trim()}`);
       return 1;
     }
   }
@@ -201,13 +201,13 @@ export async function runInstall({
       } else {
         fsApi.appendFileSync(path.join(home, profileFile(system)), `\nexport PATH="${bin}:$PATH"\n`);
       }
-      log("✓ PATH: vale dal prossimo terminale");
-    } else log(`! PATH non modificato. ${line}`);
+      log("✓ PATH: applies from the next terminal");
+    } else log(`! PATH not changed. ${line}`);
   }
 
   if (setup && env.YANO_NO_SETUP !== "1") {
     const r = run(command, ["setup"], { env: withBin(bin, env) });
-    if (!r.ok) log(`! configurazione non completata: lancia tu \`yano setup\` (${r.err.trim()})`);
+    if (!r.ok) log(`! configuration not completed: run \`yano setup\` yourself (${r.err.trim()})`);
   }
   return 0;
 }

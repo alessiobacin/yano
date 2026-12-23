@@ -101,7 +101,7 @@ export async function startBroker() {
   const state = await exec("docker", ["ps", "-a", "--filter", "name=^yano-mqtt$", "--format", '{{.State}} {{.Label "yano.config"}}']);
   if (!state.ok) {
     if ((await checkBroker()).ok && !teams.length) return;
-    throw new Error(`docker non risponde: ${state.err}`);
+    throw new Error(`docker does not answer: ${state.err}`);
   }
   const [running, label = ""] = state.out.split(" ");
   const stale = running && (label || "aperto") !== config;
@@ -113,7 +113,7 @@ export async function startBroker() {
   const r = running && !stale
     ? await exec("docker", ["start", "yano-mqtt"])
     : await exec("docker", ["run", "-d", "--name", "yano-mqtt", "--restart", "unless-stopped", "--label", `yano.config=${config}`, "-p", "127.0.0.1:1883:1883", "-v", volume, "eclipse-mosquitto:2"]);
-  if (!r.ok) throw new Error(`broker non avviato: ${r.err}`);
+  if (!r.ok) throw new Error(`broker not started: ${r.err}`);
   for (let i = 0; i < 20 && !(await checkBroker()).ok; i++) await new Promise((res) => setTimeout(res, 250));
 }
 
@@ -244,7 +244,7 @@ const teamModels = (name) => [...new Set(Object.values(resolvedAgents(loadTeam(n
 // Un modello automatico non si controlla: non si sa chi risponde, quindi non si accusa nessuno.
 export const teamModelIssues = (agents, served) => Object.entries(agents)
   .filter(([, a]) => a.model && a.model !== AUTO_MODEL && !served.includes(bare(a.model)))
-  .map(([role, a]) => `ruolo ${role}: il modello ${a.model} non esiste più (serviti: ${served.join(", ")})`);
+  .map(([role, a]) => `role ${role}: model ${a.model} no longer exists (served: ${served.join(", ")})`);
 
 // La lista dei modelli si legge da llmProxy (o si inietta nei test) e si tiene 30 minuti sul solo successo.
 // Se non si legge non si accusa nessuno: llmproxy giù lo dice già `checkLlm`, e un falso «non esiste»
@@ -390,8 +390,8 @@ export function summarizeProbe(requests = []) {
   return {
     cached,
     line: cached
-      ? `la seconda richiesta ha riletto ${formatTokens(last.cacheRead)} token dalla cache (input/cache letta: ${numbers})`
-      : `il provider non riporta la cache, o non la usa (input/cache letta: ${numbers || "nessuna risposta"})`,
+      ? `the second request read ${formatTokens(last.cacheRead)} tokens back from the cache (input/cache read: ${numbers})`
+      : `the provider does not report the cache, or does not use it (input/cache read: ${numbers || "no answer"})`,
   };
 }
 

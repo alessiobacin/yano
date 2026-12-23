@@ -14,7 +14,7 @@ export function load(home = HOME) {
   const file = appsFile(home);
   if (!fs.existsSync(file)) return empty();
   const raw = readJson(file);
-  if (raw?.version !== 1) throw new Error(`apps.json: version ${raw?.version ?? "assente"} non supportata (serve 1)`);
+  if (raw?.version !== 1) throw new Error(`apps.json: version ${raw?.version ?? "missing"} not supported (1 is required)`);
   return { version: 1, apps: raw.apps ?? {} };
 }
 
@@ -95,10 +95,10 @@ export const enabledEnvs = (app) => ["development", ...OPTIONAL_ENVS.filter((e) 
  */
 export function withRelease(playbook, disabled = []) {
   if (!playbook?.app || disabled.includes("staging")) return playbook;
-  if (!playbook.steps.some((s) => s.type === "merge")) throw new Error("playbook app senza merge");
-  if (!releaseFixes(playbook).length) throw new Error("playbook app senza passi correggibili: nessun gate dice a chi tornare");
+  if (!playbook.steps.some((s) => s.type === "merge")) throw new Error("app playbook without a merge");
+  if (!releaseFixes(playbook).length) throw new Error("app playbook without correctable steps: no gate says who to go back to");
   const ids = new Set(playbook.steps.map((s) => s.id));
-  for (const s of releaseSteps(playbook)) if (ids.has(s.id)) throw new Error(`playbook app con passo "${s.id}": il rilascio lo aggiunge il motore`);
+  for (const s of releaseSteps(playbook)) if (ids.has(s.id)) throw new Error(`app playbook with step "${s.id}": the engine adds the release`);
   const added = releaseSteps(playbook).filter((s) => s.id === "staging" || !disabled.includes("production"));
   return { ...playbook, steps: [...playbook.steps, ...added] };
 }
@@ -112,50 +112,50 @@ const isUrl = (u) => /^https:\/\/[^\s]+$/.test(String(u ?? "")) && !/localhost|1
 export function validate(name, app, { servers = [], state = empty() } = {}) {
   const errors = [];
   const has = (v) => v !== undefined && v !== null && v !== "";
-  if (!app?.project || !path.isAbsolute(app.project)) errors.push(`manca il progetto dell'app ${name}`);
+  if (!app?.project || !path.isAbsolute(app.project)) errors.push(`the project of app ${name} is missing`);
   const other = Object.entries(state.apps).find(([n, a]) => n !== name && a?.project && app?.project && real(a.project) === real(app.project));
-  if (other) errors.push(`progetto già associato all'app ${other[0]}`);
-  if (!["files", "docker"].includes(app?.deploy?.kind)) errors.push(`serve deploy.kind (files o docker)`);
+  if (other) errors.push(`project already linked to app ${other[0]}`);
+  if (!["files", "docker"].includes(app?.deploy?.kind)) errors.push(`deploy.kind is required (files or docker)`);
   const on = OPTIONAL_ENVS.filter((e) => enabledEnvs(app).includes(e));
   for (const env of on) {
-    if (!has(app?.[env]?.server)) errors.push(`serve il target di production (dove gira: server e indirizzo)`);
+    if (!has(app?.[env]?.server)) errors.push(`the production target is required (where it runs: server and address)`);
   }
   const serverNames = new Set(servers);
   for (const env of on) {
     const s = app?.[env]?.server;
-    if (has(s) && servers.length && !serverNames.has(s)) errors.push(`server non registrato: ${s} (yano server add …)`);
+    if (has(s) && servers.length && !serverNames.has(s)) errors.push(`server not registered: ${s} (yano server add …)`);
   }
-  if (has(app?.staging?.server) && app.staging.server === app?.production?.server) errors.push("staging e production non possono stare sullo stesso server");
+  if (has(app?.staging?.server) && app.staging.server === app?.production?.server) errors.push("staging and production cannot be on the same server");
   for (const env of on) {
     const u = app?.[env]?.url;
-    if (!has(u)) errors.push(`serve il target di production (dove gira: server e indirizzo)`);
-    else if (!isUrl(u)) errors.push(`${env}.url deve essere https e non localhost`);
+    if (!has(u)) errors.push(`the production target is required (where it runs: server and address)`);
+    else if (!isUrl(u)) errors.push(`${env}.url must be https and not localhost`);
   }
-  if (has(app?.staging?.url) && app.staging.url === app?.production?.url) errors.push("staging e production non possono avere lo stesso indirizzo");
+  if (has(app?.staging?.url) && app.staging.url === app?.production?.url) errors.push("staging and production cannot have the same address");
   if (!["tailnet", "auth"].includes(app?.staging?.access)) errors.push("staging deve essere privato (tailnet o auth)");
-  if (!app?.staging?.env || typeof app.staging.env !== "object") errors.push("serve staging.env (variabili dell'ambiente di staging)");
-  else for (const k of Object.keys(app.staging.env)) if (!ENV_NAME.test(k)) errors.push(`nome di variabile non valido: ${String(k).slice(0, 40)}`);
-  if (!Array.isArray(app?.staging?.egressAllow)) errors.push("serve l'elenco delle destinazioni esterne ammesse (staging.egressAllow)");
-  else for (const h of app.staging.egressAllow) if (!HOST_PORT.test(String(h))) errors.push(`destinazione esterna non valida: ${String(h).slice(0, 60)}`);
-  if (!app?.production?.live && app?.production?.live !== false) errors.push("serve sapere se production è già in linea (production.live: true|false)");
-  if (app?.production?.live === true && !has(app?.production?.label)) errors.push("production è live: serve l'etichetta della versione in linea (production.label)");
+  if (!app?.staging?.env || typeof app.staging.env !== "object") errors.push("staging.env is required (variables of the staging environment)");
+  else for (const k of Object.keys(app.staging.env)) if (!ENV_NAME.test(k)) errors.push(`invalid variable name: ${String(k).slice(0, 40)}`);
+  if (!Array.isArray(app?.staging?.egressAllow)) errors.push("the list of allowed external destinations is required (staging.egressAllow)");
+  else for (const h of app.staging.egressAllow) if (!HOST_PORT.test(String(h))) errors.push(`invalid external destination: ${String(h).slice(0, 60)}`);
+  if (!app?.production?.live && app?.production?.live !== false) errors.push("say whether production is already online (production.live: true|false)");
+  if (app?.production?.live === true && !has(app?.production?.label)) errors.push("production is live: the label of the online version is required (production.label)");
   for (const [key, value] of Object.entries(app?.integrations ?? {})) {
-    if (!["off", "sandbox"].includes(value)) errors.push(`integrazione ${key} non è off|sandbox`);
+    if (!["off", "sandbox"].includes(value)) errors.push(`integration ${key} is not off|sandbox`);
   }
-  if (!app?.integrations || !Object.keys(app.integrations).length) errors.push("servono le integrazioni (tutte off o sandbox)");
+  if (!app?.integrations || !Object.keys(app.integrations).length) errors.push("the integrations are required (all off or sandbox)");
   if (app?.scheduledJobs !== "off") errors.push("i job schedulati di staging devono essere off (scheduledJobs)");
-  if (!has(app?.database?.stagingSecret) || !has(app?.database?.productionSecret)) errors.push("servono i due segreti del database (database.stagingSecret, database.productionSecret)");
-  if (has(app?.database?.stagingSecret) && app.database.stagingSecret === app.database.productionSecret) errors.push("staging e production non possono usare lo stesso segreto del database");
-  if (app?.database?.engine !== "postgres") errors.push("la copia dei dati è supportata solo con database.engine: postgres");
+  if (!has(app?.database?.stagingSecret) || !has(app?.database?.productionSecret)) errors.push("the two database secrets are required (database.stagingSecret, database.productionSecret)");
+  if (has(app?.database?.stagingSecret) && app.database.stagingSecret === app.database.productionSecret) errors.push("staging and production cannot use the same database secret");
+  if (app?.database?.engine !== "postgres") errors.push("data copy is supported only with database.engine: postgres");
   const tables = app?.personal?.tables;
-  if (!tables || typeof tables !== "object" || !Object.keys(tables).length) errors.push("manca la classificazione dei dati (personal.tables)");
+  if (!tables || typeof tables !== "object" || !Object.keys(tables).length) errors.push("the data classification is missing (personal.tables)");
   else {
     for (const [table, rule] of Object.entries(tables)) {
-      if (!rule || typeof rule !== "object") errors.push(`manca la classificazione della colonna ${table}.*`);
-      else for (const [col, t] of Object.entries(rule.columns ?? {})) if (!TRANSFORMS.includes(t)) errors.push(`manca la classificazione della colonna ${table}.${col}`);
+      if (!rule || typeof rule !== "object") errors.push(`the classification of column ${table}.* is missing`);
+      else for (const [col, t] of Object.entries(rule.columns ?? {})) if (!TRANSFORMS.includes(t)) errors.push(`the classification of column ${table}.${col} is missing`);
     }
   }
-  if (!has(app?.seed)) errors.push("serve il comando dei dati finti (seed)");
+  if (!has(app?.seed)) errors.push("the fake data command is required (seed)");
   return errors;
 }
 
@@ -195,7 +195,7 @@ export function releaseText(task, { app, commit, digest, stagingUrl, dataMode, p
     `Prova: ${stagingUrl}`,
     `Cosa provare: ${task.title}; file toccati: ${(task.steps?.backend?.files ?? []).join(", ") || "—"}; frontend: ${task.steps?.frontend?.frontendKind ?? task.steps?.plan?.frontendKind ?? "nessuna"}.`,
   ];
-  if (label) lines.push(`Prima di yano production era ${label}: questa è la prima versione rilasciata da yano.`);
+  if (label) lines.push(`Before yano, production was ${label}: this is the first version released by yano.`);
   lines.push(
     "",
     `Poi decidi: yano release approve ${task.id} | yano release reject ${task.id} --note "…"`,

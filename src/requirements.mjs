@@ -26,7 +26,7 @@ const command = ({ how, text, steps, privileged = "none", runnable = true, needs
 const manual = (text, alternative) =>
   ({ how: "manual", text, steps: [], privileged: "script-manuale", runnable: false, alternative });
 
-const unavailable = { how: "none", text: "sistema non supportato: nessun comando verificato", steps: [], privileged: "none", runnable: false };
+const unavailable = { how: "none", text: "unsupported system: no verified command", steps: [], privileged: "none", runnable: false };
 
 const NODE_LINUX = (arch) => download({
   text: `scarica node-v${NODE_VERSION}-linux-${arch}.tar.gz in ~/${NODE_VERSION} (impronta verificata)`,
@@ -157,23 +157,23 @@ export function support(osName, arch) {
   if (osName === "macos") {
     return arch === "arm64"
       ? { supported: true, reason: "" }
-      : { supported: false, reason: "pi-bolt non pubblica un asset darwin-x64 (SHA256SUMS di bolt-v1.4.0 ha solo darwin-arm64)" };
+      : { supported: false, reason: "pi-bolt does not publish a darwin-x64 asset (SHA256SUMS of bolt-v1.4.0 has darwin-arm64 only)" };
   }
   if (osName === "windows") {
     return arch === "x64"
       ? { supported: true, reason: "" }
-      : { supported: false, reason: "herdr pubblica solo windows-x86_64 e pi-bolt solo win32-x64: Windows ARM non ha una build verificata" };
+      : { supported: false, reason: "herdr publishes only windows-x86_64 and pi-bolt only win32-x64: Windows ARM has no verified build" };
   }
   if (osName === "debian" || osName === "ubuntu") {
     return ["x64", "arm64"].includes(arch)
       ? { supported: true, reason: "" }
-      : { supported: false, reason: `pi-bolt e herdr non hanno un asset linux-${arch}` };
+      : { supported: false, reason: `pi-bolt and herdr have no linux-${arch} asset` };
   }
-  return { supported: false, reason: `nessun comando di pacchetto verificato per ${osName}: si mostra il riepilogo e ci si ferma (niente comandi inventati)` };
+  return { supported: false, reason: `no verified package command for ${osName}: the summary is shown and it stops there (no invented commands)` };
 }
 
 export function systemFor(osName, arch, { version, name, distro } = {}) {
-  if (!OS_ENUM.includes(osName)) throw new Error(`--os non valido: ${osName} (${OS_ENUM.join("|")})`);
+  if (!OS_ENUM.includes(osName)) throw new Error(`invalid --os: ${osName} (${OS_ENUM.join("|")})`);
   const a = normalizeArch(arch);
   const platform = { macos: "darwin", windows: "win32" }[osName] ?? "linux";
   const defaults = { macos: { version: "14.5", name: "macOS" }, debian: { version: "12", name: "Debian GNU/Linux" }, ubuntu: { version: "24.04", name: "Ubuntu" }, fedora: { version: "40", name: "Fedora Linux" }, windows: { version: "11", name: "Windows" }, altro: { version: "1", name: "Linux" } }[osName];
@@ -242,18 +242,18 @@ const detectOne = (entry, { run, env }) => {
     const r = run("docker", ["info"], { env });
     if (r.ok) return { ok: true };
     const text = `${r.out}\n${r.err}`;
-    if (/permission denied|access denied/i.test(text)) return { ok: false, problem: "eacces", detail: "il demone risponde ma il socket nega l'accesso (EACCES)" };
-    if (/ENOENT|not found|non trovato/i.test(text)) return { ok: false, problem: "missing", detail: "non installato" };
-    return { ok: false, problem: "down", detail: `il demone non risponde: ${(r.err || r.out).split("\n")[0]}` };
+    if (/permission denied|access denied/i.test(text)) return { ok: false, problem: "eacces", detail: "the daemon answers but the socket denies access (EACCES)" };
+    if (/ENOENT|not found|non trovato/i.test(text)) return { ok: false, problem: "missing", detail: "not installed" };
+    return { ok: false, problem: "down", detail: `the daemon does not answer: ${(r.err || r.out).split("\n")[0]}` };
   }
   const r = run(entry.detect.cmd, entry.detect.args ?? ["--version"], { env });
   if (!r.ok) {
     const notInstalled = /ENOENT|not found|non trovato/i.test(`${r.err}${r.out}`);
-    return { ok: false, problem: notInstalled ? "missing" : "down", detail: notInstalled ? "non installato" : (r.err || r.out).split("\n").filter(Boolean)[0] ?? "assente" };
+    return { ok: false, problem: notInstalled ? "missing" : "down", detail: notInstalled ? "not installed" : (r.err || r.out).split("\n").filter(Boolean)[0] ?? "assente" };
   }
   const version = firstVersion(r.out || r.err);
   if (entry.minVersion && version && !atLeast(version, entry.minVersion)) {
-    return { ok: false, problem: "old", version, detail: `serve ${entry.minVersion} o più recente (trovata ${version})` };
+    return { ok: false, problem: "old", version, detail: `${entry.minVersion} or newer is required (found ${version})` };
   }
   return { ok: true, version };
 };
@@ -267,7 +267,7 @@ export function check(system, { run = runCommand, env } = {}) {
       runnable: !!instr?.runnable, privileged: instr?.privileged ?? "none",
       install: instr ? { how: instr.how, text: instr.text, ...(instr.download ? {} : {}) } : null,
     };
-    if (!instr) return { ...base, ok: true, version: "", detail: "non applicabile" };
+    if (!instr) return { ...base, ok: true, version: "", detail: "not applicable" };
     const found = detectOne(entry, { run, env });
     return { ...base, ok: found.ok, version: found.version ?? "", detail: found.detail ?? "", problem: found.problem };
   });
@@ -281,12 +281,12 @@ export function report(out) {
   const { system } = out;
   const lines = [`${system.name} ${system.version} · ${system.arch} · ${system.id}`];
   for (const r of out.requirements) {
-    if (r.detail === "non applicabile") lines.push(`✓ ${r.id}  non applicabile`);
+    if (r.detail === "non applicabile") lines.push(`✓ ${r.id}  not applicable`);
     else if (r.ok) lines.push(`✓ ${r.id}${r.version ? ` ${r.version}` : ""}`);
-    else if (r.required) lines.push(`✗ ${r.id}: ${r.detail || "manca"}, obbligatorio — ${r.install?.text ?? "istruzioni non disponibili"}`);
-    else lines.push(`! ${r.id}: ${r.detail || "manca"}, facoltativo — ${r.install?.text ?? "istruzioni non disponibili"}`);
+    else if (r.required) lines.push(`✗ ${r.id}: ${r.detail || "missing"}, required — ${r.install?.text ?? "no instructions available"}`);
+    else lines.push(`! ${r.id}: ${r.detail || "missing"}, optional — ${r.install?.text ?? "no instructions available"}`);
   }
-  if (!system.supported) lines.push(`sistema non supportato: ${system.reason}`);
+  if (!system.supported) lines.push(`unsupported system: ${system.reason}`);
   return lines.join("\n");
 }
 

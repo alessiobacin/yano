@@ -20,8 +20,8 @@ function parseFlags(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (BOOL.has(arg)) out[arg.slice(2)] = true;
-    else if (!FLAGS[arg]) throw new Error(`opzione non valida: ${arg}`);
-    else if (argv[i + 1] === undefined) throw new Error(`manca il valore di ${arg}`);
+    else if (!FLAGS[arg]) throw new Error(`invalid option: ${arg}`);
+    else if (argv[i + 1] === undefined) throw new Error(`missing value for ${arg}`);
     else out[FLAGS[arg]] = argv[++i];
   }
   return out;
@@ -91,14 +91,14 @@ async function trustHost(secret, io) {
   const scanned = await scanHostKey({ host: secret.host, port: secret.port });
   if (known.length) {
     if (!known.some((k) => k.equals(scanned.blob))) {
-      throw new Error(`HOST_KEY_MISMATCH: la host key di ${secret.host}:${secret.port} è diversa da quella nota (nessuna scrittura)`);
+      throw new Error(`HOST_KEY_MISMATCH: the host key of ${secret.host}:${secret.port} differs from the known one (nothing written)`);
     }
     return { added: false, fingerprint: scanned.fingerprint };
   }
   io.log(`Host key di ${secret.host}:${secret.port}: ${scanned.fingerprint} (${scanned.type})`);
   // nessuna accettazione automatica, nemmeno con --yes: la conferma è dell'utente
-  const answer = await io.ask('La riconosci? [s/N] ');
-  if (!isYes(answer)) throw new Error('annullato: la host key non è stata confermata (niente è stato scritto)');
+  const answer = await io.ask('Do you recognize it? [y/N] ');
+  if (!isYes(answer)) throw new Error('cancelled: the host key was not confirmed (nothing was written)');
   vault.addHostKey(hostPart(secret.host, secret.port), `${hostPart(secret.host, secret.port)} ${scanned.type} ${scanned.blob.toString('base64')}`);
   io.log(`host key salvata per ${hostPart(secret.host, secret.port)}`);
   return { added: true, fingerprint: scanned.fingerprint };
@@ -114,15 +114,15 @@ async function confirmPlan(plan, flags, io, { name, state }) {
   io.log('farò esattamente questo:');
   for (const action of plan.actions) io.log(`  - ${action.describe}`);
   if (flags.yes) return true;
-  if (!io.tty()) throw new Error(`conferma necessaria: aggiungi --yes oppure rilancia da un terminale (yano server check ${name})`);
+  if (!io.tty()) throw new Error(`confirmation required: add --yes or run it again from a terminal (yano server check ${name})`);
   const answer = await io.ask(`Procedo su ${name}? [s/N] `);
-  if (!isYes(answer)) throw new Error('annullato: nessuna modifica al server');
+  if (!isYes(answer)) throw new Error('cancelled: no change to the server');
   return true;
 }
 
 function assertHostKeyKnown(secret) {
   if (!lookupHostKeys(vault.home, secret.host, secret.port).length) {
-    throw new Error(`host key di ${secret.host}:${secret.port} non nota: aggiungila con yano vault hostkey add ${hostPart(secret.host, secret.port)}`);
+    throw new Error(`host key of ${secret.host}:${secret.port} unknown: add it with yano vault hostkey add ${hostPart(secret.host, secret.port)}`);
   }
 }
 
@@ -135,9 +135,9 @@ async function probeSudo(secret, admin, io) {
   try {
     probe = await admin.run('sudo true');
   } catch (e) {
-    throw new Error(`sudo non funziona: ${e.message}`);
+    throw new Error(`sudo does not work: ${e.message}`);
   }
-  if (probe.code !== 0) throw new Error(`sudo non funziona (uscita ${probe.code}): la password è giusta?`);
+  if (probe.code !== 0) throw new Error(`sudo does not work (exit ${probe.code}): is the password right?`);
   io.log(`sudo: ${secret.sudo.mode} (funziona)`);
 }
 
@@ -150,14 +150,14 @@ async function applyAndVerify(secret, plan, io, admin) {
     const probe = await deploy.run('id -u');
     if (probe.code !== 0) throw new Error(`uscita ${probe.code}${probe.stderr.trim() ? `: ${probe.stderr.trim().slice(0, 120)}` : ''}`);
   } catch (e) {
-    throw new Error(`preparazione fatta ma l'accesso di ${secret.deploy?.user ?? 'deploy'} non funziona: ${e.message} — riprova con yano server check`);
+    throw new Error(`preparation done but the access of ${secret.deploy?.user ?? 'deploy'} does not work: ${e.message} — retry with yano server check`);
   } finally {
     deploy?.close();
   }
   const after = await observeDeploy(asRun(admin), profileOf(secret));
   const next = planDeploy(after, profileOf(secret, secret.deploy?.publicKey));
   if (next.state !== 'ready') {
-    throw new Error(`dopo la preparazione lo stato è ${next.state}, non ready (${next.differs.join('; ')}): riprova con yano server check`);
+    throw new Error(`after the preparation the state is ${next.state}, not ready (${next.differs.join('; ')}): retry with yano server check`);
   }
   return after;
 }
@@ -169,42 +169,42 @@ function summary(secret, observed, name) {
     `  sudo: ${secret.deploy ? PROFILE.sudo.length : 0} comandi concessi (niente ALL, niente shell o editor)`,
     `  docker: ${secret.deploy?.docker ? 'attivo (equivale a root)' : 'non attivo'}`,
   ];
-  if (observed) lines.push(`  chiavi autorizzate di deploy: ${observed.authorizedKeys.split('\n').filter(Boolean).length}`);
+  if (observed) lines.push(`  authorized deploy keys: ${observed.authorizedKeys.split('\n').filter(Boolean).length}`);
   return lines.join('\n');
 }
 
 /** `yano server add <nome>`: guidato, prova davvero connessione, sudo, deploy. */
 export async function addCommand(name, argv, io = defaultIo()) {
-  if (!name) throw new Error('uso: yano server add <nome> [--host …] [--user …]');
+  if (!name) throw new Error('usage: yano server add <name> [--host …] [--user …]');
   const flags = parseFlags(argv);
-  if (vault.list().some((s) => s.name === name)) throw new Error(`segreto "${name}" già registrato: yano server check ${name}`);
-  if (!vault.initialized()) throw new Error('cassaforte non inizializzata: yano vault init');
+  if (vault.list().some((s) => s.name === name)) throw new Error(`secret "${name}" already registered: yano server check ${name}`);
+  if (!vault.initialized()) throw new Error('vault not initialized: yano vault init');
 
-  const host = flags.host ?? (await io.ask('Host del server: '));
+  const host = flags.host ?? (await io.ask('Server host: '));
   const port = Number(flags.port ?? (await io.ask('Porta ssh [22]: '))) || 22;
-  const user = flags.user ?? (await io.ask('Utente amministratore (quello che può sudo): '));
+  const user = flags.user ?? (await io.ask('Administrator user (the one that can sudo): '));
   const authMode = flags.auth ?? (flags.keyFile ? 'key' : await io.ask('Accesso amministratore: key o password [key]: ') || 'key');
   let auth;
   if (authMode === 'key') {
-    const file = flags.keyFile ?? (await io.ask('File della chiave privata: '));
+    const file = flags.keyFile ?? (await io.ask('Private key file: '));
     auth = { type: 'key', privateKey: fs.readFileSync(file, 'utf8') };
   } else if (authMode === 'password') {
-    const password = flags['password-stdin'] ? await stdinValue() : await io.ask('Password ssh (non viene mostrata): ', { secret: true });
+    const password = flags['password-stdin'] ? await stdinValue() : await io.ask('ssh password (not shown): ', { secret: true });
     auth = { type: 'password', password };
   } else throw new Error('accesso amministratore: key o password');
 
   const sudoMode = flags.sudo ?? (await io.ask('sudo: password, nopasswd o nessuno [password]: ') || 'password');
   let sudo;
   if (sudoMode === 'password') {
-    const password = flags['sudo-password-stdin'] ? await stdinValue() : await io.ask('Password di sudo (non viene mostrata): ', { secret: true });
+    const password = flags['sudo-password-stdin'] ? await stdinValue() : await io.ask('sudo password (not shown): ', { secret: true });
     sudo = { mode: 'password', password };
   } else if (sudoMode === 'nopasswd') sudo = { mode: 'nopasswd' };
   else if (sudoMode !== 'nessuno' && sudoMode !== 'none') throw new Error('sudo: password, nopasswd o nessuno');
 
-  const appDir = flags.appDir ?? (await io.ask('Directory delle applicazioni [/var/www]: ') || '/var/www');
+  const appDir = flags.appDir ?? (await io.ask('Applications folder [/var/www]: ') || '/var/www');
   let docker = !!flags.docker;
   if (!docker && io.tty()) {
-    const answer = await io.ask('Gruppo docker? Equivale a root sul server (sconsigliato) [s/N] ');
+    const answer = await io.ask('docker group? It equals root on the server (not recommended) [y/N] ');
     docker = isYes(answer);
   }
 
@@ -221,14 +221,14 @@ export async function addCommand(name, argv, io = defaultIo()) {
   let state;
   try {
     // senza sudo non si prepara nulla: è la credenziale di amministrazione che serve
-    if (!def.sudo) throw new Error(`serve sudo per preparare il server: registra la password (o nopasswd) con yano server add ${name}`);
+    if (!def.sudo) throw new Error(`sudo is needed to prepare the server: register the password (or nopasswd) with yano server add ${name}`);
     // si prova sudo PRIMA di salvare: un segreto a metà, con credenziali sbagliate, bloccherebbe il nome
     await probeSudo(def, admin, io);
     vault.addSecret(name, def);
     io.log(`segreto ${name} salvato (nessun valore mostrato)`);
     const observed = await observeDeploy(asRun(admin), profileOf(def));
     const plan = planDeploy(observed, profileOf(def, key.publicKey));
-    if (plan.state === 'unknown') throw new Error(`stato del server non leggibile: nessuna modifica fatta (yano server check ${name})`);
+    if (plan.state === 'unknown') throw new Error(`server state not readable: no change made (yano server check ${name})`);
     const go = await confirmPlan(plan, flags, io, { name, state: plan.state });
     after = go ? await applyAndVerify(def, plan, io, admin) : observed;
     state = go ? 'ready' : plan.state;
@@ -246,7 +246,7 @@ export async function addCommand(name, argv, io = defaultIo()) {
 async function sudoFromFlags(flags, io) {
   const mode = flags.sudo;
   if (mode === 'password') {
-    const password = flags['sudo-password-stdin'] ? await stdinValue() : await io.ask('Password di sudo (non viene mostrata): ', { secret: true });
+    const password = flags['sudo-password-stdin'] ? await stdinValue() : await io.ask('sudo password (not shown): ', { secret: true });
     return { mode: 'password', password };
   }
   if (mode === 'nopasswd') return { mode: 'nopasswd' };
@@ -255,11 +255,11 @@ async function sudoFromFlags(flags, io) {
 }
 
 export async function checkCommand(name, argv, io = defaultIo()) {
-  if (!name) throw new Error('uso: yano server check <nome>');
+  if (!name) throw new Error('usage: yano server check <name>');
   const flags = parseFlags(argv);
   let secret = vault.secret(name);
-  if (!secret) throw new Error(`segreto "${name}" non registrato: yano server add ${name}`);
-  if (secret.kind !== 'ssh') throw new Error(`${name} non è un server ssh (kind ${secret.kind})`);
+  if (!secret) throw new Error(`secret "${name}" not registered: yano server add ${name}`);
+  if (secret.kind !== 'ssh') throw new Error(`${name} is not an ssh server (kind ${secret.kind})`);
   // Un segreto vecchio (v2) non si tocca: senza sudo non si può leggere né preparare nulla.
   if (!secret.sudo && !flags.sudo) {
     io.log(`${name}: manca sudo (nessuna modifica fatta) — yano server check ${name} --sudo`);
@@ -269,7 +269,7 @@ export async function checkCommand(name, argv, io = defaultIo()) {
     const sudo = await sudoFromFlags(flags, io);
     if (!sudo) {
       // togliere la credenziale di amministrazione è una modifica: serve la conferma esplicita
-      const answer = flags.yes ? 's' : await io.ask(`Togliere sudo a ${name}? Il server non sarà più preparabile né controllabile. [s/N] `);
+      const answer = flags.yes ? 'y' : await io.ask(`Remove sudo from ${name}? The server will no longer be preparable or checkable. [y/N] `);
       if (!isYes(answer)) {
         io.log(`annullato: sudo di ${name} non è stato toccato`);
         return 1;
@@ -317,7 +317,7 @@ export async function serverCommand(sub, rest, io) {
   try {
     if (sub === "add") return await addCommand(name, argv, out);
     if (sub === "check") return await checkCommand(name, argv, out);
-    throw new Error("uso: yano server add <nome> | yano server check <nome>");
+    throw new Error("usage: yano server add <name> | yano server check <name>");
   } finally {
     out.close?.();
   }

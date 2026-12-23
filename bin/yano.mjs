@@ -70,7 +70,7 @@ const resident = () => box.boxTeams().filter((t) => !loadTeam(t).onDemand);
 async function check({ boxes = true } = {}) {
   const checks = await health.checkAll({ probe: true, boxes });
   console.log(health.report(checks));
-  console.log(`${enginePid() ? "ok    " : "FERMO "} motore`);
+  console.log(`${enginePid() ? "ok    " : "DOWN  "} engine`);
   console.log((await import("../src/consumption.mjs")).summaryLine((await import("../src/consumption.mjs")).readState()));
   return checks;
 }
@@ -88,7 +88,7 @@ async function scorecardCommand(args = []) {
     .sort((x, y) => (Date.parse(x.createdAt) || 0) - (Date.parse(y.createdAt) || 0));
   const cards = recent.map((t) => card(t, { prices }));
   if (args.includes("--json")) console.log(JSON.stringify(cards, null, 2));
-  else console.log(cards.length ? table(cards) : "nessun task negli ultimi giorni");
+  else console.log(cards.length ? table(cards) : "no task in the last days");
 }
 
 async function usageCommand(args = []) {
@@ -104,10 +104,10 @@ async function usageCommand(args = []) {
   const rows = consumption.byRole(recent);
   if (args.includes("--json")) { console.log(JSON.stringify({ limits: lim, findings: state.findings, roles: rows }, null, 2)); }
   else {
-    console.log(`soglia di compattazione ${formatTokens(lim.threshold)} token · task considerati: ${recent.length} (ultimi ${args.includes("--all") ? "tutti" : days + " giorni"})`);
+    console.log(`compaction threshold ${formatTokens(lim.threshold)} tokens · tasks considered: ${recent.length} (${args.includes("--all") ? "all" : "last " + days + " days"})`);
     console.log("\nruolo          consegne  inferenze   letti/inferenza   cache   output");
     for (const r of rows) console.log(`${r.role.padEnd(14)} ${String(r.deliveries).padStart(8)} ${String(r.usage.inferences).padStart(10)} ${formatTokens(r.avgReadPerInference).padStart(16)} ${(Math.round(r.cacheRatio * 100) + "%").padStart(7)} ${formatTokens(r.usage.output).padStart(8)}`);
-    console.log(state.findings.length ? `\nPROBLEMI APERTI (${state.findings.length}):` : "\nnessun problema aperto");
+    console.log(state.findings.length ? `\nPROBLEMI APERTI (${state.findings.length}):` : "\nno open problem");
     for (const f of state.findings) console.log(`  [${f.severity}] ${f.text}`);
   }
   if (args.includes("--check") && state.findings.length) process.exitCode = 1;
@@ -122,25 +122,25 @@ async function contextCommand(args = []) {
   const compaction = compactionFor(models, threshold);
   const saved = path.join(HOME, "context.json");
   console.log(`soglia di compattazione: ${threshold} token (YANO_CONTEXT_TOKENS)`);
-  if (!models.length) console.log(`modelli: nessuno in ${file} (llmProxy non è configurato qui)`);
+  if (!models.length) console.log(`models: none in ${file} (llmProxy is not configured here)`);
   for (const m of models) {
     const override = compaction.modelOverrides?.[`llmproxy/${m.id}`];
     console.log(`  ${m.id}  finestra ${m.contextWindow} → compatta sopra ${effectiveThreshold(m.contextWindow, override)}${override ? ` (reserveTokens ${override.reserveTokens})` : " (default di pi)"}`);
   }
-  console.log("sessioni: yano-<task>-<role>-<step>, una per passo e la stessa nei giri di correzione");
+  console.log("sessions: yano-<task>-<role>-<step>, one per step and the same one in correction rounds");
   if (probe) {
     const r = await health.checkCache({ file });
-    console.log(`cache dei prompt: ${r.ok ? r.cache.line : r.detail}`);
+    console.log(`prompt cache: ${r.ok ? r.cache.line : r.detail}`);
     writeJson(saved, { at: new Date().toISOString(), probe: r.ok ? r.cache : { error: r.detail } });
     if (!r.ok) process.exitCode = 1;
     return;
   }
   const last = fs.existsSync(saved) ? readJson(saved)?.probe : null;
-  console.log(`cache dei prompt: ${last?.line ?? last?.error ?? "mai provata (yano context --probe)"}`);
+  console.log(`prompt cache: ${last?.line ?? last?.error ?? "never tested (yano context --probe)"}`);
 }
 
 async function up({ foreground = false } = {}) {
-  if (enginePid()) throw new Error("yano è già attivo (yano health per lo stato, yano down per fermarlo)");
+  if (enginePid()) throw new Error("yano is already running (yano health for the state, yano down to stop it)");
   persist.clearStopped();
   env.migrateVault();
   herdr.prepareAgentDirs();
@@ -149,10 +149,10 @@ async function up({ foreground = false } = {}) {
   await applyEnv({ quiet: true });
   await health.startBroker();
   const secrets = await health.startVault();
-  if (secrets.reason) console.log(`segreti: ${secrets.reason}`);
+  if (secrets.reason) console.log(`secrets: ${secrets.reason}`);
   // Anche dopo un riavvio del Mac: `yano boot` passa da qui.
   const mem = await memory.start({ log: (m) => console.log(m) });
-  console.log(`memoria: ${mem.started ? "avviata" : mem.reason}`);
+  console.log(`memory: ${mem.started ? "started" : mem.reason}`);
   for (const team of resident()) await box.ensureBox(team);
   // Le immagini dei team già usati si aggiornano adesso: dentro il motore la build fermerebbe tutto.
   for (const team of box.boxTeams()) if (loadTeam(team).onDemand && spawnSync("docker", ["container", "inspect", box.boxName(team)], { stdio: "ignore" }).status === 0) await box.buildImage(team);
@@ -161,12 +161,12 @@ async function up({ foreground = false } = {}) {
     const fb = await applyFallback({ probe: (m) => health.probeModel(m) });
     if (fb.error) console.log(`modelli: ${fb.error}`);
     else if (fb.mode) console.log(`modelli: ${modeText(fb)}`);
-    else if (fb.swaps.length) console.log(`modelli: FALLBACK ATTIVO, ${swapText(fb.swaps)} (modalità degradata)`);
-  } catch (err) { console.log(`modelli: fallback non calcolato (${err.message})`); }
+    else if (fb.swaps.length) console.log(`models: FALLBACK ACTIVE, ${swapText(fb.swaps)} (degraded mode)`);
+  } catch (err) { console.log(`models: fallback not computed (${err.message})`); }
   // I team in container si controllano dopo: il loro gateway parte col motore.
   const checks = await check({ boxes: false });
   const vital = health.vitalFails(checks);
-  if (vital.length) throw new Error("servizi essenziali guasti (vedi sopra): non avvio");
+  if (vital.length) throw new Error("essential services are failing (see above): not starting");
   fs.mkdirSync(path.dirname(engineFile), { recursive: true });
   // L'orchestratore riparte sempre da una tab nuova (la conversazione viene ripresa).
   if (fs.existsSync(orchFile)) { herdr.closeTab(readJson(orchFile)); fs.rmSync(orchFile); }
@@ -175,7 +175,7 @@ async function up({ foreground = false } = {}) {
   const daemon = [path.join(ROOT, "src", "daemon.mjs")];
   const out = fs.openSync(logFile, "a");
   const child = spawn(process.execPath, daemon, { cwd: ROOT, env: childEnv, detached: !foreground, stdio: ["ignore", out, out] });
-  console.log(`yano avviato (motore in sottofondo, log: ${logFile}). In Herdr apri il workspace "yano".`);
+  console.log(`yano started (engine in the background, log: ${logFile}). In Herdr open the "yano" workspace.`);
   for (const team of resident()) {
     for (let i = 0; i < 20 && !(await health.checkGateway()).ok; i++) await new Promise((r) => setTimeout(r, 500));
     console.log(health.report(await health.checkTeam(team, 0, { probe: true })));
@@ -188,7 +188,7 @@ async function up({ foreground = false } = {}) {
 }
 
 async function boot() {
-  console.log(`${new Date().toISOString()} avvio automatico`);
+  console.log(`${new Date().toISOString()} automatic start`);
   if (enginePid()) return console.log("yano is already running");
   if (persist.stoppedByUser()) return console.log("yano was stopped with yano down: not starting it (yano up)");
   await autostart.prerequisites();
@@ -249,18 +249,18 @@ async function studioCommand(action = "status", ...rest) {
 async function autostartCommand(action) {
   if (action === "on") {
     autostart.enable();
-    console.log(`Avvio automatico attivato (dal prossimo login): ${autostart.PLIST}`);
-    if (!enginePid()) console.log("Per usarlo subito: yano up");
+    console.log(`Start at login enabled (from the next login): ${autostart.PLIST}`);
+    if (!enginePid()) console.log("To use it now: yano up");
   } else if (action === "off") {
     const running = enginePid();
     const stopped = autostart.disable();
-    console.log("Avvio automatico disattivato.");
+    console.log("Start at login disabled.");
     // Se yano girava sotto launchd, si è fermato con lui: lo riavvio a mano.
     if (running && stopped) {
       for (let i = 0; i < 20 && enginePid(); i++) await new Promise((r) => setTimeout(r, 500));
       if (!enginePid()) await up();
     }
-  } else console.log(fs.existsSync(autostart.PLIST) ? "avvio automatico: attivo" : "avvio automatico: non attivo");
+  } else console.log(fs.existsSync(autostart.PLIST) ? "start at login: on" : "start at login: off");
 }
 
 // Memoria degli agenti (contratto v19, F): indice locale, ricerca vera, tetti stretti.
@@ -281,30 +281,30 @@ async function memoryCommand(...rest) {
     const pending = count("pending");
     const failed = count("failed");
     console.log(`memoria: ${p.ok ? "attiva" : "ferma"} (${memory.baseUrl()})${p.ok ? "" : ` — ${p.detail}`}`);
-    console.log(`ricordi: ${rows.length}${rows.length ? "" : " (nessuno scritto finora)"}`);
+    console.log(`memories: ${rows.length}${rows.length ? "" : " (none written so far)"}`);
     for (const [name, n] of Object.entries(byNs).sort()) console.log(`  ${name}: ${n}`);
-    console.log(`salvati: ${saved} · in attesa: ${pending} · falliti: ${failed}`);
+    console.log(`saved: ${saved} · waiting: ${pending} · failed: ${failed}`);
     // Il guasto non sparisce: si legge l'ultimo motivo sanzionato.
     const bad = rows.find((r) => r.status !== "salvato");
-    if (bad) console.log(`ultimo errore: ${bad.ns} ${bad.kind ?? "-"} — ${bad.error ?? "in attesa di scrittura"}`);
+    if (bad) console.log(`last error: ${bad.ns} ${bad.kind ?? "-"} — ${bad.error ?? "waiting to be written"}`);
     return;
   }
   if (action === "list") {
     const rows = memory.index({ ns, taskId: onlyTask, limit });
     const label = (s) => (s === "salvato" ? "salvato" : s === "failed" ? "fallito" : "in attesa");
     for (const r of rows) console.log(`${r.id ?? r.hash}  ${r.kind ?? "-"}  ${r.ns}  ${r.task}  ${r.at ?? "-"}  ${label(r.status)}${r.error ? ` (${r.error})` : ""}`);
-    if (!rows.length) console.log("nessun ricordo nell'indice");
+    if (!rows.length) console.log("no memory in the index");
     return;
   }
   if (action === "search") {
     const q = query;
-    if (!q) throw new Error('uso: yano memory search "<testo>" [--ns N] [--limit N]');
+    if (!q) throw new Error('usage: yano memory search "<text>" [--ns N] [--limit N]');
     const names = ns ? [ns] : [...new Set([...memory.index({ limit: 100_000 }).map((r) => r.ns), "utente"])];
     let found = 0;
     for (const name of names) {
       const r = await memory.search(name, q, { limit });
       if (!r.ok) {
-        console.error(`memoria non disponibile: ${r.error}`);
+        console.error(`memory not available: ${r.error}`);
         process.exitCode = 1;
         return;
       }
@@ -313,7 +313,7 @@ async function memoryCommand(...rest) {
         console.log(`[${m.kind ?? "?"}${m.meta?.task ? ` · ${m.meta.task}` : ""}] ${name}  ${String(m.text).replace(/\s+/g, " ").slice(0, 300)}`);
       }
     }
-    if (!found) console.log("nessun ricordo trovato");
+    if (!found) console.log("no memory found");
     return;
   }
   if (action === "retry") {
@@ -330,26 +330,26 @@ async function memoryCommand(...rest) {
       // Riprova anche le voci che avevano esaurito i tentativi, se ora hanno un testo.
       for (const q of task.memory.queue ?? []) if (q.text) { q.attempts = 0; q.status = "pending"; delete q.error; }
       saveTask(task.id, task);
-      const f = await memory.flush(task, { save: () => saveTask(task.id, task), onError: (reason) => console.error(`memoria non scritta: ${reason}`) });
+      const f = await memory.flush(task, { save: () => saveTask(task.id, task), onError: (reason) => console.error(`memory not written: ${reason}`) });
       rewritten += f.written;
       saveTask(task.id, task);
     }
-    console.log(`recuperati: ${recovered} · riscritti: ${rewritten} · non recuperabili: ${unrecoverable}`);
+    console.log(`recovered: ${recovered} · rewritten: ${rewritten} · not recoverable: ${unrecoverable}`);
     if (unrecoverable) process.exitCode = 1;
     return;
   }
   if (action === "rm") {
     const id = removeId;
-    if (!id) throw new Error("uso: yano memory rm <id> [--ns N]");
+    if (!id) throw new Error("usage: yano memory rm <id> [--ns N]");
     const hits = memory.index({ ns, limit: 100_000 }).filter((r) => r.id === id || r.hash === id);
-    if (!hits.length) throw new Error(`ricordo sconosciuto: ${id}`);
+    if (!hits.length) throw new Error(`unknown memory: ${id}`);
     const withId = hits.filter((h) => h.id);
-    if (!withId.length) throw new Error(`ricordo senza id a monte: ${id} (non è salvato: usa yano memory retry)`);
+    if (!withId.length) throw new Error(`memory without a remote id: ${id} (it is not saved: use yano memory retry)`);
     // Prima a monte: se il servizio rifiuta, in locale non cambia niente (niente falso successo).
     for (const hit of withId) {
       const r = await memory.remove({ ns: hit.ns, id: hit.id });
       if (!r.ok) {
-        console.error(`non cancellato: ${r.error}`);
+        console.error(`not deleted: ${r.error}`);
         process.exitCode = 1;
         return;
       }
@@ -369,17 +369,17 @@ async function memoryCommand(...rest) {
     const data = memory.stats(readTasks());
     if (json) return console.log(JSON.stringify(data, null, 2));
     const line = (label, g) => `${label}: ${g.steps} passi, ${g.tokens} token medi, ${g.rounds} giri medi, ${g.chars} caratteri di memoria`;
-    console.log(line("con memoria", data.on));
-    console.log(line("senza memoria", data.off));
-    console.log("confronto: due task uguali, uno lanciato con YANO_MEMORY=off");
+    console.log(line("with memory", data.on));
+    console.log(line("without memory", data.off));
+    console.log("comparison: two identical tasks, one started with YANO_MEMORY=off");
     return;
   }
   if (action === "start") {
     const r = await memory.start({ log: (m) => console.log(m) });
-    console.log(`memoria: ${r.started ? "avviata" : r.reason}`);
+    console.log(`memory: ${r.started ? "started" : r.reason}`);
     return;
   }
-  throw new Error(`azione sconosciuta: ${action} (status, list, search, retry, rm, stats, start)`);
+  throw new Error(`unknown action: ${action} (status, list, search, retry, rm, stats)`);
 }
 
 async function down() {
@@ -391,7 +391,7 @@ async function down() {
   if (fs.existsSync(orchFile)) { herdr.closeTab(readJson(orchFile)); fs.rmSync(orchFile); }
   await health.stopVault();
   spawnSync("docker", ["stop", "yano-mqtt"]);
-  console.log("yano fermato. Le tab dei task in corso restano; `yano close <task>` a motore attivo le chiude.");
+  console.log("yano stopped. The tabs of running tasks stay open; `yano close <task>` with the engine running closes them.");
 }
 
 // Pulizia dei worktree dei task conclusi: `yano gc` mostra cosa toglierebbe, `yano gc --apply` lo toglie.
@@ -400,11 +400,11 @@ async function gcCommand(...args) {
   const apply = args.includes("--apply");
   const i = args.indexOf("--keep-hours");
   const keepHours = i >= 0 ? Number(args[i + 1]) : DEFAULT_KEEP_HOURS;
-  if (!Number.isFinite(keepHours) || keepHours < 0) throw new Error("--keep-hours vuole un numero di ore (0 o più)");
+  if (!Number.isFinite(keepHours) || keepHours < 0) throw new Error("--keep-hours wants a number of hours (0 or more)");
   const tasks = await engine({ op: "status" }, { print: false });
   for (const team of box.boxTeams()) {
     const r = await gcTeam({ team, tasks, apply, keepHours, log: console.log });
-    console.log(`${team}: ${r.plan.remove.length} da togliere, ${r.plan.keep.length} restano${apply ? `, tolti ${r.removed.length}` : " (prova: aggiungi --apply)"}`);
+    console.log(`${team}: ${r.plan.remove.length} to remove, ${r.plan.keep.length} stay${apply ? `, removed ${r.removed.length}` : " (dry run: add --apply)"}`);
     for (const x of r.plan.remove) console.log(`  ${x.name} (${x.status})`);
   }
 }
@@ -412,7 +412,7 @@ async function gcCommand(...args) {
 async function engine(msg, { print = true, timeout } = {}) {
   const client = connect({ reconnectPeriod: 0 });
   try {
-    await new Promise((res, rej) => { client.once("connect", res); client.once("error", rej); client.once("close", () => rej(new Error(`broker non raggiungibile (${BROKER})`))); });
+    await new Promise((res, rej) => { client.once("connect", res); client.once("error", rej); client.once("close", () => rej(new Error(`broker not reachable (${BROKER})`))); });
     // Creare un task può richiedere la build dell'immagine del team.
     const r = await request(client, msg, timeout ?? (msg.op === "create" ? 900_000 : undefined));
     if (!r.ok) throw new Error(r.error);
@@ -428,20 +428,20 @@ async function celerisCommand(...rest) {
   const pct = (n) => (n == null ? "n/d" : `${(n * 100).toFixed(1)}%`);
   if (sub === "status") {
     const s = celeris.status();
-    console.log(`Chiave: ${s.key ? "presente" : "assente (CELERIS_API_KEY in ~/.yano/.env)"}`);
-    console.log(`Progetto: ${s.project ? "abilitato" : "spento (solo il repo di yano, o: yano celeris allow <progetto>)"}`);
-    console.log(`Modalità: ${s.shadow ? "ombra (decide il motore, Celeris registra)" : "vivo"}`);
+    console.log(`Key: ${s.key ? "present" : "missing (CELERIS_API_KEY in ~/.yano/.env)"}`);
+    console.log(`Project: ${s.project ? "enabled" : "off (only the yano repo, or: yano celeris allow <project>)"}`);
+    console.log(`Mode: ${s.shadow ? "shadow (the engine decides, Celeris records)" : "live"}`);
     for (const [use, u] of Object.entries(s.uses)) console.log(`  ${use.padEnd(8)} ${u.enabled ? "acceso" : "spento "} soglia ${u.threshold}`);
-    console.log(`Oggi: ${s.today.calls} chiamate, ${s.today.inputTokens} token, ${s.today.usd.toFixed(6)} USD (tetto ${s.caps.callsPerDay} chiamate / ${s.caps.inputTokensPerDay} token / ${s.caps.usdPerDay} USD)`);
-    if (s.fallbacks.length) console.log(`Ultimi ripieghi: ${s.fallbacks.map((f) => `${f.use}:${f.fallback}`).join(", ")}`);
+    console.log(`Today: ${s.today.calls} calls, ${s.today.inputTokens} tokens, ${s.today.usd.toFixed(6)} USD (cap ${s.caps.callsPerDay} calls / ${s.caps.inputTokensPerDay} tokens / ${s.caps.usdPerDay} USD)`);
+    if (s.fallbacks.length) console.log(`Latest fallbacks: ${s.fallbacks.map((f) => `${f.use}:${f.fallback}`).join(", ")}`);
     return;
   }
   if (sub === "report") {
     const rep = celeris.report(days === undefined ? {} : { days: Number(days) || 30 });
-    console.log(`Ultimi ${rep.days} giorni · ${rep.price.usdPerMillionInputTokens} USD/M in ingresso (${rep.price.source})`);
+    console.log(`Last ${rep.days} days · ${rep.price.usdPerMillionInputTokens} USD/M input (${rep.price.source})`);
     for (const [use, u] of Object.entries(rep.uses)) {
       const score = u.precision != null ? `precisione ${pct(u.precision)} richiamo ${pct(u.recall)}` : `accuratezza ${pct(u.accuracy)}`;
-      console.log(`${use.padEnd(8)} casi ${u.cases} · ${score} · Brier ${u.brier == null ? "n/d" : u.brier.toFixed(3)} · ECE ${u.ece == null ? "n/d" : u.ece.toFixed(3)} · p50 ${u.p50 ?? "n/d"} ms · p95 ${u.p95 ?? "n/d"} ms · ${u.inputTokens} token · ${u.costUsd.toFixed(6)} USD · risparmio netto ${u.savingsUsd.toFixed(6)} USD · costo errore ${u.errorCostUsd == null ? "n/d" : `${u.errorCostUsd.toFixed(6)} USD`} · ${u.gate.pass ? "sopra soglia" : "sotto soglia"}${u.gate.pass ? "" : ` (${u.gate.reasons.join("; ")})`}`);
+      console.log(`${use.padEnd(8)} cases ${u.cases} · ${score} · Brier ${u.brier == null ? "n/a" : u.brier.toFixed(3)} · ECE ${u.ece == null ? "n/a" : u.ece.toFixed(3)} · p50 ${u.p50 ?? "n/a"} ms · p95 ${u.p95 ?? "n/a"} ms · ${u.inputTokens} tokens · ${u.costUsd.toFixed(6)} USD · net saving ${u.savingsUsd.toFixed(6)} USD · error cost ${u.errorCostUsd == null ? "n/a" : `${u.errorCostUsd.toFixed(6)} USD`} · ${u.gate.pass ? "above threshold" : "below threshold"}${u.gate.pass ? "" : ` (${u.gate.reasons.join("; ")})`}`);
     }
     console.log(`Nota prezzo: ${rep.price.note}`);
     return;
@@ -453,7 +453,7 @@ async function celerisCommand(...rest) {
       console.log(`${arg} resta spento: ${r.reasons.join("; ")}`);
       return;
     }
-    console.log(`${arg}: acceso${r.forced ? " (forzato sotto soglia, scritto nel registro)" : ""}`);
+    console.log(`${arg}: on${r.forced ? " (forced below threshold, recorded in the log)" : ""}`);
     return;
   }
   if (sub === "off") {
@@ -462,41 +462,41 @@ async function celerisCommand(...rest) {
     return;
   }
   if (sub === "allow") {
-    if (!arg) throw new Error("uso: yano celeris allow <progetto>");
+    if (!arg) throw new Error("usage: yano celeris allow <project>");
     celeris.allow(path.resolve(arg));
-    console.log(`${path.resolve(arg)}: abilitato per Celeris`);
+    console.log(`${path.resolve(arg)}: enabled for Celeris`);
     return;
   }
   if (sub === "eval") {
-    if (!arg) throw new Error("uso: yano celeris eval <uso> <campioni.jsonl>");
+    if (!arg) throw new Error("usage: yano celeris eval <use> <samples.jsonl>");
     const file = samplesFile;
-    if (!file) throw new Error("uso: yano celeris eval <uso> <campioni.jsonl>");
+    if (!file) throw new Error("usage: yano celeris eval <use> <samples.jsonl>");
     const samples = fs.readFileSync(path.resolve(file), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    if (!samples.length || samples.some((s) => typeof s.state !== "string" || s.label === undefined)) throw new Error("ogni riga deve avere state (testo) e label (etichetta vera)");
+    if (!samples.length || samples.some((s) => typeof s.state !== "string" || s.label === undefined)) throw new Error("every line needs state (text) and label (true label)");
     const results = await celeris.evaluate(arg, samples, { project: process.cwd() });
     const rep = celeris.report().uses[arg];
     const scored = rep.precision != null ? `precisione ${pct(rep.precision)} richiamo ${pct(rep.recall)}` : `accuratezza ${pct(rep.accuracy)}`;
-    console.log(`valutati ${results.length} campioni per ${arg}: ${results.filter((r) => r.fallback === null).length} decisioni, ${results.filter((r) => r.fallback).length} ripieghi`);
+    console.log(`evaluated ${results.length} samples for ${arg}: ${results.filter((r) => r.fallback === null).length} decisions, ${results.filter((r) => r.fallback).length} fallbacks`);
     console.log(`${arg}: casi ${rep.cases} · ${scored} · ${rep.gate.pass ? "sopra soglia" : `sotto soglia (${rep.gate.reasons.join("; ")})`}`);
     return;
   }
   if (sub === "clear") {
-    console.log(`registro del giorno azzerato (${celeris.clear()} righe di altri giorni restano)`);
+    console.log(`today's log cleared (${celeris.clear()} lines of other days stay)`);
     return;
   }
-  throw new Error("uso: yano celeris [status|report [--giorni N]|on <uso> [--force]|off <uso>|allow <progetto>|eval <uso> <campioni.jsonl>|clear]");
+  throw new Error("usage: yano celeris [status|report [--giorni N]|on <use> [--force]|off <use>|allow <project>|eval <use> <samples.jsonl>|clear]");
 }
 
 // L'aggiornamento del motore: cosa è in sospeso e come riprovare (contratto v14, D4).
 async function updateCommand(...rest) {
   const [action = "status"] = rest;
-  if (!enginePid()) throw new Error("il motore non è attivo (yano up)");
+  if (!enginePid()) throw new Error("the engine is not running (yano up)");
   if (action === "retry") {
     const r = await engine({ op: "selfUpdate", action: "retry" }, { print: false });
-    console.log(`aggiornamento riprogrammato: fase ${r.phase} — la coda riparte da sola quando la suite passa`);
+    console.log(`update rescheduled: phase ${r.phase} — the queue restarts by itself when the test suite passes`);
     return;
   }
-  if (action !== "status") throw new Error("uso: yano update [status|retry]");
+  if (action !== "status") throw new Error("usage: yano update [status|retry]");
   // I tre servizi, col commit che eseguono: un gestore segreti vecchio si vede qui (contratto v24, F).
   const services = async () => {
     console.log("servizi:");
@@ -505,20 +505,20 @@ async function updateCommand(...rest) {
   const s = await engine({ op: "selfUpdate", action: "status" }, { print: false });
   const sha = (v) => String(v ?? "").slice(0, 7);
   if (s.phase === "idle") {
-    console.log(`nessun aggiornamento in sospeso (HEAD ${sha(s.head)})`);
-    if (s.lastGood) console.log(`ultima versione buona: ${sha(s.lastGood.commit)} (${s.lastGood.at})`);
+    console.log(`no pending update (HEAD ${sha(s.head)})`);
+    if (s.lastGood) console.log(`last good version: ${sha(s.lastGood.commit)} (${s.lastGood.at})`);
     await services();
     return;
   }
   console.log(`aggiornamento di yano: ${s.phase}${s.reason ? ` — ${s.reason}` : ""}`);
-  if (s.taskId) console.log(`task che l'ha innescato: ${s.taskId}`);
+  if (s.taskId) console.log(`task that triggered it: ${s.taskId}`);
   if (s.commit) console.log(`commit da attivare: ${sha(s.commit)}${s.from ? ` (da ${sha(s.from)})` : ""}`);
-  if (s.files?.length) console.log(`file che cambiano il motore: ${s.files.join(", ")}`);
-  if (s.images) console.log("immagini dei team da ricostruire: sì");
+  if (s.files?.length) console.log(`files that change the engine: ${s.files.join(", ")}`);
+  if (s.images) console.log("team images to rebuild: yes");
   console.log(`tentativi di rollback: ${s.attempts}`);
-  if (s.lastGood) console.log(`ultima versione buona: ${sha(s.lastGood.commit)} (${s.lastGood.at})`);
+  if (s.lastGood) console.log(`last good version: ${sha(s.lastGood.commit)} (${s.lastGood.at})`);
   console.log(`HEAD attuale di ${s.root}: ${sha(s.head)}`);
-  if (s.phase === "tests_failed" || s.phase === "broken") console.log("per riprovare dopo aver corretto: yano update retry");
+  if (s.phase === "tests_failed" || s.phase === "broken") console.log("to retry after fixing: yano update retry");
   await services();
 }
 
@@ -529,11 +529,11 @@ async function whatsappCommand(...args) {
   // con la riga di USAGE). `splitArgs` conserva i trattini: le chiavi sono `--phone`, `--by`, …
   const { values: flags, positional: rest } = splitArgs(more, SPECS.whatsapp);
   const need = (value, usage) => {
-    if (value === undefined || value === true || value === "") throw new Error(`uso: ${usage}`);
+    if (value === undefined || value === true || value === "") throw new Error(`usage: ${usage}`);
     return value;
   };
   if (action === "setup") {
-    const project = need(rest[0], "yano whatsapp setup <progetto> --channel evolution|cloud --secret <nome> [--base-url url]");
+    const project = need(rest[0], "yano whatsapp setup <project> --channel evolution|cloud --secret <name> [--base-url url]");
     const r = await whatsapp.setup(project, {
       channel: flags["--channel"], secret: flags["--secret"], baseUrl: flags["--base-url"], instance: flags["--instance"],
       phoneNumberId: flags["--phone-number-id"], interval: flags["--interval"], cap: flags["--cap"],
@@ -542,13 +542,13 @@ async function whatsappCommand(...args) {
   }
   if (action === "status") {
     const lines = whatsapp.status(rest[0]);
-    if (!lines.length) return console.log("WhatsApp non configurato (yano whatsapp setup <progetto> --channel evolution --secret <nome>)");
+    if (!lines.length) return console.log("WhatsApp not configured (yano whatsapp setup <project> --channel evolution --secret <name>)");
     for (const line of lines) console.log(line);
     return;
   }
   if (action === "list") {
     const lines = whatsapp.list(rest[0], { all: !!flags["--all"] });
-    if (!lines.length) return console.log("la coda WhatsApp è vuota");
+    if (!lines.length) return console.log("the WhatsApp queue is empty");
     for (const line of lines) console.log(line);
     return;
   }
@@ -575,7 +575,7 @@ async function whatsappCommand(...args) {
     const project = need(rest[0], 'yano whatsapp approve <progetto> <id|--all> --by "<chi>" [--code 123456]');
     const target = flags["--all"] ? "--all" : need(rest[1], 'yano whatsapp approve <progetto> <id|--all> --by "<chi>" [--code 123456]');
     // Il codice parte SOLO su Telegram: la consegna è `notify.send`, mai stdout, log o audit.
-    const r = await whatsapp.approve(project, target, { by: need(flags["--by"], 'serve --by "<chi>"'), code: flags["--code"] }, { deliver: notify.send });
+    const r = await whatsapp.approve(project, target, { by: need(flags["--by"], '--by "<who>" is required'), code: flags["--code"] }, { deliver: notify.send });
     return console.log(r.line);
   }
   if (action === "cancel") {
@@ -587,7 +587,7 @@ async function whatsappCommand(...args) {
     const project = need(rest[0], "yano whatsapp off <progetto>");
     return console.log(whatsapp.off(project).line);
   }
-  throw new Error("uso: yano whatsapp setup|status|list|consent|optout|send|approve|cancel|off");
+  throw new Error("usage: yano whatsapp setup|status|list|consent|optout|send|approve|cancel|off");
 }
 
 async function chatCommand(...rest) {
@@ -604,15 +604,15 @@ async function queueCommand(...rest) {
   const [action = "list", ...more] = rest.filter((a) => a !== "--all");
   if (action === "list") {
     const { max, items, update, blocked } = await engine({ op: "queue", action: "list" }, { print: false });
-    console.log(`massimo ${max} task alla volta`);
+    console.log(`at most ${max} tasks at a time`);
     // Un aggiornamento in sospeso ferma la coda: la riga dice perché e cosa fare (v14, D2).
     if (update) console.log(`aggiornamento di yano: ${update.phase}${update.reason ? ` — ${update.reason}` : ""} (yano update)`);
     // Coda ferma per un guasto d'ambiente: il motivo intero, multi-riga, e cosa succede (v27, E).
     if (blocked) {
-      console.log(`coda ferma: ${blocked.reason}`);
-      console.log("le voci restano in attesa; si riprova da sola quando il controllo torna ok");
+      console.log(`queue stopped: ${blocked.reason}`);
+      console.log("entries stay waiting; the queue retries by itself when the check passes");
     }
-    if (!items.length) return console.log("la coda è vuota");
+    if (!items.length) return console.log("the queue is empty");
     // Le concluse di solito non interessano: si nascondono e la riga finale dice quante sono e come vederle.
     const { lines, concluded } = queueFile.listing(items, { all });
     for (const line of lines) console.log(line);
@@ -622,34 +622,34 @@ async function queueCommand(...rest) {
   if (action === "add") {
     const { project, title, brief, team, playbook, after, needsUser, parallel, design: choice, development, replaces } = parseQueueAdd(more);
     const { item } = await engine({ op: "queue", action: "add", project: project === "-" ? "-" : path.resolve(project), title, description: brief, team, playbook, after, needsUser, parallel, ...(choice ? { design: choice } : {}), ...(development ? { development } : {}), ...(replaces ? { replaces } : {}) }, { print: false });
-    console.log(`${item.id}: in coda (${item.status})`);
+    console.log(`${item.id}: queued (${item.status})`);
     return;
   }
   if (action === "remove") {
-    if (!more[0]) throw new Error("uso: yano queue remove <id>");
+    if (!more[0]) throw new Error("usage: yano queue remove <id>");
     const { removed } = await engine({ op: "queue", action: "remove", id: more[0] }, { print: false });
-    console.log(`${removed}: tolta dalla coda`);
+    console.log(`${removed}: removed from the queue`);
     return;
   }
   if (action === "after") {
-    if (!more[0] || !more[1]) throw new Error("uso: yano queue after <id> <qN,qN | ->");
+    if (!more[0] || !more[1]) throw new Error("usage: yano queue after <id> <qN,qN | ->");
     const after = more[1] === "-" ? [] : more[1].split(",").map((s) => s.trim()).filter(Boolean);
     const { item } = await engine({ op: "queue", action: "after", id: more[0], after }, { print: false });
-    console.log(`${item.id}: dopo ${item.after.join(", ") || "niente"} (${item.status})`);
+    console.log(`${item.id}: after ${item.after.join(", ") || "nothing"} (${item.status})`);
     return;
   }
   if (action === "start") {
-    if (!more[0]) throw new Error("uso: yano queue start <id>");
+    if (!more[0]) throw new Error("usage: yano queue start <id>");
     const { item } = await engine({ op: "queue", action: "start", id: more[0] }, { print: false });
     console.log(`${item.id}: rilasciata (${item.status})`);
     return;
   }
   if (action === "max") {
     const { max } = await engine({ op: "queue", action: "max", ...(more[0] === undefined ? {} : { value: more[0] }) }, { print: false });
-    console.log(`massimo ${max} task alla volta`);
+    console.log(`at most ${max} tasks at a time`);
     return;
   }
-  throw new Error("uso: yano queue [list] | add | remove <id> | start <id> | max [n]");
+  throw new Error("usage: yano queue [list] | add | remove <id> | start <id> | max [n]");
 }
 
 // t151: grant/answer passano dal motore (MQTT request); broker assente = errore su stderr, exit 1.
@@ -683,7 +683,7 @@ async function limitsCommand(...rest) {
     const { field, value } = parsed;
     limitsShow();
     if (PARALLEL_FIELDS.includes(field) || field === "overlapPolicy") {
-      if (field !== "overlapPolicy" && !Number.isSafeInteger(value)) throw new Error(`valore non valido per ${field}: serve un intero tra ${PARALLEL_RANGES[field][0]} e ${PARALLEL_RANGES[field][1]}`);
+      if (field !== "overlapPolicy" && !Number.isSafeInteger(value)) throw new Error(`invalid value for ${field}: an integer between ${PARALLEL_RANGES[field][0]} and ${PARALLEL_RANGES[field][1]} is required`);
       setParallelLimit(field, value);
       console.log(json ? JSON.stringify({ field, value: limitsShow().parallel[field].value }, null, 2) : `${field}: ${limitsShow().parallel[field].value}`);
       return;
@@ -700,7 +700,7 @@ async function limitsCommand(...rest) {
   if (action === "grant") {
     const { taskId, field, level, role, to, amount, why, closeTask } = parsed;
     const data = await daemonCall("limitsGrant", { taskId, ...(role !== undefined ? { role } : {}), level, field, ...(to !== undefined ? { to } : {}), ...(amount !== undefined ? { amount } : {}), why, closeTask: closeTask === true });
-    if (typeof data !== "object" || !data || !Object.keys(data).length) throw new Error("risposta vuota dal motore per limitsGrant: nessuna conferma");
+    if (typeof data !== "object" || !data || !Object.keys(data).length) throw new Error("empty answer from the engine for limitsGrant: no confirmation");
     console.log(JSON.stringify(data, null, 2));
     return;
   }
@@ -717,7 +717,7 @@ async function limitsCommand(...rest) {
       if (closeTask) payload.closeTask = true;
     }
     const data = await daemonCall("limitsAnswer", payload);
-    if (typeof data !== "object" || !data || !Object.keys(data).length) throw new Error("risposta vuota dal motore per limitsAnswer: nessuna conferma");
+    if (typeof data !== "object" || !data || !Object.keys(data).length) throw new Error("empty answer from the engine for limitsAnswer: no confirmation");
     console.log(JSON.stringify(data, null, 2));
     return;
   }
@@ -733,10 +733,10 @@ async function analystCommand(...rest) {
     const next = analyst.nextAt(cfg);
     const spend = analyst.spendOf(cfg);
     console.log(`analista: ${cfg.enabled ? "acceso" : "spento"}, alle ${cfg.at}${next ? ` — prossima: ${Date.parse(next) <= Date.now() ? "adesso" : when(next)}` : ""}`);
-    console.log(`spesa di oggi: ${spend.input + spend.output} token (${spend.input} in / ${spend.output} out), tetto ${cfg.caps.tokensPerDay}`);
-    console.log(`ultima analisi: ${cfg.lastRun ? when(cfg.lastRun) : "mai"}${cfg.lastDay ? ` (giorno ${cfg.lastDay})` : ""}`);
+    console.log(`today's spending: ${spend.input + spend.output} tokens (${spend.input} in / ${spend.output} out), cap ${cfg.caps.tokensPerDay}`);
+    console.log(`last analysis: ${cfg.lastRun ? when(cfg.lastRun) : "never"}${cfg.lastDay ? ` (day ${cfg.lastDay})` : ""}`);
     const open = analyst.loadProposals().items.filter((i) => ["hypothesis", "running", "proposed", "accepted", "postponed"].includes(i.status));
-    console.log(open.length ? open.map((i) => `  ${i.id}  ${i.status.padEnd(10)} ${i.title}`).join("\n") : "  nessuna proposta aperta");
+    console.log(open.length ? open.map((i) => `  ${i.id}  ${i.status.padEnd(10)} ${i.title}`).join("\n") : "  no open proposal");
     return;
   }
   if (action === "stats") {
@@ -747,31 +747,31 @@ async function analystCommand(...rest) {
   if (action === "proposals") {
     const items = analyst.loadProposals().items;
     console.log(items.length
-      ? items.map((i) => `${i.id}  ${i.status.padEnd(10)} ${i.title}${i.numbers ? `  (token ${i.numbers.delta?.value ?? 0}%)` : ""}${i.needsApproval?.length ? `  — serve il tuo ok: ${i.needsApproval.join(", ")}` : ""}`).join("\n")
-      : "nessuna proposta");
+      ? items.map((i) => `${i.id}  ${i.status.padEnd(10)} ${i.title}${i.numbers ? `  (tokens ${i.numbers.delta?.value ?? 0}%)` : ""}${i.needsApproval?.length ? `  — needs your ok: ${i.needsApproval.join(", ")}` : ""}`).join("\n")
+      : "no proposal");
     return;
   }
   if (action === "report") {
     const day = more[0] ?? analyst.dayBefore();
     const file = analyst.reportFile(day);
-    if (!fs.existsSync(file)) throw new Error(`nessun rapporto per ${day}`);
+    if (!fs.existsSync(file)) throw new Error(`no report for ${day}`);
     console.log(fs.readFileSync(file, "utf8"));
     return;
   }
   if (action === "web" && !more.length) {
     const web = analyst.loadConfig().web ?? {};
-    return console.log(Object.keys(web).length ? Object.entries(web).map(([n, d]) => `${n}  ${d?.url ?? ""}`).join("\n") : "nessuna ricerca web (yano analyst web <nome> <url>)");
+    return console.log(Object.keys(web).length ? Object.entries(web).map(([n, d]) => `${n}  ${d?.url ?? ""}`).join("\n") : "no web search configured (yano analyst web <name> <url>)");
   }
   // Le azioni che scrivono passano dal motore: senza motore l'errore è chiaro (contratto v20, D).
-  if (!enginePid()) throw new Error("il motore non è attivo (yano up)");
+  if (!enginePid()) throw new Error("the engine is not running (yano up)");
   if (action === "run") {
     const r = await engine({ op: "analyst", action: "run" }, { print: false });
-    if (!r.ran) return console.log(`analisi non eseguita: ${r.reason ?? "niente da fare"}`);
-    console.log(`analisi del ${r.day}: ${r.proposals.length} proposte, ${r.news} novità, ${r.sent ? "messaggio inviato" : "silenzio"} (costo ${r.cost.input} in / ${r.cost.output} out)`);
+    if (!r.ran) return console.log(`analysis not run: ${r.reason ?? "nothing to do"}`);
+    console.log(`analysis of ${r.day}: ${r.proposals.length} proposals, ${r.news} news, ${r.sent ? "message sent" : "nothing sent"} (cost ${r.cost.input} in / ${r.cost.output} out)`);
     return;
   }
   if (["accept", "reject", "postpone"].includes(action)) {
-    if (!more[0]) throw new Error(`uso: yano analyst ${action} p<n> [nota]`);
+    if (!more[0]) throw new Error(`usage: yano analyst ${action} p<n> [note]`);
     const r = await engine({ op: "analyst", action: "answer", id: more[0], verdict: action, note: more.slice(1).join(" ") }, { print: false });
     console.log(analyst.answerText(r));
     return;
@@ -795,20 +795,20 @@ async function analystCommand(...rest) {
     const def = more[0] && more[1] ? { url: more[1] } : undefined;
     const r = await engine({ op: "analyst", action: "web", name: more[0], ...(more[0] === "off" ? {} : { def }) }, { print: false });
     const names = Object.keys(r.web ?? {});
-    console.log(names.length ? names.map((n) => `${n}  ${r.web[n]?.url ?? ""}`).join("\n") : "nessuna ricerca web (yano analyst web <nome> <url>)");
+    console.log(names.length ? names.map((n) => `${n}  ${r.web[n]?.url ?? ""}`).join("\n") : "no web search configured (yano analyst web <name> <url>)");
     return;
   }
-  throw new Error("uso: yano analyst [status] | run | stats [--date AAAA-MM-GG] | proposals | accept|reject|postpone p<n> | at \"HH:MM\" | on | off | budget [n] | web [nome url|off] | report [AAAA-MM-GG]");
+  throw new Error("usage: yano analyst [status] | run | stats [--date YYYY-MM-DD] | proposals | accept|reject|postpone p<n> | at \"HH:MM\" | on | off | budget [n] | web [name url|off] | report [YYYY-MM-DD]");
 }
 
 function cli(sub, team = "dev", role, command, note) {
   if (sub === "add") {
     const t = loadTeam(team);
-    if (!t.agents[role]) throw new Error(`ruolo sconosciuto: ${role}`);
-    if (!command || !note) throw new Error("uso: yano cli add <team> <ruolo> <comando> \"a cosa serve\"");
+    if (!t.agents[role]) throw new Error(`unknown role: ${role}`);
+    if (!command || !note) throw new Error("usage: yano cli add <team> <role> <command> \"what it is for\"");
     (t.agents[role].cli ??= {})[command] = note;
     writeJson(path.join(teamDir(team), "team.json"), t);
-    console.log(`${command} aggiunta a ${team}/${role}${has(command) ? "" : " (attenzione: non è installata)"}. Vale per i nuovi task.`);
+    console.log(`${command} added to ${team}/${role}${has(command) ? "" : " (warning: it is not installed)"}. Applies to new tasks.`);
   } else for (const [r, a] of Object.entries(loadTeam(team).agents)) console.log(`${r}: ${Object.keys(a.cli ?? {}).join(", ")}`);
 }
 
@@ -816,26 +816,26 @@ function cli(sub, team = "dev", role, command, note) {
 async function modelCommand(sub, ...rest) {
   if (sub === "set") {
     const message = await setModel(rest, { listModels: health.listModels, probeModel: health.probeModel });
-    console.log(`${message}. Vale per i nuovi task.`);
-    if (rest[0] === "orchestrator") console.log("l'orchestratore rilegge il livello all'avvio: yano down e up.");
+    console.log(`${message}. Applies to new tasks.`);
+    if (rest[0] === "orchestrator") console.log("the orchestrator reads its level at start: yano down and up.");
     return;
   }
   // I modelli dei controlli di un task già esistente (v38): il cambio globale non li tocca.
   if (sub === "task") {
     const { taskId, role, control, model } = parseModelTask(rest);
     const r = await engine({ op: "modelTask", taskId, ...(control !== undefined ? { model: control } : role ? { role, model } : {}) });
-    if (r.changed?.length) console.log(`cambiati: ${r.changed.join(", ")} (solo questo task)`);
+    if (r.changed?.length) console.log(`changed: ${r.changed.join(", ")} (this task only)`);
     console.log(`task ${r.taskId} (${r.state}): chi ha lavorato ${r.authors.map((a) => `${a.model} [${a.steps.join(", ")}]`).join("; ") || "(nessuno)"}`);
     for (const c of r.controls) console.log(`  ${c.role.padEnd(12)}${c.kind.padEnd(7)}${c.model ?? "(nessuno)"}  controlla ${c.checks.join(", ") || "(niente)"}${c.conflicts.length ? `  CONFLITTO: ${c.conflicts.join(", ")}` : ""}`);
-    console.log(`indipendente: ${r.independent ? "sì" : "no"}`);
-    console.log(`candidati: ${r.candidates.map((c) => `${c.model} (${c.per.join(", ")})`).join("; ") || "(nessuno)"}`);
+    console.log(`independent: ${r.independent ? "yes" : "no"}`);
+    console.log(`candidates: ${r.candidates.map((c) => `${c.model} (${c.per.join(", ")})`).join("; ") || "(none)"}`);
     if (r.restart?.length) console.log(`al prossimo dispatch: ${r.restart.map((x) => `${x.role} su ${x.step}`).join(", ")} — poi yano retry ${r.taskId}`);
     return;
   }
   const levels = loadLevels();
-  console.log(`livelli: ${fs.existsSync(levelsFile) ? levelsFile : "valori di partenza, nessun file"}`);
+  console.log(`levels: ${fs.existsSync(levelsFile) ? levelsFile : "built-in defaults, no file"}`);
   const active = readActive();
-  if (active && active.base === levelsHash()) console.log(`  FALLBACK ATTIVO dal ${active.since}: ${active.swaps.map((x) => `${x.level} ${x.from} → ${x.to}`).join("; ")} (si torna da solo quando i modelli rispondono)`);
+  if (active && active.base === levelsHash()) console.log(`  FALLBACK ACTIVE since ${active.since}: ${active.swaps.map((x) => `${x.level} ${x.from} → ${x.to}`).join("; ")} (it goes back by itself when the models answer)`);
   console.log(`  ${"orchestrator".padEnd(13)}${levels.orchestrator}`);
   console.log(`  ${"manager".padEnd(13)}${levels.manager}`);
   console.log(`  ${"workers".padEnd(13)}${levels.workers[0] ?? "-"} (controllori), ${levels.workers.slice(1).join(", ") || "-"} (autori)`);
@@ -875,7 +875,7 @@ async function askVariables(name) {
     const secret = v.secret ?? /KEY|TOKEN|SECRET|PASS|PWD/.test(v.name);
     const answer = await ask(`    ${v.name}${v.required ? " (necessaria)" : ""}${v.description ? ` — ${v.description}` : ""}${v.example ? ` es. ${v.example}` : ""}: `, { secret });
     if (answer) env.set(v.name, answer);
-    else if (v.required) console.log(`    manca ${v.name}: yano env set ${v.name}`);
+    else if (v.required) console.log(`    missing ${v.name}: yano env set ${v.name}`);
   }
 }
 
@@ -887,11 +887,11 @@ async function teamCommand(sub, ...rest) {
     return;
   }
   if (sub === "pack") {
-    if (!rest[0]) throw new Error("uso: yano team pack <cartella> [file]");
+    if (!rest[0]) throw new Error("usage: yano team pack <folder> [file]");
     console.log(`creato: ${packFile.pack(rest[0], rest[1])}`);
   } else if (sub === "list") {
     const source = rest[0] ?? lastSource;
-    if (!source) throw new Error("uso: yano team list <cartella o pacchetto>");
+    if (!source) throw new Error("usage: yano team list <folder or package>");
     const have = new Set(listTeams().map((t) => t.origin?.pack ?? t.name));
     for (const p of teams.readSource(source)) console.log(`${have.has(p.name) ? "✓" : " "} ${p.name.padEnd(32)} ${p.kind === "yano-agent" ? " 1 agente" : `${String(p.agents).padStart(2)} agenti`}  ${p.description.slice(0, 90)}`);
     writeJson(sourcesFile, { last: path.resolve(source) });
@@ -915,12 +915,12 @@ async function teamCommand(sub, ...rest) {
       else names.push(rest[i]);
     }
     const source = names[0] && fs.existsSync(names[0]) ? names.shift() : lastSource;
-    if (!source) throw new Error("uso: yano team import <sorgente> [nome…] [--all]");
-    if (into && outside) throw new Error("--into e --outside si escludono: --into aggiunge un agente a un team, --outside installa un team fuori dalla repo");
+    if (!source) throw new Error("usage: yano team import <source> [name…] [--all]");
+    if (into && outside) throw new Error("--into and --outside are exclusive: --into adds an agent to a team, --outside installs a team outside the repo");
     const found = teams.readSource(source);
     writeJson(sourcesFile, { last: path.resolve(source) });
     if (found.length === 1 && found[0].kind === "yano-agent") {
-      if (outside) throw new Error("per un agente serve --into <team>");
+      if (outside) throw new Error("an agent needs --into <team>");
       const pkg = readJson(found[0].dir);
       // Prima si valida e si mostra cosa porterebbe nel team: MCP, pacchetti, variabili, estensioni.
       const plan = teams.importAgent(pkg, { into, check: true });
@@ -931,41 +931,41 @@ async function teamCommand(sub, ...rest) {
       }
       if (!yes) {
         if (!process.stdin.isTTY) throw new Error("conferma necessaria: aggiungi --yes");
-        if (!/^s/i.test(await ask("Installo? [s/N] "))) throw new Error("annullato");
+        if (!/^[ys]/i.test(await ask("Install it? [y/N] "))) throw new Error("cancelled");
       }
       const r = teams.importAgent(pkg, { into });
-      console.log(`aggiunto ${r.role} a ${into} (${r.files.length} file)`);
+      console.log(`added ${r.role} to ${into} (${r.files.length} files)`);
       for (const v of r.variables) console.log(`    nuova variabile: yano env set ${v}`);
       await askVariables(into);
       if (build) {
         try {
           await box.buildImage(into);
         } catch (err) {
-          console.log(`    ${err.message} (riprova con: yano build ${into})`);
+          console.log(`    ${err.message} (retry with: yano build ${into})`);
           process.exitCode = 1;
         }
       }
       return;
     }
-    if (into) throw new Error("--into vale per un agente: per un team usa yano team import <file>");
+    if (into) throw new Error("--into is for an agent: for a team use yano team import <file>");
     if (check) {
-      for (const p of found) console.log(`piano: team ${p.name} (${p.agents} agenti) (niente scritto)`);
+      for (const p of found) console.log(`plan: team ${p.name} (${p.agents} agents) (nothing written)`);
       return;
     }
     let wanted = found;
     if (names.length) {
       wanted = names.map((n) => {
         const p = found.find((x) => x.name === n) ?? (found.filter((x) => x.name.endsWith(`-${n}`)).length === 1 ? found.find((x) => x.name.endsWith(`-${n}`)) : undefined);
-        if (!p) throw new Error(`in ${source} non c'è "${n}" (yano team list)`);
+        if (!p) throw new Error(`"${n}" is not in ${source} (yano team list)`);
         return p;
       });
-    } else if (!all && found.length > 1) throw new Error(`la sorgente ha ${found.length} team: indica quali, oppure --all (yano team list)`);
-    if (as && wanted.length > 1) throw new Error("--as vale per un team solo");
+    } else if (!all && found.length > 1) throw new Error(`the source has ${found.length} teams: say which ones, or --all (yano team list)`);
+    if (as && wanted.length > 1) throw new Error("--as works for a single team only");
     const have = new Set(listTeams().map((t) => t.name));
     const hadBoxes = box.boxTeams().length > 0;
     for (const p of wanted) {
       if (all && have.has(p.name)) {
-        console.log(`${p.name}: già installato`);
+        console.log(`${p.name}: already installed`);
         continue;
       }
       try {
@@ -973,7 +973,7 @@ async function teamCommand(sub, ...rest) {
         if (p.kind === "yano-file" && !yes) {
           console.log(teams.describe(p));
           if (!process.stdin.isTTY) throw new Error("conferma necessaria: aggiungi --yes");
-          if (!/^s/i.test(await ask("Installo? [s/N] "))) throw new Error("annullato");
+          if (!/^[ys]/i.test(await ask("Install it? [y/N] "))) throw new Error("cancelled");
         }
         const r = teams.importTeam(p, { as, outside });
         console.log(`${r.name}: importato (${r.agents.length} agenti, ${r.playbooks.length} playbook)`);
@@ -983,37 +983,37 @@ async function teamCommand(sub, ...rest) {
           try {
             await box.buildImage(r.name);
           } catch (err) {
-            console.log(`    ${err.message} (riprova con: yano build ${r.name})`);
+            console.log(`    ${err.message} (retry with: yano build ${r.name})`);
             process.exitCode = 1;
           }
         }
       } catch (err) {
         if (wanted.length === 1) throw err;
-        console.log(`${p.name}: non importato: ${err.message}`);
+        console.log(`${p.name}: not imported: ${err.message}`);
         process.exitCode = 1;
       }
     }
     if (!hadBoxes && enginePid()) console.log("Riavvia yano (yano down e up).");
-    else console.log("Il container di un team importato si accende al suo primo task.");
+    else console.log("The container of an imported team starts with its first task.");
   } else if (sub === "diff") {
     const r = teams.diffTeam(rest[0]);
-    console.log(`${rest[0]}: importato il ${r.importedAt.slice(0, 10)} da ${r.source}${r.available ? "" : " (non più disponibile)"}`);
+    console.log(`${rest[0]}: imported on ${r.importedAt.slice(0, 10)} from ${r.source}${r.available ? "" : " (no longer available)"}`);
     for (const c of r.changes) console.log(`  ${c.change.padEnd(9)} ${c.file}`);
-    if (!r.changes.length) console.log("  nessuna differenza");
+    if (!r.changes.length) console.log("  no difference");
     else console.log("  tuo = modificato da te; origine = cambiato nella sorgente (yano team update); entrambi = da guardare");
   } else if (sub === "update") {
-    if (rest.length < 2) throw new Error("uso: yano team update <team> <file…> (i nomi li mostra yano team diff)");
+    if (rest.length < 2) throw new Error("usage: yano team update <team> <file…> (yano team diff shows the names)");
     teams.updateTeam(rest[0], rest.slice(1));
-    console.log(`${rest[0]}: aggiornati ${rest.slice(1).join(", ")}. Vale per i nuovi task.`);
+    console.log(`${rest[0]}: updated ${rest.slice(1).join(", ")}. Applies to new tasks.`);
   } else if (sub === "enable") {
-    if (!rest[1]) throw new Error("uso: yano team enable <team> <mcp>");
-    console.log(`${rest[1]} acceso per: ${teams.enableMcp(rest[0], rest[1], env.envFor).join(", ")}`);
+    if (!rest[1]) throw new Error("usage: yano team enable <team> <mcp>");
+    console.log(`${rest[1]} enabled for: ${teams.enableMcp(rest[0], rest[1], env.envFor).join(", ")}`);
   } else if (sub === "rm") {
     const was = existsTeam(rest[0]) ? teamDir(rest[0]) : "";
     teams.removeTeam(rest[0]);
     spawnSync("docker", ["rm", "-f", box.boxName(rest[0])], { stdio: "ignore" });
-    console.log(`team ${rest[0]} eliminato (${was.startsWith(OUTSIDE_TEAMS + path.sep) ? "fuori dalla repo" : "repo"}; i volumi Docker con il suo lavoro restano)`);
-  } else throw new Error("uso: yano team [list|import|diff|update|enable|rm]");
+    console.log(`team ${rest[0]} deleted (${was.startsWith(OUTSIDE_TEAMS + path.sep) ? "outside the repo" : "repo"}; the Docker volumes with its work stay)`);
+  } else throw new Error("usage: yano team [list|import|diff|update|enable|rm]");
 }
 
 // --- App e ambienti (contratto t67): sviluppo, staging, production ---
@@ -1024,7 +1024,7 @@ const parseOpts = (list) => {
     if (a === "--live") out.live = true;
     else if (a === "--no-live") out.live = false;
     else if (["--config", "--label", "--note", "--to", "--without", "--with"].includes(a) && list[i + 1] !== undefined) out[a.slice(2)] = list[++i];
-    else if (a.startsWith("--")) throw new Error(`opzione non valida: ${a}`);
+    else if (a.startsWith("--")) throw new Error(`invalid option: ${a}`);
     else out._.push(a);
   }
   return out;
@@ -1038,7 +1038,7 @@ const checkAppServers = async (config) => {
     const server = config?.[where]?.server;
     if (!server) continue;
     const check = await vault.checkServer(server).catch((e) => ({ ok: false, reason: e.message }));
-    if (!check.ok) throw new Error(`server ${server} (${where}): ${check.reason ?? "yano server check non passa"}`);
+    if (!check.ok) throw new Error(`server ${server} (${where}): ${check.reason ?? "yano server check does not pass"}`);
   }
 };
 
@@ -1046,15 +1046,15 @@ async function appCommand(sub = "list", name, ...rest) {
   const opts = parseOpts(rest);
   const state = appsApi.load();
   if (sub === "list") {
-    if (!Object.keys(state.apps).length) return console.log("nessuna app: yano app add <nome> <progetto> --config <file.json>");
+    if (!Object.keys(state.apps).length) return console.log("no app: yano app add <name> <project> --config <file.json>");
     for (const [n, app] of Object.entries(state.apps)) console.log(`${n}: ${app.project} (staging ${app.staging?.server}, production ${app.production?.server}${app.production?.live ? ", live" : ""})`);
     return;
   }
-  if (sub !== "add" && sub !== "env") throw new Error("uso: yano app list|add|env");
-  if (!name) throw new Error(`uso: yano app ${sub} <nome> …`);
+  if (sub !== "add" && sub !== "env") throw new Error("usage: yano app list|add|env");
+  if (!name) throw new Error(`usage: yano app ${sub} <name> …`);
   if (sub === "add") {
-    if (!opts._[0]) throw new Error("serve il percorso del progetto: yano app add <nome> <progetto> --config <file.json>");
-    if (!opts.config) throw new Error("serve --config <file.json> con la configurazione degli ambienti (vedi docs/api-contract.md §A)");
+    if (!opts._[0]) throw new Error("the project path is required: yano app add <name> <project> --config <file.json>");
+    if (!opts.config) throw new Error("--config <file.json> with the environment configuration is required (see docs/api-contract.md §A)");
     const config = JSON.parse(fs.readFileSync(opts.config, "utf8"));
     config.project = path.resolve(opts._[0]);
     const errors = appsApi.validate(name, config, { servers: appServers(), state });
@@ -1066,7 +1066,7 @@ async function appCommand(sub = "list", name, ...rest) {
     return;
   }
   const app = state.apps[name];
-  if (!app) throw new Error(`app sconosciuta: ${name}`);
+  if (!app) throw new Error(`unknown app: ${name}`);
   if (opts.without || opts.with) {
     const env = String(opts.without ?? opts.with);
     if (env === "development") throw new Error("development cannot be removed: it is the working copy of each task");
@@ -1088,33 +1088,33 @@ async function appCommand(sub = "list", name, ...rest) {
   const errors = appsApi.validate(name, app, { servers: appServers(), state });
   if (errors.length) throw new Error(errors.join("\n"));
   appsApi.save(state);
-  console.log(`app ${name}: production ${opts.live ? `live (${app.production.label ?? "?"})` : "non ancora in linea"}`);
+  console.log(`app ${name}: production ${opts.live ? `live (${app.production.label ?? "?"})` : "not online yet"}`);
 }
 
 async function releaseCommand(sub = "status", taskId, ...rest) {
   if (sub === "status") {
     const state = appsApi.load();
     const names = Object.keys(state.apps);
-    if (!names.length) return console.log("nessuna app: yano app add <nome> <progetto> --config <file.json>");
+    if (!names.length) return console.log("no app: yano app add <name> <project> --config <file.json>");
     console.log(names.map((n) => appsApi.environmentLines(state.apps[n], { ...appsApi.loadRelease(n), app: n }).join("\n")).join("\n\n"));
     return;
   }
   if (sub === "rollback") {
     // Un comando solo: il ripristino lo esegue il broker, la CLI glielo chiede (contratto t67, D).
-    if (!taskId) throw new Error("uso: yano release rollback <app> [--to <backup>]");
+    if (!taskId) throw new Error("usage: yano release rollback <app> [--to <backup>]");
     const opts = parseOpts(rest);
     const out = await vault.call("/v1/release/rollback", { app: taskId, ...(opts.to ? { to: opts.to } : {}) });
-    console.log(`rollback ${taskId}: ${out.from} -> production ${out.commit ?? "nessuna versione (greenfield)"}`);
+    console.log(`rollback ${taskId}: ${out.from} -> production ${out.commit ?? "no version (greenfield)"}`);
     return;
   }
-  if (sub !== "approve" && sub !== "reject") throw new Error(`uso: yano release status | approve <task> | reject <task> --note "…" | rollback <app> [--to <backup>]`);
+  if (sub !== "approve" && sub !== "reject") throw new Error(`usage: yano release status | approve <task> | reject <task> --note "…" | rollback <app> [--to <backup>]`);
   const opts = parseOpts(rest);
-  if (!taskId) throw new Error(`uso: yano release ${sub} <task>${sub === "reject" ? ' --note "…"' : ""}`);
+  if (!taskId) throw new Error(`usage: yano release ${sub} <task>${sub === "reject" ? ' --note "…"' : ""}`);
   await engine({ op: "releaseDecision", taskId, ok: sub === "approve", note: opts.note ?? opts._.join(" "), by: `${env.owner()} da terminale` });
 }
 
 function agentCommand(sub, ...rest) {
-  if (sub !== "pack" || !rest[0]) throw new Error("uso: yano agent pack <cartella> [file]");
+  if (sub !== "pack" || !rest[0]) throw new Error("usage: yano agent pack <folder> [file]");
   console.log(`creato: ${packFile.packAgent(rest[0], rest[1])}`);
 }
 
@@ -1124,7 +1124,7 @@ function flags(list) {
     if (list[i] === "--on") out.enabled = true;
     else if (list[i] === "--off") out.enabled = false;
     else if (["--when", "--text", "--team"].includes(list[i]) && list[i + 1] !== undefined) out[list[i].slice(2)] = list[++i];
-    else throw new Error(`opzione non valida: ${list[i]}`);
+    else throw new Error(`invalid option: ${list[i]}`);
   }
   return out;
 }
@@ -1132,22 +1132,22 @@ function flags(list) {
 function cron(sub = "list", id, ...rest) {
   if (sub === "list") {
     const items = recurring.list();
-    console.log(items.length ? items.map(recurring.describe).join("\n") : 'nessuna richiesta ricorrente (yano cron add "09:00" "…")');
+    console.log(items.length ? items.map(recurring.describe).join("\n") : 'no recurring request (yano cron add "09:00" "…")');
   } else if (sub === "add") {
-    if (!id || !rest[0]) throw new Error('uso: yano cron add "<quando>" "<testo>"');
+    if (!id || !rest[0]) throw new Error('usage: yano cron add "<when>" "<text>"');
     console.log(recurring.describe(recurring.add(id, rest.join(" "))));
   } else if (sub === "edit") {
     const change = flags(rest);
-    if (!id || !Object.keys(change).length) throw new Error('uso: yano cron edit <id> [--when "…"] [--text "…"] [--on|--off]');
+    if (!id || !Object.keys(change).length) throw new Error('usage: yano cron edit <id> [--when "…"] [--text "…"] [--on|--off]');
     console.log(recurring.describe(recurring.edit(id, change)));
   } else if (sub === "rm") {
     recurring.remove(id);
     console.log(`${id} eliminata`);
   } else if (sub === "run") {
     recurring.runNow(id);
-    console.log(enginePid() ? `${id}: parte entro pochi secondi` : `${id}: partirà quando yano è attivo`);
-  } else throw new Error("uso: yano cron [list|add|edit|rm|run]");
-  if (sub !== "list" && sub !== "run" && !enginePid()) console.log("(yano è fermo: yano up)");
+    console.log(enginePid() ? `${id}: parte entro pochi secondi` : `${id}: it will start when yano is running`);
+  } else throw new Error("usage: yano cron [list|add|edit|rm|run]");
+  if (sub !== "list" && sub !== "run" && !enginePid()) console.log("(yano is stopped: yano up)");
 }
 
 // Il token non deve comparire sullo schermo né nella cronologia della shell.
@@ -1198,8 +1198,8 @@ async function setupTelegram(token) {
   // Stesso bot di prima: la chat è già quella.
   let chatId = config?.token.split(":")[0] === token.split(":")[0] ? config.chatId : undefined;
   if (!chatId) {
-    if (!process.stdin.isTTY) throw new Error("il primo collegamento va fatto da un terminale");
-    console.log(`Ora apri @${bot.username} in Telegram e mandagli un messaggio. Aspetto…`);
+    if (!process.stdin.isTTY) throw new Error("the first link must be done from a terminal");
+    console.log(`Now open @${bot.username} in Telegram and send it a message. Waiting…`);
     let chat;
     for (let i = 0, offset = 0; i < 60 && !chat; i++) {
       const updates = await notify.telegram(token, "getUpdates", { offset, timeout: 5 });
@@ -1208,20 +1208,20 @@ async function setupTelegram(token) {
         if (u.message?.chat?.type === "private") chat = u.message.chat;
       }
     }
-    if (!chat) throw new Error("nessun messaggio ricevuto: riprova");
+    if (!chat) throw new Error("no message received: try again");
     const who = [chat.first_name, chat.last_name, chat.username && `@${chat.username}`].filter(Boolean).join(" ");
-    if (!/^s/i.test(await ask(`Messaggio ricevuto da ${who}. Sei tu? [s/N] `))) throw new Error("annullato");
+    if (!/^[ys]/i.test(await ask(`Message received from ${who}. Is it you? [y/N] `))) throw new Error("cancelled");
     chatId = chat.id;
   }
   notify.writeConfig({ token, chatId, awayMin: config?.awayMin ?? 5 });
   env.set("TELEGRAM_BOT_TOKEN", token);
-  await notify.send("yano: Telegram collegato. Ti avviso quando non sei al Mac, e puoi rispondermi qui.");
-  console.log("Fatto: ti è arrivato un messaggio di prova. Non serve riavviare.");
+  await notify.send("yano: Telegram connected. I will notify you when you are away from the Mac, and you can answer me here.");
+  console.log("Done: you received a test message. No restart needed.");
 }
 
 // Il valore non si passa mai come argomento: finirebbe nella cronologia della shell.
 async function readSecret(name) {
-  if (process.stdin.isTTY) return ask(`Valore di ${name} (non viene mostrato): `, { secret: true });
+  if (process.stdin.isTTY) return ask(`Value of ${name} (not shown): `, { secret: true });
   const chunks = [];
   for await (const c of process.stdin) chunks.push(c);
   return Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
@@ -1245,7 +1245,7 @@ async function applyEnv({ quiet = false } = {}) {
     try {
       const changed = await env.applyLlmProxy({ url: values.LLMPROXY_BASE_URL, key: values.LLMPROXY_API_KEY });
       if (changed.length) console.log(`llmProxy provato e configurato in: ${changed.join(", ")}`);
-      else say("llmProxy: già configurato");
+      else say("llmProxy: already configured");
     } catch (err) {
       console.log(`ATTENZIONE llmProxy: ${err.message}`);
     }
@@ -1253,7 +1253,7 @@ async function applyEnv({ quiet = false } = {}) {
   const token = values.TELEGRAM_BOT_TOKEN;
   if (token && notify.readConfig()?.token !== token) {
     if (process.stdin.isTTY) await setupTelegram(token).catch((err) => console.log(`ATTENZIONE Telegram: ${err.message}`));
-    else console.log("Telegram: token nuovo, collegalo da un terminale con: yano env apply");
+    else console.log("Telegram: new token, link it from a terminal with: yano env apply");
   }
 }
 
@@ -1261,7 +1261,7 @@ async function setVariable(name, value, team) {
   env.checkName(name);
   if (name === "LLMPROXY_API_KEY") {
     const changed = await env.applyLlmProxy({ url: env.read().LLMPROXY_BASE_URL, key: value });
-    if (changed.length) console.log(`chiave provata e salvata in: ${changed.join(", ")}`);
+    if (changed.length) console.log(`key tested and saved in: ${changed.join(", ")}`);
   }
   env.set(name, value);
   if (team) env.grant(team, name);
@@ -1271,31 +1271,31 @@ async function envCommand(sub = "list", name, ...rest) {
   let team;
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === "--team" && rest[i + 1]) team = rest[++i];
-    else throw new Error("il valore non va scritto nel comando: te lo chiede yano (opzione: --team <team>)");
+    else throw new Error("the value must not be written in the command: yano asks for it (option: --team <team>)");
   }
-  if (team && team !== "orchestrator" && !existsTeam(team)) throw new Error(`team sconosciuto: ${team}`);
+  if (team && team !== "orchestrator" && !existsTeam(team)) throw new Error(`unknown team: ${team}`);
   if (sub === "list") {
     const values = env.read();
     for (const v of env.catalog(sourceTeams())) console.log(`${values[v.name] ? "✓" : " "} ${v.name.padEnd(28)} ${(v.teams.slice(0, 4).join(", ") + (v.teams.length > 4 ? ", …" : "")).padEnd(28)} ${v.description ?? ""}`);
     const known = new Set(env.catalog(sourceTeams()).map((v) => v.name));
-    for (const k of Object.keys(values).filter((k) => !known.has(k))) console.log(`✓ ${k.padEnd(28)} aggiunta da te`);
-    for (const name of Object.keys(values).filter(env.looksSecret)) console.log(`${name}: sembra un segreto — yano vault import-env ${name}`);
-    console.log(`\nFile: ${env.file}   (✓ = impostata; i valori non vengono mai mostrati)`);
+    for (const k of Object.keys(values).filter((k) => !known.has(k))) console.log(`✓ ${k.padEnd(28)} added by you`);
+    for (const name of Object.keys(values).filter(env.looksSecret)) console.log(`${name}: looks like a secret — yano vault import-env ${name}`);
+    console.log(`\nFile: ${env.file}   (✓ = set; values are never shown)`);
   } else if (sub === "init") {
     const known = env.writeTemplate(sourceTeams());
-    console.log(`${env.file} pronto con ${known.length} variabili. Compilalo e poi: yano env apply`);
+    console.log(`${env.file} ready with ${known.length} variables. Fill it in, then: yano env apply`);
   } else if (sub === "path") console.log(env.file);
   else if (sub === "apply") await applyEnv();
   else if (sub === "set") {
     env.checkName(name);
     await setVariable(name, await readSecret(name), team);
-    console.log(`${name} salvata. Vale per gli agenti avviati da ora (orchestratore: yano down e up).`);
+    console.log(`${name} saved. Applies to agents started from now on (orchestrator: yano down and up).`);
     if (name === "TELEGRAM_BOT_TOKEN") await applyEnv({ quiet: true });
   } else if (sub === "rm") {
     if (name === "TELEGRAM_BOT_TOKEN") fs.rmSync(notify.configFile, { force: true });
     env.remove(name);
     console.log(`${name} eliminata`);
-  } else throw new Error("uso: yano env [list|init|set|rm|apply|path]");
+  } else throw new Error("usage: yano env [list|init|set|rm|apply|path]");
 }
 
 // --- Gestore segreti: solo da terminale. I valori non si passano mai come argomento e non si stampano mai. ---
@@ -1322,8 +1322,8 @@ function secretFlags(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (BOOL_FLAGS.has(arg)) out[arg.slice(2) === "host-token" ? "host" : arg.slice(2)] = true;
-    else if (!SECRET_FLAGS[arg]) throw new Error(`opzione non valida: ${arg}`);
-    else if (argv[i + 1] === undefined) throw new Error(`manca il valore di ${arg}`);
+    else if (!SECRET_FLAGS[arg]) throw new Error(`invalid option: ${arg}`);
+    else if (argv[i + 1] === undefined) throw new Error(`missing value for ${arg}`);
     else out[SECRET_FLAGS[arg]] = argv[++i];
   }
   return out;
@@ -1342,7 +1342,7 @@ const splitList = (v) => String(v ?? "").split(",").map((s) => s.trim()).filter(
 // Il modo d'uso di un generic: comando dichiarato, variabile che pretende, argomenti ammessi.
 function useFromFlags(f) {
   if (!f.useProgram) return undefined;
-  if (!f.useEnv) throw new Error("manca --use-env <NOME>: la variabile che il programma pretende");
+  if (!f.useEnv) throw new Error("missing --use-env <NAME>: the variable the program expects");
   const use = { type: "program", mode: f.useMode ?? "mcp", command: f.useProgram, env: f.useEnv, args: splitList(f.useArgs), allowArgs: splitList(f.allowArgs) };
   if (f.useCwd) use.cwd = f.useCwd;
   return use;
@@ -1356,7 +1356,7 @@ async function secretDef(f, { partial = false, kind: fallbackKind } = {}) {
     if (f.keyFile) {
       def.auth = { type: "key", privateKey: fs.readFileSync(f.keyFile, "utf8") };
     } else if (f.auth === "key") {
-      throw new Error("per una chiave privata serve --key-file <file> (mai incollata nel comando)");
+      throw new Error("a private key needs --key-file <file> (never pasted in the command)");
     } else if (f.auth === "password" || f["password-stdin"] || !partial) {
       def.auth = { type: "password", password: await readValue(f, "password ssh") };
     }
@@ -1368,18 +1368,18 @@ async function secretDef(f, { partial = false, kind: fallbackKind } = {}) {
     const def = { kind, fields: {} };
     for (const key of ["origin", "loginUrl", "username"]) if (f[key] !== undefined) def[key] = f[key];
     for (const [key, value] of [["user", f.userSelector], ["pass", f.passSelector], ["submit", f.submitSelector]]) if (value !== undefined) def.fields[key] = value;
-    if (f["password-stdin"] || !partial) def.password = await readValue(f, "password del sito");
+    if (f["password-stdin"] || !partial) def.password = await readValue(f, "website password");
     return def;
   }
   if (kind === "api") {
-    if (f.header && f.query) throw new Error("--header e --query insieme non si possono usare: scegline uno");
-    if (!partial && !f.origin) throw new Error("uso: yano vault add <nome> --kind api --origin https://api.example.com");
+    if (f.header && f.query) throw new Error("--header and --query cannot be used together: choose one");
+    if (!partial && !f.origin) throw new Error("usage: yano vault add <name> --kind api --origin https://api.example.com");
     const def = { kind };
     if (f.origin !== undefined) def.origin = f.origin;
     if (f.header || f.query) def.auth = f.query ? { type: "query", name: f.query } : { type: "header", name: f.header, scheme: f.scheme ?? "" };
     // parziale: si tocca solo lo schema, nome e tipo restano quelli già custoditi
     else if (f.scheme !== undefined) def.auth = partial ? { scheme: f.scheme } : { type: "header", name: "Authorization", scheme: f.scheme };
-    if (f["password-stdin"] || !partial) def.key = await readValue(f, "chiave api");
+    if (f["password-stdin"] || !partial) def.key = await readValue(f, "api key");
     if (f.methods !== undefined || f.paths !== undefined) {
       def.allow = {};
       if (f.methods !== undefined) def.allow.methods = splitList(f.methods).map((m) => m.toUpperCase());
@@ -1407,12 +1407,12 @@ async function secretDef(f, { partial = false, kind: fallbackKind } = {}) {
     if (f["no-tls"]) def.tls = false;
     if (f["read-only"]) def.readOnly = true;
     if (f.writable) def.readOnly = false;
-    if (f["password-stdin"] || !partial) def.password = await readValue(f, "password del database");
+    if (f["password-stdin"] || !partial) def.password = await readValue(f, "database password");
     return def;
   }
   if (kind === "generic") {
     const def = { kind };
-    if (f["password-stdin"] || !partial) def.value = await readValue(f, "valore del segreto");
+    if (f["password-stdin"] || !partial) def.value = await readValue(f, "secret value");
     const use = useFromFlags(f);
     if (use) def.use = use;
     return def;
@@ -1425,11 +1425,11 @@ async function secretDef(f, { partial = false, kind: fallbackKind } = {}) {
     if (f["seed-stdin"] || !partial) def.seed = await readValue({ "password-stdin": f["seed-stdin"] }, "seed TOTP (base32)");
     return def;
   }
-  throw new Error(`kind sconosciuto: ${kind}`);
+  throw new Error(`unknown kind: ${kind}`);
 }
 
 const teamOrThrow = (team) => {
-  if (!team || (team !== "orchestrator" && !existsTeam(team))) throw new Error(`team sconosciuto: ${team ?? "(nessuno)"}`);
+  if (!team || (team !== "orchestrator" && !existsTeam(team))) throw new Error(`unknown team: ${team ?? "(none)"}`);
   return team;
 };
 
@@ -1437,7 +1437,7 @@ const teamOrThrow = (team) => {
 const roleOrThrow = (team, role) => {
   teamOrThrow(team);
   const known = Object.keys(loadTeam(team).agents ?? {});
-  if (!role || !known.includes(role)) throw new Error(`ruolo sconosciuto: ${team}/${role} (ruoli: ${known.join(", ") || "nessuno"})`);
+  if (!role || !known.includes(role)) throw new Error(`unknown role: ${team}/${role} (roles: ${known.join(", ") || "none"})`);
   return `${team}/${role}`;
 };
 
@@ -1447,65 +1447,65 @@ const orchestratorRuntime = () => path.join(process.env.YANO_WORK || path.join(o
 function projectsCommand(sub, ...rest) {
   if (!sub) {
     const dirs = projectsApi.list();
-    if (!dirs.length) console.log("nessun progetto registrato: yano projects add <cartella>");
+    if (!dirs.length) console.log("no project registered: yano projects add <folder>");
     for (const d of dirs) console.log(d);
     return;
   }
   if (sub === "add") {
-    if (!rest[0]) throw new Error("uso: yano projects add <cartella>");
+    if (!rest[0]) throw new Error("usage: yano projects add <folder>");
     console.log(`registrato: ${projectsApi.add(rest[0])}`);
     return;
   }
   if (sub === "rm") {
-    if (!rest[0]) throw new Error("uso: yano projects rm <cartella>");
-    console.log(projectsApi.remove(rest[0]) ? `tolto: ${rest[0]}` : `non era registrato: ${rest[0]}`);
+    if (!rest[0]) throw new Error("usage: yano projects rm <folder>");
+    console.log(projectsApi.remove(rest[0]) ? `removed: ${rest[0]}` : `it was not registered: ${rest[0]}`);
     return;
   }
-  throw new Error("uso: yano projects [add|rm <cartella>]");
+  throw new Error("usage: yano projects [add|rm <folder>]");
 }
 
 async function vaultCommand(sub, ...rest) {
   if (sub === "--help" || sub === "-h" || rest.includes("--help") || rest.includes("-h")) { console.log(help("limits")); return; }
   if (sub === "init") {
-    const pass = rest.includes("--passphrase") ? await readSecret("Passphrase della cassaforte (non viene mostrata)") : undefined;
+    const pass = rest.includes("--passphrase") ? await readSecret("Vault passphrase (not shown)") : undefined;
     const r = vault.init({ secret: pass });
-    console.log(`cassaforte creata: ${r.vault}\nchiave del servizio (0600): ${r.key}\nOra: yano vault add <nome> --kind ssh --host … --user …`);
+    console.log(`vault created: ${r.vault}\nservice key (0600): ${r.key}\nNow: yano vault add <name> --kind ssh --host … --user …`);
     return;
   }
   if (sub === "status" || !sub) {
     const running = vault.pid();
-    console.log(`cassaforte: ${vault.initialized() ? vault.home : "non inizializzata (yano vault init)"}`);
-    console.log(`gestore segreti: ${running ? `attivo (pid ${running}) su ${vault.url()}` : "fermo (yano up)"}`);
+    console.log(`vault: ${vault.initialized() ? vault.home : "not initialized (yano vault init)"}`);
+    console.log(`secrets broker: ${running ? `running (pid ${running}) on ${vault.url()}` : "stopped (yano up)"}`);
     console.log(`permessi: ${path.join(vault.dir, "policy.json")}`);
     if (!vault.initialized()) return;
     const policy = vault.loadPolicy(vault.dir);
     for (const warning of vault.legacyWarnings(policy)) console.log(`  attenzione: ${warning}`);
-    for (const [agent, rules] of Object.entries(policy.agents)) console.log(`  ${agent.padEnd(24)} segreti: ${rules.secrets.join(", ") || "-"}${rules.web ? " · login web" : ""}`);
-    if (policy.orchestrator) console.log(`  ${"orchestrator".padEnd(24)} segreti: ${policy.orchestrator.secrets.join(", ") || "-"} (niente web)`);
+    for (const [agent, rules] of Object.entries(policy.agents)) console.log(`  ${agent.padEnd(24)} secrets: ${rules.secrets.join(", ") || "-"}${rules.web ? " · web login" : ""}`);
+    if (policy.orchestrator) console.log(`  ${"orchestrator".padEnd(24)} secrets: ${policy.orchestrator.secrets.join(", ") || "-"} (no web)`);
     return;
   }
   if (sub === "add") {
     const [name, ...args] = rest;
-    if (!name) throw new Error("uso: yano vault add <nome> [--kind ssh|web|api|db|generic …]");
+    if (!name) throw new Error("usage: yano vault add <name> [--kind ssh|web|api|db|generic …]");
     const f = secretFlags(args);
     const def = await secretDef(f);
     await vault.checkApiTarget(name, def);
     vault.addSecret(name, def);
-    console.log(`${name} salvato. Concedilo a un agente: yano vault allow <team>/<agente> ${name}`);
+    console.log(`${name} saved. Grant it to an agent: yano vault allow <team>/<agent> ${name}`);
     return;
   }
   if (sub === "use") {
     const [name, ...args] = rest;
-    if (!name) throw new Error("uso: yano vault use <nome> --program <percorso> --env <VARIABILE> [--mode mcp|exec]");
+    if (!name) throw new Error("usage: yano vault use <name> --program <path> --env <VARIABLE> [--mode mcp|exec]");
     const use = useFromFlags(secretFlags(args));
-    if (!use) throw new Error("uso: yano vault use <nome> --program <percorso> --env <VARIABILE> [--mode mcp|exec]");
+    if (!use) throw new Error("usage: yano vault use <name> --program <path> --env <VARIABLE> [--mode mcp|exec]");
     vault.useSecret(name, use);
-    console.log(`${name}: uso dichiarato (${use.mode}); gli agenti lo usano tramite il broker, mai il valore.`);
+    console.log(`${name}: use declared (${use.mode}); agents use it through the broker, never the value.`);
     return;
   }
   if (sub === "import-env") {
     const [name, ...args] = rest;
-    if (!name) throw new Error("uso: yano vault import-env <NOME>");
+    if (!name) throw new Error("usage: yano vault import-env <NAME>");
     const use = useFromFlags(secretFlags(args));
     const r = vault.importEnv(name, use ? { use } : {});
     console.log(`${name} spostata in cassaforte (generic). Agenti: ${r.mode ?? "no"}`);
@@ -1513,17 +1513,17 @@ async function vaultCommand(sub, ...rest) {
   }
   if (sub === "list") {
     const items = vault.list();
-    if (!items.length) return console.log("nessun segreto: yano vault add <nome>");
-    for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(7)} ${s.target.padEnd(38)} agents: ${s.agents ? "sì" : "no"}   usata da: ${s.usedBy.join(", ") || "-"}${s.agentOnly ? "   (solo per nome)" : ""}`);
-    console.log(`\nCassaforte: ${vault.home} (i valori non vengono mai mostrati)`);
+    if (!items.length) return console.log("no secret: yano vault add <name>");
+    for (const s of items) console.log(`${s.name.padEnd(20)} ${s.kind.padEnd(7)} ${s.target.padEnd(38)} agents: ${s.agents ? "yes" : "no"}   used by: ${s.usedBy.join(", ") || "-"}${s.agentOnly ? "   (by name only)" : ""}`);
+    console.log(`\nVault: ${vault.home} (values are never shown)`);
     return;
   }
   if (sub === "mfa") {
     const [service, method, ...args] = rest;
-    if (!service) throw new Error("uso: yano vault mfa <servizio> totp|email|sms|push … (oppure --clear)");
-    if (!vault.secret(service)) throw new Error(`segreto "${service}" non registrato: yano vault add ${service} …`);
+    if (!service) throw new Error("usage: yano vault mfa <service> totp|email|sms|push … (or --clear)");
+    if (!vault.secret(service)) throw new Error(`secret "${service}" is not registered: yano vault add ${service} …`);
     if (rest.includes("--clear") || !method) {
-      if (!rest.includes("--clear")) throw new Error("uso: yano vault mfa <servizio> totp|email|sms|push … (oppure --clear)");
+      if (!rest.includes("--clear")) throw new Error("usage: yano vault mfa <service> totp|email|sms|push … (or --clear)");
       vault.editSecret(service, { mfa: null });
       console.log(`${service}: secondo fattore rimosso`);
       return;
@@ -1535,24 +1535,24 @@ async function vaultCommand(sub, ...rest) {
     const secretValue = async (label) => (fromStdin ? secretValueFromStdin() : readSecret(label));
     let mfa;
     if (method === "totp") {
-      if (!f.secret) throw new Error("manca --secret <nome-segreto-totp>: yano vault add TOTP_X --kind totp");
+      if (!f.secret) throw new Error("missing --secret <totp-secret-name>: yano vault add TOTP_X --kind totp");
       mfa = { method, totp: { secret: f.secret } };
     } else if (method === "email") {
       mfa = { method, email: { host: f.host, port: num(f.port), tls: true, user: f.user, mailbox: f.mailbox, from: f.from, codePattern: f.codePattern, maxAgeSec: num(f.maxAgeSec), password: await secretValue("password IMAP") } };
     } else if (method === "sms") {
-      mfa = { method, sms: { sender: f.sender, codePattern: f.codePattern, maxSkewSec: num(f.maxSkewSec), codeTtlSec: num(f.codeTtlSec), signingKey: await secretValue("chiave di firma del gateway SMS") } };
+      mfa = { method, sms: { sender: f.sender, codePattern: f.codePattern, maxSkewSec: num(f.maxSkewSec), codeTtlSec: num(f.codeTtlSec), signingKey: await secretValue("signing key of the SMS gateway") } };
     } else if (method === "push") {
       mfa = { method, push: { mcp: f.mcp, app: f.app, textPattern: f.textPattern, timeoutSec: num(f.timeoutSec), clockSkewSec: num(f.clockSkewSec), approveAction: f.approveAction } };
     } else {
-      throw new Error(`metodo sconosciuto: ${method} (totp, email, sms, push)`);
+      throw new Error(`unknown method: ${method} (totp, email, sms, push)`);
     }
     vault.editSecret(service, { mfa });
-    console.log(`${service}: secondo fattore ${method} dichiarato (nessun valore mostrato)`);
+    console.log(`${service}: second factor ${method} declared (no value shown)`);
     return;
   }
   if (sub === "edit") {
     const [name, ...args] = rest;
-    if (!name) throw new Error("uso: yano vault edit <nome> [--host …] [--user …] [--password-stdin]");
+    if (!name) throw new Error("usage: yano vault edit <name> [--host …] [--user …] [--password-stdin]");
     const f = secretFlags(args);
     const existing = vault.secret(name);
     const def = await secretDef(f, { partial: true, kind: existing?.kind });
@@ -1564,17 +1564,17 @@ async function vaultCommand(sub, ...rest) {
   }
   if (sub === "rm") {
     const name = rest[0];
-    if (!name) throw new Error("uso: yano vault rm <nome>");
+    if (!name) throw new Error("usage: yano vault rm <name>");
     vault.removeSecret(name);
     console.log(`${name} eliminato`);
     return;
   }
   if (sub === "allow" || sub === "deny") {
     const [who, ...names] = rest;
-    if (!who || !names.length) throw new Error(`uso: yano vault ${sub} <team>/<agente> <segreto…|*>`);
+    if (!who || !names.length) throw new Error(`usage: yano vault ${sub} <team>/<agent> <secret…|*>`);
     const items = vault.list();
     const existing = new Set(items.map((s) => s.name));
-    for (const name of names) if (name !== "*" && !existing.has(name)) throw new Error(`segreto sconosciuto: ${name} (yano vault list)`);
+    for (const name of names) if (name !== "*" && !existing.has(name)) throw new Error(`unknown secret: ${name} (yano vault list)`);
     // L'orchestratore resta un'identità speciale, sul Mac: permessi propri.
     if (who === "orchestrator") {
       if (sub === "allow") {
@@ -1582,8 +1582,8 @@ async function vaultCommand(sub, ...rest) {
         console.log(`orchestrator: ${policy.orchestrator.secrets.join(", ")}`);
         if (!vault.orchestratorToken(vault.dir)) {
           const { token } = vault.addOrchestratorToken(vault.dir);
-          console.log(`token dell'orchestratore (mostrato una volta sola, va nel suo runtime):\n\n  ${token}\n`);
-        } else console.log("L'orchestratore riceve il permesso al prossimo avvio.");
+          console.log(`orchestrator token (shown only once, it goes into its runtime):\n\n  ${token}\n`);
+        } else console.log("The orchestrator gets the permission at its next start.");
       } else {
         const policy = vault.revokeOrchestrator(vault.dir, names);
         console.log(`orchestrator: ${policy.orchestrator?.secrets.join(", ") || "-"}`);
@@ -1591,7 +1591,7 @@ async function vaultCommand(sub, ...rest) {
       return;
     }
     // Nessun permesso all'intero team: solo la coppia <team>/<agente>.
-    if (!who.includes("/")) throw new Error(`il permesso è dell'agente: usa yano vault ${sub} ${who}/<agente> ${names.join(" ")}`);
+    if (!who.includes("/")) throw new Error(`the permission belongs to the agent: use yano vault ${sub} ${who}/<agent> ${names.join(" ")}`);
     const [maybeTeam, role] = who.split("/");
     const agent = roleOrThrow(maybeTeam, role);
     if (sub === "allow") {
@@ -1599,9 +1599,9 @@ async function vaultCommand(sub, ...rest) {
       console.log(`${agent}: ${policy.agents[agent].secrets.join(", ")}`);
       if (!vault.agentToken(vault.dir, agent)) {
         const { token } = vault.addAgentToken(vault.dir, agent);
-        console.log(`token di ${agent} (mostrato una volta, va al suo processo):\n\n  ${token}\n`);
-        console.log("Riavvia l'agente perché lo riceva (yano down e up).");
-      } else console.log("L'agente riceve il permesso al prossimo avvio.");
+        console.log(`token of ${agent} (shown once, it goes to its process):\n\n  ${token}\n`);
+        console.log("Restart the agent so it receives it (yano down and up).");
+      } else console.log("The agent gets the permission at its next start.");
     } else {
       const policy = vault.revoke(vault.dir, agent, names);
       console.log(`${agent}: ${policy.agents?.[agent]?.secrets.join(", ") || "-"}`);
@@ -1610,8 +1610,8 @@ async function vaultCommand(sub, ...rest) {
   }
   if (sub === "web") {
     const [who, value] = rest;
-    if (!/^(on|off)$/.test(value ?? "")) throw new Error("uso: yano vault web <team>/<agente> on|off");
-    if (!who?.includes("/")) throw new Error("il login web si concede all'agente: yano vault web <team>/<agente> on|off");
+    if (!/^(on|off)$/.test(value ?? "")) throw new Error("usage: yano vault web <team>/<agent> on|off");
+    if (!who?.includes("/")) throw new Error("web login is granted to an agent: yano vault web <team>/<agent> on|off");
     const [maybeTeam, role] = who.split("/");
     const agent = roleOrThrow(maybeTeam, role);
     vault.setWeb(vault.dir, agent, value === "on");
@@ -1621,10 +1621,10 @@ async function vaultCommand(sub, ...rest) {
   if (sub === "token") {
     // Qui "--host" è un interruttore (token del Mac), non il valore dell'host ssh di "add/edit".
     const flags = rest.filter((a) => a.startsWith("--"));
-    for (const flag of flags) if (!["--host", "--rotate"].includes(flag)) throw new Error(`opzione non valida: ${flag}`);
+    for (const flag of flags) if (!["--host", "--rotate"].includes(flag)) throw new Error(`invalid option: ${flag}`);
     if (flags.includes("--host")) {
       const { token } = vault.addHostToken(vault.dir, { rotate: flags.includes("--rotate") });
-      console.log(`token del Mac (non entra nei container):\n\n  ${token}`);
+      console.log(`Mac token (it never enters the containers):\n\n  ${token}`);
       return;
     }
     const f = { rotate: flags.includes("--rotate") };
@@ -1633,23 +1633,23 @@ async function vaultCommand(sub, ...rest) {
     const [maybeTeam, role] = String(who ?? "").split("/");
     if (role) {
       const agent = roleOrThrow(maybeTeam, role);
-      if (vault.agentToken(vault.dir, agent) && !f.rotate) throw new Error(`il token di ${agent} esiste già: per cambiarlo usa --rotate (l'agente va riavviato)`);
+      if (vault.agentToken(vault.dir, agent) && !f.rotate) throw new Error(`the token of ${agent} already exists: to change it use --rotate (the agent must be restarted)`);
       const { token } = vault.addAgentToken(vault.dir, agent);
-      console.log(`token di ${agent} (mostrato una volta sola):\n\n  ${token}\n\nRiavvia l'agente (yano down e up).`);
+      console.log(`token of ${agent} (shown only once):\n\n  ${token}\n\nRestart the agent (yano down and up).`);
       return;
     }
     const team = teamOrThrow(who);
     if (team === "orchestrator") {
-      if (vault.orchestratorToken(vault.dir) && !f.rotate) throw new Error("il token dell'orchestratore esiste già: per cambiarlo usa --rotate (va riavviato)");
+      if (vault.orchestratorToken(vault.dir) && !f.rotate) throw new Error("the orchestrator token already exists: to change it use --rotate (restart required)");
       const { token } = vault.addOrchestratorToken(vault.dir);
-      console.log(`token dell'orchestratore (mostrato una volta sola):\n\n  ${token}\n\nRiavvia l'orchestratore (yano down e up).`);
+      console.log(`orchestrator token (shown only once):\n\n  ${token}\n\nRestart the orchestrator (yano down and up).`);
       return;
     }
-    throw new Error("il token è dell'agente: yano vault token <team>/<agente>");
+    throw new Error("the token belongs to an agent: yano vault token <team>/<agent>");
   }
   if (sub === "hostkey") {
-    if (rest[0] !== "add" || !rest[1]) throw new Error("uso: ssh-keyscan -p 22 host | yano vault hostkey add <host[:porta]>");
-    console.log(`host key salvata per ${rest[1]}: ${vault.addHostKey(rest[1], await secretValueFromStdin())}`);
+    if (rest[0] !== "add" || !rest[1]) throw new Error("usage: ssh-keyscan -p 22 host | yano vault hostkey add <host[:port]>");
+    console.log(`host key saved for ${rest[1]}: ${vault.addHostKey(rest[1], await secretValueFromStdin())}`);
     return;
   }
   if (sub === "audit") {
@@ -1657,7 +1657,7 @@ async function vaultCommand(sub, ...rest) {
     console.log(entries.length ? entries.map((e) => JSON.stringify(e)).join("\n") : "registro vuoto");
     return;
   }
-  throw new Error("uso: yano vault [init|status|add|use|import-env|list|edit|rm|allow|deny|web|token|hostkey|audit]");
+  throw new Error("usage: yano vault [init|status|add|use|import-env|list|edit|rm|allow|deny|web|token|hostkey|audit]");
 }
 
 // Prima configurazione: si incollano le variabili di base, Invio salta o tiene il valore.
@@ -1665,11 +1665,11 @@ async function setup(option) {
   env.migrateVault();
   const values = env.read();
   if (option !== "--yes") {
-    if (!process.stdin.isTTY) throw new Error("va eseguito in un terminale (oppure: compila il file e usa yano setup --yes)");
-    console.log(`Variabili di base (salvate in ${env.file}, leggibile solo da te). Invio = salta o lascia com'è.\n`);
+    if (!process.stdin.isTTY) throw new Error("run it in a terminal (or fill in the file and use yano setup --yes)");
+    console.log(`Basic variables (saved in ${env.file}, readable only by you). Enter = skip or keep as is.\n`);
     for (const v of env.CORE) {
       const current = values[v.name] || process.env[v.name];
-      const answer = await ask(`${v.name} — ${v.description}${current ? " [già impostata]" : ""}${v.secret ? " (non viene mostrato)" : ""}\n> `, { secret: v.secret });
+      const answer = await ask(`${v.name} — ${v.description}${current ? " [already set]" : ""}${v.secret ? " (not shown)" : ""}\n> `, { secret: v.secret });
       if (answer) env.set(v.name, answer);
       else if (!values[v.name] && process.env[v.name]) env.set(v.name, process.env[v.name]);
     }
@@ -1678,40 +1678,40 @@ async function setup(option) {
   herdr.prepareAgentDirs();
   await applyEnv();
   const pi = path.join(os.homedir(), ".pi", "agent", "models.json");
-  if (!fs.existsSync(pi) || !readJson(pi).providers?.llmproxy?.apiKey) console.log(`\nATTENZIONE: llmProxy non è configurato, senza gli agenti non partono. Scrivi LLMPROXY_BASE_URL e LLMPROXY_API_KEY in ${env.file}, poi: yano env apply`);
+  if (!fs.existsSync(pi) || !readJson(pi).providers?.llmproxy?.apiKey) console.log(`\nWARNING: llmProxy is not configured, agents cannot start without it. Write LLMPROXY_BASE_URL and LLMPROXY_API_KEY in ${env.file}, then: yano env apply`);
   // I livelli partono dai valori del contratto, ma solo se il file non c'è e solo con i modelli serviti.
   try {
     const { written, missing } = await seedLevels({ listModels: health.listModels });
     if (written) console.log(`livelli: creati in ${levelsFile}`);
-    if (missing.length) console.log(`livelli: non disponibili su questo llmProxy: ${[...new Set(missing)].join(", ")} — scegli tu: yano model set manager <modello>`);
+    if (missing.length) console.log(`levels: not available on this llmProxy: ${[...new Set(missing)].join(", ")} — choose them: yano model set manager <model>`);
   } catch (err) {
-    console.log(`livelli: non seminati (${err.message}); yano model per sceglierli a mano`);
+    console.log(`levels: not seeded (${err.message}); yano model to choose them by hand`);
   }
   console.log(`\nAltre variabili (MCP, servizi) si possono aggiungere quando vuoi in ${env.file}`);
   if (option === "--yes") return console.log("Poi: yano up");
-  if (/^s/i.test(await ask("Avviare yano da solo a ogni accesso al Mac? [s/N] "))) autostart.enable();
-  if (!enginePid() && /^s/i.test(await ask("Avviare yano adesso? [s/N] "))) await up();
+  if (/^[ys]/i.test(await ask("Start yano by itself at every login? [y/N] "))) autostart.enable();
+  if (!enginePid() && /^[ys]/i.test(await ask("Start yano now? [y/N] "))) await up();
 }
 
 function logCommand(first, second) {
   const taskId = /^t\d+$/.test(first ?? "") ? first : second;
   if (taskId) {
     const file = path.join(HOME, "tasks", `${taskId}.json`);
-    if (!fs.existsSync(file)) throw new Error(`task sconosciuto: ${taskId}`);
+    if (!fs.existsSync(file)) throw new Error(`unknown task: ${taskId}`);
     return process.stdout.write(diary.render(readJson(file)));
   }
   const index = path.join(diary.dirFor(path.resolve(first ?? ".")), "INDEX.md");
-  console.log(fs.existsSync(index) ? `${fs.readFileSync(index, "utf8")}\nCartella: ${path.dirname(index)}` : "nessun diario in questo progetto (yano log <cartella> oppure yano log <task>)");
+  console.log(fs.existsSync(index) ? `${fs.readFileSync(index, "utf8")}\nCartella: ${path.dirname(index)}` : "no diary in this project (yano log <folder> or yano log <task>)");
 }
 
 async function telegramCommand(sub = "status", value) {
   const config = notify.readConfig();
   if (sub === "setup") {
-    if (!process.stdin.isTTY) throw new Error("va eseguito in un terminale");
-    console.log("In Telegram scrivi a @BotFather, /newbot, e copia il token.");
-    await setupTelegram(await ask("Token del bot (non viene mostrato): ", { secret: true }));
+    if (!process.stdin.isTTY) throw new Error("run it in a terminal");
+    console.log("In Telegram write to @BotFather, /newbot, and copy the token.");
+    await setupTelegram(await ask("Bot token (not shown): ", { secret: true }));
   } else if (sub === "test") {
-    await notify.send("yano: messaggio di prova");
+    await notify.send("yano: test message");
     console.log("inviato");
   } else if (sub === "off") {
     fs.rmSync(notify.configFile, { force: true });
@@ -1719,20 +1719,20 @@ async function telegramCommand(sub = "status", value) {
     console.log("avvisi Telegram spenti");
   } else if (sub === "after") {
     const minutes = Number(value);
-    if (!config || !(minutes >= 1)) throw new Error(config ? "uso: yano telegram after <minuti>" : "prima: yano telegram setup");
+    if (!config || !(minutes >= 1)) throw new Error(config ? "usage: yano telegram after <minutes>" : "first: yano telegram setup");
     notify.writeConfig({ ...config, awayMin: minutes });
-    console.log(`assente dopo ${minutes} minuti senza tastiera e mouse (o schermo bloccato)`);
+    console.log(`away after ${minutes} minutes without keyboard and mouse (or locked screen)`);
   } else {
     const p = notify.presence();
-    console.log(config ? `Telegram: attivo (assente dopo ${config.awayMin} min o schermo bloccato)` : "Telegram: non configurato (yano telegram setup)");
-    console.log(`adesso: ${p.away ? "assente" : "al Mac"} (fermo da ${p.idleSeconds}s${p.locked ? ", schermo bloccato" : ""})`);
+    console.log(config ? `Telegram: on (away after ${config.awayMin} min or locked screen)` : "Telegram: not configured (yano telegram setup)");
+    console.log(`now: ${p.away ? "away" : "at the Mac"} (idle for ${p.idleSeconds}s${p.locked ? ", screen locked" : ""})`);
   }
 }
 
 function pageArgs(list) {
   const { values } = splitArgs(list, SPECS.page);
   const port = values["--port"] === undefined ? statuspage.PORT : Number(values["--port"]);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("porta non valida");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("invalid port");
   return { port, host: values["--host"] };
 }
 
@@ -1744,16 +1744,16 @@ function apiCommand(...rest) {
     return console.log(`API mode: ${mcpManage.apiMode()}${a ? " (applies to the next agent started)" : " (progressive: the agent searches the catalogue; classic: every operation listed in the prompt)"}`);
   }
   const team = values["--team"] ?? "dev";
-  if (!existsTeam(team)) throw new Error(`team sconosciuto: ${team}`);
+  if (!existsTeam(team)) throw new Error(`unknown team: ${team}`);
   const dir = path.join(teamDir(team), "apis");
   if (sub === "add") {
-    if (!a || !b) throw new Error("uso: yano api add <segreto> <openapi.json> [--team t]");
-    if (!/^[A-Za-z0-9_-]+$/.test(a)) throw new Error("il nome del segreto ha solo lettere, cifre, - e _");
+    if (!a || !b) throw new Error("usage: yano api add <secret> <openapi.json> [--team t]");
+    if (!/^[A-Za-z0-9_-]+$/.test(a)) throw new Error("the secret name has only letters, digits, - and _");
     const spec = JSON.parse(fs.readFileSync(b, "utf8"));
     const { ops, hash } = apitoolsApi.operationsFrom(spec, a);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, `${a}.json`), JSON.stringify(spec));
-    console.log(`${a}: ${ops.length} operazioni (impronta ${hash}) in ${path.join(dir, a + ".json")}\nIl segreto "${a}" deve esistere in cassaforte, di tipo api e concesso al team (yano server).`);
+    console.log(`${a}: ${ops.length} operations (fingerprint ${hash}) in ${path.join(dir, a + ".json")}\nThe secret "${a}" must exist in the vault, of kind api and granted to the team (yano server).`);
     return;
   }
   const cat = apitoolsApi.loadCatalog(dir);
@@ -1761,21 +1761,21 @@ function apiCommand(...rest) {
     if (values["--json"]) return console.log(JSON.stringify({ team, apis: cat.bySecret, problems: cat.problems }, null, 2));
     for (const [k, v] of Object.entries(cat.bySecret)) console.log(`  ${k.padEnd(20)} ${String(v.operations).padStart(5)} operazioni  ${v.hash}`);
     for (const p of cat.problems) console.log(`  ! ${p}`);
-    if (!Object.keys(cat.bySecret).length) console.log(`Nessuna API nel team ${team}. Aggiungi: yano api add <segreto> <openapi.json>`);
+    if (!Object.keys(cat.bySecret).length) console.log(`No API in team ${team}. Add one: yano api add <secret> <openapi.json>`);
     return;
   }
   if (sub === "search") {
-    if (!a) throw new Error("uso: yano api search <testo> [--team t] [--limit n]");
+    if (!a) throw new Error("usage: yano api search <text> [--team t] [--limit n]");
     const hits = apitoolsApi.search(cat.ops, a, { limit: Number(values["--limit"] ?? 5) });
-    return console.log(hits.length ? hits.map(apitoolsApi.line).join("\n") : "Nessuna operazione trovata.");
+    return console.log(hits.length ? hits.map(apitoolsApi.line).join("\n") : "No operation found.");
   }
-  throw new Error("uso: yano api add|list|search");
+  throw new Error("usage: yano api add|list|search|mode");
 }
 
 function mcptoolsCommand(...rest) {
   const { values } = splitArgs(rest, SPECS.mcptools);
   const hours = Number(values["--since"] ?? 24);
-  if (!Number.isFinite(hours) || hours <= 0) throw new Error("--since: un numero di ore maggiore di zero");
+  if (!Number.isFinite(hours) || hours <= 0) throw new Error("--since: a number of hours greater than zero");
   const agents = [];
   for (const team of listTeams().map((t) => t.name)) {
     for (const [role, a] of Object.entries(loadTeam(team).agents ?? {})) {
@@ -1784,10 +1784,10 @@ function mcptoolsCommand(...rest) {
     }
   }
   const usage = mcptoolsApi.summarize(mcptoolsApi.readUsage(mcptoolsApi.USAGE_FILE(HOME), { since: Date.now() - hours * 3_600_000 }));
-  if (values["--json"]) return console.log(JSON.stringify({ since: `${hours}h`, note: "token = stima locale (caratteri/4), non token fatturati", agents, usage }, null, 2));
-  console.log("Agenti con MCP (modalità: classic = tutti gli schemi nel prompt, progressive = tool_search, code = codemode)");
-  for (const a of agents.filter((x) => x.servers.length)) console.log(`  ${a.agent.padEnd(28)} ${a.mode.padEnd(12)} ${a.servers.join(", ")}${a.policy ? `  profilo: consentiti ${a.policy.allow}, vietati ${a.policy.deny}, con approvazione ${a.policy.approve}` : ""}`);
-  console.log(`\nUso nelle ultime ${hours} ore: ${usage.calls} chiamate, ~${usage.tokensEst} token restituiti al modello (stima locale)`);
+  if (values["--json"]) return console.log(JSON.stringify({ since: `${hours}h`, note: "tokens = local estimate (characters/4), not billed tokens", agents, usage }, null, 2));
+  console.log("Agents with MCP (modes: classic = all schemas in the prompt, progressive = tool_search, code = codemode)");
+  for (const a of agents.filter((x) => x.servers.length)) console.log(`  ${a.agent.padEnd(28)} ${a.mode.padEnd(12)} ${a.servers.join(", ")}${a.policy ? `  profile: allowed ${a.policy.allow}, denied ${a.policy.deny}, with approval ${a.policy.approve}` : ""}`);
+  console.log(`\nUse in the last ${hours} hours: ${usage.calls} calls, ~${usage.tokensEst} tokens returned to the model (local estimate)`);
   for (const [k, v] of Object.entries(usage.byServer)) console.log(`  server ${k.padEnd(16)} ${String(v.calls).padStart(5)} chiamate  ${v.errors} errori  ${v.denied} negate  ${v.avgMs} ms medi  ~${v.tokensEst} token`);
   for (const [k, v] of Object.entries(usage.byAgent)) console.log(`  agente ${k.padEnd(18)} ${String(v.calls).padStart(5)} chiamate  ${v.viaCode} da codemode  ~${v.tokensEst} token`);
 }
@@ -1801,7 +1801,7 @@ function supervisioneCommand(...rest) {
 function pendingCommand(...rest) {
   const { values } = splitArgs(rest, SPECS.pending);
   const data = pendingApi.collect();
-  if (data.totals.skipped) console.error(`${data.totals.skipped} file non leggibili, saltati`);
+  if (data.totals.skipped) console.error(`${data.totals.skipped} unreadable files, skipped`);
   if (values["--json"]) return console.log(JSON.stringify(pendingApi.json(data.waiting, data.generatedAt), null, 2));
   const text = pendingApi.telegramText(data.waiting);
   if (values["--telegram"]) return notify.send(text).then(() => console.log("inviato"));
@@ -1812,55 +1812,55 @@ async function pageCommand(...rest) {
   const [sub, action, name] = rest;
   const address = () => mcp.tailscaleAddress();
   if (sub === "key" && action === "add") {
-    if (!name) throw new Error("uso: yano page key add <nome>");
+    if (!name) throw new Error("usage: yano page key add <name>");
     const key = statuspage.addKey(name);
-    console.log(`Chiave "${name}". La vedi solo ora:\n\n  ${key}\n`);
+    console.log(`Key "${name}". Shown only now:\n\n  ${key}\n`);
     console.log(`Indirizzo: http://${address() ?? "<ip-tailscale>"}:${statuspage.PORT}/`);
     return;
   }
   if (sub === "key" && action === "rm") {
-    if (!name) throw new Error("uso: yano page key rm <nome>");
+    if (!name) throw new Error("usage: yano page key rm <name>");
     statuspage.removeKey(name);
-    console.log(`chiave "${name}" revocata`);
+    console.log(`key "${name}" revoked`);
     return;
   }
   if (sub === "serve") {
     const { port, host } = pageArgs(rest.slice(1));
     const bind = statuspage.bindHost({ host });
-    if (!bind) throw new Error("Tailscale non è attivo: per una prova locale usa --host 127.0.0.1");
+    if (!bind) throw new Error("Tailscale is not active: for a local test use --host 127.0.0.1");
     // Senza chiavi non c'è pagina da autenticare: su loopback esplicito si serve la demo (dati
     // finti, sola lettura), così la QA visuale parte. Un host Tailscale senza chiavi resta chiuso.
     if (!statuspage.readPage().keys.length) {
-      if (host !== "127.0.0.1" && host !== "::1") throw new Error("pagina chiusa: nessuna chiave (yano page key add <nome>)");
+      if (host !== "127.0.0.1" && host !== "::1") throw new Error("page closed: no key (yano page key add <name>)");
       await statuspage.listenPage({ port, host: bind, open: true, data: () => statuspage.demoData() });
-      console.log(`pagina demo: http://${bind}:${port}/ (dati finti, nessuna chiave; Ctrl-C per fermarla)`);
+      console.log(`demo page: http://${bind}:${port}/ (fake data, no key; Ctrl-C to stop it)`);
       return new Promise(() => {});
     }
     await statuspage.listenPage({ port, host: bind });
-    console.log(`pagina di stato: http://${bind}:${port}/ (Ctrl-C per fermarla)`);
+    console.log(`status page: http://${bind}:${port}/ (Ctrl-C to stop it)`);
     return new Promise(() => {});
   }
-  if (sub && sub !== "status") throw new Error("uso: yano page | page key add <nome> | page key rm <nome> | page serve [--port N] [--host 127.0.0.1]");
+  if (sub && sub !== "status") throw new Error("usage: yano page | page key add <name> | page key rm <name> | page serve [--port N] [--host 127.0.0.1]");
   const { keys } = statuspage.readPage();
-  if (!keys.length) return console.log("pagina di stato: chiusa (nessuna chiave: yano page key add <nome>)");
-  console.log(address() ? `pagina di stato: http://${address()}:${statuspage.PORT}/` : "pagina di stato: in attesa (Tailscale non è attivo)");
+  if (!keys.length) return console.log("status page: closed (no key: yano page key add <name>)");
+  console.log(address() ? `pagina di stato: http://${address()}:${statuspage.PORT}/` : "status page: waiting (Tailscale is not active)");
   for (const k of keys) console.log(`  ${k.name.padEnd(20)} (${k.createdAt.slice(0, 10)})`);
 }
 
 function demo(target) {
-  if (!target) throw new Error("uso: yano demo <cartella>");
+  if (!target) throw new Error("usage: yano demo <folder>");
   const dir = path.resolve(target);
-  if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error("la cartella non è vuota");
+  if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error("the folder is not empty");
   fs.cpSync(path.join(ROOT, "examples", "notes-app"), dir, { recursive: true, filter: (s) => !/node_modules|\.next/.test(path.relative(ROOT, s)) });
   fs.writeFileSync(path.join(dir, ".gitignore"), "node_modules/\n.next/\nnext-env.d.ts\n");
-  console.log("installo le dipendenze…");
+  console.log("installing dependencies…");
   execFileSync("npm", ["install", "--include=dev"], { cwd: dir, stdio: "inherit" });
   // La build genera tsconfig.json: così non resta come file non committato nel worktree.
   execFileSync("npm", ["run", "build"], { cwd: dir, stdio: "inherit" });
   git(dir, "init", "-b", "main");
   git(dir, "add", "-A");
-  git(dir, "commit", "-m", "app note di prova");
-  console.log(`App di prova pronta in ${dir}`);
+  git(dir, "commit", "-m", "practice notes app");
+  console.log(`Practice app ready in ${dir}`);
 }
 
 function designCommand(action, ...rest) {
@@ -1872,10 +1872,10 @@ function designCommand(action, ...rest) {
     if (l.reference) console.log(`estrattore: ${l.reference.tool} ${l.reference.version}`);
     return;
   }
-  if (action !== "brand" && action !== "ref") throw new Error("uso: yano design list | brand <marchio> | ref <url>");
+  if (action !== "brand" && action !== "ref") throw new Error("usage: yano design list | brand <brand> | ref <url>");
   const run = action === "brand" ? design.brand({ team, name: value, project }) : design.ref({ team, url: value, project });
   return run.then(
-    (file) => console.log(`${file}: scritto`),
+    (file) => console.log(`${file}: written`),
     (err) => {
       console.error(`yano: ${err.message}`);
       process.exitCode = 1;
@@ -1889,7 +1889,7 @@ function inventoryCommand(...rest) {
   const dir = /^t\d+$/.test(target)
     ? (() => {
         const file = path.join(HOME, "tasks", `${target}.json`);
-        if (!fs.existsSync(file)) throw new Error(`task sconosciuto: ${target}`);
+        if (!fs.existsSync(file)) throw new Error(`unknown task: ${target}`);
         const t = readJson(file);
         return t.worktree ?? t.root;
       })()
@@ -1910,10 +1910,10 @@ function inventoryCommand(...rest) {
   if (json) process.stdout.write(JSON.stringify(res, null, 2) + "\n");
   else {
     for (const e of res.entries) console.log(`${e.kind.padEnd(12)} ${e.id}`);
-    console.log(`\n${res.entries.length} voci, ${res.excluded.length} esclusioni${res.hash ? `, hash ${res.hash.slice(0, 12)}` : ""}`);
+    console.log(`\n${res.entries.length} entries, ${res.excluded.length} exclusions${res.hash ? `, hash ${res.hash.slice(0, 12)}` : ""}`);
   }
   if (!res.complete) {
-    console.error(`inventario incompleto: ${res.unrecognized.length} costrutti non riconosciuti`);
+    console.error(`incomplete inventory: ${res.unrecognized.length} constructs not recognized`);
     for (const u of res.unrecognized.slice(0, 10)) console.error(`${u.source}: ${u.reason}`);
     process.exitCode = 2;
   } else process.exitCode = 0;
@@ -1923,7 +1923,7 @@ async function parityCommand(...rest) {
   const { taskId, json } = parseParity(rest);
   const data = await engine({ op: "parity", taskId }, { print: false });
   if (json) process.stdout.write(JSON.stringify(data, null, 2) + "\n");
-  else console.log(`parità: ${data.verdict} — copertura ${data.coverage?.covered ?? 0}/${data.coverage?.entries ?? 0}${(data.coverage?.missing ?? []).length ? ` (mancanti: ${data.coverage.missing.join(", ")})` : ""}`);
+  else console.log(`parity: ${data.verdict} — coverage ${data.coverage?.covered ?? 0}/${data.coverage?.entries ?? 0}${(data.coverage?.missing ?? []).length ? ` (missing: ${data.coverage.missing.join(", ")})` : ""}`);
 }
 
 /** Le cose che `yano scan` sa trovare per nome: app configurate e progetti autorizzati. */
@@ -1992,13 +1992,13 @@ try {
   else if (cmd === "team" || cmd === "teams") await teamCommand(...args);
   else if (cmd === "agent") agentCommand(...args);
   else if (cmd === "env" || cmd === "secret" || cmd === "secrets") {
-    if (cmd !== "env") console.error("nota: yano secret è un alias di yano env (variabili). Il gestore dei segreti è yano vault.");
+    if (cmd !== "env") console.error("note: yano secret is an alias of yano env (variables). The secrets manager is yano vault.");
     await envCommand(...args);
   }
   else if (cmd === "vault") await vaultCommand(...args);
   else if (cmd === "projects") projectsCommand(a, ...args.slice(1));
   else if (cmd === "import") {
-    if (a !== "paperclip") throw new Error("uso: yano import paperclip --source <segreto-ssh> [--team <team>] [--apply] [--apply-permissions]");
+    if (a !== "paperclip") throw new Error("usage: yano import paperclip --source <ssh-secret> [--team <team>] [--apply] [--apply-permissions]");
     process.exitCode = (await paperclip.command(args.slice(1))).exit;
   }
   else if (cmd === "server") {
@@ -2053,14 +2053,14 @@ try {
     await engine({ op: "create", project: t.project === "-" ? undefined : path.resolve(t.project), title: t.title, description: t.description, team: t.team, playbook: t.playbook, ...(t.design ? { design: t.design } : {}), ...(t.development ? { development: t.development } : {}), ...(t.credentials ? { credentials: t.credentials } : {}), requestedBy: `${env.owner()} da terminale` });
   } else if (cmd === "retry") await engine({ op: "retry", taskId: a, note: b });
   else if (cmd === "solo") {
-    if (!a || !b) throw new Error('uso: yano solo <task> "motivo"');
+    if (!a || !b) throw new Error('usage: yano solo <task> "reason"');
     await engine({ op: "solo", taskId: a, reason: args.slice(1).join(" "), by: `${env.owner()} da terminale` });
   } else if (cmd === "waive") {
-    if (!a || !b) throw new Error('uso: yano waive <task> "motivo"');
+    if (!a || !b) throw new Error('usage: yano waive <task> "reason"');
     await engine({ op: "skipVisual", taskId: a, reason: args.slice(1).join(" "), by: `${env.owner()} da terminale` });
   } else if (cmd === "extend") {
     const n = Number(String(b ?? "").replace(/m$/i, "")) * (/m$/i.test(String(b ?? "")) ? 1e6 : 1);
-    if (!a || !n || !args[2]) throw new Error('uso: yano extend <task> <token|NM> "motivo"');
+    if (!a || !n || !args[2]) throw new Error('usage: yano extend <task> <token|NM> "reason"');
     await engine({ op: "extend", taskId: a, tokens: n, reason: args.slice(2).join(" ") });
   }
   // La verifica dell'utente (contratto v29): conferma, ripresa, rifiuto con nota.
@@ -2068,7 +2068,7 @@ try {
     // yano ok t5 [difetti N] ["nota"]: i difetti trovati in verifica misurano la qualità (yano scheda).
     const i = args.indexOf("difetti");
     const defects = i >= 0 ? Number(args[i + 1]) : undefined;
-    if (i >= 0 && !(Number.isInteger(defects) && defects >= 0)) throw new Error("uso: yano ok <task> [difetti N] [\"nota\"]");
+    if (i >= 0 && !(Number.isInteger(defects) && defects >= 0)) throw new Error("usage: yano ok <task> [difetti N] [\"note\"]");
     const note = args.slice(1).filter((x, k) => i < 0 || (k + 1 !== i && k + 1 !== i + 1)).join(" ").trim();
     await engine({ op: "ok", taskId: a, by: `${env.owner()} da terminale`, ...(defects !== undefined ? { defects } : {}), ...(note ? { note } : {}) });
   }
@@ -2079,7 +2079,7 @@ try {
     await engine({ op: "resume", taskId: r.taskId, roles: r.roles, note: r.note, by: `${env.owner()} da terminale` });
   }
   else if (cmd === "close" || cmd === "cancel") {
-    if (!a) throw new Error("uso: yano cancel <task>");
+    if (!a) throw new Error("usage: yano cancel <task>");
     await engine({ op: "close", taskId: a });
   }
   // `yano app` ha due funzioni diverse: ambienti (t67: list|add|env) e comando di avvio della

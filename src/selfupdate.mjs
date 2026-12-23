@@ -72,7 +72,7 @@ export const broken = (state, reason) => ({ ...state, phase: "broken", reason, a
 export const done = (state, commit) => ({ ...state, phase: "idle", reason: null, at: at(), attempts: 0, lastGood: { commit, at: at() } });
 
 export function retry(state) {
-  if (state.phase !== "tests_failed" && state.phase !== "broken") throw new Error("nessun aggiornamento da riprovare");
+  if (state.phase !== "tests_failed" && state.phase !== "broken") throw new Error("no update to retry");
   return { ...state, phase: "pending", reason: null, attempts: 0, at: at() };
 }
 
@@ -199,7 +199,7 @@ export async function execute(state, { root = ROOT, deps = (files) => install(fi
     const files = state.files ?? [];
     if (files.length && commitFiles(root, files, `yano(self-update): modifiche della suite su ${short(state.commit)}${state.taskId ? ` (${state.taskId})` : ""}`)) {
       state = { ...state, commit: head(root), at: at() };
-      log(`aggiornamento: modifiche della suite committate in ${short(state.commit)}`);
+      log(`update: suite changes committed in ${short(state.commit)}`);
     }
   } catch (err) {
     const reason = `commit delle modifiche della suite non riuscito: ${err.message}`;
@@ -229,7 +229,7 @@ export async function execute(state, { root = ROOT, deps = (files) => install(fi
     }
   }
   save(restarting(state));
-  log("aggiornamento: riavvio del motore con il codice nuovo");
+  log("update: restarting the engine with the new code");
   // Da qui in poi parla il processo nuovo: questo esce con codice 0.
   try {
     await restart();
@@ -265,7 +265,7 @@ export async function settle(state, { root = ROOT, health = () => checkAll({ pro
   } catch (err) {
     // Un controllo che lancia non è un servizio sano. Nessun comando git: non si sa cosa sia guasto.
     const next = save(broken(state, `health dopo il riavvio non eseguibile: ${err.message}`));
-    log(`aggiornamento: health non eseguibile (${err.message})`);
+    log(`update: health cannot run (${err.message})`);
     await notify(next, `yano si è aggiornato ma il controllo dei servizi non è eseguibile (${err.message}). La coda è ferma.${advise(next.phase)}`);
     return next;
   }
@@ -277,7 +277,7 @@ export async function settle(state, { root = ROOT, health = () => checkAll({ pro
   const reason = `health dopo il riavvio non superato: ${fails.join("; ")}`;
   if (!rollbackAllowed(state, { root })) {
     const next = save(broken(state, reason));
-    log(`aggiornamento: ${reason} (nessun rollback)`);
+    log(`update: ${reason} (no rollback)`);
     await notify(next, `yano si è aggiornato ma ${reason}. Nessun rollback automatico: la coda è ferma.${advise(next.phase)}`);
     return next;
   }
@@ -286,19 +286,19 @@ export async function settle(state, { root = ROOT, health = () => checkAll({ pro
   } catch (err) {
     // Un rollback che non riesce non deve lasciare la coda appesa su "restarting" per sempre.
     const next = save(broken(state, `${reason}: rollback non eseguito (${err.message})`));
-    log(`aggiornamento: rollback non eseguito (${err.message})`);
+    log(`update: rollback not executed (${err.message})`);
     await notify(next, `yano si è aggiornato ma ${reason}. Il rollback automatico non è riuscito (${err.message}): la coda è ferma.${advise(next.phase)}`);
     return next;
   }
   const next = save({ ...state, attempts: (state.attempts ?? 0) + 1, reason: `${reason}: tornato al commit ${short(state.from)}`, at: at() });
-  log(`aggiornamento: rollback a ${short(state.from)} e nuovo tentativo sul codice vecchio`);
+  log(`update: rollback to ${short(state.from)} and a new attempt on the old code`);
   // `git reset --hard` ha riportato indietro il codice, non `node_modules`: le dipendenze si rifanno.
   try {
     await deps(state.files ?? []);
   } catch (err) {
     const depErr = depReason(err);
     const failed = save(broken(next, `${depErr} dopo il rollback`));
-    log(`aggiornamento: ${depErr} dopo il rollback`);
+    log(`update: ${depErr} after the rollback`);
     await notify(failed, `rollback eseguito ma ${depErr}: la coda è ferma.${advise(failed.phase)}`);
     return failed;
   }
