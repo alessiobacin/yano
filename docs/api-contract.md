@@ -13441,3 +13441,152 @@ per ogni grant della card, con tutti i campi e `why` intero (non troncato). Ness
 
 Lista vuota: testo `nessun task negli ultimi giorni`, JSON `[]`. Exit code `0` in entrambi i casi e per
 ogni esecuzione riuscita; nessun exit code o errore nuovo per la scheda.
+
+## Residui riproduzione t208 (followup t205) — suite verde su HEAD corrente
+
+Task t208, passo backend, su commit `41167b0fc3f91c836e2df262c37c1f2aac663475`
+(branch `yano/t208`, worktree `/work/tasks/t208`). Prova reale, comando dichiarato
+`package.json:14` (`node --import ./test/scrub-env.mjs --test --test-force-exit
+--test-timeout=60000 --test-concurrency=6 test/*.test.mjs`) per i file toccati,
+con `TMPDIR=/tmp/t208-tasks` dedicato (catena scrub-env intatta: HOME/TMPDIR per-file
+creati dal preload, mai `~/.yano`/`~/.ssh` reali) e `npm ci` radice+broker locale
+(`--ignore-scripts --no-audit --no-fund`, HOME/TMPDIR temporanei; diff git invariato
+salvo i due file di test sotto).
+
+### 1. daemon-limits: repo git tmp dedicato per split/postpone (decisione punto 3)
+
+Pre-fix riprodotto (2026-12-23T22:49:54Z, HEAD `41167b0f`): `test/daemon-limits.test.mjs`
+tests 22, pass 18, fail 4. I 4 rossi sono tutti `createWorktree` sul bare reale
+`/work/repos/d0fc8d92b3d7.git` (2755 `node:agents`, non scrivibile dall'agente):
+
+- `daemon-limits.test.mjs:322` → asserzione `:328` (`limitsAnswer split L3`, t9014)
+- `daemon-limits.test.mjs:383` → asserzione `:391` (`split: la seconda create fallisce`, t9024)
+- `daemon-limits.test.mjs:426` → asserzione `:432` (`postpone L3`, t9015)
+- `daemon-limits.test.mjs:441` → asserzione `:447` (`split reale`, t9027)
+
+Messaggio esatto: `LIMIT_INPUT_INVALID: creazione successori fallita: Command failed:
+git worktree add --no-checkout -b yano/t9015-followup-1 …/t9015-followup-1
+fatal: cannot lock ref 'refs/heads/yano/t9015-followup-1': Unable to create
+'/work/repos/d0fc8d92b3d7.git/refs/heads/yano/t9015-followup-1.lock': Permission denied`.
+
+Decisione (punto 3): NON correggere i permessi del bare (fuori dai file del task,
+rischio su repo condiviso); rendere i test robusti con repo tmp dedicato, senza
+indebolire asserzioni (stessì ID successori, stessi check mappa/disco/worktree/branch,
+stesso fail reale sulla seconda create via branch precreato). Nessun tocco a
+`src/Dockerfile` né alla guardia isolamento.
+
+Fix in `test/daemon-limits.test.mjs` (+40/−17): fixture `repoTmp` =
+`mkdtempSync(tmp/repo-)` (dentro il `tmp` già ripulito da `after()`), `git init -b main`
++ commit iniziale; `seedSplit(id, lead)` = seed con `project: repoTmp` usato solo dai
+4 test split/postpone (t9014, t9024, t9015, t9027); `cleanFollowups` ora punta a
+`repoTmp`; path worktree asseriti/puliti su `repoTmp`. Tutti gli altri seed restano
+`project: root` (nessuna scrittura git). Regex `:395` (ora nuova riga):
+`/LIMIT_INPUT_INVALID|successor creation failed|creazione successori fallita/` — il
+sorgente engine (`src/engine.mjs`, invariato) emette ancora la forma IT
+`creazione successori fallita`; la regex accetta entrambe le forme, asserzione
+non indebolita.
+
+Post-fix (stesso comando, file singolo): tests 22, pass 22, fail 0, cancelled 0,
+skipped 0. Il bare reale non è più toccato dai test limits.
+
+### 1b. daemon-memory: allineamento stringa log IT→EN (scope esteso dichiarato)
+
+Verifica punto 1 su HEAD (daemon-design + daemon-memory): daemon-design verde;
+daemon-memory rosso deterministico su 2 run (2026-12-23T22:52:28Z, HEAD `41167b0f`):
+`daemon-memory.test.mjs:386`, asserzione `:396`, `Error: condizione non raggiunta in
+tempo` (`waitFor` 60s, test dichiarato timeout 180s). Causa: il test cercava la riga
+log IT `memoria non scritta: POST /ns/… → HTTP 500`, ma `src/daemon.mjs:249`/:271/:1020
+emettono `memory not written: …` (EN, `onError` di `remember`). La riga ragione
+(`reason` = `POST /ns/… → HTTP 500`) è invariata.
+
+Fix minimo dichiarato fuori dai file da modificare previsti dal piano (stesso difetto
+di classe del punto 1, senza fix la suite del motore resta rossa):
+`test/daemon-memory.test.mjs:396-397` IT→EN (`memory not written:`), regex e forma
+invariate. Post-fix: daemon-memory+daemon-design tests 9, pass 9, fail 0 (il test
+sanato passa in ~0,6s contro i 60s di timeout di prima).
+
+### 2. Skipped check — inventario skip dichiarati (nessun fail nascosto)
+
+Gli skip della suite sono tutti dichiarati con motivo nel sorgente, nessuno è un
+fallimento travestito (verificato a lettura, suite intera resta al motore):
+
+- `test/box-real.test.mjs:19,26` — skip solo senza Mac+Docker vero; in modalità
+  strict (`npm run test:vault-e2e`) i prerequisiti mancanti sono un test che FALLISCE
+  (`:21`), non uno skip. Sul motore Linux: 1 skipped atteso.
+- `test/visual-dom.test.mjs:29` e `test/statuspage.test.mjs:234` — skip solo se
+  `playwright-cli` assente; con bundle installato eseguono (scrub-env sostiene il path).
+- `test/teams.test.mjs:54` — skip solo se `zip`/`unzip` assenti sul sistema.
+- `test/mcptools.test.mjs:148,151,160,167,178` — skip solo se `pi-bolt` non installato
+  (`piAvailable()`); 4 test condizionati dalla stessa guardia.
+- `test/procs.test.mjs:165`, `test/vault-isolation.test.mjs:38` — skip runtime via
+  `t.skip` solo su ambienti senza `/proc`/`ps` leggibili o con `chmod` rifiutato dal FS.
+
+Nei file toccati (daemon-limits/memory/design) skipped = 0 prima e dopo. I 3 skipped
+della riproduzione t205 chiusa (9f788b0) restano coerenti con questo inventario
+(box-real fuori Mac + eventuali assenze runtime di ambiente); nessuna asserzione
+saltata/rimossa/indebolita in t208.
+
+### 4. Nota ambiente
+
+`/work/tmp/t208` (2755 `node:agents`) non è scrivibile dall'agente (uid 2001):
+`mkdir /work/tmp/t208/home` e `touch /work/tmp/t208/.probe` → `Permission denied`.
+Prova eseguita con `TMPDIR=/tmp/t208-tasks` dedicato e HOME temporanea sotto di esso;
+`test/scrub-env.mjs` crea comunque HOME/TMPDIR per-file isolati dentro quel TMPDIR.
+Nessun clone su bare reale: il fixture limits usa un repo tmp proprio.
+
+### Numeri prima/dopo (file toccati, HEAD 41167b0f)
+
+| File | Prima | Dopo |
+|---|---|---|
+| `test/daemon-limits.test.mjs` | 22 test, 18 pass, 4 fail, 0 skipped | 22 test, 22 pass, 0 fail, 0 skipped |
+| `test/daemon-memory.test.mjs` (+design) | 9 test, 8 pass, 1 fail (timeout 60s) | 9 test, 9 pass, 0 fail, 0 skipped |
+
+Suite dichiarata completa su `test/*.test.mjs`: verifica del motore (fuori scope
+backend per brief: "Skipped check: suite intera HEAD la esegue il motore").
+
+### 5. Giro 2 — residui difetti suite (HEAD dopo merge t204/t206)
+
+Suite rossa su HEAD per disallineamenti IT→EN introdotti da cda9d57e/e210c7ba
+oltre a daemon-design/memory già sanati al giro 1. Riproduzione con comando
+dichiarato package.json, HOME/TMPDIR temporanei dedicati (`/tmp/t208-home`,
+`/tmp/t208-tasks`), 2026-12-23T23:05Z–23:10Z:
+
+1. `test/daemon-merge-report.test.mjs:161` — timeout 60s: asserzione IT
+   `rapporto invalido.*commit vecchio` contro record EN `Suite: invalid report
+   (commit vecchio…)` (daemon.mjs:1159). Allineata a EN; test verde in ~1,2s.
+2. `test/daemon-parallel.test.mjs:400` — reale, non solo testo: prova fallita
+   finiva `blocked` invece di tornare all'agente. Causa: daemon.mjs:974
+   confrontava `result.error === "prova non conforme"` ma engine.mjs:998
+   ritorna `"proof not compliant"` (EN) ⇒ `requeued=false` ⇒ `blockStep`
+   immediato. Fix 1 riga in src/daemon.mjs; test verde (~0,4s). Verificato:
+   grep `prova non conforme` in src resta solo summary storico engine.mjs:995
+   e pattern supervision.mjs:34 (riconoscimento testi, non confrontato a error).
+3. `test/daemon-queue.test.mjs:444` — asserzioni CLI residue IT (`coda ferma:`,
+   frase retry) contro bin/yano.mjs:612-613 EN. Allineate; test verde.
+4. `test/daemon-whatsapp.test.mjs:139` — `reason` atteso IT contro
+   src/whatsapp.mjs:704 EN `daily cap reached: move to the official channel`.
+   Allineata; file verde 3/3.
+
+Controllo suite su HEAD (motore): prima 1745 test / 1741 pass / **1 fail** /
+3 skipped; dopo i fix 1745 test / **1742 pass / 0 fail / 3 skipped**
+(2026-12-23T23:10:20Z, ~62s). I 3 skipped restano quelli attesi dell'inventario
+§2, nessun fail nascosto. Nessun test saltato/rimosso/indebolito, nessun
+timeout alzato, nessuna modifica a contratto API (solo testi interni EN già
+deliberati dai commit di traduzione).
+
+### 6. Giro 3 — check t166 + suite fresca
+
+- `consegne/t166-verifica.mjs:20,25` asserzioni stale vs corso EN: output cron
+  reale `next: <data di domani>` (nessuna data fissa 20/12/26 nel corso) e
+  provenienza vault ora esplicita in `consegne/corso-yano.html` ("created by
+  the exercise on the previous slide"). Fix: output r1 -> `<id>` generico +
+  riga provenienza EN in HTML; verifica accetta EN/IT. Prova:
+  `node consegne/t166-verifica.mjs` => OK (2026-12-23T23:29:50Z).
+- Suite dichiarata intera su worktree corrente (inclusi fix giro2+giro3):
+  `node --import ./test/scrub-env.mjs --test --test-force-exit
+  --test-timeout=60000 --test-concurrency=6 test/*.test.mjs` con
+  HOME=/tmp/t208-home TMPDIR=/tmp/t208-tasks => exit 0, tests 1745, pass 1742,
+  fail 0, skipped 3, cancelled 0 (2026-12-23T23:31:16Z). I 3 skipped restano
+  attesi (§2). `daemon-merge-report` e `daemon-queue` verdi anche isolati.
+  Nota: su HEAD 41167b0f senza fix giro2 la suite fresca era rossa (1 fail,
+  §5); con fix applicati nessun rosso.

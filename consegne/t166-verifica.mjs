@@ -17,12 +17,12 @@ const headerMobileHidden=/nav\.dots\{display:none\}/.test(html)&&/nav\.dots\.ope
 const toggleDots=/id="btoggle"/.test(html)&&/aria-expanded/.test(html);
 const perBlock=/previousElementSibling/.test(html);
 const noSchedule=!/<code>schedule<\/code>/.test(html)&&!/>\s*schedule\s*</.test(html);
-const cronGen=!html.includes("r1  0 9 * * *")&&!/cron (rm|edit) r1/.test(html)&&!html.includes("prossima: 20/12/26");
+const cronGen=!html.includes("r1  0 9 * * *")&&!/cron (rm|edit) r1/.test(html)&&!html.includes("prossima: 20/12/26")&&!html.includes("20/12/26");
 const analystGen=!html.includes("prossima: 20/12/26, 06:30")&&!html.includes("ultima analisi: mai")||html.includes("&lt;giorno ultima analisi");
 const app14=html.includes("14 righe di errore");
 const repliesExplained=html.includes("nome interno dell'operazione che legge le risposte");
 const printfCopy=perBlock;
-const vaultGen=html.includes("creata dall'esercizio della slide precedente");
+const vaultGen=html.includes("creata dall'esercizio della slide precedente")||html.includes("created by the exercise on the previous slide");
 
 // Server e browser: HTTP 200 su / e 204 su /favicon.ico, poi controllo DOM che ogni pre.cmd
 // eseguibile abbia un bottone adiacente, con prova negativa e ripristino.

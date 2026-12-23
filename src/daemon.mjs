@@ -971,7 +971,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
           const boxRun = task.box ? { run: (o) => boxes.execStatus(task.team, o.command, { cwd: o.cwd, env: task.tmp ? { TMPDIR: task.tmp } : {}, timeoutMs: o.timeoutMs }), reportDir: (fs.mkdirSync(path.join(task.root, ".yano", "proofs", task.id), { recursive: true }), path.join(task.root, ".yano", "proofs", task.id)) } : {};
           const r = await runDeclared(task.worktree, e.tests, { env: task.tmp ? { TMPDIR: task.tmp } : {}, sandbox: tests.sandbox, ...boxRun });
           const result = engine.proofResult(task, e.step, { report: r.reports.find((x) => x.step === e.step) });
-          const requeued = !result.ok && result.error === "prova non conforme";
+          const requeued = !result.ok && result.error === "proof not compliant";
           await run(task, result.effects);
           if (!result.ok && !requeued) await blockStep(task, e.step, `proof failed: ${result.error}`, "proof");
           else if (!result.ok) log(`[${task.id}] proof failed on ${e.step}, back to the agent: ${result.error}`);

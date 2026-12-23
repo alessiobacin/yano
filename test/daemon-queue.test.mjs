@@ -483,8 +483,8 @@ test("guasto d'ambiente: le voci restano in attesa, la coda si ferma e avvisa un
   const list = await call({ op: "queue", action: "list" });
   assert.equal(list.blocked.reason, blocked.reason);
   const cli = await new Promise((res) => execFile(process.execPath, [fileURLToPath(new URL("../bin/yano.mjs", import.meta.url)), "queue", "list"], { encoding: "utf8", env: process.env, timeout: 20_000 }, (_e, stdout) => res(stdout)));
-  assert.ok(cli.includes(`coda ferma: ${blocked.reason}`), cli);
-  assert.match(cli, /entries stay waiting; it retries by itself when the check is ok again/);
+  assert.ok(cli.includes(`queue stopped: ${blocked.reason}`), cli);
+  assert.match(cli, /entries stay waiting; the queue retries by itself when the check passes/);
 
   // Giri successivi: la coda non riavvisa e l'istante del guasto resta quello.
   await daemon.promote();

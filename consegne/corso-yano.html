@@ -362,6 +362,7 @@ Risposta: <code>PROVA_SSH salvato. Concedilo a un team: yano vault allow &lt;tea
 <div class="box out"><b>Risultato atteso (verificato).</b>
 <pre class="cmd">PROVA_SSH            ssh     deploy@server.example.com:22           agents: yes   used by: -
 PROVA_GEN            generic (stored)                               agents: no   used by: -</pre>
+PROVA_GEN was created by the exercise on the previous slide.
 Concedi con <code>vault allow &lt;team|team/ruolo&gt; &lt;segreto…|*&gt;</code>: al primo permesso, yano crea il token del team e lo mostra <b>una sola volta</b> (finisce nel container da solo; riavvia con <code>yano down</code> e <code>up</code> perché lo riceva). Negare: <code>vault deny &lt;team&gt; &lt;segreto&gt;</code>. Un segreto <code>mcp.agentOnly</code> va solo a <code>team/ruolo</code>. Altri comandi: <code>vault edit</code>, <code>vault rm</code>, <code>vault web &lt;team&gt; on|off</code>, <code>vault token</code> (o <code>--rotate</code>), <code>vault mfa</code>, <code>vault use</code>, <code>vault audit [n]</code>, <code>vault hostkey add</code>.</div>
 <div class="box ex"><b>Esercizio.</b> Concedi <code>PROVA_SSH</code> al team dev (<code>vault allow dev PROVA_SSH</code>), riguardalo in <code>vault list</code> (colonna team: dev), poi toglilo con <code>vault deny dev PROVA_SSH</code>. Nota il token mostrato una sola volta: non copiarlo in nessun file.</div>
 <div class="gui"><div class="box ex"><b>Dalla GUI.</b> <b>Strumenti → Segreti</b>: nomi, tipo e chi li usa (mai i valori). Per aggiungere o concedere un segreto resta il terminale.</div><img class="shot" data-shot="secrets" alt="Schermata di yano studio: secrets"></div></section>
@@ -553,7 +554,7 @@ now: at the Mac (idle for 0s)</pre>
 <pre class="cmd"><code>YANO_HOME=/tmp/corso-yano/prova-home yano cron add "09:00" "prova corso"</code></pre>
 <div class="row"><button type="button" class="copybtn">Copia comando</button></div>
 <div class="box out"><b>Risultato atteso (verificato, home finta).</b>
-<pre class="cmd">r1  0 9 * * *      next: &lt;data di domani&gt;, 09:00
+<pre class="cmd">&lt;id&gt; 0 9 * * *      next: &lt;data di domani&gt;, 09:00
     prova corso
 (yano is stopped: yano up)</pre>
 Con <code>cron</code> rileggi l'elenco: l'id assegnato alla tua voce (es. <code>r1</code>, <code>r2</code>…) serve per edit/rm/run: usalo subito, nella stessa home di prova. <b>WhatsApp</b> (modulo avvisi): <code>whatsapp setup &lt;progetto&gt; --channel evolution|cloud --secret &lt;nome&gt;</code>, <code>status|list</code>, <code>consent/optout</code> (consenso obbligatorio prima dell'invio), <code>send</code>, <code>approve</code> (il codice arriva su Telegram), <code>cancel|off</code>.</div>

@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -18,6 +19,21 @@ process.env.YANO_WORK = path.join(tmp, "work");
 fs.mkdirSync(process.env.YANO_HOME, { recursive: true });
 const config = JSON.parse(fs.readFileSync(path.join(root, "config", "limits.json"), "utf8"));
 fs.writeFileSync(path.join(process.env.YANO_HOME, "limits.json"), JSON.stringify(config));
+
+// Repo git tmp dedicato per split/postpone (t208): createWorktree scrive refs nel
+// bare del progetto; sul bare reale /work/repos (2755 node:agents) è negato e i
+// test split/postpone tornerebbero rossi per permessi bare, non per codice.
+// Il fixture sta dentro `tmp`, quindi after() lo ripulisce come il resto.
+const repoTmp = fs.mkdtempSync(path.join(tmp, "repo-"));
+{
+  const gitTmp = (...a) => execFileSync("git", a, { cwd: repoTmp, stdio: "ignore" });
+  gitTmp("init", "-q", "-b", "main");
+  gitTmp("config", "user.name", "yano-test");
+  gitTmp("config", "user.email", "yano-test@localhost");
+  fs.writeFileSync(path.join(repoTmp, "README"), "fixture daemon-limits\n");
+  gitTmp("add", "README");
+  gitTmp("commit", "-q", "-m", "init");
+}
 
 const { Aedes } = await import("aedes");
 const aedes = await Aedes.createBroker();
@@ -79,12 +95,12 @@ const blockedWithUsage = (task, input, grants = 0) => {
 
 // Successori di prova (yano/t90NN-followup-*): un run interrotto (timeout, kill) non
 // esegue after() e il rerun fallirebbe con "branch già esistente". Si puliscono anche
-// prima di partire, per pattern e non per elenco di id.
+// prima di partire, per pattern e non per elenco di id. Repo: il fixture tmp
+// dedicato (repoTmp), mai il bare reale del worktree di progetto.
 async function cleanFollowups() {
-  const { execFileSync } = await import("node:child_process");
-  const git = (...a) => { try { return execFileSync("git", a, { cwd: root, stdio: ["ignore", "pipe", "ignore"] }).toString(); } catch { return ""; } };
+  const git = (...a) => { try { return execFileSync("git", a, { cwd: repoTmp, stdio: ["ignore", "pipe", "ignore"] }).toString(); } catch { return ""; } };
   for (const b of git("branch", "--list", "yano/t90*-followup-*", "--format=%(refname:short)").split("\n").map((x) => x.trim()).filter(Boolean)) {
-    git("worktree", "remove", "--force", path.join(root, ".yano", "worktrees", b.replace(/^yano\//, "")));
+    git("worktree", "remove", "--force", path.join(repoTmp, ".yano", "worktrees", b.replace(/^yano\//, "")));
   }
   git("worktree", "prune");
   for (const b of git("branch", "--list", "yano/t90*-followup-*", "--format=%(refname:short)").split("\n").map((x) => x.trim()).filter(Boolean)) git("branch", "-D", b);
@@ -319,8 +335,17 @@ test("limitsAnswer: proposalId inesistente → LIMIT_PROPOSAL_INVALID senza save
   assert.equal(task.status, "running");
 });
 
+// Seed su repoTmp: solo split/postpone creano worktree veri (createWorktree sul
+// project del task); gli altri seed restano su root (nessuna scrittura git).
+function seedSplit(id, lead = false) {
+  const { task } = engine.createTask(structuredClone(lead ? playbookLead : playbook), { id, project: repoTmp, team: "dev", title: "Prova" });
+  task.title = "Prova daemon limits";
+  daemon.tasks.set(id, task);
+  return task;
+}
+
 test("limitsAnswer split L3: successori in mappa e su disco, origine cancelled\n", async () => {
-  const task = seedTask("t9014");
+  const task = seedSplit("t9014");
   blockedWithUsage(task, 17_000_000, 2);
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 3);
@@ -381,23 +406,22 @@ test("limitsAnswer L3: by/channel Telegram dal payload ignorati, by = owner() pu
 });
 
 test("limitsAnswer split: la seconda create fallisce -> origine intatta, nessun successore", async () => {
-  const task = seedTask("t9024");
+  const task = seedSplit("t9024");
   blockedWithUsage(task, 17_000_000, 2);
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 3);
   const before = readDisk("t9024");
   // Precrea il branch del secondo successore: git worktree add -b fallisce davvero.
-  const { execFileSync } = await import("node:child_process");
-  execFileSync("git", ["branch", "yano/t9024-followup-2", "HEAD"], { cwd: root, stdio: "ignore" });
+  execFileSync("git", ["branch", "yano/t9024-followup-2", "HEAD"], { cwd: repoTmp, stdio: "ignore" });
   const r = await call({ op: "limitsAnswer", taskId: "t9024", action: "split", tasks: [{ title: "Ok" }, { title: "Boom" }] });
-  try { execFileSync("git", ["branch", "-D", "yano/t9024-followup-2"], { cwd: root, stdio: "ignore" }); } catch { /* già via */ }
+  try { execFileSync("git", ["branch", "-D", "yano/t9024-followup-2"], { cwd: repoTmp, stdio: "ignore" }); } catch { /* già via */ }
   assert.equal(r.ok, false, JSON.stringify(r));
-  assert.match(r.error, /LIMIT_INPUT_INVALID|creazione successori fallita/);
+  assert.match(r.error, /LIMIT_INPUT_INVALID|successor creation failed|creazione successori fallita/);
   assert.equal(task.status, before.status);
   assert.equal(task.pending?.id, before.pending?.id);
   assert.ok(!daemon.tasks.has("t9024-followup-1"), "primo successore compensato: niente mappa");
   assert.ok(!fs.existsSync(path.join(process.env.YANO_HOME, "tasks", "t9024-followup-1.json")), "niente disco");
-  assert.equal(fs.existsSync(path.join(root, ".yano", "worktrees", "t9024-followup-1")), false, "worktree rimosso");
+  assert.equal(fs.existsSync(path.join(repoTmp, ".yano", "worktrees", "t9024-followup-1")), false, "worktree rimosso");
   assert.deepEqual(readDisk("t9024"), before);
 });
 
@@ -424,7 +448,7 @@ test("due attese limits: grant sulla prima promuove la seconda (status op lo con
 });
 
 test("limitsAnswer postpone L3: un successore in mappa e su disco", async () => {
-  const task = seedTask("t9015");
+  const task = seedSplit("t9015");
   blockedWithUsage(task, 17_000_000, 2);
   daemon.consumptionTick();
   assert.equal(task.pending?.level, 3);
@@ -439,7 +463,7 @@ test("limitsAnswer postpone L3: un successore in mappa e su disco", async () => 
 // t162 (c2): split reale via daemon: create->cancel, successori registrati e su
 // disco con worktree, origine cancelled con followupIds. Niente fake.
 test("limitsAnswer split reale: successori su disco, origine cancelled", async () => {
-  const task = seedLead("t9027");
+  const task = seedSplit("t9027", true);
   task.pending = { kind: "limits", id: "p-l3-split", field: "taskTokens", level: 3, step: "backend", from: 30_000_000, observed: 31_000_000, question: "tetto pieno: dividi?" };
   task.limitsPending = [];
   task.status = "waiting_user";
@@ -453,12 +477,11 @@ test("limitsAnswer split reale: successori su disco, origine cancelled", async (
     assert.ok(daemon.tasks.get(id).root, `successore ${id} con worktree`);
   }
   assert.equal(readDisk("t9027").status, "cancelled");
-  // Pulizia: worktree e branch dei successori fuori dal repo di prova.
-  const { execFileSync } = await import("node:child_process");
+  // Pulizia: worktree e branch dei successori fuori dal repo di prova (fixture tmp).
   for (const id of task.followupIds) {
     daemon.tasks.delete(id);
-    try { execFileSync("git", ["worktree", "remove", "--force", path.join(root, ".yano", "worktrees", id)], { cwd: process.cwd(), stdio: "ignore" }); } catch { /* gia' via */ }
-    try { execFileSync("git", ["branch", "-D", `yano/${id}`], { cwd: process.cwd(), stdio: "ignore" }); } catch { /* gia' via */ }
+    try { execFileSync("git", ["worktree", "remove", "--force", path.join(repoTmp, ".yano", "worktrees", id)], { cwd: repoTmp, stdio: "ignore" }); } catch { /* gia' via */ }
+    try { execFileSync("git", ["branch", "-D", `yano/${id}`], { cwd: repoTmp, stdio: "ignore" }); } catch { /* gia' via */ }
   }
 });
 

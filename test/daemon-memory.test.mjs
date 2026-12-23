@@ -393,8 +393,8 @@ test("scrittura rifiutata: riga nel registro, voce in coda, ritentata al prossim
     assert.ok(posts.some((p) => p.ns === slug && p.status === 500), "rifiuto armato prima che il task esista");
     await attach(task);
     const t = daemon.tasks.get(task.id);
-    await waitFor(() => t.log.some((l) => /^memoria non scritta: POST \/ns\/[a-z0-9_-]+\/document → HTTP 500$/.test(l.text)), 60_000);
-    assert.ok(logs.some((l) => l.includes("memoria non scritta:")), "una riga nel registro del motore, senza segreti");
+    await waitFor(() => t.log.some((l) => /^memory not written: POST \/ns\/[a-z0-9_-]+\/document → HTTP 500$/.test(l.text)), 60_000);
+    assert.ok(logs.some((l) => l.includes("memory not written:")), "una riga nel registro del motore, senza segreti");
     // Tra la riga di registro e questa lettura può già essere arrivato l'evento che ritenta:
     // la voce o è ancora in coda (pending, attempts ≥ 1) o è già riscritta con id. Entrambi gli
     // stati sono corretti; quello che non deve mai accadere è darla per scritta senza id o perderla.
