@@ -67,7 +67,7 @@ export function parseDesign(argv) {
   return { action, value: positional[0], team: values["--team"] ?? "dev", project: values["--project"] };
 }
 
-const SCAN = { flags: { "--json": false, "--tools": true } };
+const SCAN = { flags: { "--json": false, "--tools": true, "--list": false } };
 
 export function parseScan(argv) {
   const { values, positional } = splitArgs(argv, SCAN);
@@ -404,7 +404,7 @@ export const SPECS = {
   analyst: { flags: { "--date": true } },
   update: { flags: {} },
   celeris: CELERIS,
-  app: { flags: { "--config": true, "--live": false, "--no-live": false, "--label": true, "--remove": false } },
+  app: { flags: { "--config": true, "--live": false, "--no-live": false, "--label": true, "--remove": false, "--without": true, "--with": true } },
   release: { flags: { "--note": true, "--to": true } },
   context: { flags: { "--probe": false } },
   task: TASK,
@@ -418,4 +418,8 @@ export const SPECS = {
   no: { flags: {} },
   resume: { flags: {} },
   close: { flags: {} },
+  help: { flags: {} },
+  persist: { flags: {} },
+  watch: { flags: {} },
+  studio: { flags: { "--port": true, "--dev": false } },
 };

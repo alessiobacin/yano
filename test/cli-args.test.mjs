@@ -11,6 +11,7 @@ import {
   splitArgs, SPECS, parseTask, parseQueueAdd, parseDesign, parseScan, parseContext,
   parseResume, parseCeleris, parseAnalystStats, parseMemory, parseApp, parseModelTask, parseChat, parseLimits,
 } from "../src/cliargs.mjs";
+import { COMMANDS, help, usage as fullUsage } from "../src/help.mjs";
 
 const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "yano.mjs");
 
@@ -28,6 +29,10 @@ test("splitArgs: flag con valore, booleani, ordine dei positional, valore mancan
 // I comandi senza flag dichiarati non devono inventarne: i positional restano intatti.
 const CASES = {
   up: { argv: [], values: {}, positional: [] },
+  help: { argv: ["mcp"], values: {}, positional: ["mcp"] },
+  persist: { argv: ["on"], values: {}, positional: ["on"] },
+  watch: { argv: [], values: {}, positional: [] },
+  studio: { argv: ["start", "--port", "3190", "--dev"], values: { "--port": "3190", "--dev": true }, positional: ["start"] },
   boot: { argv: [], values: {}, positional: [] },
   autostart: { argv: ["on"], values: {}, positional: ["on"] },
   build: { argv: ["dev"], values: {}, positional: ["dev"] },
@@ -311,7 +316,8 @@ test("SPECS, dispatch in bin/yano.mjs e USAGE restano allineati", () => {
   assert.deepEqual(Object.keys(SPECS).sort(), dispatched, "ogni comando dispatchato ha la sua riga in SPECS");
   assert.deepEqual(Object.keys(CASES).sort(), dispatched, "ogni comando dispatchato ha il suo caso di test");
 
-  const usage = source.slice(source.indexOf("const USAGE = `") + 15, source.indexOf("`;", source.indexOf("const USAGE = `")));
+  // Le righe di sintassi stanno in src/help.mjs, una voce per comando.
+  const usage = COMMANDS.flatMap((c) => c.lines).map(([syntax, text]) => `${syntax}  ${text}`).join("\n");
   const aliases = { teams: "team", secret: "env", secrets: "env", doctor: "health" };
   const documented = {};
   for (const line of usage.split("\n")) {
@@ -328,5 +334,18 @@ test("SPECS, dispatch in bin/yano.mjs e USAGE restano allineati", () => {
   }
   // I grant e i token per ruolo sono parte del contratto: USAGE deve dirlo, non solo il codice.
   for (const cmd of ["allow", "deny", "token"])
-    assert.match(usage, new RegExp(`yano vault ${cmd} <team>/<agente>`), `yano vault ${cmd} documenta il ruolo`);
+    assert.match(usage, new RegExp(`yano vault ${cmd} <team>/<agent>`), `yano vault ${cmd} documenta il ruolo`);
+});
+
+test("ogni comando ha un help con descrizione ed esempio", () => {
+  const source = fs.readFileSync(bin, "utf8");
+  const dispatched = new Set([...source.matchAll(/cmd === "([a-z-]+)"/g)].map((m) => m[1]));
+  for (const cmd of dispatched) {
+    const text = help(cmd);
+    assert.ok(text, `manca l'help di yano ${cmd}`);
+    assert.match(text, /Usage:\n  yano /);
+    assert.match(text, /Examples?:\n  yano /);
+  }
+  for (const c of COMMANDS) assert.ok(dispatched.has(c.name), `help di un comando che non esiste: ${c.name}`);
+  assert.ok(fullUsage().includes("yano studio start|stop"));
 });

@@ -22,6 +22,7 @@ import { limitsShow, setLimit, setParallelLimit, PARALLEL_FIELDS, PARALLEL_RANGE
 import * as notify from "../src/notify.mjs";
 import * as whatsapp from "../src/whatsapp.mjs";
 import * as mcp from "../src/mcp.mjs";
+import { help, usage } from "../src/help.mjs";
 import { mcpCommand } from "../src/mcpcli.mjs";
 import * as mcpManage from "../src/mcpmanage.mjs";
 import * as pendingApi from "../src/pending.mjs";
@@ -50,143 +51,6 @@ const [cmd, ...args] = process.argv.slice(2);
 
 const has = (bin) => spawnSync("/usr/bin/env", ["bash", "-c", `command -v "$1"`, "_", bin]).status === 0;
 
-const USAGE = `yano up                      controlla i servizi e avvia broker, motore e orchestratore
-yano autostart on|off|status  avvio automatico al login
-yano health                  controlla davvero tutti i servizi
-yano usage [--days N] [--all] [--json] [--check]  consumi per ruolo; --check esce con 1 se una soglia è superata
-yano requirements [--json]  cosa manca su questo sistema e il comando per installarlo (solo lettura)
-yano install [--check]      installa i pacchetti mancanti, una conferma per ognuno (--check: non tocca niente)
-yano context [--probe]       soglia di compattazione, sessioni per passo, prova della cache
-yano logs                    ultime righe del motore
-yano status [task]           stato dei task
-yano app list                le app e i loro ambienti
-yano app add <nome> <progetto> --config <file.json>   configura sviluppo, staging e production
-yano app env <nome> --live|--no-live --label v1.4.2   dichiara che production è già in linea, o che non lo è
-yano release                 versione di ogni ambiente, app per app
-yano release approve <task>  promuove in production la versione provata in staging
-yano release reject <task> --note "…"   rimanda indietro il lavoro (la produzione non si tocca)
-yano release rollback <app> [--to <backup>]   riporta production all'ultimo backup (o a quello indicato)
-yano gc [--apply] [--keep-hours N]   toglie i worktree dei task annullati/conclusi (prova se manca --apply; i rami restano)
-yano queue [list] [--all]    coda dei task: cosa aspetta di partire (--all: anche le concluse)
-yano chat send "testo" | read [--after N] [--wait S] [--json]   parla con l'orchestratore e legge le sue risposte
-yano queue add <progetto> "titolo" ["brief"] [team] [playbook] [--after qN,qN] [--needs-user] [--parallel] [--dev veloce|medio|approfondito] [--design '<json>'] [--replaces qN]
-yano queue remove <id>       toglie una voce non ancora avviata
-yano queue after <id> <qN,qN|->  ricollega una voce non partita a nuove dipendenze ("-" = nessuna)
-yano queue start <id>        rilascia una voce che aspetta l'utente
-yano queue max [n]           quanti task alla volta (1-32, default 8; scorciatoia di maxParallelGlobal)
-yano limits show [--json]    soglie e parallelismo configurabile (solo --json; --level/--round/--role/--team valgono per set, --to/--amount/--why/--close-task/--proposal per grant/answer)
-yano limits set <campo> <valore> [--level L0|L1|L2|L3] [--round 0|1|2|3] [--role <ruolo>] [--team <team>]  imposta una soglia (campi soglia: contextTokens, compactions, stepInferences, stepTokens, taskTokens, planInferences; campi paralleli: maxParallelGlobal, maxParallelSameProject, maxParallelOverlapping, overlapPolicy)
-yano limits grant <task> <campo> (--to <n> | --amount <n>) --why "…" [--role <ruolo>] [--close-task] [--json]  concede margine L2 via motore
-yano limits answer <task> <resume|grant|split|postpone|cancel> [<campo>] [--proposal <id>] [--role <ruolo>] [--to <n>] [--amount <n>] [--why "…"] [--close-task] [--json]  risponde a una richiesta di margine via motore
-yano analyst                analisi giornaliera dei run: prossima, spesa, proposte aperte
-yano analyst run            esegue adesso l'analisi (tetti e una volta al giorno valgono)
-yano analyst stats [--date AAAA-MM-GG]   statistiche del giorno, le stesse che legge l'analista
-yano analyst proposals      registro con esiti, numeri e risultato misurato
-yano analyst accept p3 | reject p3 "nota" | postpone p3
-yano analyst at "06:30" | off | on | budget [n]
-yano analyst web [nome url|off]   ricerca web dell'analista (MCP)
-yano analyst report [AAAA-MM-GG] rapporto del giorno
-yano update [status|retry]   aggiornamento del motore: cosa è in sospeso, come riprovare
-yano celeris [status|report [--giorni N]|on <uso> [--force]|off <uso>|allow <progetto>|eval <uso> <file>|clear]   decisioni veloci: stato, rapporto, valutazione
-yano task <progetto|-> "titolo" ["descrizione"] [team] [playbook] [--dev veloce|medio|approfondito] [--design '<json>'] [--credentials A,B]
-yano design list             marchi ammessi, commit fissato, versione dell'estrattore
-yano design brand <marchio> [--project <cartella>] [--team dev]
-yano design ref <url>       [--project <cartella>] [--team dev]
-yano retry <task> ["nota"]   riprende i passi bloccati
-yano solo <task> "motivo"   modalità solo: il controllo di indipendenza non blocca il task
-yano waive <task> "motivo"   rinuncia alla QA visuale bloccata (resta NON ESEGUITA)
-yano extend <task> <NM> "motivo"   proroga il tetto di token del task (registrata) e riprende
-yano ok <task> [difetti N] ["nota"]  conferma la verifica e chiude il task; difetti = problemi trovati da te
-yano scheda [--days N] [--json]  costo e qualità per task (token, costo, tempi, giri, difetti)
-yano no <task> "cosa cambiare"   rifiuta: riapre il team con la nota (come resume)
-yano resume <task> [ruolo] "cosa cambiare"   riesuma un agente o il team, anche a task chiuso
-yano cancel <task>           annulla il task: chiude gli agenti, lo segna annullato e libera il worktree (alias: close)
-yano app <task> [--remove] -- <comando…>   comando di avvio per la QA visuale (quando mancano gli script npm)
-yano model                   livelli, modelli risolti di ogni team e modelli disponibili
-yano model set orchestrator|manager|advisor <modello>   il livello: vale per tutti i team
-yano model set workers <controllori> [<autori> ...]     chi controlla parte dal primo
-yano model set <team> <ruolo> <modello>                 eccezione dichiarata per un ruolo
-yano model set <team> advisor <modello|off>             consulente per i task che non si chiudono
-yano model task <task>       autori, controllori e conflitti di un task già creato
-yano model task <task> --control <modello>   cambia i soli controlli in conflitto di quel task
-yano model task <task> <ruolo> <modello>     un solo ruolo di controllo di quel task
-yano cli add <team> <ruolo> <comando> "a cosa serve"
-yano cli list [team]
-yano shots <url> [cartella]  screenshot delle 9 misure (desktop, poi telefono e tablet in emulazione touch); chiaro per tutte, scuro per un campione per fase
-yano demo <cartella>         crea l'app di prova con errori
-yano build [team]            costruisce o aggiorna il container dei team
-yano cron                    richieste ricorrenti all'orchestratore
-yano cron add "<quando>" "<testo>"    quando: "HH:MM" o cron, es. "0 9 * * 1"
-yano cron edit <id> [--when "…"] [--text "…"] [--on|--off]
-yano cron rm <id>            elimina
-yano cron run <id>           la esegue subito
-yano telegram setup|status|test|off|after <minuti>   avvisi e risposte via Telegram
-yano whatsapp setup <progetto> --channel evolution|cloud --secret <nome> [--base-url url] [--instance nome] [--phone-number-id id] [--interval n] [--cap n]
-yano whatsapp status|list [<progetto>] [--all]   coda e limiti degli invii WhatsApp
-yano whatsapp consent <progetto> --phone +39… --source "<come>" [--name …]
-yano whatsapp optout <progetto> --phone +39…
-yano whatsapp send <progetto> --to +39… --text "…" [--key <chiave>]
-yano whatsapp approve <progetto> <id|--all> --by "<chi>" [--code 123456]   il codice arriva su Telegram
-yano whatsapp cancel <progetto> <id> | off <progetto>
-yano team                    team installati
-yano team list [sorgente]    team o agenti disponibili in una cartella o pacchetto
-yano team import <file|sorgente> [nome…] [--all] [--as <nome>] [--no-build] [--yes]
-yano team import <agente> --into <team> [--check]   aggiunge un agente a un team
-yano team import <team> --outside                   installa in ~/yano-work/teams
-yano team pack <cartella> [file]     controlla un team e ne fa un file unico
-yano agent pack <cartella> [file]    controlla un agente e ne fa un file da importare con --into
-yano team diff <team>        differenze con l'origine
-yano team update <team> <file…>      riprende dall'origine i file indicati
-yano team enable <team> <mcp>        accende un MCP importato
-yano team rm <team>          elimina un team importato
-yano setup                   prima configurazione guidata
-yano env                     variabili di ~/.yano/.env: quali ci sono e chi le usa (mai i valori)
-yano env init                scrive il file con tutte le variabili note, da compilare
-yano env set <NOME> [--team <team>]   valore chiesto di nascosto
-yano env rm <NOME> | yano env apply
-yano log [progetto] | yano log <task>   diario di cosa è successo
-yano scan <cartella> [--json] [--tools <file>]   scansione deterministica: segreti, dipendenze, statica
-yano vault                   gestore segreti: stato, segreti e permessi (mai i valori)
-yano vault init              crea la cassaforte e il token del Mac
-yano vault add <nome> [--kind ssh|web|api|db|generic|totp …]  aggiunge un segreto (valore chiesto di nascosto)
-yano vault mfa <servizio> totp|email|sms|push …   dichiara il secondo fattore del servizio (yano vault mfa <servizio> --clear)
-yano vault use <nome> --program … --env VAR   come un generic usa il valore (mcp|exec)
-yano vault import-env <NOME>  sposta una variabile da .env alla cassaforte, senza mostrarla
-yano projects                cartelle che l'orchestratore può leggere (yano projects add|rm <cartella>)
-yano vault list              nomi, destinazioni, usabilità e team autorizzati
-yano vault edit <nome> [opzioni] [--password-stdin]   modifica destinazione o credenziale
-yano vault rm <nome>         elimina
-yano vault allow <team>/<agente> <segreto…|*>  concede (crea il token se manca; un segreto
-                                             mcp.agentOnly va solo a team/ruolo)
-yano vault deny <team>/<agente> <segreto…|*>   revoca
-yano vault web <team> on|off                 concede o nega il login web
-yano vault token <team>/<agente> | --host | --rotate  mostra una volta il token del container
-yano vault hostkey add <host[:porta]>        host key da stdin (formato known_hosts)
-yano server add <nome> [--host …] [--user …] [--auth key|password] [--key-file …] [--sudo password|nopasswd]
-                             prepara il server per gli agenti: utente deploy, chiave, sudo chiuso
-yano server check <nome>     riparazione e controllo ripetibili (mostra le differenze, chiede conferma)
-yano import paperclip --source <segreto-ssh> [--team <team>] [--apply] [--apply-permissions]   segreti, MCP e permessi da Paperclip nella cassaforte (solo host)
-yano vault audit [n]         ultime righe del registro del broker
-yano approve <task> [--no] [--decide <bug>=copy|fix] [--unfreeze "motivo"]  autorizza, decide un bug, sblocca i file congelati
-yano inventory <progetto|task> [--json]  inventario deterministico (exit 2 se incompleto)
-yano parity <task> [--json] referto del gate di parità
-yano mcp                     indirizzo e chiavi del server MCP (solo Tailscale)
-yano mcp key add <nome> [--team <team>] | yano mcp key rm <nome>
-yano code-mcp                server MCP stdio del grafo del codice (omni-memory, sola lettura)
-yano pending [--json] [--telegram]   cosa aspetta te, con il comando da lanciare
-yano supervisione [--json]           situazione dei team in una riga, con blocchi e cause (senza modello)
-yano api add <segreto> <openapi.json> [--team t] | list [--team t] [--json] | search <testo> [--team t] [--limit n]   API come catalogo per gli agenti (specifica OpenAPI 3 in JSON)
-yano mcptools [--json] [--since ore] modalità MCP e profili per agente, uso degli strumenti MCP (default ultime 24 ore)
-yano page                    pagina di stato: accesa/spenta, indirizzo, chiavi
-yano page key add <nome> | yano page key rm <nome>
-yano page serve [--port N] [--host 127.0.0.1]   primo piano (QA e prove)
-yano memory                  memoria degli agenti: stato, indirizzo, ricordi per namespace
-yano memory list [--ns N] [--task ID] [--limit N]   cosa ha scritto yano, e cosa non è ancora salvato (indice locale, anche offline)
-yano memory search "<testo>" [--ns N] [--limit N]    ricerca vera in omni-memory
-yano memory retry [--task ID]                         recupera i testi persi e riscrive i ricordi in attesa
-yano memory rm <id> [--ns N]                          cancella a monte (DELETE /v3/documents/<id>) e nell'indice
-yano memory stats [--json]                            token e giri con e senza memoria
-yano down                    ferma motore, orchestratore e broker`;
 
 const engineFile = path.join(HOME, "run", "engine.json");
 const orchFile = path.join(HOME, "run", "orchestrator.json");
@@ -1601,7 +1465,7 @@ function projectsCommand(sub, ...rest) {
 }
 
 async function vaultCommand(sub, ...rest) {
-  if (sub === "--help" || sub === "-h" || rest.includes("--help") || rest.includes("-h")) { console.log(USAGE); return; }
+  if (sub === "--help" || sub === "-h" || rest.includes("--help") || rest.includes("-h")) { console.log(help("limits")); return; }
   if (sub === "init") {
     const pass = rest.includes("--passphrase") ? await readSecret("Passphrase della cassaforte (non viene mostrata)") : undefined;
     const r = vault.init({ secret: pass });
@@ -2097,7 +1961,19 @@ function scanCommand(...rest) {
   process.exitCode = report.clean ? 0 : broken ? 2 : 1;
 }
 
+function printHelp(name) {
+  const text = help(name);
+  if (!text) throw new Error(`unknown command: ${name} (yano help)`);
+  console.log(text);
+}
+
 const [a, b] = args;
+// `yano <comando> --help`: l'help, senza eseguire niente (dopo "--" gli argomenti sono di un altro programma).
+const own = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
+if (cmd && help(cmd) && (own.includes("--help") || own.includes("-h"))) {
+  console.log(help(cmd));
+  process.exit(0);
+}
 try {
   if (cmd === "up") await up();
   else if (cmd === "boot") await boot();
@@ -2150,6 +2026,7 @@ try {
   else if (cmd === "page") await pageCommand(...args);
   else if (cmd === "memory") await memoryCommand(...args);
   else if (cmd === "code-mcp") startCodeMcp();
+  else if (cmd === "help") printHelp(a);
   else if (cmd === "down") await down();
   else if (cmd === "requirements" || cmd === "install") {
     // Un'implementazione sola: l'ingresso senza dipendenze bin/install.mjs (funziona su un clone pulito).
@@ -2217,8 +2094,8 @@ try {
     }
   }
   else if (cmd === "release") await releaseCommand(a, b, ...args.slice(2));
-  else if (cmd) throw new Error(`comando sconosciuto: ${cmd} (yano --help)`);
-  else console.log(USAGE);
+  else if (cmd && cmd !== "--help" && cmd !== "-h") throw new Error(`unknown command: ${cmd} (yano help)`);
+  else console.log(usage());
 } catch (e) {
   console.error(`yano: ${e.message}`);
   process.exitCode = 1;
