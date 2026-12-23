@@ -10,6 +10,8 @@ import { compactTokens, compactionFor, effectiveThreshold, readModels } from "..
 import { connect, request } from "../src/bus.mjs";
 import * as herdr from "../src/herdr.mjs";
 import * as autostart from "../src/autostart.mjs";
+import * as persist from "../src/persist.mjs";
+import * as studio from "../src/studio.mjs";
 import { git } from "../src/git.mjs";
 import { shots } from "../src/shots.mjs";
 import * as box from "../src/box.mjs";
@@ -275,6 +277,7 @@ async function contextCommand(args = []) {
 
 async function up({ foreground = false } = {}) {
   if (enginePid()) throw new Error("yano è già attivo (yano health per lo stato, yano down per fermarlo)");
+  persist.clearStopped();
   env.migrateVault();
   herdr.prepareAgentDirs();
   // Il file ~/.yano/memory-off spegne la memoria degli agenti per questo processo e per il motore.
@@ -322,9 +325,61 @@ async function up({ foreground = false } = {}) {
 
 async function boot() {
   console.log(`${new Date().toISOString()} avvio automatico`);
-  if (enginePid()) return console.log("yano è già attivo");
+  if (enginePid()) return console.log("yano is already running");
+  if (persist.stoppedByUser()) return console.log("yano was stopped with yano down: not starting it (yano up)");
   await autostart.prerequisites();
   await up({ foreground: true });
+}
+
+// La sentinella (ogni minuto): riaccende ciò che è caduto, mai ciò che l'utente ha fermato.
+async function watch() {
+  const state = persist.status();
+  if (state.boot && !enginePid() && !persist.stoppedByUser() && persist.kick()) console.log(`${new Date().toISOString()} engine down: restarting it`);
+  const s = studio.status();
+  if (s.wanted && !s.running) {
+    console.log(`${new Date().toISOString()} Studio down: restarting it`);
+    await studio.start({ port: s.port, dev: s.dev });
+  }
+}
+
+async function persistCommand(action = "status") {
+  if (action === "on") {
+    console.log(persist.enable());
+    console.log("If yano crashes it is restarted within a minute; if you stop it with yano down it stays stopped until yano up or a reboot.");
+  } else if (action === "off") {
+    const running = enginePid();
+    const stopped = persist.disable();
+    console.log("Persistence off.");
+    if (running && stopped) {
+      for (let i = 0; i < 20 && enginePid(); i++) await new Promise((r) => setTimeout(r, 500));
+      if (!enginePid()) await up();
+    }
+  } else if (action === "status") {
+    const s = persist.status();
+    console.log(`start at boot/login: ${s.boot ? "on" : "off"}\nrestart after a crash: ${s.watch ? "on" : "off"}`);
+    console.log(`engine: ${enginePid() ? "running" : "stopped"} · Studio: ${studio.status().running ? "running" : "stopped"}`);
+  } else throw new Error("usage: yano persist on|off|status");
+}
+
+async function studioCommand(action = "status", ...rest) {
+  const at = rest.indexOf("--port");
+  const port = at >= 0 ? Number(rest[at + 1]) : undefined;
+  if (at >= 0 && !(port > 0 && port < 65536)) throw new Error("--port wants a number between 1 and 65535");
+  const dev = rest.includes("--dev");
+  if (action === "start") {
+    const s = await studio.start({ port, dev });
+    console.log(`Yano Studio ${s.already ? "is already running" : "started"}: ${s.url} (pid ${s.pid}, log ${studio.LOG})`);
+  } else if (action === "stop") console.log(studio.stop() ? "Yano Studio stopped" : "Yano Studio was not running (a copy started by hand is not touched)");
+  else if (action === "restart") {
+    const before = studio.status();
+    studio.stop();
+    await new Promise((r) => setTimeout(r, 1500));
+    const s = await studio.start({ port: port ?? before.port, dev });
+    console.log(`Yano Studio restarted: ${s.url}`);
+  } else if (action === "status") {
+    const s = studio.status();
+    console.log(s.running ? `Yano Studio running: ${s.url} (pid ${s.pid})` : "Yano Studio is not running (yano studio start)");
+  } else throw new Error("usage: yano studio start|stop|restart|status [--port N] [--dev]");
 }
 
 async function autostartCommand(action) {
@@ -464,6 +519,8 @@ async function memoryCommand(...rest) {
 }
 
 async function down() {
+  // Fermata voluta: la sentinella di `yano persist` non lo riaccende.
+  persist.markStopped();
   const pid = enginePid();
   if (pid) process.kill(pid, "SIGTERM");
   fs.rmSync(engineFile, { force: true });
@@ -2045,6 +2102,9 @@ try {
   if (cmd === "up") await up();
   else if (cmd === "boot") await boot();
   else if (cmd === "autostart") await autostartCommand(a);
+  else if (cmd === "persist") await persistCommand(...args);
+  else if (cmd === "studio") await studioCommand(...args);
+  else if (cmd === "watch") await watch();
   else if (cmd === "build") {
     for (const team of a ? [a] : resident()) {
       await box.ensureBox(team);
