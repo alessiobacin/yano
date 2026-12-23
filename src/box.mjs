@@ -296,6 +296,12 @@ export const repoLockScript = (repo, worktree = null, uid = null) => [
   worktree ? `mkdir -p "${worktree}"` : null,
   `chmod 2755 "${repo}" && chmod 2775 "${repo}/logs" "${repo}/logs/refs"`,
   `chmod 2775 "${repo}/objects" "${repo}/objects/pack" "${repo}/objects/info" "${repo}/refs" "${repo}/refs/heads" "${repo}/refs/tags" "${repo}/info"`,
+  // sottocartelle objects/xx create dal motore (node, umask 022) restavano 755: un agente non poteva
+  // inserirvi oggetti ("insufficient permission for adding an object") e commit_failed ciclava. Si aprono al gruppo.
+  `find "${repo}/objects" -mindepth 1 -maxdepth 1 -type d ! -perm -g+w -exec chmod g+ws {} +`,
+  `git config --file "${repo}/config" core.sharedRepository group`,
+  // refs/heads/yano a 755: il merge dell'agente non creava yano/tN.lock (commit_failed ciclava su t205)
+  `mkdir -p "${repo}/refs/heads/yano" && find "${repo}/refs/heads" -mindepth 1 -type d -exec chmod 2775 {} + && find "${repo}/refs/heads/yano" -type f -exec chmod g+w {} +`,
   // t171: il worktree NON va aperto al gruppo (era il vettore di furto token via .git/config):
   // con uid va dell'agente (worktree + gitdir collegata), le sottocartelle restano 755/644.
   // gd dal file .git (scrivibile dall'agente): validare il prefisso prima di ogni chown -R da root.

@@ -212,7 +212,7 @@ test("yano ok chiude: tab chiuse, worktree rimosso, branch conservato; un second
   assert.deepEqual(Object.keys(task.tabs), [], "tab chiuse");
   assert.equal(git(project, "rev-parse", `refs/heads/yano/${task.id}`).length, 40, "il branch resta");
   const again = await fails({ op: "ok", taskId: task.id });
-  assert.match(again, /non è da verificare/);
+  assert.match(again, /task t3 is not waiting for your check \(status: done\)/);
 });
 
 test("nessuna risposta per 24 ore: processi chiusi, worktree e sessioni intatti, task ancora da verificare", { timeout: 60_000 }, async () => {
@@ -273,7 +273,7 @@ test("resume di un solo agente: si riapre solo quello, i controlli si ripetono",
   const project = mkProject("review-one");
   const task = await toReview(project);
   await call({ op: "ok", taskId: task.id });
-  assert.match(await fails({ op: "resume", taskId: task.id, roles: ["qa"], note: "x" }), /ruolo sconosciuto: qa \(ammessi: backend, frontend\)/);
+  assert.match(await fails({ op: "resume", taskId: task.id, roles: ["qa"], note: "x" }), /unknown role: qa \(allowed: backend, frontend\)/);
   // Gli agenti finti escono: il test guarda quali tab si aprono, non chi risponde.
   for (const [id, agent] of live) if (id.startsWith(`${task.id}.`)) agent.end(true);
   const openedBefore = tabs.length;
@@ -334,7 +334,7 @@ test("ripresa rifiutata se un altro task occupa lo stesso progetto", { timeout: 
   const other = await call({ op: "create", project, title: "altro", team: "dev" });
   assert.equal(daemon.tasks.get(other.id).status, "running");
   const why = await fails({ op: "resume", taskId: task.id, note: "cambia" });
-  assert.match(why, new RegExp(`progetto occupato da ${other.id}`));
+  assert.match(why, new RegExp(`project busy with ${other.id}`));
   assert.equal(task.status, "review_pending", "nessuno stato a metà");
   daemon.tasks.get(other.id).status = "cancelled";
 });
@@ -345,7 +345,7 @@ test("Telegram: ok e no funzionano senza orchestratore e non ci finiscono", { ti
   // Un solo task da verificare: i lasciati aperti dai test precedenti qui non contano.
   for (const other of daemon.tasks.values()) if (other.id !== task.id && other.status === "review_pending") other.status = "done";
   // Un messaggio qualsiasi continua ad andare all'orchestratore (che qui non è collegato).
-  await assert.rejects(daemon.external.telegram("ciao yano, come va?"), /orchestratore non è collegato/);
+  await assert.rejects(daemon.external.telegram("ciao yano, come va?"), /the orchestrator is not connected, try again shortly/);
   await daemon.external.telegram(`no ${task.id} manca il caso B`);
   assert.equal(task.status, "running");
   assert.equal(task.steps.backend.feedback.at(-1), "Indicazioni dell'utente: manca il caso B");
@@ -370,7 +370,7 @@ test("un team in container non può confermare", async () => {
   await client.send("yano/teams/dev/engine/inbox", { op: "ok", taskId: "t1", reqId });
   const r = await got;
   assert.equal(r.ok, false);
-  assert.match(r.error, /il team dev non può eseguire ok/);
+  assert.match(r.error, /team dev cannot run ok/);
 });
 
 test("team in container: la ripresa rifà il worktree dal branch, non lo ricrea", { timeout: 60_000 }, async () => {
@@ -414,7 +414,7 @@ test("CLI: yano resume <task> [ruolo] \"cosa cambiare\" — il ruolo lo valida i
   // risponderebbe "non si riesuma" invece di "ruolo sconosciuto".
   const bad = await yano("resume", task.id, "qa", "fix");
   assert.equal(bad.code, 1);
-  assert.match(bad.err, /ruolo sconosciuto: qa \(ammessi: backend, frontend\)/);
+  assert.match(bad.err, /yano: unknown role: qa \(allowed: backend, frontend\)/);
   assert.equal(task.status, "review_pending", "nessuno stato a metà");
   assert.equal(git(project, "rev-parse", "HEAD"), head0, "git non toccato");
 

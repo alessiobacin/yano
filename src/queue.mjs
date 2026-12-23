@@ -93,7 +93,7 @@ export function add(state, { project, title, description, brief, team: teamName 
   try {
     projectsApi.checkProject(project, { task: true });
   } catch (err) {
-    throw new Error(err.message.includes("non esiste") ? `project not found: ${project}` : err.message);
+    throw new Error(/non esiste|does not exist/.test(err.message) ? `project not found: ${project}` : err.message);
   }
   if (!title?.trim()) throw new Error("a title is required");
   let team;

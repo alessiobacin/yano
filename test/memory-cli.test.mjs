@@ -119,7 +119,7 @@ test("status dice se la memoria è attiva, quanti ricordi ha e quali non sono sa
   assert.match((await yano("list", "--task", "t4")).stdout, /in attesa/);
   assert.match((await yano("list", "--task", "t4")).stdout, /fallito \(testo non recuperabile\)/);
   const down = await spawnYano([], { YANO_MEMORY_URL: "http://127.0.0.1:1" });
-  assert.match(down.stdout, /memoria: ferma/);
+  assert.match(down.stdout, /memory: stopped \(http:\/\/127\.0\.0\.1:1\) — network: network error/);
 });
 
 test("search interroga il servizio di memoria; se è fermo lo dice e esce 1", async () => {

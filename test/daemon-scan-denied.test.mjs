@@ -17,6 +17,6 @@ test("eccezioni non salvate: file illeggibile mai sovrascritto", { timeout: 60_0
   fs.writeFileSync(ignoreFile(project), "{ rotto");
   await call({ op: "approve", taskId: task.id, ok: true, by: "Alessio" });
   assert.equal(t.steps.scan.status, "blocked");
-  assert.equal(t.steps.scan.blockReason, "eccezioni non salvate: .yano-scan-ignore.json non leggibile");
+  assert.equal(t.steps.scan.blockReason, "exceptions not saved: .yano-scan-ignore.json not readable");
   assert.equal(fs.readFileSync(ignoreFile(project), "utf8"), "{ rotto");
 });

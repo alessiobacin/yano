@@ -132,13 +132,13 @@ test("un task completo, dalla creazione al merge", { timeout: 30_000 }, async ()
   assert.equal(fs.existsSync(task.worktree), false, "a conferma avvenuta il worktree si rimuove");
   assert.ok(closed.length > closedAtReview, "le tab si chiudono alla conferma");
   assert.equal(git("rev-parse", "--verify", `refs/heads/yano/${task.id}`).trim().length, 40, "il branch resta");
-  await assert.rejects(call({ op: "ok", taskId: task.id }), /non è da verificare/);
+  await assert.rejects(call({ op: "ok", taskId: task.id }), /task t1 is not waiting for your check \(status: done\)/);
   for (const f of ["plan.txt", "backend.txt", "frontend.txt"]) assert.ok(fs.existsSync(path.join(project, f)), f);
   const diary = fs.readFileSync(final.diary, "utf8");
   assert.ok(final.diary.startsWith(path.join(fs.realpathSync(project), ".yano", "logs")) || final.diary.startsWith(path.join(project, ".yano", "logs")), final.diary);
-  assert.match(diary, /completato e unito/);
+  assert.match(diary, /completed and merged/);
   assert.equal(git("status", "--porcelain").trim(), "", "il diario non sporca il progetto");
-  await assert.rejects(call({ op: "retry", taskId: "t99" }), /sconosciuto/);
+  await assert.rejects(call({ op: "retry", taskId: "t99" }), /unknown/);
 
   for (const c of [client, ...agents]) c.end(true);
   await daemon.stop();

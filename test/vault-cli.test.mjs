@@ -93,13 +93,13 @@ test('permessi: allow crea il token dell\'agente, deny revoca, web on/off; team 
   assert.equal(typeof plain['dev/backend'], 'string');
   assert.ok(!JSON.stringify(tokens).includes(plain['dev/backend']), 'il broker vede solo l\'hash');
   // il token si mostra una volta sola
-  assert.match(yano(['token', 'dev/backend']).stderr, /esiste già/);
-  assert.match(yano(['token', 'dev/backend', '--rotate']).stdout, /token di dev\/backend/);
+  assert.match(yano(['token', 'dev/backend']).stderr, /yano: the token of dev\/backend already exists: to change it use --rotate \(the agent must be restarted\)/);
+  assert.match(yano(['token', 'dev/backend', '--rotate']).stdout, /token of dev\/backend \(shown only once\):/);
 
   assert.match(yano(['web', 'dev/backend', 'on']).stdout, /login web concesso/);
   assert.notEqual(yano(['web', 'dev', 'on']).status, 0);
   assert.match(yano(['deny', 'dev/backend', 'prod-web']).stdout, /dev\/backend: -/);
-  assert.match(yano(['list']).stdout, /prod-web.*usata da: -/);
+  assert.match(yano(['list']).stdout, /prod-web.*used by: -/);
 });
 
 test('senza la chiave del Mac (dentro un container) i comandi non funzionano', async () => {
@@ -255,7 +255,7 @@ test('ruoli: grant al team rifiutato, token del ruolo mostrato una volta, deny i
   const granted = yano(['allow', 'dev/frontend', 'ANDROID_PHONE']);
   assert.equal(granted.status, 0, granted.stderr);
   assert.match(granted.stdout, /dev\/frontend: ANDROID_PHONE/);
-  const token = /token di dev\/frontend[^\n]*\n\n\s+(\S+)/.exec(granted.stdout)?.[1];
+  const token = /token of dev\/frontend[^\n]*\n\n\s+(\S+)/.exec(granted.stdout)?.[1];
   assert.ok(token && token.length > 20, 'il token del ruolo va mostrato una volta');
   // il valore non sta nei file che leggono il broker né nel diario
   const tokens = JSON.parse(fs.readFileSync(path.join(process.env.YANO_HOME, 'broker', 'tokens.json'), 'utf8'));
@@ -267,10 +267,10 @@ test('ruoli: grant al team rifiutato, token del ruolo mostrato una volta, deny i
   assert.deepEqual(policy.agents['dev/frontend'].secrets, ['ANDROID_PHONE']);
   assert.ok(!JSON.stringify(policy).includes(token), 'la policy non contiene credenziali');
   // il token già esistente non si ristampa
-  assert.match(yano(['token', 'dev/frontend']).stderr, /esiste già/);
+  assert.match(yano(['token', 'dev/frontend']).stderr, /already exists/);
   const rotated = yano(['token', 'dev/frontend', '--rotate']);
   assert.equal(rotated.status, 0, rotated.stderr);
-  const fresh = /token di dev\/frontend[^\n]*\n\n\s+(\S+)/.exec(rotated.stdout)?.[1];
+  const fresh = /token of dev\/frontend[^\n]*\n\n\s+(\S+)/.exec(rotated.stdout)?.[1];
   assert.ok(fresh && fresh !== token, 'la rotazione cambia il token');
   // e nessuno dei due finisce nel registro o nell'elenco
   const audit = yano(['audit', '10']);
@@ -289,12 +289,12 @@ test('R4: vault allow/deny/token --help mostra <team>/<agente>, senza forma obso
     for (const flag of ['--help', '-h']) {
       const r = yano([sub, flag]);
       assert.equal(r.status, 0, `yano vault ${sub} ${flag} deve uscire 0: ${r.stderr}`);
-      assert.ok(r.stdout.includes('<team>/<agente>'), `yano vault ${sub} ${flag} deve documentare <team>/<agente>`);
+      assert.ok(r.stdout.includes('<team>/<agent>'), `yano vault ${sub} ${flag} deve documentare <team>/<agent>`);
       assert.ok(!r.stdout.includes('<team|team/ruolo>'), `yano vault ${sub} ${flag} non deve mostrare la forma obsoleta`);
     }
   }
   const plain = yano(['--help']);
   assert.equal(plain.status, 0, plain.stderr);
-  assert.ok(plain.stdout.includes('<team>/<agente>'));
+  assert.ok(plain.stdout.includes('<team>/<agent>'));
   assert.ok(!plain.stdout.includes('<team|team/ruolo>'));
 });

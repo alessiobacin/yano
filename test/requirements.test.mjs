@@ -199,9 +199,9 @@ test("plan --json: dati di download verificati, senza duplicarli", () => {
 test("yano health: una voce per requisito, mai vitale, facoltativo mancante verde", async () => {
   const { run } = host({ ...PRESENT, docker: "29.1.3", tailscale: undefined });
   const checks = requirementChecks({ system: systemFor("debian", "arm64"), run });
-  assert.deepEqual(checks.map((c) => c.name), CATALOG.map((r) => `requisito ${r.id}`));
+  assert.deepEqual(checks.map((c) => c.name), CATALOG.map((r) => `requirement ${r.id}`));
   assert.ok(checks.every((c) => c.ok), "tailscale facoltativo mancante non è rosso");
   const missing = requirementChecks({ system: systemFor("debian", "arm64"), run: host({ ...PRESENT, git: undefined }).run });
-  assert.equal(missing.find((c) => c.name === "requisito git").ok, false);
-  assert.ok(vitalNames().every((n) => !n.startsWith("requisito ")));
+  assert.equal(missing.find((c) => c.name === "requirement git").ok, false);
+  assert.ok(vitalNames().every((n) => !n.startsWith("requirement ")));
 });

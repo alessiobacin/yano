@@ -45,7 +45,7 @@ test("notify.telegram: dice metodo e motivo, mai token né indirizzo", async () 
     assert.equal(err.method, "getUpdates");
     return true;
   });
-  await assert.rejects(telegram(token, "getUpdates", {}, { baseUrl: "http://127.0.0.1:3199" }), /Telegram getUpdates: 404/);
+  await assert.rejects(telegram(token, "getUpdates", {}, { baseUrl: "http://127.0.0.1:3199" }), /Telegram getUpdates: network: ECONNREFUSED/);
   handler = () => ({ status: 409, body: { ok: false, description: "Conflict: terminated by other getUpdates request" } });
   await assert.rejects(telegram(token, "getUpdates", {}, { baseUrl: base }), (err) => {
     assert.match(err.message, /409 Conflict: terminated by other getUpdates request/);

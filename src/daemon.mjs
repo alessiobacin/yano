@@ -996,7 +996,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (!r.ok) {
           const step = task.steps[e.step];
           step.status = "blocked";
-          step.blockReason = `eccezioni non salvate: ${r.error}`;
+          step.blockReason = `exceptions not saved: ${r.error}`;
           engine.record(task, { type: "blocked", step: e.step, kind: "scan", text: step.blockReason });
           log(`[${task.id}] ${step.blockReason}`);
           await notify(task, { event: "blocked", step: e.step, reason: step.blockReason });

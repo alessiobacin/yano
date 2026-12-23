@@ -22,9 +22,9 @@ test("copertura: coverage.json validato al congelamento (mancante, extra, probe 
   const ok = validateCoverage({ map, probes, inventoryIds: Object.keys(map), suiteIds: ["prezzi"] });
   assert.ok(ok.errors.some((e) => /is not referenced by any entry/.test(e)), ok.errors.join("\n"));
   const missing = validateCoverage({ map: { ...map, "api:GET /x": "http:ordini" }, probes, inventoryIds: [...Object.keys(map), "job:j"], suiteIds: ["prezzi"] });
-  assert.ok(missing.errors.some((e) => /voci mancanti: job:j/.test(e)), missing.errors.join("\n"));
+  assert.ok(missing.errors.some((e) => /missing entries: job:j/.test(e)), missing.errors.join("\n"));
   const extra = validateCoverage({ map: { ...map, "env:Z": "test:prezzi" }, probes, inventoryIds: Object.keys(map), suiteIds: ["prezzi"] });
-  assert.ok(extra.errors.some((e) => /voci in più: env:Z/.test(e)), extra.errors.join("\n"));
+  assert.ok(extra.errors.some((e) => /extra entries: env:Z/.test(e)), extra.errors.join("\n"));
   const ghost = validateCoverage({ map: { ...map, "env:Z": "test:fantasma" }, probes, inventoryIds: [...Object.keys(map), "env:Z"], suiteIds: ["prezzi"] });
   assert.ok(ghost.errors.some((e) => /does not exist/.test(e)), ghost.errors.join("\n"));
 });

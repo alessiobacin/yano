@@ -83,7 +83,7 @@ test('il gestore segreti dice il commit che esegue, e check() vede quello vecchi
     const stale = await vault.check({ rev: '0'.repeat(40) });
     assert.equal(stale.ok, false);
     assert.equal(stale.stale, true);
-    assert.match(stale.detail, /running 0eb6b31, expected 0000000 \(yano up\)/);
+    assert.match(stale.detail, /running [0-9a-f]{7}, expected 0000000 \(yano up\)/);
   } finally {
     await vault.stop();
   }

@@ -24,6 +24,6 @@ test("om giù: le voci restano nel buffer locale senza consumare tentativi e non
   assert.equal(task.memory.queue.length, 1);
   assert.equal(task.memory.queue[0].status, "pending");
   assert.equal(task.memory.queue[0].attempts, 0);
-  assert.match(task.memory.queue[0].error, /rete/);
+  assert.match(task.memory.queue[0].error, /network/);
   mem.breakerReset();
 });

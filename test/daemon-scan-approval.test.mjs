@@ -7,7 +7,7 @@ import { SECRET, gitIn, ok, call, waitFor, ignoreFile, toApproval } from "./daem
 test("stesse segnalazioni: security le giudica e l'eccezione vale solo dopo l'ok", { timeout: 60_000 }, async () => {
   const { project, task, t } = await toApproval();
   assert.deepEqual(t.pending.entries.map((e) => [e.tool, e.rule]), [["gitleaks", "generic-api-key"], ["npm", "lodash"]]);
-  assert.match(t.pending.label, /^eccezioni alla scansione: 2 segnalazioni/);
+  assert.match(t.pending.label, /scan exceptions: 2 reports \(gitleaks generic-api-key src\/config\.js:3; npm lodash package-lock\.json:\?\)/);
 
   await call({ op: "approve", taskId: task.id, ok: true, by: "Alessio" });
   await waitFor(() => t.steps.scan.status === "done");

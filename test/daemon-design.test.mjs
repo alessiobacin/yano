@@ -51,9 +51,9 @@ test("create con design: scelta nel task e nei brief, errori chiari", { timeout:
     };
     await bad({ library: "bootstrap" }, /design\.brand not allowed|invalid design\.library/);
     await bad({ style: "strano" }, /invalid design\.style: use yano, own, brand or reference/);
-    await bad({ style: "brand" }, /design\.brand mancante/);
+    await bad({ style: "brand" }, /design\.brand is missing/);
     await bad({ style: "brand", brand: "../x" }, /design\.brand not allowed: \.\.\/x \(yano design list\)/);
-    await bad({ style: "reference" }, /design\.url mancante/);
+    await bad({ style: "reference" }, /design\.url is missing/);
     await bad({ style: "reference", url: "https://192.168.1.2/" }, /invalid design\.url: a public https address is required/);
 
     const created = await call({ op: "create", project, title: "con design", team: "dev", design: { library: "shadcn", style: "brand", brand: "apple" } });
