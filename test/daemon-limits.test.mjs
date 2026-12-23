@@ -199,7 +199,7 @@ test("un team in container non può eseguire limitsGrant/limitsAnswer", async ()
   ]) {
     const r = await ask(msg);
     assert.equal(r.ok, false, JSON.stringify(r));
-    assert.match(r.error, /non può eseguire/, JSON.stringify(r));
+    assert.match(r.error, /cannot run/, JSON.stringify(r));
   }
   await sleep(50);
 });

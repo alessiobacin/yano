@@ -26,12 +26,12 @@ export function taskDesign(teamName, cfg, design = {}) {
   const choice = { library, style };
   if (design.brand != null && style !== "brand") throw new Error(`design.brand not allowed with style "${style}"`);
   if (style === "brand") {
-    if (!design.brand) throw new Error("design.brand mancante");
+    if (!design.brand) throw new Error("design.brand is missing");
     if (!(cfg.brands?.names ?? []).includes(design.brand)) throw new Error(`design.brand not allowed: ${design.brand} (yano design list)`);
     choice.brand = design.brand;
   }
   if (style === "reference") {
-    if (!design.url) throw new Error("design.url mancante");
+    if (!design.url) throw new Error("design.url is missing");
     choice.url = design.url;
   }
   return { ...cfg, choice };

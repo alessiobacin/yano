@@ -42,7 +42,7 @@ test("esito grave: uscita 1, rapporto grave, nessun valore del segreto", () => {
   const dir = project("grave");
   const r = yano([dir, "--tools", toolsFile("tools")], "grave");
   assert.equal(r.status, 1, r.stderr);
-  assert.match(r.stdout, /GRAVE/);
+  assert.match(r.stdout, /Scan SEVERE: 3 findings, 0 suppressed/);
   assert.equal(r.stdout.includes(SECRET), false);
   assert.equal(r.stderr.includes(SECRET), false);
   const report = JSON.parse(fs.readFileSync(path.join(dir, ".yano/scan/report.json"), "utf8"));
@@ -71,7 +71,7 @@ test("strumento assente: uscita 2, niente è pulito", () => {
   const report = JSON.parse(fs.readFileSync(path.join(dir, ".yano/scan/report.json"), "utf8"));
   assert.equal(report.clean, false);
   assert.equal(report.tools.find((t) => t.name === "gitleaks").status, "missing");
-  assert.match(r.stdout, /non conclusa|strumento non trovato/);
+  assert.match(r.stdout, /Scan not concluded: 0 findings, 0 suppressed/);
 });
 
 test("cartella inesistente: uscita 2, messaggio su stderr", () => {

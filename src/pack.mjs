@@ -143,7 +143,7 @@ export function validateTeam(dir) {
         const names = b.names;
         if (!Array.isArray(names) || !names.length) fail("design.brands.names: at least one brand is required");
         else {
-          if (new Set(names).size !== names.length) fail("design.brands.names: niente doppioni");
+          if (new Set(names).size !== names.length) fail("design.brands.names: no duplicates");
           for (const n of names) if (!/^[a-z0-9][a-z0-9.]*$/.test(String(n)) || String(n).includes("..")) fail(`design.brands.names: invalid brand: ${n}`);
         }
       }

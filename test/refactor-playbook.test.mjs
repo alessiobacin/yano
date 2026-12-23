@@ -48,7 +48,7 @@ test("playbook refactoring: ruolo mancante, needs e blocks inesistenti bocciano 
   put(team({ without: ["qa"] }));
   assert.ok(validateTeam(source).errors.some((e) => /blockqa.*(role|goal)/.test(e)), `${validateTeam(source).errors}`);
   put(team(), { ...playbook, steps: playbook.steps.map((s) => (s.id === "baseline" ? { ...s, needs: ["fantasma"] } : s)) });
-  assert.ok(validateTeam(source).errors.some((e) => /baseline: needs verso un passo inesistente/.test(e)), `${validateTeam(source).errors}`);
+  assert.ok(validateTeam(source).errors.some((e) => /baseline: needs points to a step that does not exist/.test(e)), `${validateTeam(source).errors}`);
   put(team(), { ...playbook, blocks: ["rewrite", "inesistente"] });
   assert.ok(validateTeam(source).errors.some((e) => /blocks names a step that does not exist/.test(e)), `${validateTeam(source).errors}`);
 });

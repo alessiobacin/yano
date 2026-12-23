@@ -21,9 +21,9 @@ test("scelta del task: libreria e stile indipendenti, errori chiari", () => {
   const bad = (design, re) => assert.throws(() => taskDesign("dev", cfg, design), re);
   bad({ library: "bootstrap" }, /invalid design\.library: use null or one of/);
   bad({ style: "strano" }, /invalid design\.style: use yano, own, brand or reference/);
-  bad({ style: "brand" }, /design\.brand mancante/);
+  bad({ style: "brand" }, /design\.brand is missing/);
   bad({ style: "brand", brand: "../x" }, /design\.brand not allowed: \.\.\/x \(yano design list\)/);
-  bad({ style: "reference" }, /design\.url mancante/);
+  bad({ style: "reference" }, /design\.url is missing/);
   bad({ style: "own", brand: "apple" }, /design\.brand not allowed with style "own"/);
   assert.throws(() => taskDesign("dev", null, {}), /invalid design: team dev has no design map/);
 });

@@ -36,7 +36,7 @@ test("pacchetto: errori chiari per ciò che non va", () => {
   bad({ ...team, dependencies: { npm: ["https://evil/x.tgz"] } }, playbook, /invalid npm package/);
   bad({ ...team, dependencies: { rust: "1.97" } }, playbook, /invalid rust version/);
   bad({ ...team, variables: [{ name: "A_KEY", value: "segreto" }] }, playbook, /values do not go in the file/);
-  bad({ ...team, variables: [{ name: "LLMPROXY_API_KEY" }] }, playbook, /riservata/);
+  bad({ ...team, variables: [{ name: "LLMPROXY_API_KEY" }] }, playbook, /is reserved to yano/);
   bad({ ...team, agents: { ...team.agents, autore: { ...team.agents.autore, mcp: { x: { command: "npx", env: { X_TOKEN: "abc123" } } } } } }, playbook, /must reference a variable/);
   bad(team, { ...playbook, steps: playbook.steps.slice(0, 1) }, /type merge/);
   bad(team, { ...playbook, steps: [{ ...playbook.steps[0], needs: ["merge"] }, playbook.steps[1]] }, /never reaches the merge/);
@@ -57,8 +57,8 @@ test("design: mappa e marchi malformati bocciano il team, mappa valida passa", (
   bad({ ...design, types: { app: "unslop" } }, /design\.types\.app: the team does not have the skill unslop/);
   bad({ ...design, reserve: "assente" }, /design\.reserve: the team does not have the skill assente/);
   bad({ ...design, types: {} }, /design\.types: at least one type is required/);
-  bad({ ...design, brands: { ...design.brands, names: ["../x"] } }, /design\.brands\.names: marchio non valido: \.\.\/x/);
-  bad({ ...design, brands: { ...design.brands, names: ["apple", "apple"] } }, /niente doppioni/);
+  bad({ ...design, brands: { ...design.brands, names: ["../x"] } }, /design\.brands\.names: invalid brand: \.\.\/x/);
+  bad({ ...design, brands: { ...design.brands, names: ["apple", "apple"] } }, /no duplicates/);
   bad({ ...design, brands: { ...design.brands, commit: "main" } }, /design\.brands\.commit/);
   bad({ ...design, brands: { ...design.brands, path: "design-md/DESIGN.md" } }, /design\.brands\.path/);
   bad({ ...design, brands: { ...design.brands, maxBytes: 0 } }, /design\.brands\.maxBytes/);
@@ -140,7 +140,7 @@ test("pacchetto: un capo o un advisor gratuito è rifiutato, anche con il suffis
   write(path.join(dir, "team.json"), { name: "a-gratis", description: "gratis", playbook: "p", agents: { autore: { level: "worker", prompt: "autore.md" }, critico: { level: "manager", prompt: "critico.md" }, vice: { level: "manager", model: "group:gratis:free@evilacct", prompt: "critico.md" } } });
   write(path.join(dir, "playbooks", "p.json"), playbook);
   const secondary = validateTeam(dir).errors;
-  assert.ok(secondary.some((e) => /il modello group:gratis:free@evilacct è gratuito/.test(e)), secondary.join("; "));
+  assert.ok(secondary.some((e) => /model group:gratis:free@evilacct is free/.test(e)), secondary.join("; "));
   // Un advisor spento non è un modello gratuito: il pacchetto passa.
   assert.deepEqual(build("group:kimi-k3.1-pro", { model: null }), []);
 });

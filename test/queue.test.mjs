@@ -46,7 +46,7 @@ test("add: gli input invalidi non scrivono niente", () => {
   err({ project: undefined }, /the absolute path of the project is required/);
   err({ project: "-" }, /the queue wants the project path \(not "-"\)/);
   err({ project: "app" }, /absolute path of the project is required/);
-  err({ project: path.join(tmp, "non-esiste") }, /project not allowed: it does not exist/);
+  err({ project: path.join(tmp, "non-esiste") }, /project not found/);
   err({ title: "  " }, /a title is required/);
   err({ team: "nope" }, /unknown team: nope/);
   err({ playbook: "nope" }, /team dev has no playbook nope \(feature\)/);
