@@ -1870,9 +1870,9 @@ function designCommand(action, ...rest) {
   const { value, team, project } = parseDesign([action, ...rest]);
   if (action === "list") {
     const l = design.list(team);
-    console.log(`marchi (commit ${l.commit}): ${l.brands.join(", ")}`);
-    console.log(`tipi: ${Object.entries(l.types).map(([k, v]) => `${k}=${v}`).join(", ")}${l.reserve ? `; riserva ${l.reserve}` : ""}`);
-    if (l.reference) console.log(`estrattore: ${l.reference.tool} ${l.reference.version}`);
+    console.log(`brands (commit ${l.commit}): ${l.brands.join(", ")}`);
+    console.log(`types: ${Object.entries(l.types).map(([k, v]) => `${k}=${v}`).join(", ")}${l.reserve ? `; fallback ${l.reserve}` : ""}`);
+    if (l.reference) console.log(`extractor: ${l.reference.tool} ${l.reference.version}`);
     return;
   }
   if (action !== "brand" && action !== "ref") throw new Error("usage: yano design list | brand <brand> | ref <url>");
