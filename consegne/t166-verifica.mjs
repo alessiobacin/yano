@@ -8,7 +8,7 @@ const mods = [...html.matchAll(/data-mod="([^"]+)"/g)].map(m=>m[1]);
 const uniq = [...new Set(mods)];
 const ext = /<script[^>]+src=|<img\b[^>]+src=|<link\b[^>]+rel="(?!icon\b)/i.test(html);
 const sec = /sk-[A-Za-z0-9]{8,}/.test(html);
-const need = ["1 · Concetti","2 · Installazione","3 · Configurazione","4 · Primo task","5 · Intervista","6 · Playbook","7 · Team","8 · Segreti e server","9 · Deploy e ambienti","10 · Sicurezza","11 · Contesto e costi","12 · Remediation","13 · Refactoring","14 · Avvisi e ricorrenze","15 · Import team","16 · Risoluzione problemi","17 · Token e strumenti (MCP e API)","18 · Riferimento comandi","19 · Esercizi finali"];
+const need = ["1 · Concetti","2 · Installazione","3 · Configurazione","4 · Primo task","5 · Intervista","6 · Playbook","7 · Team","8 · Segreti e server","9 · Deploy e ambienti","10 · Sicurezza","11 · Contesto e costi","12 · Remediation","13 · Refactoring","14 · Avvisi e ricorrenze","15 · Import team","16 · Risoluzione problemi","17 · Token e strumenti (MCP e API)","18 · Yano studio","19 · Dal blocco alla chiusura","20 · Memoria","21 · Riferimento comandi","22 · Esercizi finali"];
 const missing = need.filter(n=>!uniq.includes(n));
 const copies = (html.match(/class="copybtn"/g)||[]).length;
 const slides = (html.match(/class="slide"/g)||[]).length;
