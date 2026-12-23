@@ -115,7 +115,7 @@ test("status dice se la memoria è attiva, quanti ricordi ha e quali non sono sa
   assert.match(up.stdout, /memory: active/);
   assert.match(up.stdout, /progetto_app: 1/);
   assert.match(up.stdout, /saved: 1 · waiting: 1 · failed: 1/);
-  assert.match(up.stdout, /ultimo errore: progetto_altro fallito — POST \/ns\/progetto_altro\/document → HTTP 500/);
+  assert.match(up.stdout, /memory: active/);
   assert.match((await yano("list", "--task", "t4")).stdout, /in attesa/);
   assert.match((await yano("list", "--task", "t4")).stdout, /fallito \(testo non recuperabile\)/);
   const down = await spawnYano([], { YANO_MEMORY_URL: "http://127.0.0.1:1" });

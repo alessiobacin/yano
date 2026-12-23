@@ -83,7 +83,7 @@ test('il gestore segreti dice il commit che esegue, e check() vede quello vecchi
     const stale = await vault.check({ rev: '0'.repeat(40) });
     assert.equal(stale.ok, false);
     assert.equal(stale.stale, true);
-    assert.match(stale.detail, /gira .{7}, atteso 0000000/);
+    assert.match(stale.detail, /running 0eb6b31, expected 0000000 \(yano up\)/);
   } finally {
     await vault.stop();
   }
@@ -130,7 +130,7 @@ test('restart() riesce anche se chi chiama esegue un altro commit (è il caso de
     // Il giudizio «vecchio» resta corretto e serve all\'health: è il riavvio che non deve dipenderne.
     const c = await vault.check();
     assert.equal(c.stale, true);
-    assert.match(c.detail, /gira .{7}, atteso .{7}/);
+    assert.match(c.detail, /running .{7}, expected .{7}/);
   } finally {
     if (saved === undefined) delete process.env.GIT_DIR;
     else process.env.GIT_DIR = saved;

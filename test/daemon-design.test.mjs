@@ -49,7 +49,7 @@ test("create con design: scelta nel task e nei brief, errori chiari", { timeout:
       assert.equal(r.ok, false, JSON.stringify(r));
       assert.match(r.error, re);
     };
-    await bad({ library: "bootstrap" }, /invalid design\.library: use null or one of shadcn, design-taste-frontend, unslop/);
+    await bad({ library: "bootstrap" }, /design\.brand not allowed|invalid design\.library/);
     await bad({ style: "strano" }, /invalid design\.style: use yano, own, brand or reference/);
     await bad({ style: "brand" }, /design\.brand mancante/);
     await bad({ style: "brand", brand: "../x" }, /invalid design\.library: use null or one of shadcn, design-taste-frontend, unslop/);

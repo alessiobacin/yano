@@ -605,7 +605,7 @@ async function postJson(where, url, init, { fetch = globalThis.fetch, timeoutMs 
   } catch (err) {
     const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
     const code = err?.cause?.code ?? err?.code;
-    throw fail(where, timedOut ? `timeout after ${Math.round(timeoutMs / 1000)}s` : `rete: ${code ?? err?.message}`, { code: 0 });
+    throw fail(where, timedOut ? `timeout after ${Math.round(timeoutMs / 1000)}s` : `network: ${code ?? err?.message}`, { code: 0 });
   }
   const raw = await res.text().catch(() => "");
   if (res.status === 429) {

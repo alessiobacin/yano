@@ -106,7 +106,7 @@ export function status(state, { root = ROOT } = {}) {
   return { phase: state.phase, reason: state.reason ?? null, taskId: state.taskId ?? null, from: state.from ?? null, commit: state.commit ?? null, files: state.files ?? [], images: !!state.images, attempts: state.attempts ?? 0, at: state.at ?? null, lastGood: state.lastGood ?? null, ...meta };
 }
 
-const advise = (phase) => (phase === "tests_failed" || phase === "broken" ? ' Correggi e lancia "yano update retry".' : "");
+const advise = (phase) => (phase === "tests_failed" || phase === "broken" ? ' Fix it and run "yano update retry".' : "");
 
 // La suite del self-update (contratto v14, C): `main` è la punta del motore e il retry non la sposta,
 // quindi un verdetto rosso in cache non si riusa: altrimenti `yano update retry` non rieseguirebbe mai

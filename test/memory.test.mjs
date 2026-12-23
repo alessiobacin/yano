@@ -438,7 +438,7 @@ test("la ricerca dell'agente con elenco vuoto rifiuta con un motivo, non sparisc
   const spaces = ["ruolo_dev_backend", "progetto_app", "utente"];
   assert.deepEqual(memory.toolQuery(spaces), { ns: "ruolo_dev_backend" });
   assert.deepEqual(memory.toolQuery(spaces, "utente"), { ns: "utente" });
-  assert.match(memory.toolQuery(spaces, "ruolo_altro_qa").error, /ammessi: ruolo_dev_backend, progetto_app, utente/);
+  assert.match(memory.toolQuery(spaces, "ruolo_altro_qa").error, /namespace not allowed: ruolo_altro_qa \(allowed: ruolo_dev_backend, progetto_app, utente\)/);
 });
 
 test("YANO_MEMORY=off allinea anche i task già creati: la misura non dice «con memoria»", () => {
@@ -574,7 +574,7 @@ test("servizio fermo: write e search ritornano {ok:false} senza lanciare entro i
   // Il servizio fermo non fa «scritto»: la voce resta in coda con il motivo.
   assert.equal(task.memory.written.length, 0);
   assert.equal(task.memory.queue.length, 1);
-  assert.match(task.memory.queue[0].error, /^POST \/ns\/[a-z0-9_-]+\/document → rete: ECONNREFUSED$/);
+  assert.match(task.memory.queue[0].error, /POST \/ns\/progetto_my-project\/document → network: ECONNREFUSED/);
   const rec = await memory.recall(task, A, { timeoutMs: 800 });
   assert.deepEqual(rec, { unavailable: true });
   assert.equal((await memory.ping()).ok, false);

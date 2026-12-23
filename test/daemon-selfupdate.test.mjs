@@ -309,7 +309,7 @@ test("suite rossa: tests_failed, nessun riavvio, evento self_update e retry", { 
   await daemon.promote();
   assert.equal(selfUpdate.load().phase, "tests_failed");
   assert.equal(restarts, 0, "senza suite verde non si riavvia");
-  assert.match(selfUpdate.load().reason, /suite su main non passa \(failed\)/);
+  assert.match(selfUpdate.load().reason, /the suite on main does not pass \(failed\) on commit abc1234/);
   await waitFor(() => notices.some((n) => n.phase === "tests_failed"));
   const event = notices.find((n) => n.phase === "tests_failed");
   assert.match(event.reason, /yano update retry/);
@@ -339,7 +339,7 @@ test("l'avviso all'utente è consegnato prima di uscire: niente si perde con il 
   pendingState();
   await daemon.promote();   // se notifyUpdate non aspetta, qui non c'è ancora nessun avviso
   assert.equal(selfUpdate.load().phase, "tests_failed");
-  assert.ok(raised.some((r) => r.key === "self-update" && /aggiorna/.test(r.text)), `avvisi consegnati: ${JSON.stringify(raised)}`);
+  assert.ok(raised.some((r) => r.key === "self-update" && /updat/.test(r.text)), `avvisi consegnati: ${JSON.stringify(raised)}`);
 
   // E anche l'esito buono: avviso consegnato prima che la fase torni idle.
   suiteStatus = "passed";
@@ -387,7 +387,7 @@ test("health rosso dopo il riavvio: rollback guardato, poi broken", { timeout: 6
   assert.match(refused.error, /no update to retry/);
   const unknown = await op({ op: "selfUpdate", action: "boh" });
   assert.equal(unknown.ok, false);
-  assert.match(unknown.error, /azione sconosciuta: boh/);
+  assert.match(unknown.error, /unknown action: boh/);
 });
 
 test("selfUpdate negata a un team in container", async () => {
@@ -398,7 +398,7 @@ test("selfUpdate negata a un team in container", async () => {
   await client.send("yano/teams/dev/engine/inbox", { op: "selfUpdate", action: "status", reqId });
   const r = await got;
   assert.equal(r.ok, false);
-  assert.match(r.error, /il team dev non può eseguire selfUpdate/);
+  assert.match(r.error, /team dev cannot run selfUpdate/);
 });
 
 test("l'aggiornamento riavvia i servizi prima del motore (gestore segreti e broker)", { timeout: 90_000 }, async () => {
@@ -422,7 +422,7 @@ test("servizi non riavviati: coda ferma in tests_failed, il motore non riparte",
   await daemon.promote();
   const state = selfUpdate.load();
   assert.equal(state.phase, "tests_failed", "non si attiva niente e si dice perché");
-  assert.match(state.reason, /servizi non riavviati/);
+  assert.match(state.reason, /services not restarted: il gestore segreti non ha risposto su http:\/\/127\.0\.0\.1:3200/);
   assert.equal(restarts, 0, "il motore resta sul codice che funziona");
   assert.equal(servicesCalls, 1);
   assert.deepEqual(steps, ["suite", "services"]);
@@ -450,7 +450,7 @@ test("commit del drift rifiutato: tests_failed, evento self_update e avviso cons
     await waitFor(() => notices.some((n) => n.phase === "tests_failed"));
     const event = notices.find((n) => n.phase === "tests_failed");
     assert.match(event.reason, /yano update retry/);
-    assert.ok(raised.some((r) => r.key === "self-update" && /aggiorna/.test(r.text)), "avviso all'utente consegnato");
+    assert.ok(raised.some((r) => r.key === "self-update" && /updat/.test(r.text)), "avviso all'utente consegnato");
     assert.ok(daemon.tasks.get("t2")?.history.some((h) => h.type === "self_update"), "riga nel diario del task");
     assert.equal(git(engineRepo, "rev-parse", "HEAD"), before, "nessun commit creato");
     assert.match(fs.readFileSync(path.join(engineRepo, "src", "engine.mjs"), "utf8"), /drift della suite/);

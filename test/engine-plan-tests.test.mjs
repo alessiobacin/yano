@@ -69,10 +69,10 @@ test("prove fuori dal piano e voci non valide", () => {
   assert.match(skipped.error, /skipped step/);
   const dup = staged();
   const res = send(dup, "backend", "done", { tests: [proof(), proof()] });
-  assert.match(res.error, /duplicato/);
+  assert.match(res.error, /invalid proof for backend: duplicate/);
   const many = staged();
   const big = send(many, "backend", "done", { tests: Array.from({ length: 21 }, (_, i) => proof(`s${i}`)) });
-  assert.match(big.error, /massimo 20 voci/);
+  assert.match(big.error, /invalid proof: at most 20 entries/);
 });
 
 test("gate e passi automatici non chiedono prove", () => {

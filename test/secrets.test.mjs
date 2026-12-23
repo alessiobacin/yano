@@ -133,7 +133,7 @@ test("motore: dopo un messaggio da Telegram le risposte tornano lì finché scri
   await new Promise((r) => orch.once("connect", r));
   orch.on("message", (t, p) => t === T.inbox("orchestrator") && got.push(JSON.parse(p)));
   await orch.subscribeAsync(T.inbox("orchestrator"), { qos: 1 });
-  await assert.rejects(daemon.external.telegram("ciao"), /non è collegato/);
+  await assert.rejects(daemon.external.telegram("ciao"), /the orchestrator is not connected, try again shortly/);
   await orch.send(T.presence("orchestrator"), { online: true });
   await wait();
   const say = (text) => request(orch, { op: "said", text }, 5000);

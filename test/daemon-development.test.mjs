@@ -78,7 +78,7 @@ test("tipo ignoto: il task non nasce e nessun worktree è creato", async () => {
   const project = mkProject("ignoto");
   const before = execFileSync("git", ["branch", "--list", "yano/*"], { cwd: project, encoding: "utf8" });
   const error = await errorOf({ op: "create", project, title: "x", team: "dev", development: "lento" });
-  assert.match(error, /tipo di sviluppo non valido: lento \(veloce, medio, approfondito\)/);
+  assert.match(error, /invalid development type: lento \(veloce, medio, approfondito\)/);
   assert.equal(execFileSync("git", ["branch", "--list", "yano/*"], { cwd: project, encoding: "utf8" }), before, "nessun worktree, nessun branch");
 });
 
@@ -110,7 +110,7 @@ test("la coda conserva il tipo e lo ripassa alla creazione", async () => {
   const { item } = await call({ op: "queue", action: "add", project, title: "in coda", team: "dev", development: "approfondito" });
   assert.equal(item.development, "approfondito");
   const wrong = await errorOf({ op: "queue", action: "add", project, title: "sbagliata", team: "dev", development: "lento" });
-  assert.match(wrong, /tipo di sviluppo non valido/);
+  assert.match(wrong, /invalid development type: lento \(veloce, medio, approfondito\)/);
   // Un tipo ignoto non lascia una voce a metà: resta solo quella buona.
   const list = await call({ op: "queue", action: "list" });
   assert.deepEqual(list.items.map((i) => i.development ?? null), ["approfondito"]);

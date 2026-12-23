@@ -178,7 +178,7 @@ async function http(method, url, body, timeoutMs = 3000) {
     return { ok: res.ok, status: res.status, data, error: res.ok ? undefined : `HTTP ${res.status}` };
   } catch (err) {
     if (++breaker.fails >= BREAKER_FAILS && breakerOn()) breaker.until = Date.now() + BREAKER_MS;
-    return { ok: false, status: 0, data: {}, error: `rete: ${/ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|EAI_AGAIN/.exec(String(err?.cause?.code ?? err?.cause?.message ?? err?.message ?? ""))?.[0] ?? "errore di rete"}` };
+    return { ok: false, status: 0, data: {}, error: `network: ${/ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|EAI_AGAIN/.exec(String(err?.cause?.code ?? err?.cause?.message ?? err?.message ?? ""))?.[0] ?? "errore di rete"}` };
   }
 }
 

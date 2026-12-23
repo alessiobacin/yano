@@ -204,9 +204,9 @@ test("validate: solo una prova registrata sotto experiments/ vale, e deve essere
 });
 
 test("esperimenti: id controllato, niente traversal fuori da experiments/", () => {
-  assert.throws(() => run.experimentDir("../../poc-evil"), /esperimento non valido/);
-  assert.throws(() => run.resultFile("../x"), /esperimento non valido/);
-  assert.throws(() => run.resultFile("e1/../../x"), /esperimento non valido/);
+  assert.throws(() => run.experimentDir("../../poc-evil"), /invalid experiment: \.\.\/\.\.\/poc-evil/);
+  assert.throws(() => run.resultFile("../x"), /invalid experiment: \.\.\/x/);
+  assert.throws(() => run.resultFile("e1/../../x"), /invalid experiment/);
   assert.ok(run.resultFile("e1").startsWith(path.join(process.env.YANO_HOME, "experiments") + path.sep));
   // Il campo `experiment` non si accetta in ingresso: lo assegna il codice.
   const reg = analyst.emptyRegistry();
@@ -258,7 +258,7 @@ test("applyAnswer: id sconosciuto, già risposta, accetta/rifiuta/rimanda", () =
   assert.throws(() => analyst.applyAnswer(reg, { id: "p9", action: "accept" }), /no proposal p9: open p1/);
   const accepted = analyst.applyAnswer(reg, { id: item.id, action: "accept" });
   assert.equal(accepted.item.status, "accepted");
-  assert.throws(() => analyst.applyAnswer(reg, { id: item.id, action: "accept" }), /già accettata/);
+  assert.throws(() => analyst.applyAnswer(reg, { id: item.id, action: "accept" }), /proposal p1 is already accepted/);
   const second = analyst.addItem(reg, { title: "z", hypothesis: "w", status: "proposed" });
   assert.equal(analyst.applyAnswer(reg, { id: second.id, action: "reject", note: "no" }).item.answer.note, "no");
   const third = analyst.addItem(reg, { title: "k", hypothesis: "j", status: "proposed" });

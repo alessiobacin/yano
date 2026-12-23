@@ -26,7 +26,7 @@ test("normalizeMany: senza dichiarazione o con voci non valide, un errore che di
   assert.throws(() => normalizeMany(["."]), /paths non valido: \. \(percorso vuoto\)/);
   assert.throws(() => normalizeMany(["src\\a.mjs"]), /usa \/ come separatore/);
   const many = Array.from({ length: MAX_PATHS + 1 }, (_, i) => `src/f${i}.mjs`);
-  assert.throws(() => normalizeMany(many), /paths non valido: 201 voci \(massimo 200\)/);
+  assert.throws(() => normalizeMany(many), /invalid paths: 201 entries \(maximum 200\)/);
   assert.equal(normalizeMany(many.slice(1)).length, MAX_PATHS, "200 voci si accettano");
 });
 

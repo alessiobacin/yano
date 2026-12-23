@@ -87,7 +87,7 @@ function validateOverrides(map, where) {
 }
 
 function validateField(name, field) {
-  const where = `limits.json: campo ${name}`;
+  const where = `limits.json: field ${name}`;
   exactKeys(field, FIELD_KEYS, where);
   text(field.description, `${where}.description`);
   text(field.unit, `${where}.unit`);

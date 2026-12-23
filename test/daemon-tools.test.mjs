@@ -71,10 +71,10 @@ test("motore: service, logs, design, import e argomenti di create/queue", { time
     // --- service ---
     const badName = await call({ op: "service", action: "status", name: "stampante" });
     assert.equal(badName.ok, false);
-    assert.match(badName.error, /servizio sconosciuto: stampante \(ammessi: broker, vault, gateway, memory, orchestrator, engine\)/);
+    assert.match(badName.error, /unknown service: stampante \(allowed: broker, vault, gateway, memory, orchestrator, engine\)/);
     const badAction = await call({ op: "service", action: "riavvia", name: "broker" });
     assert.equal(badAction.ok, false);
-    assert.match(badAction.error, /azione sconosciuta: riavvia/);
+    assert.match(badAction.error, /unknown action: riavvia/);
     const engineRestart = await call({ op: "service", action: "restart", name: "engine" });
     assert.equal(engineRestart.ok, false);
     assert.match(engineRestart.error, /yano up/);
@@ -85,7 +85,7 @@ test("motore: service, logs, design, import e argomenti di create/queue", { time
     // --- logs ---
     const notBoxed = await call({ op: "logs", team: "fuoribox" });
     assert.equal(notBoxed.ok, false);
-    assert.match(notBoxed.error, /non gira in container/);
+    assert.match(notBoxed.error, /does not run in a container/);
     const tooMany = await call({ op: "logs", team: "scatola", lines: 100000 });
     assert.equal(tooMany.ok, true, tooMany.error);
     assert.deepEqual(dockerCalls.at(-1), ["logs", "--tail", "200", "yano-scatola"], "le righe non sono limitate a 200");

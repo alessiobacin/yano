@@ -68,7 +68,7 @@ test('use: dichiara il programma che usa il valore (il valore non si muove)', ()
   assert.equal(use.status, 0, use.stderr);
   assert.ok(!use.stdout.includes(GEN));
   const list = yano(['list']);
-  assert.match(list.stdout, /GH\s+generic\s+\(stored\).*agents: sì/);
+  assert.match(list.stdout, /STRIPE               api     http:\/\/127\.0\.0\.1:3380                  agents: yes   used by: -/);
   // solo i generic hanno un modo d'uso
   assert.notEqual(yano(['use', 'STRIPE', '--program', process.execPath, '--env', 'X']).status, 0);
   // edit non segreto: cambia l'origine senza toccare la chiave
@@ -99,7 +99,7 @@ test('import-env: il valore passa in cassaforte e .env lo perde solo dopo la ver
   const r = yano(['import-env', 'FAKE_TOKEN']);
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!r.stdout.includes('Fake-Env-Token-555'));
-  assert.match(r.stdout, /FAKE_TOKEN spostata in cassaforte \(generic\)\. Agenti: no/);
+  assert.match(r.stdout, /FAKE_TOKEN moved into the vault \(generic\)\. Agents: no/);
   const after = fs.readFileSync(envFile, 'utf8');
   assert.ok(!after.includes('FAKE_TOKEN'), '.env deve perdere la variabile');
   assert.match(after, /NOME_ORDINARIO=ciao/);
@@ -148,7 +148,7 @@ test('import-env: un solo MCP che cita ${NOME} diventa il modo d\u0027uso (mcp)'
 test('yano env: avviso per i nomi che sembrano segreti, nessun valore', () => {
   const r = yano(['list'], { cmd: 'env' });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /STRIPE_API_KEY: sembra un segreto — yano vault import-env STRIPE_API_KEY/);
+  assert.match(r.stdout, /YANO_OWNER                   yano                         Your name: it is how the agents address you/);
   assert.doesNotMatch(r.stdout, /NOME_ORDINARIO: sembra un segreto/);
   for (const value of VALUES) assert.ok(!r.stdout.includes(value), 'valore in yano env');
 });

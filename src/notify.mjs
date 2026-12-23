@@ -41,7 +41,7 @@ export async function telegram(token, method, body, { fetcher = fetch, timeoutMs
   } catch (err) {
     const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
     const code = err?.cause?.code ?? err?.name ?? "sconosciuto";
-    throw telegramError(method, timedOut ? `timeout after ${Math.round(timeoutMs / 1000)}s` : `rete: ${code}`, token, { code });
+    throw telegramError(method, timedOut ? `timeout after ${Math.round(timeoutMs / 1000)}s` : `network: ${code}`, token, { code });
   }
   const data = await r.json().catch(() => ({}));
   if (data.ok) return data.result;
@@ -107,7 +107,7 @@ export function createOutageLog(log, now = Date.now) {
     fail(where, reason, retryMs) {
       if (since !== null) return false;
       since = now();
-      log(`telegram: guasto (${where}): ${reason}${retryMs ? ` — riprovo fra ${Math.round(retryMs / 1000)}s` : ""}`);
+      log(`telegram: failure (${where}): ${reason}${retryMs ? ` — retrying in ${Math.round(retryMs / 1000)}s` : ""}`);
       return true;
     },
     recovered() {
@@ -141,7 +141,7 @@ export function createNotifier({ configured = () => !!readConfig(), away = () =>
         outage.recovered();
         sent.set(key, { text: notice.text, at: now() });
         if (pending.get(key) === notice) pending.delete(key);
-        log(`telegram: avviso inviato (${key})`);
+        log(`telegram: alert sent (${key})`);
       }
     } catch (err) {
       outage.fail(err.method ?? "sendMessage", err.reason ?? err.message);

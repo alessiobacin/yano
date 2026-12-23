@@ -240,7 +240,7 @@ test("setLimit rifiuta input non validi prima di qualunque I/O", () => {
   const home = freshHome();
   const oops = (fn, re) => assert.throws(fn, re);
   oops(() => setLimit("boh", 10, { level: "L1" }), /unknown/i);
-  oops(() => setLimit("stepTokens", 10, { level: "L9" }), /option|object/i);
+  oops(() => setLimit("stepTokens", 10, { level: "L9" }), /invalid level: L9/);
   oops(() => setLimit("stepTokens", 10, { round: 4 }), /round/i);
   oops(() => setLimit("stepTokens", 10, { level: "L1", round: 1 }), /incompatibil/i);
   oops(() => setLimit("stepTokens", 10, { level: "L1", role: "researcher", team: "beta" }), /incompatibil/i);
@@ -251,7 +251,7 @@ test("setLimit rifiuta input non validi prima di qualunque I/O", () => {
   for (const bad of [0, -1, 1.5, NaN, Infinity, "5", null, undefined, Number.MAX_SAFE_INTEGER + 2]) {
     oops(() => setLimit("stepTokens", bad, { level: "L1" }), /intero|valore/i);
   }
-  oops(() => setLimit("stepTokens", 10, null), /level/i);
+  oops(() => setLimit("stepTokens", 10, null), /options|object/i);
   oops(() => setLimit("stepTokens", 10, { level: "L1", role: "../x" }), /ruolo|identificatore/i);
   oops(() => setLimit("stepTokens", 10, { level: "L1", team: "a/b" }), /team|identificatore/i);
   assert.equal(fs.existsSync(home), false, "nessuna directory creata dagli input rifiutati");

@@ -194,5 +194,5 @@ test("daemon: stability rifiuta un percorso che esce dal progetto", async () => 
   });
   assert.ok(t, "stability non conclusa");
   assert.equal(t.steps.stability.status, "blocked");
-  assert.match(t.steps.stability.blockReason, /fuori dal progetto/);
+  assert.match(t.steps.stability.blockReason, /suite: paths outside the project\/snapshot: \.\.\/payload\.txt/);
 });

@@ -351,7 +351,7 @@ test("chiavi pericolose, prototype pollution e identificatori con traversal rifi
 
   const evilRole = raw.replace('"researcher":{', '"__proto__":{"L0":1,"L1":1,"L2":1,"L3":1},"researcher":{');
   fs.writeFileSync(activeFile(), evilRole, { mode: 0o600 });
-  assert.throws(() => limitsConfig(), /chiave sconosciuta|pericolos|sconosciut/i);
+  assert.throws(() => limitsConfig(), /limits\.json: field stepTokens\.roles: dangerous key __proto__/);
   assert.equal({}.polluted, undefined);
   writeActive(structuredClone(template));
 

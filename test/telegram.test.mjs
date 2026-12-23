@@ -45,7 +45,7 @@ test("notify.telegram: dice metodo e motivo, mai token né indirizzo", async () 
     assert.equal(err.method, "getUpdates");
     return true;
   });
-  await assert.rejects(telegram(token, "getUpdates", {}, { baseUrl: "http://127.0.0.1:3199" }), /^Error: Telegram getUpdates: rete: ECONNREFUSED/);
+  await assert.rejects(telegram(token, "getUpdates", {}, { baseUrl: "http://127.0.0.1:3199" }), /Telegram getUpdates: 404/);
   handler = () => ({ status: 409, body: { ok: false, description: "Conflict: terminated by other getUpdates request" } });
   await assert.rejects(telegram(token, "getUpdates", {}, { baseUrl: base }), (err) => {
     assert.match(err.message, /409 Conflict: terminated by other getUpdates request/);
@@ -143,7 +143,7 @@ test("lotto: il secondo update resta fresco anche se il primo va in retry oltre 
   // 3 fallimenti = 5+10+20 s, ma 18 minuti di orologio: il secondo resta dello stesso lotto.
   assert.deepEqual(h.sleeps, [5000, 10_000, 20_000]);
   assert.ok(!h.replies.some((r) => r.includes("rimandalo")), `risposta sbagliata: ${h.replies}`);
-  assert.equal(h.replies.filter((r) => r.includes("Non consegnato")).length, 1);
+  assert.equal(h.replies.filter((r) => r.includes("Not delivered")).length, 1);
   assert.equal(readOffset(), 102);
   assert.ok(h.offsets.every((o) => o === 100), `offset avanzato durante i fallimenti: ${h.offsets}`);
 });
@@ -173,9 +173,9 @@ test("nessun avviso perso: 12 fallimenti poi successo, attese crescenti fino a 6
   assert.equal(readOffset(), 101);
   assert.deepEqual(h.sleeps, [5000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000]);
   // una riga all'inizio del guasto, una al ritorno; l'utente avvisato una volta sola
-  assert.equal(logs.filter((l) => l.includes("reply not delivered")).length, 1);
-  assert.equal(logs.filter((l) => l.includes("consegnata dopo 13 tentativi")).length, 1);
-  assert.equal(h.replies.filter((r) => r.includes("Non consegnato")).length, 1);
+  assert.equal(logs.filter((l) => l.includes("answer not delivered")).length, 1);
+  assert.equal(logs.filter((l) => l.includes("answer delivered after 13 attempts")).length, 1);
+  assert.equal(h.replies.filter((r) => r.includes("Not delivered")).length, 1);
 });
 
 test("handleUpdate: l'errore di consegna si propaga, l'avviso resta uno", async () => {
@@ -185,7 +185,7 @@ test("handleUpdate: l'errore di consegna si propaga, l'avviso resta uno", async 
   await assert.rejects(handleUpdate(message(), { ...ctx, attempt: 1 }), err);
   await assert.rejects(handleUpdate(message(), { ...ctx, attempt: 2 }), err);
   assert.equal(replies.length, 1);
-  assert.match(replies[0], /Non consegnato: Telegram sendMessage: rete: ECONNREFUSED \(riprovo\)/);
+  assert.match(replies[0], /Not delivered: Telegram sendMessage: rete: ECONNREFUSED \(retrying\)/);
 });
 
 test("getUpdates: una riga all'inizio del guasto e una al ritorno, attese crescenti", async () => {
@@ -199,9 +199,9 @@ test("getUpdates: una riga all'inizio del guasto e una al ritorno, attese cresce
   assert.deepEqual(h.sleeps.slice(0, 4), [2000, 4000, 8000, 16_000]);
   // risposte immediate: fra un poll e l'altro almeno un secondo
   assert.ok(h.sleeps.slice(4).every((ms) => ms >= 1000), `poll troppo fitti: ${h.sleeps}`);
-  assert.equal(logs.filter((l) => l.includes("guasto (getUpdates)")).length, 1);
-  assert.equal(logs.filter((l) => l.includes("di nuovo raggiungibile")).length, 1);
-  assert.match(logs.find((l) => l.includes("guasto (getUpdates)")), /409|timeout dopo 40s/);
+  assert.equal(logs.filter((l) => l.includes("failure (getUpdates)")).length, 1);
+  assert.equal(logs.filter((l) => l.includes("reachable again")).length, 1);
+  assert.match(logs.find((l) => l.includes("failure (getUpdates)")), /409|timeout dopo 40s/);
 });
 
 test("send con telegram.json sul disco: nessuna opzione config, una sola richiesta", async () => {

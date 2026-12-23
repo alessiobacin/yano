@@ -163,14 +163,14 @@ test("git: status, log, diff, show senza pager, hook, textconv o driver esterni"
 });
 
 test("git: rev e path non ammessi sono rifiutati", () => {
-  assert.throws(() => gitread.gitRead({ project, action: "show", rev: "--upload-pack=x" }), /opzione non ammessa/);
-  assert.throws(() => gitread.gitRead({ project, action: "diff", path: "../../etc" }), /opzione non ammessa/);
-  assert.throws(() => gitread.gitRead({ project, action: "diff", rev: "HEAD;rm -rf /" }), /opzione non ammessa/);
+  assert.throws(() => gitread.gitRead({ project, action: "show", rev: "--upload-pack=x" }), /option not allowed: --upload-pack=x/);
+  assert.throws(() => gitread.gitRead({ project, action: "diff", path: "../../etc" }), /option not allowed: \.\.\/\.\.\/etc/);
+  assert.throws(() => gitread.gitRead({ project, action: "diff", rev: "HEAD;rm -rf /" }), /option not allowed/);
   assert.throws(() => gitread.gitRead({ project: registered, action: "status" }), /project not registered/);
   const plain = path.join(tmp, "non-repo");
   fs.mkdirSync(plain);
   projects.add(plain);
-  assert.throws(() => gitread.gitRead({ project: plain, action: "status" }), /non è un repository git/);
+  assert.throws(() => gitread.gitRead({ project: plain, action: "status" }), /not a git repository/);
 });
 
 test("argomenti dei task: project e images non sfuggono dal perimetro", () => {
@@ -325,7 +325,7 @@ test("registro: nessun percorso duplicato fra cartelle annidate", () => {
 
 test("git: .git non si tocca nemmeno con maiuscole diverse", () => {
   for (const p of [".git/config", ".GIT/config", "src/../.git/config"]) {
-    assert.throws(() => gitread.gitRead({ project, action: "diff", path: p }), /opzione non ammessa/, `${p} è stato accettato`);
+    assert.throws(() => gitread.gitRead({ project, action: "diff", path: p }), /option not allowed/, `${p} è stato accettato`);
   }
 });
 

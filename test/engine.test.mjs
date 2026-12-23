@@ -468,7 +468,7 @@ test("il piano senza paths non si chiude, le voci non valide nemmeno, quelle val
     assert.match(r.error, re);
   }
   r = refused(Array.from({ length: 201 }, (_, i) => `src/f${i}.mjs`));
-  assert.match(r.error, /paths non valido: 201 voci \(massimo 200\)/);
+  assert.match(r.error, /invalid paths: 201 entries \(maximum 200\)/);
   assert.equal(t.steps.plan.status, "working", "dopo un errore il passo è ancora aperto");
   assert.equal(t.steps.plan.paths, undefined, "niente su step.paths");
 
