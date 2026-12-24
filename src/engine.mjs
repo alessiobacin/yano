@@ -993,7 +993,7 @@ export function proofResult(task, id, { report, by } = {}) {
   if (!step || step.status !== "waiting_proof" || !entry || by) return { ok: false, error: "no proof waiting", effects: [] };
   if (!report || typeof report !== "object" || Array.isArray(report) || report.step !== entry.step || report.command !== entry.command || report.expected !== entry.expected || report.exitCode !== 0 || typeof report.output !== "string") {
     record(task, { type: "proof", step: id, verdict: "failed", summary: "prova non conforme" });
-    const effects = sendBack(task, id, "Prova non conforme: il rapporto del motore non corrisponde a quanto dichiarato nel piano o non è riuscito.");
+    const effects = sendBack(task, id, "proof not compliant: il rapporto del motore non corrisponde a quanto dichiarato nel piano o non è riuscito.");
     log(task, `${id}: proof not compliant, back to the agent`);
     return { ok: false, error: "proof not compliant", effects: [...effects, ...schedule(task)] };
   }
