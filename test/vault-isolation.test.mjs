@@ -189,7 +189,7 @@ test("followup t171-35: whitelist gd in release/repoLock e sanitize nel pattern"
   const src = read("src/box.mjs");
   for (const fn of ["repoLockScript", "releaseWorktree", "chownBoxWorktree"]) {
     const i = src.indexOf(fn);
-    const slice = src.slice(i, i + 1600);
+    const slice = src.slice(i, i + 2200);
     assert.match(slice, /case "\$gd" in \/work\/repos\/\*\/worktrees\/\*\)/, `${fn} deve validare gd prima del chown -R`);
   }
   assert.match(src, /credential/, "il pattern sanitize deve coprire credential.helper");

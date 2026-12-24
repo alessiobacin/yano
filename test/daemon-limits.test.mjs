@@ -13,6 +13,15 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-daemon-limits-"));
+// Repo tmp per i task seedati: createWorktree scrive branch nel bare comune;
+// sul worktree vero del task (bare in /work/repos, refs/heads/yano 2755 di node)
+// l'agente non può creare yano/* -> split/postpone falliscono per permessi.
+const { execFileSync: _exec } = await import("node:child_process");
+const projectRoot = path.join(tmp, "proj");
+fs.mkdirSync(projectRoot);
+const _g = (...a) => _exec("git", a, { cwd: projectRoot, encoding: "utf8" });
+_g("init", "-b", "main"); _g("config", "user.email", "t@t"); _g("config", "user.name", "t");
+fs.writeFileSync(path.join(projectRoot, "a.txt"), "a\n"); _g("add", "-A"); _g("commit", "-m", "init");
 process.env.YANO_HOME = path.join(tmp, "home");
 delete process.env.YANO_TOPICS;
 process.env.YANO_WORK = path.join(tmp, "work");
@@ -77,7 +86,7 @@ const playbook = {
   steps: [{ id: "backend", role: "backend", needs: [] }],
 };
 function seedTask(id) {
-  const { task } = engine.createTask(structuredClone(playbook), { id, project: root, team: "dev", title: "Prova" });
+  const { task } = engine.createTask(structuredClone(playbook), { id, project: projectRoot, team: "dev", title: "Prova" });
   task.title = "Prova daemon limits";
   daemon.tasks.set(id, task);
   return task;
@@ -249,7 +258,7 @@ const playbookLead = {
   ],
 };
 function seedLead(id) {
-  const { task } = engine.createTask(structuredClone(playbookLead), { id, project: root, team: "dev", title: "Prova" });
+  const { task } = engine.createTask(structuredClone(playbookLead), { id, project: projectRoot, team: "dev", title: "Prova" });
   task.title = "Prova daemon limits";
   daemon.tasks.set(id, task);
   return task;
@@ -489,7 +498,7 @@ test("limitsAnswer split reale: successori su disco, origine cancelled", async (
 // una voce ledger, mai extraTokens. Giri esauriti -> decide il capo (kind escalation).
 test("submit escalation PROSEGUI PROROGA: una voce ledger, extraTokens intatto", async () => {
   const pb = { id: "limits-prova", title: "Prova daemon limits", escalateTo: "cto", steps: [{ id: "backend", role: "backend", needs: [], review: "reviewer" }] };
-  const { task } = engine.createTask(structuredClone(pb), { id: "t9026", project: root, team: "dev", title: "Prova" });
+  const { task } = engine.createTask(structuredClone(pb), { id: "t9026", project: projectRoot, team: "dev", title: "Prova" });
   daemon.tasks.set("t9026", task);
   engine.reschedule(task);
   const sendE = (role, verdict, extra = {}) => {
@@ -527,7 +536,7 @@ test("daemon limits A1: openLimits delega a openLimitsHold, level e blockedBy eq
   assert.match(openLimitsSrc, /\.pending\.level/, "level letto dalla primitiva");
   const lv = (n) => config.fields.stepTokens.levels[`L${n}`];
   const directTask = (id, usage, extra) => {
-    const { task } = engine.createTask(structuredClone(playbook), { id, project: root, team: "dev", title: "Prova" });
+    const { task } = engine.createTask(structuredClone(playbook), { id, project: projectRoot, team: "dev", title: "Prova" });
     if (extra !== undefined) task.stepExtra = { backend: extra };
     const a = task.assignments.backend;
     assert.ok(a, "serve un incarico backend attivo");
