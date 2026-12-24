@@ -80,8 +80,18 @@ const agentKey = (team, role) => {
   return `${team}/${role}`;
 };
 
-export function addServer({ team, role, name, url, command, args = [], keys = [] }, home = HOME) {
+export function addServer({ team, role, name, url, command, args = [], keys = [], from }, home = HOME) {
   if (!/^[a-z0-9_-]{1,40}$/.test(name ?? "")) throw new Error("server name: lowercase letters, digits, - and _");
+  if (from) {
+    // Copia la configurazione che un altro agente ha già: stessi comando, variabili e intestazioni.
+    const [t, r] = String(from).split("/");
+    const source = applyOverlay(loadTeam(t).agents?.[r] ?? {}, t, r, loadOverlay(home)).mcp?.[name];
+    if (!source) throw new Error(`${from} has no MCP server "${name}"`);
+    const overlay = loadOverlay(home);
+    ((overlay.agents[agentKey(team, role)] ??= {}).servers ??= {})[name] = source;
+    saveOverlay(overlay, home);
+    return source;
+  }
   if (!url === !command) throw new Error("give exactly one of --url or a command after --");
   const key = agentKey(team, role);
   for (const k of keys) if (!/^[A-Z_][A-Z0-9_]*$/.test(k)) throw new Error(`invalid variable name: ${k}`);

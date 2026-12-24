@@ -25,6 +25,8 @@ import * as tasklog from "./tasklog.mjs";
 import * as diary from "./diary.mjs";
 import * as memory from "./memory.mjs";
 import { applyOverlay } from "./mcpmanage.mjs";
+import * as teamExtras from "./teamextras.mjs";
+import * as teamConfig from "./teamconfig.mjs";
 import { startOmShim, omConfig, yanoScope } from "./omshim.mjs";
 import { PORT as GATEWAY_PORT } from "./gateway.mjs";
 import { startMcp } from "./mcp.mjs";
@@ -39,7 +41,7 @@ import { formatTokens } from "./usage.mjs";
 const prorogheConcesse = (task) => Math.max(0, Number(task?.extraTokens) || 0) + (task?.grants ?? []).filter((g) => g.field === "taskTokens").reduce((s, g) => s + (Number(g.amount) || 0), 0);
 import * as oversight from "./oversight.mjs";
 import { askAdvisor } from "./advisor.mjs";
-import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, agentDirOf, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
+import { existsTeam, HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, agentDirOf, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
 import { gcTeam } from "./gc.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
@@ -1715,7 +1717,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const step = assignment?.step;
     // I segreti in cassaforte non arrivano all'agente: gli MCP che li chiedono passano dal broker.
     const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url(), role);
-    const command = herdr.agentCommand({ id, role, step, session: assignment?.kind === "review" ? assignment.id : undefined, team: task.team, spec: ((s) => ({ ...s, mcp: herdrApi.usableMcp(s.mcp, { ...secrets, ...codeEnv }, { vault: vaultInfo }) }))(applyOverlay(spec, task.team, role)), extensions: team.extensions, ...where });
+    // Skill e specifiche API aggiunte a mano stanno in ~/.yano: nel container vanno copiate.
+    const extras = await teamExtras.launchExtras(task.team, role, task.box ? { runDir: boxes.RUN_DIR, write: (file, content) => boxes.writeFile(task.team, file, content) } : null);
+    const command = herdr.agentCommand({ id, role, step, session: assignment?.kind === "review" ? assignment.id : undefined, team: task.team, spec: ((s) => ({ ...s, mcp: herdrApi.usableMcp(s.mcp, { ...secrets, ...codeEnv }, { vault: vaultInfo }) }))(applyOverlay(spec, task.team, role)), extensions: team.extensions, ...extras, ...where });
     // L'agente non vede la HOME del motore: una chiave di memoria del Mac non è
     // raggiungibile per costruzione, non per una blacklist di comandi. Il container ha già la sua.
     const agentHome = !task.box ? sanitizedHome(task) : null;
@@ -2975,6 +2979,15 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     return dir;
   }
 
+  // Il creator modifica team esistenti: trova le definizioni attuali nella sua cartella di lavoro.
+  function teamSnapshots(dir) {
+    const run = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    teamConfig.writeSnapshots(path.join(dir, "teams-attuali"));
+    if (!run("status", "--porcelain", "--", "teams-attuali").trim()) return;
+    run("add", "--all", "--", "teams-attuali");
+    run("-c", "user.name=yano", "-c", "user.email=yano@localhost", "commit", "-m", "definizioni attuali dei team", "--", "teams-attuali");
+  }
+
   // --- L'analista giornaliero (contratto v20): propone soltanto, il tuo accetta crea la voce di coda.
   const tellUser = analyst.deliver ?? deliver;
   const askAnalyst = analyst.askAnalyst ?? analystRun.askAnalyst;
@@ -3156,6 +3169,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       for (const f of images) if (!/\.(png|jpe?g|gif|webp)$/i.test(f) || !fs.existsSync(f)) throw new Error(`image not found or of an unsupported type: ${f}`);
       projectsApi.checkImages(images);
       const team = loadTeam(teamName);
+      // Solo nella cartella di lavoro del team, mai nei progetti dell'utente.
+      if (team.teamsSnapshot && fs.realpathSync(project) === fs.realpathSync(documentsProject(teamName))) teamSnapshots(project);
       // La scelta del design si congela nel task: cambiare team.json non tocca i task in corso.
       const chosen = design !== undefined || team.design?.types ? designApi.taskDesign(teamName, team.design, design ?? {}) : undefined;
       if (chosen?.choice?.url) {
@@ -3979,6 +3994,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         plan = check.plan;
         variables = check.variables;
         chosen = [found[0].name];
+      } else if (found.length === 1 && found[0].kind === "yano-file" && existsTeam(found[0].name)) {
+        // Il team c'è già: è una modifica consegnata dal creator. Si mostra cosa cambia.
+        const diff = teamConfig.planApply(params.source);
+        plan = diff.changes.length ? [`modifica il team ${diff.name}:`, ...diff.changes.map((c) => `  ${c.change} ${c.file}`)].join("\n") : `il team ${diff.name} è già aggiornato`;
+        chosen = [diff.name];
+        params.apply = true;
       } else {
         const wanted = pickPackages(found, names, all);
         plan = wanted.map((p) => `team ${p.name} (${p.agents} agenti) in yano-work/teams, fuori dalla repo di yano`).join("\n");
@@ -4000,8 +4021,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       if (fingerprint(found) !== pending.fingerprint) throw new Error("autorizzazione scaduta o diversa: rifai teamPlan");
       const agent = found.length === 1 && found[0].kind === "yano-agent";
       if (agent) {
+        // Un agente aggiunto dall'orchestratore non finisce nella repo di yano: copia locale del team.
+        if (params.into) teamConfig.ensureOverride(params.into);
         const r = teamsApi.importAgent(readJson(found[0].dir), { into: params.into ?? undefined });
         return { imported: [r.role], files: r.files, variables: r.variables };
+      }
+      if (params.apply) {
+        const done = teamConfig.applyTeam(params.source);
+        return { imported: [done.name], files: done.changes.map((c) => c.file), variables: [] };
       }
       const imported = [];
       for (const p of pickPackages(found, params.names, params.all)) imported.push(teamsApi.importTeam(p, { outside: params.outside }).name);

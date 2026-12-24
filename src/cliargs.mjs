@@ -350,7 +350,7 @@ export function parseLimits(argv) {
 }
 
 
-const TEAM = { flags: { "--all": false, "--as": true, "--no-build": false, "--yes": false, "--into": true, "--check": false, "--outside": false } };
+const TEAM = { flags: { "--all": false, "--as": true, "--no-build": false, "--yes": false, "--into": true, "--check": false, "--outside": false, "--json": false } };
 const ENV = { flags: { "--team": true } };
 
 export const SPECS = {
@@ -379,7 +379,7 @@ export const SPECS = {
   approve: { flags: { "--no": false, "--decide": true, "--unfreeze": true } },
   inventory: { flags: { "--json": false } },
   parity: { flags: { "--json": false } },
-  mcp: { flags: { "--team": true, "--role": true, "--url": true, "--env": true, "--days": true, "--json": false } },
+  mcp: { flags: { "--team": true, "--role": true, "--url": true, "--env": true, "--from": true, "--days": true, "--json": false } },
   pending: { flags: { "--json": false, "--telegram": false } },
   supervisione: { flags: { "--json": false } },
   mcptools: { flags: { "--json": false, "--since": true } },

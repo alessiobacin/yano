@@ -1,7 +1,7 @@
 {
   "name": "build",
-  "title": "Nuovo team o nuovo agente",
-  "description": "Ricerca, progetto, costruzione e verifica di un team intero o di un singolo agente da aggiungere a un team esistente, in un file installabile",
+  "title": "Nuovo team, nuovo agente o modifica",
+  "description": "Intervista, ricerca, progetto, costruzione e verifica di un team nuovo, di un agente da aggiungere o della modifica di un team esistente (ruoli, capi, modelli, flussi), in un file installabile",
   "maxRounds": 3,
   "escalateTo": "designer",
   "taskLimitMin": 90,
@@ -12,8 +12,8 @@
       "review": "designer",
       "allowSkip": true,
       "limitMin": 10,
-      "goal": "Rileggi il brief e decidi cosa consegnare: un team intero (anche di un solo ruolo più revisore) o un singolo agente da aggiungere a un team che esiste già. Se è un agente, indica in consegne/piano.md il team di destinazione (deve esistere: yano team) e il ruolo nuovo, e segnala in skip i passi team o agente che non servono.",
-      "reviewGoal": "Controlla che la scelta fra team e agente sia giustificata dal brief, che il team di destinazione esista e che il ruolo proposto non sia già nel team."
+      "goal": "Prima l'intervista: finché ti manca qualcosa di perché serve, cosa fa, due o tre esempi di richieste vere, strumenti e servizi da collegare, cosa non deve fare, chi risponde a chi e quali modelli, consegna con verdict \"needs_user\" e domande brevi in parole semplici (quello che il brief dice già non si richiede). Quando è chiaro, riassumi l'intesa e chiedi conferma, sempre con \"needs_user\". Solo dopo il sì decidi cosa consegnare: un team nuovo, un singolo agente da aggiungere, oppure la modifica di un team esistente (le definizioni attuali sono in teams-attuali/<team>/). Scrivi intesa e scelta in consegne/piano.md; per un agente o una modifica indica il team di destinazione e segnala in skip i passi team o agente che non servono.",
+      "reviewGoal": "Controlla che l'intesa sia stata confermata dal proprietario, che la scelta fra team, agente e modifica sia giustificata, che il team di destinazione esista in teams-attuali/ e che un ruolo nuovo non sia già nel team."
     },
     {
       "id": "research",
@@ -46,7 +46,7 @@
       "optional": true,
       "review": "designer",
       "limitMin": 20,
-      "goal": "Solo se il progetto e un team: scrivi in consegne/<nome-team>/ team.json, prompts/, playbooks/, skills/ e README.md secondo il progetto. Nel README scrivi cosa fa il team, cosa serve e un esempio di richiesta. Non fare il passo agent."
+      "goal": "Solo se il progetto è un team nuovo o la modifica di uno esistente: scrivi in consegne/<nome-team>/ team.json, prompts/, playbooks/, skills/ e README.md secondo il progetto. Per una modifica parti da una copia di teams-attuali/<team>/, stesso name, e cambia solo ciò che l'intesa chiede. Nel README scrivi cosa fa il team, cosa serve, cosa è cambiato e un esempio di richiesta. Non fare il passo agent."
     },
     {
       "id": "agent",
@@ -57,7 +57,7 @@
       "optional": true,
       "review": "designer",
       "limitMin": 20,
-      "goal": "Solo se il progetto e un singolo agente: scrivi in consegne/<ruolo>/ agent.json, prompts/<ruolo>.md, skills/<skill>/SKILL.md e README.md opzionale secondo la sezione \"Agente singolo\" della skill yano-team-format. Il pacchetto deve aggiungersi a un team esistente senza toccare gli altri agenti, le variabili e i permessi. Non fare il passo team."
+      "goal": "Solo se il progetto e un singolo agente: scrivi in consegne/<ruolo>/ agent.json (con \"into\": il team di destinazione), prompts/<ruolo>.md, skills/<skill>/SKILL.md e README.md opzionale secondo la sezione \"Agente singolo\" della skill yano-team-format. Il pacchetto deve aggiungersi a un team esistente senza toccare gli altri agenti, le variabili e i permessi. Non fare il passo team."
     },
     {
       "id": "verify",
@@ -67,7 +67,9 @@
         "team",
         "agent"
       ],
-      "keep": ["consegne"],
+      "keep": [
+        "consegne"
+      ],
       "fixes": [
         "team",
         "agent"

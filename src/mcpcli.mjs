@@ -50,8 +50,8 @@ export async function mcpCommand(args, { setSecret }) {
     return print(json, results, () => results.map((r) => `${r.skipped ? "SKIP  " : r.ok ? "OK    " : "FAILED"} ${r.name.padEnd(14)} ${r.skipped ? r.skipped : r.ok ? `${r.tools.length} tools, ~${r.schemaTokens} tokens of schemas, ${r.ms} ms` : r.error}`).join("\n") || "no MCP servers");
   }
   if (sub === "add") {
-    if (!a || !team || !role) throw usage("yano mcp add <name> --team <team> --role <role> [--env VARIABLE] (--url <url> | -- <command> [args…])");
-    m.addServer({ team, role, name: a, url: values["--url"], command: command[0], args: command.slice(1), keys: values["--env"] ? values["--env"].split(",") : [] });
+    if (!a || !team || !role) throw usage("yano mcp add <name> --team <team> --role <role> [--env VARIABLE] (--url <url> | --from <team>/<role> | -- <command> [args…])");
+    m.addServer({ team, role, name: a, url: values["--url"], command: command[0], args: command.slice(1), keys: values["--env"] ? values["--env"].split(",") : [], from: values["--from"] });
     return console.log(`added "${a}" to ${team}/${role}; it applies to the next agent started. Check it: yano mcp test ${a}`);
   }
   if (sub === "rm") {

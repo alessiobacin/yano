@@ -1,7 +1,7 @@
 {
   "name": "team-and-agent-builder",
-  "label": "team e agent builder",
-  "description": "Fa ricerca e crea un team intero oppure un singolo agente da aggiungere a un team esistente: consegna un file unico che si installa con yano team import.",
+  "label": "Team and agents creator",
+  "description": "Intervista, fa ricerca e poi crea o modifica un team o un agente (ruoli, capi, modelli, skill, MCP e flussi): consegna un file che si installa o si applica da Yano Studio, menu Team.",
   "reportsTo": "cto",
   "playbook": "build",
   "workspace": "documents",
@@ -235,5 +235,6 @@
   "advisor": {
     "maxPerStep": 2,
     "maxPerTask": 5
-  }
+  },
+  "teamsSnapshot": true
 }

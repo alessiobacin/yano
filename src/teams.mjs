@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { HOME, OUTSIDE_TEAMS, ROOT, canonicalTeam, readJson, writeJson, modelRuleErrors, loadLevels, resolveTeam } from "./config.mjs";
+import { HOME, OUTSIDE_TEAMS, ROOT, canonicalTeam, isOverride, readJson, writeJson, modelRuleErrors, loadLevels, resolveTeam } from "./config.mjs";
 import { dockerfileFor, isAgentFile, isPackFile, unpack, validateAgent } from "./pack.mjs";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,60}$/;
@@ -309,6 +309,8 @@ const teamsDir = (root) => path.join(root, "teams");
 // Un team sta nella repo o fuori: si cerca in tutte e due, con l'alias del vecchio nome.
 export const installed = (name, root = ROOT) => {
   if (!NAME.test(name ?? "")) throw new Error(`invalid team name: ${name}`);
+  const local = path.join(OUTSIDE_TEAMS, canonicalTeam(name));
+  if (isOverride(local)) return local;
   const dir = [teamsDir(root), OUTSIDE_TEAMS].map((d) => path.join(d, canonicalTeam(name))).find((d) => fs.existsSync(path.join(d, "team.json")));
   if (!dir) throw new Error(`unknown team: ${name}`);
   return dir;
@@ -379,7 +381,7 @@ function exclude(name, root) {
 export function importTeam(pkg, { as, root = ROOT, outside = false } = {}) {
   const name = canonicalTeam(as ?? pkg.name);
   if (!NAME.test(name)) throw new Error(`invalid team name: ${name}`);
-  if ([teamsDir(root), OUTSIDE_TEAMS].some((d) => fs.existsSync(path.join(d, name)))) throw new Error(`team ${name} already exists (yano team diff ${name}, or import it under another name: --as)`);
+  if ([teamsDir(root), OUTSIDE_TEAMS].some((d) => fs.existsSync(path.join(d, name)))) throw new Error(`team ${name} already exists (yano team diff ${name}; to apply a new version: yano team apply <file>, or import it under another name: --as)`);
   // Fuori dalla repo: niente git di yano da aggiornare.
   const dir = path.join(outside ? OUTSIDE_TEAMS : teamsDir(root), name);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-team-"));

@@ -20,6 +20,7 @@ description: Formato esatto dei team e degli agenti di yano (team.json, agent.js
   }
 }
 ```
+- `reportsTo` dentro un agente (facoltativo): il suo capo nell'organigramma, un altro ruolo del team o `cto`. Serve a mostrare la struttura, non cambia il flusso. Se manca, il capo è il CTO.
 - `workspace`: "documents" se produce documenti; ometterlo se lavora su un progetto di codice.
 - `reportsTo: "cto"` è la regola per ogni team tecnico: il CTO (responsabile tecnico dell'azienda, definito in yano) sta sopra il team, riceve le escalation di ogni suo playbook e non va scritto fra gli `agents` né in `prompts/`.
 - `level` è obbligatorio per ogni ruolo: con `reportsTo` tutti i ruoli del team sono `worker` (chi lavora o controlla). `manager` serve solo a un team senza `reportsTo`, per chi decide (il `escalateTo` del playbook). I modelli non si scrivono nel team: li sceglie chi installa nei suoi livelli (`~/.yano/levels.json`), così il pacchetto non invecchia. `model` resta ammesso solo come eccezione dichiarata, con un id servito da llmProxy.
@@ -44,6 +45,9 @@ description: Formato esatto dei team e degli agenti di yano (team.json, agent.js
 - Ogni agente lavora in un passo per volta: due passi in parallelo servono due ruoli.
 - `goal` dice cosa consegnare (file in consegne/) e quando è finito.
 
+## Modifica di un team esistente
+`teams-attuali/<team>/` contiene la definizione installata (playbook compresi). Copiala in `consegne/<team>/`, lascia lo stesso `name` e cambia solo ciò che è stato concordato: ruoli, capi (`reportsTo`), modelli (`model`, solo se chiesti), prompt, skill, MCP, flussi. Le skill di yano (design, shadcn, review…) si citano per nome senza copiarne la cartella. Il file consegnato resta `consegne/<team>.yano-team.json`: il proprietario vede le differenze e le applica dal menu Team di Yano Studio o con `yano team apply <file>`.
+
 ## Agente singolo
 Quando il brief chiede un solo ruolo da aggiungere a un team che esiste già, la cartella consegnata è:
 ```
@@ -52,7 +56,7 @@ agent.json  prompts/<ruolo>.md  skills/<skill>/SKILL.md  README.md (facoltativo)
 `agent.json` ha la stessa forma del pacchetto ma senza `format` e senza `files`:
 ```json
 {
-  "role": "seo-auditor", "description": "cosa fa e quando usarlo",
+  "role": "seo-auditor", "into": "dev", "description": "cosa fa e quando usarlo",
   "agent": { "level": "worker", "prompt": "seo-auditor.md", "skills": ["seo-audit"],
     "cli": { "curl": "leggere pagine pubbliche" },
     "mcp": { "serp": { "command": "npx", "args": ["-y", "serp-mcp@1.2.3"], "env": { "SERP_API_KEY": "${SERP_API_KEY}" }, "exposure": "deferred" } } },

@@ -108,7 +108,7 @@ export function usableMcp(mcp = {}, values = {}, { vault } = {}) {
 }
 
 // box: l'agente gira nel container del team; percorsi e collegamenti sono quelli di dentro.
-export function agentCommand({ id, role, cwd, team, spec, promptFile, step, session, extensions = [], agentDir = AGENT_DIR, box, allowTools }) {
+export function agentCommand({ id, role, cwd, team, spec, promptFile, step, session, extensions = [], agentDir = AGENT_DIR, box, allowTools, extraSkills = [], apiDirAt }) {
   // Nessun agente parte senza un modello esplicito: il routing automatico non si sa chi lo serve.
   if (!spec.model || spec.model === AUTO_MODEL) throw Object.assign(new Error(`nessun modello esplicito per ${role} (${id}): lancio rifiutato`), { id, role });
   const root = box?.root ?? ROOT;
@@ -123,8 +123,10 @@ export function agentCommand({ id, role, cwd, team, spec, promptFile, step, sess
   args.push("--append-system-prompt", promptFile);
   if (allowTools) args.push("--tools", allowTools.join(","));
   for (const s of spec.skills ?? []) args.push("--skill", inside(path.join(agentDirOf(team, role), "skills", s)));
+  // Skill aggiunte a mano dall'utente: percorsi già validi dove gira l'agente.
+  for (const dir of extraSkills) args.push("--skill", dir);
   const apiDir = team ? path.join(teamDir(team), "apis") : null;
-  const apiSpecs = apiDir && fs.existsSync(apiDir) && !(box && path.relative(ROOT, apiDir).startsWith("..")) ? inside(apiDir) : null;
+  const apiSpecs = apiDirAt ?? (apiDir && fs.existsSync(apiDir) && !(box && path.relative(ROOT, apiDir).startsWith("..")) ? inside(apiDir) : null);
   if (spec.excludeTools?.length) args.push("--exclude-tools", spec.excludeTools.join(","));
   args.push("--provider", "llmproxy", "--model", spec.model);
   const env = { PI_CODING_AGENT_DIR: box?.agentDir ?? agentDir, PONYTAIL_DEFAULT_MODE: "full", YANO_AGENT: id, YANO_ROLE: role, ...(team ? { YANO_TEAM: team } : {}), YANO_ROOT: root, ...(apiSpecs ? { YANO_API_SPECS: apiSpecs, YANO_API_MODE: apiMode() } : {}), YANO_MCP: JSON.stringify(mcptools.shape(spec.mcp ?? {}, { mode: spec.mcpMode ?? process.env.YANO_MCP_MODE, policy: spec.mcpPolicy })), ...(mcptools.normalizePolicy(spec.mcpPolicy) ? { YANO_MCP_POLICY: JSON.stringify(mcptools.normalizePolicy(spec.mcpPolicy)) } : {}), YANO_BASH_TIMEOUT_MS: String(toolTimeoutMs()), YANO_TEST_TIMEOUT_MS: String(testTimeoutMs()) };

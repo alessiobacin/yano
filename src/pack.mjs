@@ -3,9 +3,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as engine from "./engine.mjs";
-import { ROOT, AUTO_MODEL, ENGINE_TYPES, readJson, writeJson, modelRuleErrors, resolveTeam, validModelId } from "./config.mjs";
+import { ROOT, AUTO_MODEL, ENGINE_TYPES, readJson, writeJson, modelRuleErrors, resolveTeam, loadDeclaredLevels, validModelId } from "./config.mjs";
 import { checkName } from "./env.mjs";
 import { EXTENSIONS } from "./herdr.mjs";
+import { fillShipped, isShipped } from "./shipped.mjs";
 
 export const FORMAT = "yano-team/v1";
 // Un agente da aggiungere a un team esistente: stessi vincoli, un ruolo solo.
@@ -113,8 +114,20 @@ export function validateTeam(dir) {
     if (!a.prompt || !files.includes(`prompts/${a.prompt}`)) fail(`${role}: prompts/${a.prompt} is missing`);
     // L'id del modello arriva da fuori: si valida qui, non diventa mai un comando né un percorso.
     if (a.model && a.model !== AUTO_MODEL && !validModelId(a.model)) fail(`${role}: invalid model: ${a.model}`);
-    for (const s of a.skills ?? []) if (!files.includes(`skills/${s}/SKILL.md`)) fail(`${role}: skills/${s}/SKILL.md is missing`);
+    for (const s of a.skills ?? []) if (!files.includes(`skills/${s}/SKILL.md`) && !isShipped(s)) fail(`${role}: skills/${s}/SKILL.md is missing`);
     for (const [name, m] of Object.entries(a.mcp ?? {})) if (!m.command && !m.url) fail(`${role}: MCP ${name} has neither command nor url`);
+    // Capo dell'agente: solo per l'organigramma, ma deve indicare qualcuno che c'è e non chiudere un giro.
+    if (a.reportsTo !== undefined) {
+      const known = (r) => Object.hasOwn(team.agents, r) || (team.reportsTo === "cto" && r === "cto");
+      const seen = new Set([role]);
+      let boss = a.reportsTo;
+      while (boss && boss !== "cto" && known(boss) && !seen.has(boss)) {
+        seen.add(boss);
+        boss = team.agents[boss].reportsTo;
+      }
+      if (!known(a.reportsTo)) fail(`${role}: reportsTo must be a role of the team${team.reportsTo === "cto" ? ' or "cto"' : ""}`);
+      else if (seen.has(boss)) fail(`${role}: reportsTo goes in a circle`);
+    }
   }
   // Mappa del design (§A del contratto v9): nomi di skill del team, mai percorsi arbitrari.
   if (team.design !== undefined) {
@@ -212,7 +225,7 @@ export function validateTeam(dir) {
       if (!errors.length) {
         let view;
         try {
-          view = resolveTeam(team, p);
+          view = resolveTeam(team, p, loadDeclaredLevels());
         } catch (err) {
           fail(`${name}: ${err.message}`);
           continue;
@@ -313,8 +326,9 @@ export function unpack(file, dir) {
     fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
     fs.writeFileSync(path.join(dir, name), content);
   }
-  const { errors } = validateTeam(dir);
+  const { errors, team } = validateTeam(dir);
   if (errors.length) throw new Error(`invalid package:\n- ${errors.join("\n- ")}`);
+  fillShipped(dir, team);
   return dir;
 }
 

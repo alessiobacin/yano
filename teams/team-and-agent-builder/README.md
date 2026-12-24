@@ -1,7 +1,7 @@
 # team-and-agent-builder
 
-Fa ricerca e costruisce **un team intero** oppure **un singolo agente** da aggiungere a un team che
-esiste già. In entrambi i casi consegna **un file importabile**: non installa nulla da sé.
+È il «Team and agents creator»: ti intervista, fa ricerca e poi costruisce **un team intero**, **un singolo agente**
+o la **modifica di un team esistente** (ruoli, capi, modelli, flussi). Consegna **un file importabile**: non installa nulla da sé.
 
 - Team intero → `consegne/<nome>.yano-team.json`, si installa con `yano team import <file>`.
 - Agente singolo → `consegne/<ruolo>.yano-agent.json`, si aggiunge al team con
@@ -36,6 +36,6 @@ Le variabili richieste dall'agente si vedono con `yano env` e si impostano con `
 
 ## Cosa non fa
 
-- Non installa team o agenti e non modifica quelli esistenti.
+- Non installa e non modifica nulla da sé: consegna il file, che si applica dal menu Team di Yano Studio (o `yano team apply <file>`).
 - Non scrive mai chiavi o password nei file: solo nomi di variabili (`${NOME}`).
 - Non allarga i permessi di un team: policy dei segreti e `.env` restano dove sono.

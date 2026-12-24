@@ -32,6 +32,8 @@ import * as apitoolsApi from "../src/apitools.mjs";
 import * as statuspage from "../src/statuspage.mjs";
 import * as env from "../src/env.mjs";
 import * as vault from "../src/vault.mjs";
+import * as teamConfig from "../src/teamconfig.mjs";
+import * as teamExtras from "../src/teamextras.mjs";
 import * as appsApi from "../src/apps.mjs";
 import * as projectsApi from "../src/projects.mjs";
 import * as serverCli from "../src/server.mjs";
@@ -879,7 +881,84 @@ async function askVariables(name) {
   }
 }
 
+// Vista, esportazione, aggiornamento e aggiunte a mano (skill). La composizione la cambia il creator.
+// Un argomento che è un file: "~/…" si espande e "-" vuol dire "il contenuto arriva su stdin"
+// (così Yano Studio passa i file caricati senza scrivere sul disco).
+async function fileArgs(args, name) {
+  const out = args.map((a) => (a.startsWith("~/") ? path.join(os.homedir(), a.slice(2)) : a));
+  const i = out.indexOf("-");
+  if (i === -1) return out;
+  let text = "";
+  for await (const chunk of process.stdin.setEncoding("utf8")) text += chunk;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-stdin-"));
+  process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+  out[i] = path.join(dir, typeof name === "function" ? name(text) : name);
+  fs.writeFileSync(out[i], text, { mode: 0o600 });
+  return out;
+}
+const packageName = (text) => (text.includes('"yano-agent/v1"') ? "stdin.yano-agent.json" : "stdin.yano-team.json");
+
+async function teamManageCommand(sub, rest) {
+  const json = rest.includes("--json");
+  const yes = rest.includes("--yes");
+  const check = rest.includes("--check");
+  const args = rest.filter((a) => !["--json", "--yes", "--check"].includes(a));
+  const out = (value, text) => console.log(json ? JSON.stringify(value) : text(value));
+  const confirm = async (question) => {
+    if (yes) return;
+    if (!process.stdin.isTTY) throw new Error("confirmation needed: add --yes");
+    if (!/^[ys]/i.test(await ask(`${question} [y/N] `))) throw new Error("cancelled");
+  };
+  if (sub === "show") {
+    if (!args[0]) return out(teamConfig.overview(), (list) => list.map((t) => `${t.name.padEnd(32)} ${String(t.agents).padStart(2)} agents  ${t.kind}`).join("\n"));
+    return out(teamConfig.detail(args[0]), (t) => [`${t.name} — ${t.label} (${t.kind})`, ...t.agents.map((a) => [
+      `  ${a.role}${a.boss ? ` → reports to ${a.boss}` : ""}`,
+      `    model: ${a.model ?? "-"}`,
+      `    skills: ${a.skills.map((s) => (s.added ? `${s.name} (added)` : s.name)).join(", ") || "-"}`,
+      `    MCP: ${a.mcp.map((m) => (m.added ? `${m.name} (added)` : m.name)).join(", ") || "-"}`,
+      `    secrets: ${a.secrets.join(", ") || "-"}`,
+    ].join("\n")), ...t.playbooks.map((p) => `  flow ${p.name}: ${p.steps.map((s) => (s.role ? `${s.id} (${s.role}${s.review ? ` / ${s.review}` : ""})` : s.id)).join(" → ")}`)].join("\n"));
+  }
+  if (sub === "export") {
+    if (!args[0]) throw new Error("usage: yano team export <team> [file | -]");
+    if (args[1] !== "-") return console.log(`created: ${teamConfig.exportTeam(args[0], args[1])}`);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-export-"));
+    process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+    return void process.stdout.write(fs.readFileSync(teamConfig.exportTeam(args[0], path.join(dir, `${args[0]}.yano-team.json`)), "utf8"));
+  }
+  if (sub === "apply") {
+    if (!args[0]) throw new Error("usage: yano team apply <file> [--check] [--yes]");
+    args[0] = (await fileArgs([args[0]], packageName))[0];
+    const plan = teamConfig.planApply(args[0]);
+    const text = (p) => (p.changes.length ? [`team ${p.name}: ${p.changes.length} files change`, ...p.changes.map((c) => `  ${c.change.padEnd(8)} ${c.file}`), ...(p.agentsAdded.length ? [`  new agents: ${p.agentsAdded.join(", ")}`] : []), ...(p.agentsRemoved.length ? [`  removed agents: ${p.agentsRemoved.join(", ")}`] : [])].join("\n") : `team ${p.name}: nothing to change`);
+    if (check) return out(plan, text);
+    if (!json) console.log(text(plan));
+    if (!plan.changes.length) return json ? console.log(JSON.stringify({ ...plan, applied: false })) : undefined;
+    await confirm("Apply these changes?");
+    const done = teamConfig.applyTeam(args[0]);
+    return out(done, (p) => [`team ${p.name} updated (applies to the next agent started)`, ...p.warnings.map((w) => `  warning: ${w}`)].join("\n"));
+  }
+  if (sub === "reset") {
+    if (!args[0]) throw new Error("usage: yano team reset <team> [--yes]");
+    await confirm(`Discard the local changes of ${args[0]}?`);
+    teamConfig.resetTeam(args[0]);
+    return console.log(`team ${args[0]} is back to the version shipped with yano`);
+  }
+  if (sub === "proposals") return out(teamConfig.proposals(), (list) => list.map((p) => `${p.status.padEnd(10)} ${p.type.padEnd(6)} ${p.name}${p.into ? ` → ${p.into}` : ""}  ${p.path}`).join("\n") || "No package delivered by the creator team.");
+  if (sub === "skill") {
+    const [action, team, role, what] = args;
+    if (action === "list" || !action) return out(teamExtras.skillCatalog().map(({ name, description, source }) => ({ name, description, source })), (list) => list.map((s) => `${s.name.padEnd(34)} ${s.source}`).join("\n"));
+    if (action === "add" && what) return console.log(`added skill ${teamExtras.addSkill({ team, role, source: (await fileArgs([what], "SKILL.md"))[0] })} to ${team}/${role}; it applies to the next agent started`);
+    if (action === "rm" && what) {
+      teamExtras.removeSkill({ team, role, name: what });
+      return console.log(`removed skill ${what} from ${team}/${role}`);
+    }
+    throw new Error("usage: yano team skill list | add <team> <role> <name|folder|SKILL.md> | rm <team> <role> <name>");
+  }
+}
+
 async function teamCommand(sub, ...rest) {
+  if (["show", "export", "apply", "reset", "proposals", "skill"].includes(sub)) return teamManageCommand(sub, rest);
   const lastSource = fs.existsSync(sourcesFile) ? readJson(sourcesFile).last : undefined;
   const where = (name) => (teamDir(name).startsWith(OUTSIDE_TEAMS + path.sep) ? "~/yano-work/teams" : "repo");
   if (!sub) {
@@ -904,6 +983,7 @@ async function teamCommand(sub, ...rest) {
     let yes = false;
     let check = false;
     let outside = false;
+    let local = false;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === "--all") all = true;
       else if (rest[i] === "--as" && rest[i + 1]) as = rest[++i];
@@ -912,8 +992,11 @@ async function teamCommand(sub, ...rest) {
       else if (rest[i] === "--yes") yes = true;
       else if (rest[i] === "--check") check = true;
       else if (rest[i] === "--outside") outside = true;
+      else if (rest[i] === "--local") local = true;
       else names.push(rest[i]);
     }
+    const given = await fileArgs(names, packageName);
+    names.splice(0, names.length, ...given);
     const source = names[0] && fs.existsSync(names[0]) ? names.shift() : lastSource;
     if (!source) throw new Error("usage: yano team import <source> [name…] [--all]");
     if (into && outside) throw new Error("--into and --outside are exclusive: --into adds an agent to a team, --outside installs a team outside the repo");
@@ -933,6 +1016,8 @@ async function teamCommand(sub, ...rest) {
         if (!process.stdin.isTTY) throw new Error("conferma necessaria: aggiungi --yes");
         if (!/^[ys]/i.test(await ask("Install it? [y/N] "))) throw new Error("cancelled");
       }
+      // --local: l'agente entra in una copia locale del team, la repo di yano non cambia.
+      if (local) teamConfig.ensureOverride(into);
       const r = teams.importAgent(pkg, { into });
       console.log(`added ${r.role} to ${into} (${r.files.length} files)`);
       for (const v of r.variables) console.log(`    nuova variabile: yano env set ${v}`);
@@ -1765,7 +1850,7 @@ function pageArgs(list) {
   return { port, host: values["--host"] };
 }
 
-function apiCommand(...rest) {
+async function apiCommand(...rest) {
   const { values, positional } = splitArgs(rest, SPECS.api);
   const [sub, a, b] = positional;
   if (sub === "mode") {
@@ -1778,14 +1863,20 @@ function apiCommand(...rest) {
   if (sub === "add") {
     if (!a || !b) throw new Error("usage: yano api add <secret> <openapi.json> [--team t]");
     if (!/^[A-Za-z0-9_-]+$/.test(a)) throw new Error("the secret name has only letters, digits, - and _");
-    const spec = JSON.parse(fs.readFileSync(b, "utf8"));
+    const spec = JSON.parse(fs.readFileSync((await fileArgs([b], "spec.json"))[0], "utf8"));
     const { ops, hash } = apitoolsApi.operationsFrom(spec, a);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, `${a}.json`), JSON.stringify(spec));
-    console.log(`${a}: ${ops.length} operations (fingerprint ${hash}) in ${path.join(dir, a + ".json")}\nThe secret "${a}" must exist in the vault, of kind api and granted to the team (yano server).`);
+    // Aggiunta a mano: sta in ~/.yano, non nella cartella del team (che può essere la repo pubblica).
+    const own = teamExtras.userApiDir(team);
+    fs.mkdirSync(own, { recursive: true });
+    fs.writeFileSync(path.join(own, `${a}.json`), JSON.stringify(spec));
+    console.log(`${a}: ${ops.length} operations (fingerprint ${hash}) in ${path.join(own, a + ".json")}\nThe secret "${a}" must exist in the vault, of kind api and granted to the team (yano server).`);
     return;
   }
   const cat = apitoolsApi.loadCatalog(dir);
+  const own = apitoolsApi.loadCatalog(teamExtras.userApiDir(team));
+  Object.assign(cat.bySecret, own.bySecret);
+  cat.ops = [...cat.ops.filter((o) => !own.bySecret[o.secret]), ...own.ops];
+  cat.problems.push(...own.problems);
   if (sub === "list") {
     if (values["--json"]) return console.log(JSON.stringify({ team, apis: cat.bySecret, problems: cat.problems }, null, 2));
     for (const [k, v] of Object.entries(cat.bySecret)) console.log(`  ${k.padEnd(20)} ${String(v.operations).padStart(5)} operazioni  ${v.hash}`);
@@ -2058,7 +2149,7 @@ try {
   else if (cmd === "pending") await pendingCommand(...args);
   else if (cmd === "supervisione") supervisioneCommand(...args);
   else if (cmd === "mcptools") mcptoolsCommand(...args);
-  else if (cmd === "api") apiCommand(...args);
+  else if (cmd === "api") await apiCommand(...args);
   else if (cmd === "page") await pageCommand(...args);
   else if (cmd === "memory") await memoryCommand(...args);
   else if (cmd === "code-mcp") startCodeMcp();

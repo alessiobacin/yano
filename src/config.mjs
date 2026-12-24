@@ -20,16 +20,28 @@ export const OUTSIDE_TEAMS = path.join(process.env.YANO_WORK || path.join(os.hom
 const TEAM_ALIASES = { "team-builder": "team-and-agent-builder" };
 export const canonicalTeam = (name) => TEAM_ALIASES[name] ?? name;
 export const teamDirs = () => [REPO_TEAMS, OUTSIDE_TEAMS];
+// Un team della repo modificato dall'utente (yano team apply) vive fuori, marcato `override`: la
+// repo pubblica non si sporca e la copia locale vince finché non si fa `yano team reset`.
+export const isOverride = (dir) => {
+  try {
+    return readJson(path.join(dir, "team.json")).override === true;
+  } catch {
+    return false;
+  }
+};
 export const teamDir = (name) => {
   const dirs = teamDirs().map((dir) => path.join(dir, canonicalTeam(name)));
+  if (isOverride(dirs[1])) return dirs[1];
   return dirs.find((dir) => fs.existsSync(path.join(dir, "team.json"))) ?? dirs[0];
 };
 export const existsTeam = (name) => !!name && fs.existsSync(path.join(teamDir(name), "team.json"));
 export const listTeams = () => {
-  const seen = new Set();
-  return teamDirs().flatMap((dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : [])
+  const names = teamDirs().flatMap((dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : [])
     .filter((e) => e.isDirectory() && fs.existsSync(path.join(dir, e.name, "team.json")))
-    .map((e) => readJson(path.join(dir, e.name, "team.json"))).map((t) => withDirector({ ...t, name: canonicalTeam(t.name) })))
+    .map((e) => canonicalTeam(e.name)));
+  const seen = new Set();
+  return [...new Set(names)].map((name) => readJson(path.join(teamDir(name), "team.json")))
+    .map((t) => withDirector({ ...t, name: canonicalTeam(t.name) }))
     .filter((t) => !seen.has(t.name) && seen.add(t.name));
 };
 // Il responsabile tecnico (CTO) non appartiene a un team: sta in teams/org e guida ogni team che dichiara
