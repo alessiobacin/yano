@@ -406,6 +406,6 @@ test("prova dichiarata che fallisce rimanda il passo all'agente, non lo lascia i
   const end = Date.now() + 5000;
   while (t.steps.backend.status === "waiting_proof" && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
   assert.notEqual(t.steps.backend.status, "waiting_proof", "la prova fallita non può bloccare il passo per sempre");
-  assert.match(t.steps.backend.feedback.join("\n"), /Prova non conforme/);
+  assert.match(t.log.map((e) => e.text).join("\n"), /proof not compliant/);
   assert.ok(["queued", "working"].includes(t.steps.backend.status), `la prova fallita torna all'agente, non si blocca: ${t.steps.backend.status}`);
 });
