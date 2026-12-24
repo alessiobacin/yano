@@ -29,18 +29,33 @@ export const listTeams = () => {
   const seen = new Set();
   return teamDirs().flatMap((dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : [])
     .filter((e) => e.isDirectory() && fs.existsSync(path.join(dir, e.name, "team.json")))
-    .map((e) => readJson(path.join(dir, e.name, "team.json"))).map((t) => ({ ...t, name: canonicalTeam(t.name) })))
+    .map((e) => readJson(path.join(dir, e.name, "team.json"))).map((t) => withDirector({ ...t, name: canonicalTeam(t.name) })))
     .filter((t) => !seen.has(t.name) && seen.add(t.name));
 };
+// Il responsabile tecnico (CTO) non appartiene a un team: sta in teams/org e guida ogni team che dichiara
+// `reportsTo`. Il motore lo aggiunge ai ruoli del team e ne fa il capo (escalateTo) di ogni suo playbook.
+export const DIRECTOR = "cto";
+export const ORG_DIR = path.join(REPO_TEAMS, "org");
+export const directorAgent = () => readJson(path.join(ORG_DIR, "org.json")).agent;
+export const withDirector = (team) => {
+  if (team?.reportsTo !== DIRECTOR) return team;
+  const { [DIRECTOR]: _own, ...members } = team.agents ?? {};
+  const director = { ...directorAgent(), ...(team.directorModel ? { model: team.directorModel } : {}) };
+  return { ...team, agents: { [DIRECTOR]: director, ...members } };
+};
+const reportsToDirector = (name) => existsTeam(name) && readJson(path.join(teamDir(name), "team.json")).reportsTo === DIRECTOR;
+// Prompt e skill del responsabile stanno in teams/org, quelli degli altri ruoli nella cartella del team.
+export const agentDirOf = (team, role) => (role === DIRECTOR && reportsToDirector(team) ? ORG_DIR : teamDir(team));
 export const loadTeam = (name) => {
   if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`invalid team name: ${name}`);
-  return readJson(path.join(teamDir(name), "team.json"));
+  return withDirector(readJson(path.join(teamDir(name), "team.json")));
 };
 // Un team può portarsi i propri playbook; altrimenti si usano quelli comuni.
 export const loadPlaybook = (name, team) => {
   if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`invalid playbook name: ${name}`);
   const own = team && path.join(teamDir(team), "playbooks", `${name}.json`);
-  return readJson(own && fs.existsSync(own) ? own : path.join(ROOT, "playbooks", `${name}.json`));
+  const playbook = readJson(own && fs.existsSync(own) ? own : path.join(ROOT, "playbooks", `${name}.json`));
+  return team && reportsToDirector(team) ? { ...playbook, escalateTo: DIRECTOR } : playbook;
 };
 export const teamPlaybooks = (team) => (team.playbooks ?? [team.playbook]).map((p) => loadPlaybook(p, team.name));
 // Le regole si controllano sulla vista risolta (contratto v32, B-bis): con i livelli il team non scrive i modelli.
@@ -302,6 +317,11 @@ export async function setModel(args, { listModels, probeModel, levels = loadDecl
   }
   // Un'eccezione tocca un team solo: si controllano le regole di quel team con i livelli di adesso.
   rules(teamRuleErrors(candidate, levels));
+  // Il responsabile tecnico non si scrive nel file del team: resta solo l'eventuale modello scelto per lui.
+  if (candidate.reportsTo === DIRECTOR) {
+    if (role === DIRECTOR) candidate.directorModel = candidate.agents[DIRECTOR].model;
+    delete candidate.agents[DIRECTOR];
+  }
   writeJson(path.join(teamDir(what), "team.json"), candidate);
   return `${what}/${role} -> ${role === "advisor" ? candidate.advisor?.model ?? "off" : candidate.agents[role].model}`;
 }

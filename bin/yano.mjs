@@ -858,7 +858,7 @@ async function modelCommand(sub, ...rest) {
       }
       resolved.set("advisor", [view.advisor?.model ?? "(off)", t.advisor?.model ? "explicit" : "level"]);
     }
-    for (const [role, [model, how]] of resolved) console.log(`  ${role.padEnd(13)}${how.padEnd(10)}${model}`);
+    for (const [role, [model, how]] of resolved) console.log(`  ${role.padEnd(Math.max(13, role.length + 1))}${how.padEnd(10)}${model}`);
     for (const e of teamRuleErrors(t)) console.log(`  WARNING ${e}`);
   }
   console.log(`\navailable on llmProxy:\n  ${(await health.listModels()).join("\n  ")}`);
@@ -1707,6 +1707,32 @@ function logCommand(first, second) {
   console.log(fs.existsSync(index) ? `${fs.readFileSync(index, "utf8")}\nCartella: ${path.dirname(index)}` : "no diary in this project (yano log <folder> or yano log <task>)");
 }
 
+async function tasklogCommand(...list) {
+  const { values, positional } = splitArgs(list, SPECS.tasklog);
+  const tasklog = await import("../src/tasklog.mjs");
+  const dir = path.join(HOME, "tasks");
+  const load = (id) => {
+    const file = path.join(dir, `${id}.json`);
+    if (!/^t[\w.-]+$/.test(id ?? "") || !fs.existsSync(file)) throw new Error(`unknown task: ${id ?? "(none)"} (yano tasklog <task> | --all)`);
+    return readJson(file);
+  };
+  if (values["--all"]) {
+    let written = 0;
+    for (const name of fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".json")) : []) {
+      try {
+        await tasklog.saveTaskLog(load(name.slice(0, -5)));
+        written++;
+      } catch (err) {
+        console.log(`${name.slice(0, -5)}: not written (${err.message.split("\n")[0]})`);
+      }
+    }
+    return console.log(`${written} task records in ${tasklog.TASKLOG_DIR}`);
+  }
+  const { file, log } = await tasklog.saveTaskLog(load(positional[0]));
+  if (values["--json"]) return process.stdout.write(`${JSON.stringify(log)}\n`);
+  console.log(`${file}\n${log.sessions.length} agent sessions, ${log.totals.inferences} model calls, ${Object.values(log.signals.tools).reduce((n, t) => n + t.calls, 0)} tool calls, ${log.signals.failedCalls.length} recent failed calls`);
+}
+
 async function telegramCommand(sub = "status", value) {
   const config = notify.readConfig();
   if (sub === "setup") {
@@ -2013,6 +2039,13 @@ try {
   }
   else if (cmd === "setup") await setup(a);
   else if (cmd === "log") logCommand(a, b);
+  else if (cmd === "tasklog") await tasklogCommand(...args);
+  else if (cmd === "live") {
+    const { values } = splitArgs(args, SPECS.live);
+    const { live } = await import("../src/live.mjs");
+    process.stdout.on("error", () => process.exit(0));
+    await live({ once: !!values["--once"] });
+  }
   else if (cmd === "scan") scanCommand(...args);
   else if (cmd === "design") await designCommand(a, ...args.slice(1));
   else if (cmd === "approve") {

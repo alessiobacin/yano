@@ -4,7 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { AUTO_MODEL, BROKER, HOME, bareModel, isRouterModel, ROOT, loadTeam, listTeams, teamRuleErrors, loadLevels, levelsErrors, resolveTeam, teamPlaybooks, readJson, teamDir } from "./config.mjs";
+import { AUTO_MODEL, BROKER, HOME, bareModel, isRouterModel, ROOT, loadTeam, listTeams, teamRuleErrors, loadLevels, levelsErrors, resolveTeam, teamPlaybooks, readJson, teamDir, agentDirOf } from "./config.mjs";
 import { AGENT_DIR, EXTENSIONS, ORCHESTRATOR, usableMcp } from "./herdr.mjs";
 import * as box from "./box.mjs";
 import * as env from "./env.mjs";
@@ -310,7 +310,7 @@ export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
   for (const [role, agent] of Object.entries(team.agents)) {
     Object.keys(agent.cli ?? {}).forEach((c) => clis.add(c));
     for (const [n, c] of Object.entries(usableMcp(agent.mcp, env.envFor(name, team)))) mcps.set(JSON.stringify([n, c]), [n, c]);
-    for (const s of agent.skills ?? []) if (!fs.existsSync(path.join(teamDir(name), "skills", s, "SKILL.md"))) missing.push(result(`skill ${s}`, false, `mancante (${role})`));
+    for (const s of agent.skills ?? []) if (!fs.existsSync(path.join(agentDirOf(name, role), "skills", s, "SKILL.md"))) missing.push(result(`skill ${s}`, false, `mancante (${role})`));
   }
   const inBox = team.container ? name : undefined;
   if (inBox && !(await box.running(name))) return [result(`container ${name}`, false, "not running (yano up)"), checkModelRule(name), ...missing, await checkTeamModels(name)];

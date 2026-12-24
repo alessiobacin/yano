@@ -68,7 +68,7 @@ export function imageInputs(team) {
     return fs.readdirSync(p).filter((f) => f !== ".DS_Store").sort().flatMap((f) => walk(path.join(p, f)));
   };
   const dir = teamDir(team);
-  const base = ["package.json", "package-lock.json", "bin", "src", "extension", "playbooks", "teams/advisor.md", "broker/lib/redact.mjs"].map((p) => path.join(ROOT, p));
+  const base = ["package.json", "package-lock.json", "bin", "src", "extension", "playbooks", "teams/advisor.md", "teams/org", "broker/lib/redact.mjs"].map((p) => path.join(ROOT, p));
   return [...base, dir].flatMap((p) => walk(p));
 }
 
@@ -83,9 +83,13 @@ export function buildContext(team) {
   fs.copyFileSync(path.join(ROOT, "broker", "lib", "redact.mjs"), path.join(context, "broker", "lib", "redact.mjs"));
   fs.mkdirSync(path.join(context, "teams"), { recursive: true });
   fs.copyFileSync(path.join(ROOT, "teams", "advisor.md"), path.join(context, "teams", "advisor.md"));
+  fs.cpSync(path.join(ROOT, "teams", "org"), path.join(context, "teams", "org"), { recursive: true });
   fs.cpSync(dir, path.join(context, "teams", name), { recursive: true });
   const dockerfile = path.join(context, "teams", name, "Dockerfile");
   if (!fs.existsSync(dockerfile)) fs.writeFileSync(dockerfile, dockerfileFor(loadTeam(team).dependencies));
+  // Un Dockerfile scritto prima del responsabile tecnico non copia teams/org: si aggiunge (nella copia del contesto).
+  const written = fs.readFileSync(dockerfile, "utf8");
+  if (loadTeam(team).reportsTo && !written.includes("teams/org")) fs.writeFileSync(dockerfile, written.replace("COPY teams/${TEAM}", "COPY teams/org ./teams/org\nCOPY teams/${TEAM}"));
   return { context, dockerfile, cleanup: () => fs.rmSync(context, { recursive: true, force: true }) };
 }
 // Fonte unica dell'impronta: src/imagetag.mjs (direzione box → imagetag, mai il contrario).
@@ -301,7 +305,8 @@ export const repoLockScript = (repo, worktree = null, uid = null) => [
   `find "${repo}/objects" -mindepth 1 -maxdepth 1 -type d ! -perm -g+w -exec chmod g+ws {} +`,
   `git config --file "${repo}/config" core.sharedRepository group`,
   // refs/heads/yano a 755: il merge dell'agente non creava yano/tN.lock (commit_failed ciclava su t205)
-  `mkdir -p "${repo}/refs/heads/yano" && find "${repo}/refs/heads" -mindepth 1 -type d -exec chmod 2775 {} + && find "${repo}/refs/heads/yano" -type f -exec chmod g+w {} +`,
+  // Solo dove manca il permesso: su un file di un altro agente `chmod` fallisce e bloccava ogni nuovo task.
+  `mkdir -p "${repo}/refs/heads/yano" && find "${repo}/refs/heads" -mindepth 1 -type d ! -perm -g+ws -exec chmod 2775 {} + && find "${repo}/refs/heads/yano" -type f ! -perm -g+w -exec chmod g+w {} +`,
   // t171: il worktree NON va aperto al gruppo (era il vettore di furto token via .git/config):
   // con uid va dell'agente (worktree + gitdir collegata), le sottocartelle restano 755/644.
   // gd dal file .git (scrivibile dall'agente): validare il prefisso prima di ogni chown -R da root.

@@ -246,7 +246,8 @@ export default async function (pi: ExtensionAPI) {
   const clip = (s: string) => (me === "orchestrator" && s.length > ORCH_RESULT_CHARS ? `${s.slice(0, ORCH_RESULT_CHARS)}\n… (troncato: ${s.length - ORCH_RESULT_CHARS} caratteri in più; chiedi un dettaglio più stretto)` : s);
   const text = (v: unknown) => ({ content: [{ type: "text" as const, text: clip(typeof v === "string" ? v : JSON.stringify(v, null, 2)) }], details: {} });
   const call = async (msg: object) => {
-    const r: any = await request(client, msg, (msg as any).op === "create" ? 900_000 : 180_000);
+    // Una consegna fa girare le prove prima della risposta: con 3 minuti l'agente andava in timeout e ritentava a vuoto.
+    const r: any = await request(client, msg, ["create", "submit"].includes((msg as any).op) ? 900_000 : 180_000);
     if (!r.ok) throw new Error(r.error);
     return r.data;
   };

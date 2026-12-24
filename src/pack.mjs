@@ -105,6 +105,7 @@ export function validateTeam(dir) {
   }
   if (!NAME.test(team.name ?? "")) fail("name: minuscole, numeri e trattini");
   if (!team.description) fail("description is missing");
+  if (team.reportsTo !== undefined && team.reportsTo !== "cto" && team.reportsTo !== null) fail('reportsTo: only "cto" (or null) is allowed');
   const roles = Object.entries(team.agents ?? {});
   if (!roles.length) fail("no agent in agents");
   for (const [role, a] of roles) {
@@ -185,11 +186,13 @@ export function validateTeam(dir) {
       const p = readJson(file);
       const ids = new Set(p.steps.map((s) => s.id));
       if (p.steps.at(-1)?.type !== "merge") fail(`${name}: the last step must have type merge`);
-      if (!team.agents?.[p.escalateTo]) fail(`${name}: escalateTo must be a role of the team`);
+      // Il responsabile tecnico non è scritto nel team ma ne fa parte per chi dichiara `reportsTo`.
+      const role = (r) => Boolean(team.agents?.[r]) || (team.reportsTo === "cto" && r === "cto");
+      if (!role(p.escalateTo)) fail(`${name}: escalateTo must be a role of the team`);
       for (const s of p.steps) {
         for (const n of s.needs ?? []) if (!ids.has(n)) fail(`${name}/${s.id}: needs points to a step that does not exist (${n})`);
-        if (!ENGINE_TYPES.has(s.type) && s.type !== "merge" && (!team.agents?.[s.role] || !s.goal)) fail(`${name}/${s.id}: role (of the team) and goal are required`);
-        if (!ENGINE_TYPES.has(s.type) && s.kind !== "gate" && !s.independent && !team.agents?.[s.review]) fail(`${name}/${s.id}: review must be a role of the team`);
+        if (!ENGINE_TYPES.has(s.type) && s.type !== "merge" && (!role(s.role) || !s.goal)) fail(`${name}/${s.id}: role (of the team) and goal are required`);
+        if (!ENGINE_TYPES.has(s.type) && s.kind !== "gate" && !s.independent && !role(s.review)) fail(`${name}/${s.id}: review must be a role of the team`);
       }
       // Passi a blocchi (A3.3): id esistenti, perBlock, ruoli distinti, needs fuori dai blocchi.
       if (p.blocks !== undefined) {

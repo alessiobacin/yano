@@ -372,6 +372,8 @@ export const SPECS = {
   server: { flags: { "--host": true, "--user": true, "--auth": true, "--key-file": true, "--sudo": true } },
   setup: { flags: {} },
   log: { flags: {} },
+  live: { flags: { "--once": false } },
+  tasklog: { flags: { "--json": false, "--all": false } },
   scan: SCAN,
   design: DESIGN,
   approve: { flags: { "--no": false, "--decide": true, "--unfreeze": true } },

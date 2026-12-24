@@ -19,7 +19,7 @@ const PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
 ];
 
-const known = () => {
+export const known = () => {
   const s = readSecrets();
   const values = Object.entries(env.read()).filter(([k]) => /KEY|TOKEN|SECRET|PASS|PWD|CREDENTIAL|URI|DSN/.test(k)).map(([, v]) => v);
   return [...values, s?.host, ...Object.values(s?.mqtt ?? {}), ...Object.values(s?.gateway ?? {})].filter((v) => v && v.length >= 6);

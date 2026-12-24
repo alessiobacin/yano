@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { HOME, ROOT, BROKER, AUTO_MODEL, teamDir, readJson, writeJson } from "./config.mjs";
+import { HOME, ROOT, BROKER, AUTO_MODEL, teamDir, agentDirOf, readJson, writeJson } from "./config.mjs";
 import { agentSettings, readModels } from "./context.mjs";
 import { toolTimeoutMs, testTimeoutMs } from "./procs.mjs";
 import { neutralGitEnv } from "./git.mjs";
@@ -122,7 +122,7 @@ export function agentCommand({ id, role, cwd, team, spec, promptFile, step, sess
   for (const e of extensions) args.push("--extension", inside(EXTENSIONS[e]));
   args.push("--append-system-prompt", promptFile);
   if (allowTools) args.push("--tools", allowTools.join(","));
-  for (const s of spec.skills ?? []) args.push("--skill", inside(path.join(teamDir(team), "skills", s)));
+  for (const s of spec.skills ?? []) args.push("--skill", inside(path.join(agentDirOf(team, role), "skills", s)));
   const apiDir = team ? path.join(teamDir(team), "apis") : null;
   const apiSpecs = apiDir && fs.existsSync(apiDir) && !(box && path.relative(ROOT, apiDir).startsWith("..")) ? inside(apiDir) : null;
   if (spec.excludeTools?.length) args.push("--exclude-tools", spec.excludeTools.join(","));

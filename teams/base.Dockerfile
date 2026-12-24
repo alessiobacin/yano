@@ -10,6 +10,7 @@ COPY extension ./extension
 COPY broker/lib/redact.mjs ./broker/lib/redact.mjs
 COPY playbooks ./playbooks
 COPY teams/advisor.md ./teams/advisor.md
+COPY teams/org ./teams/org
 COPY teams/${TEAM} ./teams/${TEAM}
 
 # Un utente di sistema per agente (slotUid in src/box.mjs: 2001..2016): senza, `docker exec --user`

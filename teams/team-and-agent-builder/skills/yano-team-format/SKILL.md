@@ -9,19 +9,20 @@ description: Formato esatto dei team e degli agenti di yano (team.json, agent.js
 ## team.json
 ```json
 {
-  "name": "seo-italia", "label": "seo", "description": "cosa fa e quando usarlo",
+  "name": "seo-italia", "label": "seo", "description": "cosa fa e quando usarlo", "reportsTo": "cto",
   "playbook": "audit", "playbooks": ["audit"], "workspace": "documents",
   "extensions": ["caveman"],
   "dependencies": { "apt": [], "npm": [], "rust": "1.97.0" },
   "variables": [{ "name": "SERP_API_KEY", "description": "a cosa serve e dove si ottiene", "required": true, "secret": true }],
   "agents": {
-    "lead": { "level": "manager", "prompt": "lead.md", "skills": ["..."], "cli": { "curl": "a cosa serve" },
+    "lead": { "level": "worker", "prompt": "lead.md", "skills": ["..."], "cli": { "curl": "a cosa serve" },
       "mcp": { "nome": { "command": "npx", "args": ["-y", "pacchetto@versione"], "env": { "SERP_API_KEY": "${SERP_API_KEY}" }, "requires": ["SERP_API_KEY"], "exposure": "deferred" } } }
   }
 }
 ```
 - `workspace`: "documents" se produce documenti; ometterlo se lavora su un progetto di codice.
-- `level` è obbligatorio per ogni ruolo: `manager` per chi decide (il `escalateTo` del playbook) e `worker` per chi lavora o controlla. I modelli non si scrivono nel team: li sceglie chi installa nei suoi livelli (`~/.yano/levels.json`), così il pacchetto non invecchia. `model` resta ammesso solo come eccezione dichiarata, con un id servito da llmProxy.
+- `reportsTo: "cto"` è la regola per ogni team tecnico: il CTO (responsabile tecnico dell'azienda, definito in yano) sta sopra il team, riceve le escalation di ogni suo playbook e non va scritto fra gli `agents` né in `prompts/`.
+- `level` è obbligatorio per ogni ruolo: con `reportsTo` tutti i ruoli del team sono `worker` (chi lavora o controlla). `manager` serve solo a un team senza `reportsTo`, per chi decide (il `escalateTo` del playbook). I modelli non si scrivono nel team: li sceglie chi installa nei suoi livelli (`~/.yano/levels.json`), così il pacchetto non invecchia. `model` resta ammesso solo come eccezione dichiarata, con un id servito da llmProxy.
 - Chi controlla ha un modello diverso da chi ha fatto: lo garantiscono i livelli (controllori da `workers[0]`, autori da `workers[1]`). Se due ruoli che si controllano hanno lo stesso `model` esplicito, il pacchetto viene bocciato.
 - `cli`: solo comandi che esistono nel container (git, rg, curl, node, npm, npx) o portati da `dependencies`.
 - MCP remoti: `{ "url": "https://…", "headers": { "Authorization": "Bearer ${NOME}" } }`. In env e headers solo `${NOME}`, mai valori.
@@ -29,7 +30,7 @@ description: Formato esatto dei team e degli agenti di yano (team.json, agent.js
 
 ## playbook
 ```json
-{ "name": "audit", "title": "Audit", "description": "quando usarlo", "maxRounds": 3, "escalateTo": "lead", "taskLimitMin": 60,
+{ "name": "audit", "title": "Audit", "description": "quando usarlo", "maxRounds": 3, "escalateTo": "cto", "taskLimitMin": 60,
   "steps": [
     { "id": "plan", "role": "lead", "review": "critic", "allowSkip": true, "limitMin": 10, "goal": "…" },
     { "id": "a", "role": "autore1", "needs": ["plan"], "optional": true, "review": "critic", "goal": "…" },

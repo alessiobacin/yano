@@ -2,6 +2,7 @@
   "name": "dev",
   "label": "sviluppo",
   "description": "Sviluppo software web: piano e contratto, backend in TDD e frontend in parallelo, code review, test end-to-end.",
+  "reportsTo": "cto",
   "playbook": "feature",
   "design": {
     "types": {
@@ -34,35 +35,6 @@
     "memory": "8g"
   },
   "agents": {
-    "cto": {
-      "prompt": "cto.md",
-      "skills": [
-        "technical-architecture-and-delegation"
-      ],
-      "cli": {
-        "git": "storia e stato del repository",
-        "rg": "ricerca nel codice"
-      },
-      "mcp": {
-        "code": {
-          "command": "yano",
-          "args": [
-            "code-mcp"
-          ],
-          "exposure": "deferred",
-          "requires": [
-            "YANO_CODE_URL",
-            "YANO_TEAM_TOKEN"
-          ],
-          "env": {
-            "OMNI_CODE_URL": "${YANO_CODE_URL}",
-            "OMNI_CODE_KEY": "${YANO_TEAM_TOKEN}",
-            "OMNI_YANO_SCOPE": "${OMNI_YANO_SCOPE}"
-          }
-        }
-      },
-      "level": "manager"
-    },
     "backend": {
       "prompt": "backend.md",
       "skills": [

@@ -21,6 +21,7 @@ import * as env from "./env.mjs";
 import * as vault from "./vault.mjs";
 import * as appsApi from "./apps.mjs";
 import { recordDecision } from "../broker/lib/broker/release.mjs";
+import * as tasklog from "./tasklog.mjs";
 import * as diary from "./diary.mjs";
 import * as memory from "./memory.mjs";
 import { applyOverlay } from "./mcpmanage.mjs";
@@ -38,7 +39,7 @@ import { formatTokens } from "./usage.mjs";
 const prorogheConcesse = (task) => Math.max(0, Number(task?.extraTokens) || 0) + (task?.grants ?? []).filter((g) => g.field === "taskTokens").reduce((s, g) => s + (Number(g.amount) || 0), 0);
 import * as oversight from "./oversight.mjs";
 import { askAdvisor } from "./advisor.mjs";
-import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
+import { HOME, ROOT, AUTO_MODEL, readJson, writeJson, loadTeam, loadPlaybook, listTeams, teamDir, agentDirOf, modelRuleErrors, loadLevels, resolveTeam, snapshotModels, teamPlaybooks, pickModel } from "./config.mjs";
 import { gcTeam } from "./gc.mjs";
 import { branchExists, createWorktree, commitFiles, mergeTask, removeWorktree, head, changedFiles, changedPaths, diffRange, git, changedBetween, projectFiles } from "./git.mjs";
 import * as developmentApi from "./development.mjs";
@@ -215,7 +216,19 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   };
   keepWorkspaces();
   const orchFile = path.join(HOME, "run", "orchestrator.json");
+  // A task concluso il registro dettagliato si salva da solo (una volta per stato), senza fermare il motore.
+  const recordTask = (t) => {
+    if (!["review_pending", "release_pending", "done", "cancelled"].includes(t.status) || t.logged === t.status) return;
+    t.logged = t.status;
+    setImmediate(() => {
+      (async () => {
+        const team = loadTeam(t.team);
+        await tasklog.saveTaskLog(t, { team, boxes: boxed(team) ? boxes : {} });
+      })().catch((err) => log(`[${t.id}] task record not written: ${err.message}`));
+    });
+  };
   const save = (t) => {
+    recordTask(t);
     writeJson(path.join(dir, `${t.id}.json`), t);
     try { diary.write(t); } catch (err) { log(`[${t.id}] log not written: ${err.message}`); }
   };
@@ -1679,7 +1692,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const promptFile = path.join(HOME, "run", `${id}.md`);
     const clis = Object.entries(spec.cli ?? {}).map(([c, note]) => `- ${c}: ${note}`).join("\n") || "- nessuna in particolare";
     fs.mkdirSync(path.dirname(promptFile), { recursive: true });
-    const prompt = `${owned(fs.readFileSync(path.join(teamDir(task.team), "prompts", spec.prompt), "utf8"))}\n## CLI assegnate al tuo ruolo\n${clis}\n\n## Regole\nLavori solo sugli incarichi che arrivano da yano. Ogni incarico si chiude con yano_submit.\n`;
+    const prompt = `${owned(fs.readFileSync(path.join(agentDirOf(task.team, role), "prompts", spec.prompt), "utf8"))}\n## CLI assegnate al tuo ruolo\n${clis}\n\n## Regole\nLavori solo sugli incarichi che arrivano da yano. Ogni incarico si chiude con yano_submit.\n`;
     let where = { cwd: task.worktree, promptFile };
     if (task.box) {
       await boxes.ensureBox(task.team, { log, build: false, busy: () => teamBusy(task.team) });

@@ -335,8 +335,19 @@ function digest(dir, file) {
 
 const genericDockerfile = (root) => read(path.join(root, "teams", "base.Dockerfile"));
 
+// Ogni team importato risponde al responsabile tecnico (CTO): `reportsTo: null` nel pacchetto lo esclude.
+function reportToDirector(out) {
+  const file = path.join(out, "team.json");
+  const team = readJson(file);
+  if (team.reportsTo === undefined) writeJson(file, { ...team, reportsTo: "cto" });
+}
+
 function build(pkg, out, name, root) {
-  if (pkg.kind === "paperclip") return convertPaperclip(pkg, out, { name, dockerfile: genericDockerfile(root) });
+  if (pkg.kind === "paperclip") {
+    const notes = convertPaperclip(pkg, out, { name, dockerfile: genericDockerfile(root) });
+    reportToDirector(out);
+    return notes;
+  }
   copyTree(pkg.dir, out);
   const team = readJson(path.join(out, "team.json"));
   delete team.origin;
@@ -347,6 +358,7 @@ function build(pkg, out, name, root) {
     team.container = { cpus: Math.min(Number(team.container?.cpus) || 2, 6), memory: /^[1-8]g$/.test(team.container?.memory) ? team.container.memory : "4g" };
   }
   writeJson(path.join(out, "team.json"), { ...team, name });
+  reportToDirector(out);
   if (pkg.kind === "yano-file" || !fs.existsSync(path.join(out, "Dockerfile"))) fs.writeFileSync(path.join(out, "Dockerfile"), dockerfileFor(team.dependencies, genericDockerfile(root)));
   return [];
 }

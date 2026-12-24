@@ -50,6 +50,8 @@ const CASES = {
   server: { argv: ["add", "s1", "--host", "h", "--auth", "key"], values: { "--host": "h", "--auth": "key" }, positional: ["add", "s1"] },
   setup: { argv: [], values: {}, positional: [] },
   log: { argv: ["t1"], values: {}, positional: ["t1"] },
+  tasklog: { argv: ["t1", "--json"], values: { "--json": true }, positional: ["t1"] },
+  live: { argv: ["--once"], values: { "--once": true }, positional: [] },
   scan: { argv: ["/tmp/progetto", "--json", "--tools", "/tmp/tools.json"], values: { "--json": true, "--tools": "/tmp/tools.json" }, positional: ["/tmp/progetto"] },
   design: { argv: ["brand", "acme", "--team", "dev", "--project", "/tmp/p"], values: { "--team": "dev", "--project": "/tmp/p" }, positional: ["brand", "acme"] },
   approve: { argv: ["t1", "--no"], values: { "--no": true }, positional: ["t1"] },

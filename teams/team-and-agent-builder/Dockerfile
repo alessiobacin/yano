@@ -12,6 +12,7 @@ COPY extension ./extension
 COPY broker/lib/redact.mjs ./broker/lib/redact.mjs
 COPY playbooks ./playbooks
 COPY teams/advisor.md ./teams/advisor.md
+COPY teams/org ./teams/org
 COPY teams/${TEAM} ./teams/${TEAM}
 
 # L'agente gira come utente normale: il codice deve restare leggibile anche se sul Mac i file sono privati.

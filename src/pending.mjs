@@ -24,15 +24,30 @@ export const lastStepEntry = (task, id) => (task.history ?? []).findLast((h) => 
 
 const projectOf = (value) => (value ? path.basename(value) : null);
 
+const brief = (value, max) => (typeof value === "string" && value.trim() ? (value.length > max ? `${value.slice(0, max)}…` : value) : null);
+
+// Il necessario per spiegare una richiesta a chi non legge codice (pagina Inbox di Studio).
+function reviewDetail(task) {
+  return {
+    asked: brief(task.brief, 2000),
+    checks: ["visual", "qa", "security"]
+      .map((step) => ({ step, text: brief(String(task.steps?.[step]?.summary ?? "").split("\n")[0], 400) }))
+      .filter((c) => c.text),
+    files: task.paths?.length ?? 0,
+  };
+}
+
 // Il passo indicato da `task.pending` non si elenca due volte; gli altri passi bloccati sì.
 function pendingOf(task) {
   const p = task.pending;
   if (!p) return null;
   const id = task.id;
   const base = { task: id, title: task.title, project: projectOf(task.root ?? task.worktree), since: p.at ?? lastStepEntry(task, p.step)?.at ?? null };
-  if (p.kind === "command") return { ...base, kind: "approval", why: p.label ?? null, commands: [`yano approve ${id}`, `yano approve ${id} --no`] };
+  if (p.kind === "command") return { ...base, kind: "approval", why: p.label ?? null, commands: [`yano approve ${id}`, `yano approve ${id} --no`], detail: { command: brief(p.command, 2000), reason: brief(p.why, 600), role: p.role ?? null, server: p.server ?? null } };
   if (p.kind === "scan") return { ...base, kind: "scan", why: p.label ?? null, commands: [`yano approve ${id}`, `yano approve ${id} --no`] };
   if (p.kind === "credentials") return { ...base, kind: "credentials", why: p.label ?? null, commands: [...(p.commands ?? [])] };
+  // Anche l'ok per una proposta o per una pubblicazione aspetta l'utente: senza questa riga non compariva da nessuna parte.
+  if (["proposal", "staging", "production"].includes(p.kind)) return { ...base, kind: "approval", why: p.label ?? null, commands: [`yano approve ${id}`, `yano approve ${id} --no`], detail: { stage: p.kind } };
   if (p.kind === "overlap") return { ...base, kind: "overlap", why: p.label ?? null, commands: [`yano approve ${id}`, `yano approve ${id} --no`] };
   return null;
 }
@@ -57,6 +72,7 @@ export function waitingOf(task) {
         project: projectOf(task.root ?? task.worktree),
         since: last?.at ?? null,
         why: step.blockReason ?? last?.text ?? null,
+        detail: { step: d.id, asked: brief(task.brief, 2000) },
         commands: [question ? `yano retry ${task.id} "<risposta>"` : `yano retry ${task.id} "<indicazione>"`],
       });
     }
@@ -70,6 +86,7 @@ export function waitingOf(task) {
       since: task.review?.since ?? null,
       why: task.review?.dueAt ?? null,
       commands: [`yano ok ${task.id}`, `yano no ${task.id} "<cosa cambiare>"`],
+      detail: reviewDetail(task),
     });
   }
   return out;
@@ -112,7 +129,9 @@ const durationOf = (task, generatedAt) => {
 export function collect({ home = HOME, redact = diaryRedact } = {}) {
   const generatedAt = new Date().toISOString();
   const clean = (value) => (value == null ? null : redact(String(value)));
-  const cleanWaiting = (w) => ({ ...w, title: clean(w.title), project: clean(w.project), why: clean(w.why), commands: (w.commands ?? []).map(clean) });
+  // La redazione passa su tutto il dettaglio, a qualunque profondità.
+  const deep = (v) => (typeof v === "string" ? clean(v) : Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v);
+  const cleanWaiting = (w) => ({ ...w, title: clean(w.title), project: clean(w.project), why: clean(w.why), commands: (w.commands ?? []).map(clean), ...(w.detail ? { detail: deep(w.detail) } : {}) });
 
   const tasksDir = path.join(home, "tasks");
   let skipped = 0;
