@@ -138,7 +138,7 @@ test("evento MQTT whatsapp_limit con i campi di G e avviso none→pending→deli
   assert.ok(event, "evento whatsapp_limit emesso");
   assert.deepEqual(
     { project: event.project, channel: event.channel, dailyCap: event.dailyCap, queued: event.queued, command: event.command, reason: event.reason },
-    { project: "limite", channel: "evolution", dailyCap: 1, queued: 1, command: "yano whatsapp setup limite --channel cloud", reason: "tetto giornaliero raggiunto: passa al canale ufficiale" },
+    { project: "limite", channel: "evolution", dailyCap: 1, queued: 1, command: "yano whatsapp setup limite --channel cloud", reason: "daily cap reached: move to the official channel" },
   );
   const q = wa.readQueue("limite", { now: clock.now });
   assert.equal(q.limitWarn.state, "delivered");

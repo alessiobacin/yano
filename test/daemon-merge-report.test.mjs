@@ -162,9 +162,9 @@ test("merge: rapporto vecchio + suite verde su HEAD → merge e invalidazione ne
   const { t, counter, injected } = await scenario("merge-green", false);
   await waitFor(() => injected());
   await waitFor(() => t.status === "review_pending");
-  await waitFor(() => fs.existsSync(diary.fileFor(t)) && /rapporto invalido.*commit vecchio/.test(fs.readFileSync(diary.fileFor(t), "utf8")));
+  await waitFor(() => fs.existsSync(diary.fileFor(t)) && /invalid report.*commit vecchio/.test(fs.readFileSync(diary.fileFor(t), "utf8")));
   const text = fs.readFileSync(diary.fileFor(t), "utf8");
-  assert.match(text, /rapporto invalido.*commit vecchio/);
+  assert.match(text, /invalid report.*commit vecchio/);
   const current = git(t.worktree, "rev-parse", "HEAD");
   assert.ok(text.includes(`${"c".repeat(12)} → ${current.slice(0, 12)}`), "il diario contiene SHA vecchio e corrente");
   assert.ok(fs.readFileSync(counter, "utf8").length >= 2, "la suite è rieseguita sul commit corrente");
