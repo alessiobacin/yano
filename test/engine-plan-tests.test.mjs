@@ -178,6 +178,8 @@ test("la prova non conforme consuma un giro e rispetta il tetto", () => {
     assert.equal(t.steps.backend.round, i + 1, "ogni prova fallita è un giro");
     if (i === 0) {
       assert.equal(r.effects.some((e) => e.type === "dispatch"), true, "il passo torna all'agente");
+      assert.match(t.steps.backend.feedback.at(-1) ?? "", /^proof not compliant/, "feedback EN coerente con log/error");
+      assert.equal((t.steps.backend.feedback.at(-1) ?? "").includes("Prova non conforme"), false, "nessuna stringa IT residua nel feedback");
     }
   }
   assert.match(t.steps.backend.status, /escalat|blocked/, "al tetto il passo non riparte");
