@@ -112,7 +112,7 @@ export function parseAnalystStats(argv) {
   return { day: splitArgs(argv, { flags: { "--date": true } }).values["--date"] };
 }
 
-const MEMORY = { flags: { "--ns": true, "--task": true, "--limit": true, "--json": false } };
+const MEMORY = { flags: { "--ns": true, "--about": true, "--task": true, "--limit": true, "--json": false } };
 
 // WhatsApp: setup, consenso, opt-out, coda e approvazione. `--all` è l'unico booleano.
 const WHATSAPP = { flags: {
@@ -129,6 +129,7 @@ export function parseMemory(argv) {
     query: action === "search" ? positional[0] : undefined,
     id: action === "rm" ? positional[0] : undefined,
     ns: values["--ns"], task: values["--task"], limit: Number(values["--limit"]) || 20, json: values["--json"] === true,
+    ...(values["--about"] === undefined ? {} : { about: values["--about"] }),
   };
 }
 

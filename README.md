@@ -348,6 +348,7 @@ scoperte da sole, senza skill e senza file di contesto. Restano solo le estensio
 | `yano_team_import` | importa un team o un agente **dopo la conferma** dell'utente |
 | `yano_app` | dichiara (o toglie) il comando di avvio della QA visuale quando mancano gli script npm |
 | `yano_app_environments` | configura gli ambienti obbligatori di un'app (sviluppo, staging, production) |
+| `yano_memory_search` | cerca in tutta Omni Memory (server e IP, servizi, progetti, decisioni), sola lettura |
 | `yano_health`, `yano_choice`, `yano_approve` | salute dei servizi, scelte dell'utente, decisioni |
 
 Le letture sul disco sono codice di yano (`src/projects.mjs`, `src/gitread.mjs`), non comandi scelti

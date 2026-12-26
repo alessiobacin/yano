@@ -31,7 +31,7 @@ export const ORCHESTRATOR = { workspace: "yano", extensions: ["caveman"] };
 export const ORCHESTRATOR_TOOLS = [
   "yano_teams", "yano_status", "yano_queue", "yano_queue_add", "yano_health", "yano_create_task", "yano_choice", "yano_retry", "yano_extend",
   "yano_approve", "yano_close", "yano_recurring", "yano_projects", "yano_git", "yano_service", "yano_logs",
-  "yano_design", "yano_team_import", "yano_app", "yano_app_environments",
+  "yano_design", "yano_team_import", "yano_app", "yano_app_environments", "yano_memory_search",
 ];
 export const EXTENSIONS = {
   ponytail: path.join(ROOT, "node_modules", "@dietrichgebert", "ponytail", "pi-extension", "index.js"),

@@ -1,7 +1,7 @@
 import test from "node:test";
 import http from "node:http";
 import assert from "node:assert/strict";
-import { omCall, startOmShim } from "../src/omshim.mjs";
+import { formatHits, omCall, omSearch, startOmShim } from "../src/omshim.mjs";
 
 // Le stesse rotte di supermemory, con omni-memory dietro (simulato): scrivere e rileggere per namespace.
 const store = [];
@@ -9,6 +9,7 @@ const call = async (_cfg, op, body) => {
   if (op === "memory_remember") { const m = { id: `m${store.length}`, statement: body.statement, subject: body.subject, type: body.type, recordedAt: "2026-12-11T00:00:00Z" }; store.push(m); return m; }
   if (op === "memory_search") return { hits: store.map((memory) => ({ memory })) };
   if (op === "memory_recent") return { memories: store };
+  if (op === "whoami") return {};
   throw new Error(op);
 };
 
@@ -64,4 +65,48 @@ test("omCall: errore HTTP con lo stato, e tempo scaduto", async () => {
     await assert.rejects(omCall(cfg, "whoami", {}), (e) => e.status === 502 && /HTTP 502/.test(e.message));
     await assert.rejects(omCall(cfg, "memory_search", {}, 60), (e) => e.name === "TimeoutError");
   } finally { srv.closeAllConnections(); srv.close(); }
+});
+
+test("ricerca su tutta la memoria: `infra` limita a server e rete, il nome al progetto, niente a tutto", async () => {
+  const seen = [];
+  const fake = async (_cfg, op, body) => {
+    if (op === "scope_list") return [{ id: "col_i", name: "infra-tailscale" }, { id: "prj_m", name: "my-infra" }, { id: "prj_y", name: "yano" }];
+    if (body.types) return { hits: [] };
+    seen.push(body.scopes);
+    return { hits: [{ memory: { scopeId: "col_i", type: "fact", statement: "backup: 100.0.0.1", validFrom: "2026-12-10T00:00:00Z" } }, { memory: { scopeId: "prj_m", type: "artifact", subject: "fleet.md", statement: "x".repeat(5000), recordedAt: "2026-12-09T00:00:00Z" } }] };
+  };
+  const opts = { config: () => ({ url: "x", key: "k" }), call: fake };
+  const hits = await omSearch({ query: "server", about: "infra" }, opts);
+  assert.deepEqual(seen[0], ["col_i", "prj_m"]);
+  assert.equal(hits[1].text.length, 900);
+  assert.match(formatHits(hits), /^\[infra-tailscale · fact · 2026-12-10\] backup: 100\.0\.0\.1\n\[my-infra · fleet\.md · 2026-12-09\]/);
+  await omSearch({ query: "q", about: "Yano" }, opts);
+  assert.deepEqual(seen[1], ["prj_y"]);
+  await omSearch({ query: "q" }, opts);
+  assert.equal(seen[2], undefined);
+  await assert.rejects(omSearch({ query: "q", about: "boh" }, opts), /no memory named/);
+  await assert.rejects(omSearch({ query: " " }, opts), /search text is required/);
+  await assert.rejects(omSearch({ query: "q" }, { config: () => null, call: fake }), /not configured/);
+});
+
+test("shim: /health dice 503 se om non risponde, anche se è configurato", async () => {
+  await withShim(async (base) => {
+    const r = await fetch(`${base}/health`);
+    assert.equal(r.status, 503);
+    assert.equal((await r.json()).error, "omni-memory does not answer");
+  }, { call: async () => { throw new Error("giù"); } });
+});
+
+test("domande sui server: la mappa della flotta arriva sempre per prima", async () => {
+  const fake = async (_cfg, op, body) => {
+    if (op === "scope_list") return [{ id: "col_i", name: "infra-tailscale" }, { id: "prj_y", name: "yano" }];
+    if (body.types) return { hits: [{ memory: { id: "m2", scopeId: "col_i", type: "fact", subject: "altro", statement: "altro" } }, { memory: { id: "m1", scopeId: "col_i", type: "fact", subject: "Flotta server", predicate: "mappa", statement: "Mappa della flotta: BACKUP 100.0.0.1", validFrom: "2026-12-26T00:00:00Z" } }] };
+    return { hits: [{ memory: { id: "m3", scopeId: "prj_y", type: "fact", statement: "un fatto" } }, { memory: { id: "m1", scopeId: "col_i", type: "fact", statement: "Mappa della flotta: BACKUP 100.0.0.1" } }] };
+  };
+  const opts = { config: () => ({ url: "x", key: "k" }), call: fake };
+  for (const [query, about] of [["llmProxy", "infra"], ["quali server ho?", undefined]]) {
+    const hits = await omSearch({ query, about }, opts);
+    assert.deepEqual(hits.map((h) => h.text), ["Mappa della flotta: BACKUP 100.0.0.1", "un fatto"]);
+  }
+  assert.equal((await omSearch({ query: "quali server ho?", about: "yano" }, opts))[0].text, "un fatto");
 });

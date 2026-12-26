@@ -27,7 +27,7 @@ import * as memory from "./memory.mjs";
 import { applyOverlay } from "./mcpmanage.mjs";
 import * as teamExtras from "./teamextras.mjs";
 import * as teamConfig from "./teamconfig.mjs";
-import { startOmShim, omConfig, yanoScope } from "./omshim.mjs";
+import { startOmShim, omConfig, yanoScope, omSearch, formatHits } from "./omshim.mjs";
 import { PORT as GATEWAY_PORT } from "./gateway.mjs";
 import { startMcp } from "./mcp.mjs";
 import { createHeavyGate } from "./heavy.mjs";
@@ -192,7 +192,7 @@ export function splitBrokerEnv(env, vaultInfo, secrets = {}) {
   return { env: clean, secrets: hidden };
 }
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {}, capAdvisor = askAdvisor } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {}, capAdvisor = askAdvisor, memorySearch = omSearch } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -3925,6 +3925,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       });
     },
     // Operazioni fisse al posto della shell: nessun comando o argomento libero (contratto v30, B).
+    // Ricerca nella memoria unica (sola lettura): solo per l'orchestratore e l'host, non per i team.
+    async memorySearch({ query, about, limit } = {}) {
+      return formatHits(await memorySearch({ query, about, limit }));
+    },
     async service({ action = "status", name } = {}) {
       const known = ["broker", "vault", "gateway", "memory", "orchestrator", "engine"];
       if (!known.includes(String(name ?? ""))) throw new Error(`unknown service: ${name} (allowed: ${known.join(", ")})`);
@@ -4214,7 +4218,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         })().catch((err) => log(`error: ${err.stack}`));
         return;
       }
-      if (early?.op === "queue" || early?.op === "request" || early?.op === "replies" || readOnly) {
+      // La ricerca in memoria è una lettura di rete: non deve aspettare dietro suite e merge.
+      if (early?.op === "queue" || early?.op === "request" || early?.op === "replies" || early?.op === "memorySearch" || readOnly) {
         (async () => {
           let reply;
           try {

@@ -78,13 +78,66 @@ export function omWrite(call, cfg, op, body) {
 const json = (res, status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
 const readBody = async (req) => { const c = []; for await (const x of req) c.push(x); try { return JSON.parse(Buffer.concat(c).toString() || "{}"); } catch { return {}; } };
 
+// Ricerca di sola lettura nelle memorie om, anche fuori dal progetto yano: la usano l'orchestratore e la CLI.
+// `about`: "infra" (server e rete), il nome di un progetto o di una collezione, oppure niente (tutte).
+export const INFRA_SCOPES = ["infra-tailscale", "my-infra"];
+// La mappa dei server è un fatto solo in infra-tailscale: la ricerca per somiglianza non lo mette in cima, quindi la si chiede a parte.
+const FLEET = { subject: "Flotta server", predicate: "mappa", query: "Mappa della flotta server di Alessio" };
+const ABOUT_SERVERS = /\b(servers?|flotta|tailscale|infrastruttura|indirizz[io] ip)\b/i;
+// I pezzi di documento sono lunghi e ripetitivi; un fatto (es. la mappa dei server) va letto intero.
+const DOC_CHARS = 900, FACT_CHARS = 2200, TOTAL_CHARS = 9000;
+export async function omSearch({ query, about, limit } = {}, { config = omConfig, call = omCall } = {}) {
+  const q = String(query ?? "").trim().slice(0, 1000);
+  if (!q) throw new Error("the search text is required");
+  const cfg = config();
+  if (!cfg) throw new Error("omni-memory is not configured on this computer (~/.config/omni)");
+  const list = await call(cfg, "scope_list", {});
+  const scopes = Array.isArray(list) ? list : list?.scopes ?? [];
+  const names = new Map(scopes.map((s) => [s.id, s.name]));
+  const key = String(about ?? "").trim().toLowerCase();
+  let wanted = null;
+  if (key && key !== "all" && key !== "tutto") {
+    const match = key === "infra" ? INFRA_SCOPES : [key];
+    wanted = scopes.filter((s) => match.includes(String(s.name).toLowerCase())).map((s) => s.id);
+    if (!wanted.length) throw new Error(`no memory named "${about}" (use "infra", a project name, or nothing)`);
+  }
+  const max = Math.min(Math.max(Math.trunc(Number(limit)) || 10, 1), 20);
+  const fleetScope = (key === "infra" || (!wanted && ABOUT_SERVERS.test(q))) && scopes.find((s) => s.name === INFRA_SCOPES[0])?.id;
+  const [r, f] = await Promise.all([
+    call(cfg, "memory_search", { query: q, ...(wanted ? { scopes: wanted } : {}), limit: max, budgetTokens: 4000 }),
+    fleetScope ? call(cfg, "memory_search", { query: FLEET.query, scopes: [fleetScope], types: ["fact"], limit: 10, budgetTokens: 6000 }).catch(() => null) : null,
+  ]);
+  const map = (f?.hits ?? []).map((h) => h.memory).find((m) => m?.subject === FLEET.subject && m.predicate === FLEET.predicate);
+  const hits = [];
+  let used = 0;
+  for (const m of [map, ...(r?.hits ?? []).map((h) => h.memory).filter((x) => x?.id === undefined || x.id !== map?.id)]) {
+    if (!m?.statement) continue;
+    const text = String(m.statement).slice(0, m.type === "artifact" ? DOC_CHARS : FACT_CHARS);
+    if (used + text.length > TOTAL_CHARS) break;
+    used += text.length;
+    hits.push({ where: names.get(m.scopeId) ?? m.scopeId, type: m.type, date: String(m.validFrom ?? m.recordedAt ?? "").slice(0, 10), ...(m.type === "artifact" && m.subject ? { file: m.subject } : {}), text });
+  }
+  return hits;
+}
+export const formatHits = (hits) => hits.length
+  ? hits.map((h) => `[${h.where} · ${h.file ?? h.type} · ${h.date}] ${h.text.replace(/\n{2,}/g, "\n")}`).join("\n")
+  : "nothing found";
+
 export function startOmShim({ port = Number(process.env.YANO_MEMORY_PORT || 6767), log = () => {}, config = omConfig, scope = yanoScope, call = omCall } = {}) {
+  // "Sto bene" vuol dire che om risponde davvero, non solo che è configurato (esito tenuto 30 s).
+  let seen = { at: 0, ok: false };
+  const reachable = async (cfg) => {
+    if (Date.now() - seen.at < 30_000 && seen.ok) return true;
+    try { await call(cfg, "whoami", {}, 2500); seen = { at: Date.now(), ok: true }; } catch (err) { seen = { at: Date.now(), ok: false }; log(`memoria (om): ${err.message}`); }
+    return seen.ok;
+  };
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, "http://x");
       if (req.method === "GET" && url.pathname === "/health") {
         const cfg = config(); const sc = scope();
-        return json(res, cfg && sc ? 200 : 503, { ok: Boolean(cfg && sc), backend: "omni-memory" });
+        const ok = Boolean(cfg && sc) && await reachable(cfg);
+        return json(res, ok ? 200 : 503, { ok, backend: "omni-memory", ...(ok ? {} : { error: cfg && sc ? "omni-memory does not answer" : "omni-memory non configurato" }) });
       }
       const cfg = config(), scopeId = scope();
       if (!cfg || !scopeId) return json(res, 503, { error: "omni-memory non configurato" });

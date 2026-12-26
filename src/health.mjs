@@ -161,7 +161,7 @@ export async function checkMemory() {
   if (!memory.enabled()) return result("memoria", true, "off (YANO_MEMORY=off): memory belongs to omni-memory");
   const { ok, detail } = await memory.ping();
   const { count } = memory.unsaved();
-  return result("memoria", ok && count === 0, `${detail}${count > 0 ? ` · ${count} non salvati` : ""}`);
+  return result("memoria", ok && count === 0, `omni-memory · ${detail}${count > 0 ? ` · ${count} non salvati` : ""}`);
 }
 
 export const startVault = () => vault.start();

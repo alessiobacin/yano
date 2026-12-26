@@ -41,6 +41,7 @@ import * as teams from "../src/teams.mjs";
 import * as paperclip from "../src/paperclip.mjs";
 import * as diary from "../src/diary.mjs";
 import * as memory from "../src/memory.mjs";
+import { omSearch, formatHits } from "../src/omshim.mjs";
 import { startCodeMcp } from "../src/codemcp.mjs";
 import { scan, writeScan, readTools } from "../src/scan.mjs";
 import * as packFile from "../src/pack.mjs";
@@ -267,7 +268,7 @@ async function autostartCommand(action) {
 
 // Memoria degli agenti (contratto v19, F): indice locale, ricerca vera, tetti stretti.
 async function memoryCommand(...rest) {
-  const { action, query, id: removeId, ns, task: onlyTask, limit, json } = parseMemory(rest);
+  const { action, query, id: removeId, ns, about, task: onlyTask, limit, json } = parseMemory(rest);
   const tasksDir = path.join(HOME, "tasks");
   const readTasks = () =>
     (fs.existsSync(tasksDir) ? fs.readdirSync(tasksDir).filter((f) => f.endsWith(".json")) : [])
@@ -283,6 +284,7 @@ async function memoryCommand(...rest) {
     const pending = count("pending");
     const failed = count("failed");
     console.log(`memory: ${p.ok ? "active" : "stopped"} (${memory.baseUrl()})${p.ok ? "" : ` — ${p.detail}`}`);
+    console.log("backend: omni-memory");
     console.log(`memories: ${rows.length}${rows.length ? "" : " (none written so far)"}`);
     for (const [name, n] of Object.entries(byNs).sort()) console.log(`  ${name}: ${n}`);
     console.log(`saved: ${saved} · waiting: ${pending} · failed: ${failed}`);
@@ -300,7 +302,9 @@ async function memoryCommand(...rest) {
   }
   if (action === "search") {
     const q = query;
-    if (!q) throw new Error('usage: yano memory search "<text>" [--ns N] [--limit N]');
+    if (!q) throw new Error('usage: yano memory search "<text>" [--ns N | --about infra|<project>|all] [--limit N]');
+    // --about: tutta la memoria om, non solo ciò che ha scritto yano (è la vista dell'orchestratore).
+    if (about !== undefined) return console.log(formatHits(await omSearch({ query: q, about, limit })));
     const names = ns ? [ns] : [...new Set([...memory.index({ limit: 100_000 }).map((r) => r.ns), "utente"])];
     let found = 0;
     for (const name of names) {

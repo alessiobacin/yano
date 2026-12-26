@@ -188,7 +188,7 @@ yano vault token orchestrator --rotate       # token dell'orchestratore (poi ria
 Strumenti dell'orchestratore: team/task/coda (`yano_teams`, `yano_status`, `yano_queue`, `yano_retry`,
 `yano_create_task`, `yano_close`, `yano_recurring`), lettura dei progetti (`yano_projects`),
 git in sola lettura (`yano_git`), servizi e log (`yano_service`, `yano_logs`), design (`yano_design`),
-import con conferma (`yano_team_import`), più `yano_health`, `yano_choice`, `yano_approve`. Niente
+import con conferma (`yano_team_import`), ricerca in Omni Memory (`yano_memory_search`), più `yano_health`, `yano_choice`, `yano_approve`. Niente
 `read`/`bash`/`edit`/`write`, niente `docker exec`, niente `git` a mano: per il resto si passa il
 lavoro a un team in container.
 
@@ -232,6 +232,7 @@ yano memory list --ns progetto_yano
 yano memory list --task t7
 yano memory search "timeout dei test"        # ricerca vera in omni-memory
 yano memory search "merge" --ns progetto_yano --limit 5
+yano memory search "quali server ho" --about infra   # tutta Omni Memory, come la vede l'orchestratore
 yano memory rm <id> --ns progetto_yano       # cancella un ricordo
 yano memory stats                            # token e giri con e senza memoria
 yano memory stats --json
