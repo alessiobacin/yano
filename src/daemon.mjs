@@ -4333,7 +4333,10 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         busy: repairOpen,
         create: async (job) => {
           for (const name of job.credentials) sources.grant(cfg.team, name);
-          return queued(() => ops.create({ ...job, team: cfg.team, requestedBy: "server-watch", overflow: "queue" }));
+          return serverwatch.createOnce(job, {
+            find: (where) => [...tasks.values()].find((t) => t.requestedBy === "server-watch" && t.title.startsWith(where) && repairOpen(t.id))?.id,
+            create: (j) => queued(() => ops.create({ ...j, team: cfg.team, requestedBy: "server-watch", overflow: "queue" })),
+          });
         },
         notify: (key, text) => {
           log(text);

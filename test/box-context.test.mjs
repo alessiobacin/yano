@@ -58,3 +58,15 @@ test("l'immagine di un team esterno cambia col suo prompt", () => {
   fs.writeFileSync(path.join(dir, "prompts", "a.md"), "Sei a, ma diverso.\n");
   assert.notEqual(box.imageTag("remoto"), before);
 });
+
+test("un Dockerfile vecchio viene completato con ciò che src/ importa da broker/", () => {
+  const dir = path.join(OUTSIDE_TEAMS, "vecchio");
+  write(path.join(dir, "team.json"), JSON.stringify({ name: "vecchio", description: "fuori", playbook: "feature", agents: { a: { model: "m1", prompt: "a.md", skills: [] } } }));
+  write(path.join(dir, "prompts", "a.md"), "Sei a.\n");
+  write(path.join(dir, "Dockerfile"), "FROM yano-base:latest\nCOPY src ./src\nCOPY teams/${TEAM} ./teams/${TEAM}\n");
+  const c = box.buildContext("vecchio");
+  assert.match(fs.readFileSync(c.dockerfile, "utf8"), /^COPY broker\/lib\/redact\.mjs \.\/broker\/lib\/redact\.mjs$/m);
+  assert.ok(fs.existsSync(path.join(c.context, "broker", "lib", "redact.mjs")));
+  c.cleanup();
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, "Dockerfile"), "utf8"), /redact/, "il file del team non si tocca");
+});

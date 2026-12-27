@@ -83,3 +83,19 @@ test("tick: il guasto diventa un task una volta sola; server muto solo avvisato"
   assert.equal(notes.filter((n) => /cannot check b/.test(n)).length, 1);
   assert.equal(watch.readState().problems["a|unit:x.service"].taskId, "t7");
 });
+
+test("createOnce: un task nato con l'avvio rimandato non si ripete", async () => {
+  const tasks = [];
+  const find = (where) => tasks.find((t) => t.title.startsWith(where))?.id;
+  let calls = 0;
+  const create = async (job) => {
+    calls++;
+    tasks.push({ id: `t${calls}`, title: job.title });
+    throw new Error("launch of t1.triage postponed");
+  };
+  const job = { title: "Repair a: systemd unit x.service has failed" };
+  assert.deepEqual(await watch.createOnce(job, { find, create }), { id: "t1" });
+  assert.deepEqual(await watch.createOnce(job, { find, create }), { id: "t1" });
+  assert.equal(calls, 1);
+  await assert.rejects(watch.createOnce({ title: "Repair b: y" }, { find: () => undefined, create: async () => { throw new Error("services not ready"); } }), /not ready/);
+});

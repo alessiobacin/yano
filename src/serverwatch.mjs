@@ -106,6 +106,24 @@ export function taskFor({ group, items }, { servers = [] } = {}) {
 }
 
 /**
+ * Il task di un guasto nasce una volta sola. `create` può fallire dopo aver già creato il task
+ * (avvio degli agenti rimandato mentre il motore si aggiorna): `find` lo riconosce dal titolo,
+ * altrimenti a ogni giro ne nascerebbe uno uguale.
+ */
+export async function createOnce(job, { find, create }) {
+  const where = job.title.slice(0, job.title.indexOf(":") + 1);
+  const before = find(where);
+  if (before) return { id: before };
+  try {
+    return await create(job);
+  } catch (err) {
+    const born = find(where);
+    if (born) return { id: born };
+    throw err;
+  }
+}
+
+/**
  * Un giro completo. Tutto ciò che tocca l'esterno arriva da fuori: `probe(server)`,
  * `resources()` (Coolify), `create(task)`, `notify(key, text)`, `busy(taskId)`.
  */

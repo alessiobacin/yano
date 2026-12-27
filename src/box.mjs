@@ -87,9 +87,13 @@ export function buildContext(team) {
   fs.cpSync(dir, path.join(context, "teams", name), { recursive: true });
   const dockerfile = path.join(context, "teams", name, "Dockerfile");
   if (!fs.existsSync(dockerfile)) fs.writeFileSync(dockerfile, dockerfileFor(loadTeam(team).dependencies));
-  // Un Dockerfile scritto prima del responsabile tecnico non copia teams/org: si aggiunge (nella copia del contesto).
+  // Un Dockerfile scritto da tempo non copia ciò che il motore ha aggiunto dopo: si completa nella copia del contesto.
   const written = fs.readFileSync(dockerfile, "utf8");
-  if (loadTeam(team).reportsTo && !written.includes("teams/org")) fs.writeFileSync(dockerfile, written.replace("COPY teams/${TEAM}", "COPY teams/org ./teams/org\nCOPY teams/${TEAM}"));
+  let text = written;
+  if (loadTeam(team).reportsTo && !text.includes("teams/org")) text = text.replace("COPY teams/${TEAM}", "COPY teams/org ./teams/org\nCOPY teams/${TEAM}");
+  // src/ importa broker/lib/redact.mjs: senza, l'estensione non si carica e l'agente non parte mai.
+  if (!text.includes("broker/lib/redact.mjs")) text = text.replace("COPY src ./src", "COPY src ./src\nCOPY broker/lib/redact.mjs ./broker/lib/redact.mjs");
+  if (text !== written) fs.writeFileSync(dockerfile, text);
   return { context, dockerfile, cleanup: () => fs.rmSync(context, { recursive: true, force: true }) };
 }
 // Fonte unica dell'impronta: src/imagetag.mjs (direzione box → imagetag, mai il contrario).
