@@ -12,6 +12,7 @@ import { canUse, scopedSecret } from './auth.mjs';
 import { authenticate } from './policy.mjs';
 import { classify, classifyHttp, dbReadOnly, digest, httpCommand } from '../../../src/classify.mjs';
 import { armFirewall, assess, guardDelicate, makeBackups, FIREWALL_GRACE_SEC } from './managed.mjs';
+import { FACTS_SCRIPT, parseFacts } from './facts.mjs';
 import { REV } from '../../../src/rev.mjs';
 import { consumeApproval, peekApproval } from './approvals.mjs';
 import { commandFromArgv, identityOf, openSession, runSsh, sudoCommand } from './ssh.mjs';
@@ -349,6 +350,26 @@ export async function startBroker({
       }
 
       // Capacità di un server, in sola lettura: nessuna rotta amministrativa, nessuna scrittura.
+      // Lo stato di un server per il controllo automatico: comando fisso, sola lettura, solo l'host.
+      // Si registra solo quando fallisce: un controllo ogni pochi minuti riempirebbe il registro.
+      if (req.method === 'POST' && path === '/v1/health') {
+        action = 'health';
+        const body = await readJson(req);
+        secretName = typeof body.secret === 'string' ? body.secret : undefined;
+        if (id.kind !== 'host') throw new YError('FORBIDDEN', 'il controllo dei server è del motore');
+        const secret = scopedSecret(vaultNow, id, body.secret);
+        if (secret.kind !== 'ssh' || secret.management !== 'full') throw new YError('BAD_REQUEST', 'il controllo vale per i server in gestione completa');
+        const session = await openSession({ secret, home, as: 'deploy', timeoutMs: 60000 });
+        try {
+          const r = await session.run('sudo -n bash -s', { stdin: FACTS_SCRIPT });
+          const facts = parseFacts(r.stdout);
+          if (!facts.complete) throw new YError('SSH_FAILED', `controllo incompleto: ${redact(r.stderr).trim().slice(0, 200)}`);
+          return json(res, 200, { name: secretName, facts });
+        } finally {
+          session.close();
+        }
+      }
+
       if (req.method === 'POST' && path === '/v1/check') {
         action = 'check';
         const body = await readJson(req);

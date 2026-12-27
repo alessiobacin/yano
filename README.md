@@ -285,6 +285,20 @@ yano server backup web1                          # backup subito
 - **Limiti**: con `sudo` pieno nessun filtro riconosce tutto, e un server può cancellare i file sul
   disco che monta: la protezione vera è uno snapshot del disco, che il server non può toccare.
 
+#### Intervento automatico (`yano server watch`)
+
+Ogni 5 minuti il motore legge dischi, unità systemd e container dei server in gestione completa e, se
+collegato, lo stato delle risorse di Coolify. Un guasto visto due volte crea un task del team
+`remediation` (uno per server, al massimo 6 al giorno, 2 tentativi per guasto); i controlli non usano modelli.
+
+```bash
+yano server watch                 # stato e guasti aperti
+yano server watch check           # controlla adesso, senza creare task
+yano server watch off web1        # escludi un server (on/off senza nome: tutto)
+yano vault add coolify --kind api --origin https://coolify.example.com --header Authorization --scheme Bearer --methods GET --paths '/api/v1/*'
+yano server watch coolify coolify
+```
+
 ### Conferme
 
 I comandi che possono **perdere dati** e quelli che possono **chiuderti fuori dal server**

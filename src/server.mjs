@@ -12,6 +12,7 @@ import { keyProblem, lookupHostKeys, openSession, scanHostKey } from '../broker/
 import { PROFILE, applyDeploy, generateDeployKey, observeDeploy, planDeploy } from '../broker/lib/broker/deploy.mjs';
 import { backupLine, runBackup } from '../broker/lib/broker/backup.mjs';
 import { mountScript, unmountScript } from '../broker/lib/broker/disk.mjs';
+import * as serverwatch from './serverwatch.mjs';
 
 const FLAGS = {
   '--host': 'host', '--port': 'port', '--user': 'user', '--auth': 'auth', '--key-file': 'keyFile',
@@ -535,7 +536,56 @@ export async function storageCommand(sub, rest, io = defaultIo()) {
   }
 }
 
-const SERVER_USAGE = 'usage: yano server add|check <name> | manage <name> full|limited | mount <name> <disk> [--backup] | unmount <name> <disk> | backup <name>';
+const SERVER_USAGE = 'usage: yano server add|check <name> | manage <name> full|limited | mount <name> <disk> [--backup] | unmount <name> <disk> | backup <name> | watch [status|on|off [<name>]|check|coolify <secret|none>]';
+
+/** `yano server watch`: il controllo automatico dei server completi e di Coolify. */
+async function watchCommand(sub, argv, io) {
+  const cfg = serverwatch.config();
+  const full = vault.list().filter((s) => s.kind === 'ssh' && s.management === 'full').map((s) => s.name);
+  const server = argv[0];
+  if (server && sub !== 'coolify' && !full.includes(server)) throw new Error(`${server} is not a server in full management (yano server manage ${server} full)`);
+  if (sub === 'on' || sub === 'off') {
+    if (server) serverwatch.configure({ off: sub === 'off' ? [...new Set([...cfg.off, server])] : cfg.off.filter((n) => n !== server) });
+    else serverwatch.configure({ on: sub === 'on' });
+    io.log(`automatic check ${sub}${server ? ` for ${server}` : ''}`);
+    return 0;
+  }
+  if (sub === 'coolify') {
+    if (!server) throw new Error('usage: yano server watch coolify <secret|none>');
+    if (server !== 'none' && !vault.list().some((s) => s.name === server && s.kind === 'api')) {
+      throw new Error(`no api secret "${server}": yano vault add ${server} --kind api --origin https://<your coolify> --header Authorization --scheme Bearer --methods GET --paths '/api/v1/*'`);
+    }
+    serverwatch.configure({ coolify: server === 'none' ? null : server });
+    io.log(server === 'none' ? 'Coolify is no longer checked' : `Coolify is checked with the secret ${server}`);
+    return 0;
+  }
+  if (sub === 'check') {
+    // solo guarda e stampa: nessun task
+    const found = [];
+    for (const name of server ? [server] : full) {
+      const r = await vault.serverFacts(name);
+      if (r.ok) found.push(...serverwatch.serverProblems(name, r.facts).map((p) => p.text));
+      else found.push(`${name}: cannot check — ${r.reason}`);
+    }
+    if (!server && cfg.coolify) {
+      const r = await vault.coolifyResources(cfg.coolify);
+      if (r.ok) found.push(...serverwatch.coolifyProblems(r.resources, serverwatch.readState().coolify).problems.map((p) => p.text));
+      else found.push(`Coolify: cannot check — ${r.reason}`);
+    }
+    io.log(found.length ? found.join('\n') : 'no problems');
+    return 0;
+  }
+  if (sub && sub !== 'status') throw new Error(SERVER_USAGE);
+  const state = serverwatch.readState();
+  io.log([
+    `automatic check: ${cfg.on ? `on, every ${cfg.everyMin} minutes, at most ${cfg.maxTasksPerDay} repair tasks a day (team ${cfg.team})` : 'off'}`,
+    `servers: ${full.length ? full.map((n) => (cfg.off.includes(n) ? `${n} (off)` : n)).join(', ') : 'none in full management'}`,
+    `Coolify: ${cfg.coolify ?? 'not connected (yano server watch coolify <secret>)'}`,
+    `last check: ${state.at ?? 'never'}`,
+    ...Object.values(state.problems ?? {}).map((p) => `  ${p.text}${p.taskId ? ` → ${p.taskId}` : ''}`),
+  ].join('\n'));
+  return 0;
+}
 
 /** `yano server <add|check>`: un solo ingresso, stesso io iniettabile nei test. */
 export async function serverCommand(sub, rest, io) {
@@ -545,7 +595,7 @@ export async function serverCommand(sub, rest, io) {
   try {
     if (sub === "add") return await addCommand(name, argv, out);
     if (sub === "check") return await checkCommand(name, argv, out);
-    const more = { manage: manageCommand, mount: mountCommand, unmount: unmountCommand, backup: backupCommand }[sub];
+    const more = { manage: manageCommand, mount: mountCommand, unmount: unmountCommand, backup: backupCommand, watch: watchCommand }[sub];
     if (more) return await more(name, argv, out);
     throw new Error(SERVER_USAGE);
   } finally {

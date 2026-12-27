@@ -15,6 +15,7 @@ import * as mcptools from "./mcptools.mjs";
 import * as designApi from "./design.mjs";
 import { ensureSecrets, secretsFile } from "./secrets.mjs";
 import * as recurring from "./recurring.mjs";
+import * as serverwatch from "./serverwatch.mjs";
 import { createNotifier, isQuestion, send as sendTelegram, presence, readConfig as readNotifyConfig } from "./notify.mjs";
 import { startTelegram } from "./telegram.mjs";
 import * as env from "./env.mjs";
@@ -192,7 +193,7 @@ export function splitBrokerEnv(env, vaultInfo, secrets = {}) {
   return { env: clean, secrets: hidden };
 }
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {}, capAdvisor = askAdvisor, memorySearch = omSearch } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {}, capAdvisor = askAdvisor, memorySearch = omSearch, watched = null } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -4300,9 +4301,54 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       log(`whatsapp: ${err.message}`);
     }
   };
+  // Server in gestione completa e Coolify: un guasto visto due volte diventa un task di riparazione.
+  const sources = watched ?? {
+    servers: () => vault.list().filter((s) => s.kind === "ssh" && s.management === "full").map((s) => s.name),
+    probe: vault.serverFacts,
+    resources: vault.coolifyResources,
+    grant: (team, name) => vault.grantTeam(team, Object.keys(loadTeam(team).agents), name),
+  };
+  const repairOpen = (id) => {
+    const t = tasks.get(id);
+    if (t) return !["done", "cancelled", "review_pending"].includes(t.status);
+    const item = queueApi.load().items.find((i) => i.id === id);
+    if (!item) return false;
+    return item.taskId ? repairOpen(item.taskId) : ["pending", "starting", "waiting_after", "waiting_user"].includes(item.status);
+  };
+  let watching = false;
+  let watchedAt = 0;
+  async function serverWatchTick(now = Date.now()) {
+    const cfg = serverwatch.config();
+    if (watching || !cfg.on || now - watchedAt < cfg.everyMin * 60_000) return null;
+    if (!watched && !vault.initialized()) return null;
+    const servers = sources.servers();
+    if (!servers.length && !cfg.coolify) return null;
+    watching = true;
+    watchedAt = now;
+    try {
+      return await serverwatch.tick({
+        servers, cfg, now, log,
+        probe: sources.probe,
+        resources: () => sources.resources(cfg.coolify),
+        busy: repairOpen,
+        create: async (job) => {
+          for (const name of job.credentials) sources.grant(cfg.team, name);
+          return queued(() => ops.create({ ...job, team: cfg.team, requestedBy: "server-watch", overflow: "queue" }));
+        },
+        notify: (key, text) => {
+          log(text);
+          notifier.raise(key, text);
+          try { herdr.alert("yano: server", text.replace(/^yano: /, "")); } catch {}
+        },
+      });
+    } finally {
+      watching = false;
+    }
+  }
+
   // Il supervisore passa dalla stessa coda dei messaggi; i controlli lenti no.
   const recheckMs = credentialsRecheckMs();
-  const timers = tickMs ? [setInterval(() => { chain = chain.then(() => { chainAt = Date.now(); }).then(() => unfreezeTick()).then(() => stuckTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`error: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`live failures: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { chain = chain.then(() => { chainAt = Date.now(); }).then(() => unfreezeTick()).then(() => stuckTick()).then(supervise).then(guard).then(promote).then(gate).then(() => reviewTick()).then(() => schedule()).then(analystStep).then(whatsappTick).catch((err) => log(`error: ${err.stack}`)); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`live failures: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000), setInterval(() => serverWatchTick().catch((err) => log(`server watch: ${err.message}`)), 60_000)] : []), setInterval(() => { chain = chain.then(() => ops.recheck()).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   // Pulizia oraria dei worktree dei task conclusi da oltre 24 h (solo avviso; YANO_GC=apply la esegue da sola, YANO_GC=0 la spegne, YANO_GC_KEEP_HOURS la regola).
   if (tickMs && process.env.YANO_GC !== "0") {
     const sweep = async () => {
@@ -4319,7 +4365,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     timers.push(first, every);
   }
   client.on("error", (err) => log(`mqtt: ${err.message}`));
-  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, failoverTasks, consumptionTick, analystTick, whatsappTick, pyramid, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
+  return { client, tasks, supervise, guard, promote, gate, schedule, reviewTick, settleUpdate, hooks, external, withQueue, recheck: () => queued(() => ops.recheck()), modelFallback, liveFailures, liveTick, failoverTasks, consumptionTick, analystTick, whatsappTick, serverWatchTick, pyramid, stop: () => (timers.forEach(clearInterval), client.endAsync()) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

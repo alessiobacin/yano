@@ -78,6 +78,7 @@ export function list() {
     agents: s.kind !== 'storage' && (s.kind !== 'generic' || !!s.use),
     use: s.use ? { mode: s.use.mode, env: s.use.env, command: s.use.command } : null,
     agentOnly: !!s.mcp?.agentOnly,
+    ...(s.management ? { management: s.management } : {}),
     // chi lo usa davvero: coppie <team>/<agente>, mai il team intero
     usedBy: Object.entries(policy.agents).filter(([, r]) => (r.secrets.includes('*') && !s.mcp?.agentOnly) || r.secrets.includes(name)).map(([key]) => key),
   }));
@@ -150,6 +151,56 @@ export async function checkServer(name) {
   if (!res.ok) return { ok: false, code: body?.error?.code ?? `HTTP ${res.status}`, reason: body?.error?.message ?? `HTTP ${res.status}` };
   // ciò che serve al motore: pronto o no, con il motivo e lo stato di deploy
   return { ok: body.ok === true, code: body.ok ? "OK" : "NOT_READY", kind: body.kind, state: body.deploy?.state, reason: body.reason, body };
+}
+
+// Richieste del motore al broker, con l'identità dell'host.
+async function asHost(route, body, timeoutMs) {
+  const tokens = fs.existsSync(path.join(dir, "agent-tokens.json")) ? readJson(path.join(dir, "agent-tokens.json")) : {};
+  if (!tokens.__host) return { ok: false, reason: "vault not initialized" };
+  try {
+    const res = await fetch(`${url()}${route}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${tokens.__host}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const data = await res.json().catch(() => null);
+    return res.ok ? { ok: true, data } : { ok: false, reason: data?.error?.message ?? `HTTP ${res.status}` };
+  } catch (e) {
+    return { ok: false, reason: `secrets broker not running (${e.message})` };
+  }
+}
+
+/** Dischi, unità fallite e container di un server in gestione completa. */
+export async function serverFacts(name) {
+  const r = await asHost("/v1/health", { secret: name }, 90000);
+  return r.ok ? { ok: true, facts: r.data.facts } : r;
+}
+
+/** Applicazioni, servizi e database di Coolify con il loro stato. Solo lettura. */
+export async function coolifyResources(secretName) {
+  const r = await asHost("/v1/http", { secret: secretName, method: "GET", path: "/api/v1/resources" }, 60000);
+  if (!r.ok) return r;
+  if (r.data.status !== 200) return { ok: false, reason: `Coolify answered ${r.data.status}` };
+  try {
+    const resources = JSON.parse(r.data.body);
+    return Array.isArray(resources) ? { ok: true, resources } : { ok: false, reason: "Coolify did not return a list" };
+  } catch {
+    return { ok: false, reason: r.data.truncated ? "the Coolify answer is too big" : "Coolify did not return JSON" };
+  }
+}
+
+/** Il team di riparazione deve poter usare il server: permesso ai suoi ruoli, e un token se manca. */
+export function grantTeam(team, roles, name) {
+  const added = [];
+  for (const role of roles) {
+    const agent = `${team}/${role}`;
+    if (loadPolicy(dir).agents?.[agent]?.secrets.includes(name)) continue;
+    grant(dir, agent, [name]);
+    if (!agentToken(dir, agent)) addAgentToken(dir, agent);
+    added.push(agent);
+  }
+  return added;
 }
 
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
