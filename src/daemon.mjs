@@ -4319,7 +4319,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   let watchedAt = 0;
   async function serverWatchTick(now = Date.now()) {
     const cfg = serverwatch.config();
-    if (watching || !cfg.on || now - watchedAt < cfg.everyMin * 60_000) return null;
+    if (watching || !cfg.on || now - watchedAt < cfg.everyMin * 60_000 - 5_000) return null;
     if (!watched && !vault.initialized()) return null;
     const servers = sources.servers();
     if (!servers.length && !cfg.coolify) return null;
@@ -4334,7 +4334,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         create: async (job) => {
           for (const name of job.credentials) sources.grant(cfg.team, name);
           return serverwatch.createOnce(job, {
-            find: (where) => [...tasks.values()].find((t) => t.requestedBy === "server-watch" && t.title.startsWith(where) && repairOpen(t.id))?.id,
+            find: (where) => [...tasks.values()].find((t) => t.title.startsWith(where) && repairOpen(t.id))?.id,
             create: (j) => queued(() => ops.create({ ...j, team: cfg.team, requestedBy: "server-watch", overflow: "queue" })),
           });
         },

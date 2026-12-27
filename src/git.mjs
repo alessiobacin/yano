@@ -390,7 +390,8 @@ export async function mergeTask(task, cleanups = 0, box = {}) {
   if (current !== task.base) return { ok: false, kind: "user", detail: `the project is on branch ${current || "(detached)"} instead of ${task.base}` };
   // yano committa subito quello che scrive in main (v14, E): una main sporca è una modifica dell'utente,
   // e il merge si rifiuta prima di toccare git, mai annullato a metà.
-  const dirtyBase = git(task.root, "status", "--porcelain");
+  // Le cartelle che yano scrive nel progetto (registri, prove) non sono modifiche dell'utente.
+  const dirtyBase = git(task.root, "status", "--porcelain").split("\n").filter((l) => l && !/^\?\? (\.yano|\.playwright-cli)\/$/.test(l)).join("\n");
   if (dirtyBase) {
     const files = dirtyBase.split("\n").slice(0, 20).map((l) => `  ${l.slice(2).trim()}`).join("\n");
     return { ok: false, kind: "user", detail: `branch ${task.base} has uncommitted changes:\n${files}\n\nyano does not touch them: commit or set them aside, then \`yano retry ${task.id}\`` };

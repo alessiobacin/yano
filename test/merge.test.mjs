@@ -170,3 +170,12 @@ test("changedPaths: modifiche non committate, in staging, committate e non tracc
   git(wt.worktree, "checkout", "--", "a.txt");
   assert.deepEqual(changedPaths(wt.worktree, wt.base), ["b.txt", "c.txt", "d.txt"]);
 });
+
+test("le cartelle di yano non tracciate in main non fermano il merge", async () => {
+  const { project, task } = ready("t9");
+  // un progetto che non le esclude, come la cartella di lavoro dei documenti con i task nel container
+  fs.writeFileSync(path.join(project, ".git", "info", "exclude"), "");
+  fs.mkdirSync(path.join(project, ".yano", "logs"), { recursive: true });
+  fs.writeFileSync(path.join(project, ".yano", "logs", "x.md"), "registro\n");
+  assert.deepEqual(await mergeTask(task), { ok: true });
+});
