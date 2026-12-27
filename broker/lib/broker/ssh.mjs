@@ -47,6 +47,15 @@ function mapSshError(e) {
   return new YError('SSH_FAILED', `ssh fallito: ${msg}`);
 }
 
+/** null se la chiave privata si apre; 'passphrase' se manca o è sbagliata; 'invalid' se non è una chiave privata. */
+export function keyProblem(pem, passphrase) {
+  let parsed;
+  try { parsed = ssh2.utils.parseKey(pem, passphrase); } catch (e) { parsed = e; }
+  if (parsed instanceof Error) return /passphrase|encrypted|decrypt|integrity/i.test(parsed.message) ? 'passphrase' : 'invalid';
+  const key = Array.isArray(parsed) ? parsed[0] : parsed;
+  return key?.isPrivateKey?.() ? null : 'invalid';
+}
+
 /** Chi esegue: gli agenti usano deploy quando c'è, l'amministratore no. */
 export function identityOf(secret, as) {
   if (as === 'deploy' && secret.deploy) {

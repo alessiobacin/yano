@@ -3,10 +3,12 @@
 // src/guard.mjs blocca `yano server` nel bash degli agenti. Qui passano password e chiavi,
 // chieste di nascosto: non finiscono in chat, in argv, nei log o nell'output.
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import readline from 'node:readline';
 import * as vault from './vault.mjs';
 import { normalizeSecret } from '../broker/lib/model.mjs';
-import { lookupHostKeys, openSession, scanHostKey } from '../broker/lib/broker/ssh.mjs';
+import { keyProblem, lookupHostKeys, openSession, scanHostKey } from '../broker/lib/broker/ssh.mjs';
 import { PROFILE, applyDeploy, generateDeployKey, observeDeploy, planDeploy } from '../broker/lib/broker/deploy.mjs';
 
 const FLAGS = {
@@ -56,6 +58,7 @@ function defaultIo() {
     }
     return new Promise((resolve) => waiters.push((value) => {
       delete rl._writeToOutput;
+      if (secret && process.stdin.isTTY) process.stdout.write('\n');
       resolve(value);
     }));
   };
@@ -70,6 +73,61 @@ async function stdinValue() {
   const chunks = [];
   for await (const c of process.stdin) chunks.push(c);
   return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
+}
+
+/** Ripete la domanda (solo da terminale, 3 volte) finché la risposta vale. La risposta sbagliata
+ *  non si ristampa mai: può essere una password finita nel posto sbagliato. */
+async function retry(io, attempt, expected) {
+  for (let left = 3; left > 0; left--) {
+    const value = await attempt();
+    if (value !== undefined) return value;
+    if (!io.tty() || left === 1) break;
+    io.log(`  ${expected}: try again`);
+  }
+  throw new Error(`${expected} (nothing was saved)`);
+}
+
+/** Domanda a scelta chiusa; con il flag il valore sbagliato resta un errore immediato. */
+async function choose(io, { given, question, choices, fallback, expected }) {
+  const pick = (value) => {
+    const word = String(value).trim().toLowerCase() || fallback;
+    return Object.hasOwn(choices, word) ? choices[word] : undefined;
+  };
+  if (given === undefined) return retry(io, async () => pick(await io.ask(question)), expected);
+  const value = pick(given);
+  if (value === undefined) throw new Error(expected);
+  return value;
+}
+
+const required = (io, question, expected, opts) => retry(io, async () => (await io.ask(question, opts)) || undefined, expected);
+
+const expandHome = (file) => String(file).replace(/^~(?=\/|$)/, os.homedir());
+const defaultKeyFile = () => ['id_ed25519', 'id_ecdsa', 'id_rsa'].map((n) => path.join(os.homedir(), '.ssh', n)).find((f) => fs.existsSync(f));
+
+/** La chiave dell'amministratore: file (con `~`, predefinito quello in ~/.ssh) e passphrase se serve. */
+async function askKey(flags, io) {
+  let privateKey;
+  if (flags.keyFile !== undefined) {
+    privateKey = fs.readFileSync(expandHome(flags.keyFile), 'utf8');
+  } else {
+    // il predefinito si propone solo a una persona: l'automazione dichiara sempre il file
+    const fallback = io.tty() ? defaultKeyFile() : undefined;
+    privateKey = await retry(io, async () => {
+      const typed = (await io.ask(`Private key file${fallback ? ` [${fallback}]` : ''}: `)) || fallback;
+      if (!typed) return undefined;
+      let text;
+      try { text = fs.readFileSync(expandHome(typed), 'utf8'); } catch { return undefined; }
+      return keyProblem(text) === 'invalid' ? undefined : text;
+    }, 'that is not a readable private key file');
+  }
+  const problem = keyProblem(privateKey);
+  if (problem === 'invalid') throw new Error('the key file is not a private key (nothing was saved)');
+  if (!problem) return { type: 'key', privateKey };
+  const passphrase = await retry(io, async () => {
+    const value = await io.ask('Key passphrase (not shown): ', { secret: true });
+    return value && !keyProblem(privateKey, value) ? value : undefined;
+  }, 'the passphrase does not open the key');
+  return { type: 'key', privateKey, passphrase };
 }
 
 /** Una connessione per fase: l'osservazione fa molti comandi di fila. */
@@ -95,7 +153,7 @@ async function trustHost(secret, io) {
     }
     return { added: false, fingerprint: scanned.fingerprint };
   }
-  io.log(`Host key di ${secret.host}:${secret.port}: ${scanned.fingerprint} (${scanned.type})`);
+  io.log(`Host key of ${secret.host}:${secret.port}: ${scanned.fingerprint} (${scanned.type})`);
   // nessuna accettazione automatica, nemmeno con --yes: la conferma è dell'utente
   const answer = await io.ask('Do you recognize it? [y/N] ');
   if (!isYes(answer)) throw new Error('cancelled: the host key was not confirmed (nothing was written)');
@@ -105,17 +163,17 @@ async function trustHost(secret, io) {
 }
 
 async function confirmPlan(plan, flags, io, { name, state }) {
-  io.log(`stato di deploy: ${state}`);
-  for (const d of plan.differs) io.log(`  differenza: ${d}`);
+  io.log(`deploy state: ${state}`);
+  for (const d of plan.differs) io.log(`  difference: ${d}`);
   if (!plan.actions.length) {
-    io.log('niente da fare');
+    io.log('nothing to do');
     return false;
   }
   io.log('this is exactly what I will do:');
   for (const action of plan.actions) io.log(`  - ${action.describe}`);
   if (flags.yes) return true;
   if (!io.tty()) throw new Error(`confirmation required: add --yes or run it again from a terminal (yano server check ${name})`);
-  const answer = await io.ask(`Procedo su ${name}? [s/N] `);
+  const answer = await io.ask(`Proceed on ${name}? [y/N] `);
   if (!isYes(answer)) throw new Error('cancelled: no change to the server');
   return true;
 }
@@ -138,7 +196,7 @@ async function probeSudo(secret, admin, io) {
     throw new Error(`sudo does not work: ${e.message}`);
   }
   if (probe.code !== 0) throw new Error(`sudo does not work (exit ${probe.code}): is the password right?`);
-  io.log(`sudo: ${secret.sudo.mode} (funziona)`);
+  io.log(`sudo: ${secret.sudo.mode} (works)`);
 }
 
 async function applyAndVerify(secret, plan, io, admin) {
@@ -148,7 +206,7 @@ async function applyAndVerify(secret, plan, io, admin) {
   try {
     deploy = await open(secret, 'deploy');
     const probe = await deploy.run('id -u');
-    if (probe.code !== 0) throw new Error(`uscita ${probe.code}${probe.stderr.trim() ? `: ${probe.stderr.trim().slice(0, 120)}` : ''}`);
+    if (probe.code !== 0) throw new Error(`exit ${probe.code}${probe.stderr.trim() ? `: ${probe.stderr.trim().slice(0, 120)}` : ''}`);
   } catch (e) {
     throw new Error(`preparation done but the access of ${secret.deploy?.user ?? 'deploy'} does not work: ${e.message} — retry with yano server check`);
   } finally {
@@ -165,9 +223,9 @@ async function applyAndVerify(secret, plan, io, admin) {
 function summary(secret, observed, name) {
   const lines = [
     `${name}: ok — ${secret.deploy?.user ?? 'deploy'}@${secret.host}:${secret.port}`,
-    `  directory applicazioni: ${secret.deploy?.appDir ?? PROFILE.appDir} (proprietario ${secret.deploy?.user ?? 'deploy'})`,
-    `  sudo: ${secret.deploy ? PROFILE.sudo.length : 0} comandi concessi (niente ALL, niente shell o editor)`,
-    `  docker: ${secret.deploy?.docker ? 'attivo (equivale a root)' : 'non attivo'}`,
+    `  applications folder: ${secret.deploy?.appDir ?? PROFILE.appDir} (owner ${secret.deploy?.user ?? 'deploy'})`,
+    `  sudo: ${secret.deploy ? PROFILE.sudo.length : 0} commands granted (no ALL, no shell or editor)`,
+    `  docker: ${secret.deploy?.docker ? 'enabled (same as root)' : 'not enabled'}`,
   ];
   if (observed) lines.push(`  authorized deploy keys: ${observed.authorizedKeys.split('\n').filter(Boolean).length}`);
   return lines.join('\n');
@@ -180,26 +238,38 @@ export async function addCommand(name, argv, io = defaultIo()) {
   if (vault.list().some((s) => s.name === name)) throw new Error(`secret "${name}" already registered: yano server check ${name}`);
   if (!vault.initialized()) throw new Error('vault not initialized: yano vault init');
 
-  const host = flags.host ?? (await io.ask('Server host: '));
-  const port = Number(flags.port ?? (await io.ask('Porta ssh [22]: '))) || 22;
-  const user = flags.user ?? (await io.ask('Administrator user (the one that can sudo): '));
-  const authMode = flags.auth ?? (flags.keyFile ? 'key' : await io.ask('Accesso amministratore: key o password [key]: ') || 'key');
+  const host = flags.host ?? (await required(io, 'Server address (IP or host name): ', 'the server address is required'));
+  const port = Number(flags.port ?? (await retry(io, async () => {
+    const typed = (await io.ask('SSH port [22]: ')) || '22';
+    return /^\d+$/.test(typed) && Number(typed) >= 1 && Number(typed) <= 65535 ? typed : undefined;
+  }, 'the port is a number between 1 and 65535')));
+  const user = flags.user ?? (await required(io, 'Administrator user, exactly as on the server, case matters (the one that can sudo): ', 'the user is required'));
+  const authMode = await choose(io, {
+    given: flags.auth ?? (flags.keyFile ? 'key' : undefined),
+    question: `How do you log in as ${user}? Type the word "key" (SSH key file) or "password", not the password itself [key]: `,
+    choices: { key: 'key', password: 'password' },
+    fallback: 'key',
+    expected: 'administrator access: answer with the word "key" or "password"',
+  });
   let auth;
-  if (authMode === 'key') {
-    const file = flags.keyFile ?? (await io.ask('Private key file: '));
-    auth = { type: 'key', privateKey: fs.readFileSync(file, 'utf8') };
-  } else if (authMode === 'password') {
-    const password = flags['password-stdin'] ? await stdinValue() : await io.ask('ssh password (not shown): ', { secret: true });
+  if (authMode === 'key') auth = await askKey(flags, io);
+  else {
+    const password = flags['password-stdin'] ? await stdinValue() : await required(io, 'ssh password (not shown): ', 'the password cannot be empty', { secret: true });
     auth = { type: 'password', password };
-  } else throw new Error('administrator access: key or password');
+  }
 
-  const sudoMode = flags.sudo ?? (await io.ask('sudo: password, nopasswd or none [password]: ') || 'password');
+  const sudoMode = await choose(io, {
+    given: flags.sudo,
+    question: 'sudo on the server: type "password" if sudo asks for one, "nopasswd" if it never does [password]: ',
+    choices: { password: 'password', nopasswd: 'nopasswd', none: 'none', nessuno: 'none' },
+    fallback: 'password',
+    expected: 'sudo: answer with "password", "nopasswd" or "none"',
+  });
   let sudo;
   if (sudoMode === 'password') {
-    const password = flags['sudo-password-stdin'] ? await stdinValue() : await io.ask('sudo password (not shown): ', { secret: true });
+    const password = flags['sudo-password-stdin'] ? await stdinValue() : await required(io, 'sudo password (not shown): ', 'the sudo password cannot be empty', { secret: true });
     sudo = { mode: 'password', password };
   } else if (sudoMode === 'nopasswd') sudo = { mode: 'nopasswd' };
-  else if (sudoMode !== 'nessuno' && sudoMode !== 'none') throw new Error('sudo: password, nopasswd or none');
 
   const appDir = flags.appDir ?? (await io.ask('Applications folder [/var/www]: ') || '/var/www');
   let docker = !!flags.docker;
@@ -216,14 +286,17 @@ export async function addCommand(name, argv, io = defaultIo()) {
   });
 
   const trust = await trustHost(def, io);
-  const admin = await open(def, 'admin');
+  const admin = await open(def, 'admin').catch((e) => {
+    const why = e.code === 'SSH_AUTH_FAILED' ? 'the server refused the login' : e.message;
+    throw new Error(`could not log in as ${def.user}@${def.host}: ${why}. Nothing was saved: check the user name (case matters) and the ${def.auth.type}, then run yano server add ${name} again`);
+  });
   let after;
   let state;
   try {
     // senza sudo non si prepara nulla: è la credenziale di amministrazione che serve
     if (!def.sudo) throw new Error(`sudo is needed to prepare the server: register the password (or nopasswd) with yano server add ${name}`);
     // si prova sudo PRIMA di salvare: un segreto a metà, con credenziali sbagliate, bloccherebbe il nome
-    await probeSudo(def, admin, io);
+    await probeSudo(def, admin, io).catch((e) => { throw new Error(`${e.message} (nothing was saved)`); });
     vault.addSecret(name, def);
     io.log(`secret ${name} saved (no value shown)`);
     const observed = await observeDeploy(asRun(admin), profileOf(def));
@@ -275,7 +348,7 @@ export async function checkCommand(name, argv, io = defaultIo()) {
         return 1;
       }
       vault.editSecret(name, { sudo: null });
-      io.log(`sudo rimosso per ${name} (per ripreparare: yano server check ${name} --sudo)`);
+      io.log(`sudo removed for ${name} (to prepare it again: yano server check ${name} --sudo)`);
       return 1;
     }
     const patch = { sudo };

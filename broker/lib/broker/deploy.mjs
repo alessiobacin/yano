@@ -159,7 +159,7 @@ function parseMarker(text) {
 export function planDeploy(observed, profile = {}) {
   const p = base(profile);
   const o = observed;
-  if (!o || o.user.readFailed) return { state: 'unknown', actions: [], differs: ['stato del server non leggibile'] };
+  if (!o || o.user.readFailed) return { state: 'unknown', actions: [], differs: ['the server state cannot be read'] };
   const actions = [];
   const differs = [];
   // un marker che non è di yano vale come assente: utente non creato da noi
@@ -170,7 +170,7 @@ export function planDeploy(observed, profile = {}) {
   if (!o.user.exists) {
     actions.push({
       id: 'user',
-      describe: `crea l'utente ${p.user} con shell ${p.shell} e password bloccata`,
+      describe: `create user ${p.user} with shell ${p.shell} and a locked password`,
       steps: [
         { command: `useradd --create-home --home-dir ${shellQuote(hh)} --shell ${p.shell} --user-group ${p.user}` },
         { command: `passwd -l ${p.user}` },
@@ -178,30 +178,30 @@ export function planDeploy(observed, profile = {}) {
     });
   } else {
     if (o.user.shell !== p.shell) {
-      differs.push(`shell di ${p.user}: ${o.user.shell ?? '?'} invece di ${p.shell}`);
-      actions.push({ id: 'shell', describe: `shell di ${p.user} -> ${p.shell}`, steps: [{ command: `usermod --shell ${p.shell} ${p.user}` }] });
+      differs.push(`shell of ${p.user}: ${o.user.shell ?? '?'} instead of ${p.shell}`);
+      actions.push({ id: 'shell', describe: `shell of ${p.user} -> ${p.shell}`, steps: [{ command: `usermod --shell ${p.shell} ${p.user}` }] });
     }
     if (!o.user.locked) {
-      differs.push(`password di ${p.user} non bloccata`);
-      actions.push({ id: 'lock', describe: `blocca la password di ${p.user}`, steps: [{ command: `passwd -l ${p.user}` }] });
+      differs.push(`password of ${p.user} not locked`);
+      actions.push({ id: 'lock', describe: `lock the password of ${p.user}`, steps: [{ command: `passwd -l ${p.user}` }] });
     }
   }
 
   const ownerOk = o.appDir.exists && o.appDir.owner === p.user && o.appDir.group === p.user && o.appDir.mode === '755';
   if (!ownerOk) {
-    differs.push(o.appDir.exists ? `${p.appDir} appartiene a ${o.appDir.owner}:${o.appDir.group} (${o.appDir.mode}), non a ${p.user}` : `${p.appDir} non esiste`);
+    differs.push(o.appDir.exists ? `${p.appDir} belongs to ${o.appDir.owner}:${o.appDir.group} (${o.appDir.mode}), not to ${p.user}` : `${p.appDir} does not exist`);
     actions.push({
       id: 'appDir',
-      describe: `crea ${p.appDir} di ${p.user}:${p.user} modo 0755`,
+      describe: `create ${p.appDir} owned by ${p.user}:${p.user}, mode 0755`,
       steps: [{ command: `install -d -m 0755 -o ${p.user} -g ${p.user} ${shellQuote(p.appDir)}` }],
     });
   }
 
   if (keyLine && !o.authorizedKeys.split('\n').some((l) => l.trim().split(/\s+/).slice(0, 2).join(' ') === keyLine.split(/\s+/).slice(0, 2).join(' '))) {
-    differs.push(`chiave di deploy assente da ${hh}/.ssh/authorized_keys`);
+    differs.push(`deploy key missing from ${hh}/.ssh/authorized_keys`);
     actions.push({
       id: 'authorized-key',
-      describe: `aggiunge la chiave di deploy a ${hh}/.ssh/authorized_keys (solo aggiunta)`,
+      describe: `add the deploy key to ${hh}/.ssh/authorized_keys (append only)`,
       steps: [
         { command: `install -d -m 0700 -o ${p.user} -g ${p.user} ${shellQuote(`${hh}/.ssh`)}` },
         { command: `cat >> ${shellQuote(`${hh}/.ssh/authorized_keys`)}`, stdin: `${keyLine}\n` },
@@ -213,10 +213,10 @@ export function planDeploy(observed, profile = {}) {
 
   const wanted = renderSudoers(p);
   if (!o.sudoers.exists || o.sudoers.content !== wanted || o.sudoers.valid === false) {
-    differs.push(o.sudoers.exists ? `sudoers di ${p.user} diverso da quello atteso` : `sudoers di ${p.user} assente`);
+    differs.push(o.sudoers.exists ? `sudoers of ${p.user} differs from the expected one` : `sudoers of ${p.user} missing`);
     actions.push({
       id: 'sudoers',
-      describe: `installa ${SUDOERS_PATH} (${(p.sudo ?? SUDO_COMMANDS).length} comandi, 0440 root:root) dopo visudo -cf`,
+      describe: `install ${SUDOERS_PATH} (${(p.sudo ?? SUDO_COMMANDS).length} commands, 0440 root:root) after visudo -cf`,
       // cartella tutta nostra, creata da root con modo 0700 a ogni esecuzione: nessun nome fisso
       // in /tmp, quindi nessun file preesistente da riusare o da farsi piantare da un altro utente.
       workdir: 'mktemp -d /tmp/yano-deploy.XXXXXXXX',
@@ -241,12 +241,12 @@ export function planDeploy(observed, profile = {}) {
     });
   }
 
-  if (!managed && o.user.exists) differs.push(`${hh}/${MARKER}: utente esistente non creato da yano`);
+  if (!managed && o.user.exists) differs.push(`${hh}/${MARKER}: the user already exists and was not created by yano`);
   if (!managed) {
     const created = { managedBy: 'yano', user: p.user, createdAt: new Date().toISOString() };
     actions.push({
       id: 'marker',
-      describe: `scrive ${hh}/${MARKER}`,
+      describe: `write ${hh}/${MARKER}`,
       steps: [
         { command: `cat > ${shellQuote(`${hh}/${MARKER}`)}`, stdin: JSON.stringify(created) + '\n' },
         { command: `chown ${p.user}:${p.user} ${shellQuote(`${hh}/${MARKER}`)}` },
@@ -256,12 +256,12 @@ export function planDeploy(observed, profile = {}) {
 
   const wantDocker = !!p.docker;
   if (wantDocker && !o.docker) {
-    differs.push(`il gruppo docker non è attivo per ${p.user} (equivale a root)`);
-    actions.push({ id: 'docker-add', describe: `aggiunge ${p.user} al gruppo docker (root di fatto)`, steps: [{ command: `usermod -aG docker ${p.user}` }] });
+    differs.push(`the docker group is not enabled for ${p.user} (same as root)`);
+    actions.push({ id: 'docker-add', describe: `add ${p.user} to the docker group (root in practice)`, steps: [{ command: `usermod -aG docker ${p.user}` }] });
   }
   if (!wantDocker && o.docker) {
-    differs.push(`il gruppo docker è attivo per ${p.user} ma non è richiesto`);
-    actions.push({ id: 'docker-remove', describe: `toglie ${p.user} dal gruppo docker`, steps: [{ command: `gpasswd -d ${p.user} docker` }] });
+    differs.push(`the docker group is enabled for ${p.user} but was not asked for`);
+    actions.push({ id: 'docker-remove', describe: `remove ${p.user} from the docker group`, steps: [{ command: `gpasswd -d ${p.user} docker` }] });
   }
 
   const state = !o.user.exists ? 'missing' : !managed ? 'unmanaged' : actions.length ? 'differs' : 'ready';

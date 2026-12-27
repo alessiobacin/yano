@@ -101,7 +101,7 @@ test('yano server check due volte: la seconda non modifica nulla', async () => {
   const writes = fake.state.writes.length;
   const r = await cli(['server', 'check', 'DUE', '--yes']);
   assert.equal(r.status, 0, r.stderr + r.stdout);
-  assert.match(r.stdout, /niente da fare/);
+  assert.match(r.stdout, /nothing to do/);
   assert.equal(fake.state.writes.length, writes, 'la seconda esecuzione non scrive');
 });
 
@@ -112,7 +112,7 @@ test('yano server check mostra le differenze e rispondendo n non cambia nulla (u
   const writes = fake.state.writes.length;
   const r = await cli(['server', 'check', 'DIFF'], { input: 'n\n' });
   assert.equal(r.status, 1, r.stderr + r.stdout);
-  assert.match(r.stdout, /differenza/);
+  assert.match(r.stdout, /difference/);
   assert.match(r.stdout, /\/var\/www/);
   assert.equal(fake.state.writes.length, writes, 'rispondendo n il server resta com era');
 });
@@ -174,7 +174,7 @@ test('stato non leggibile (unknown): nessuna modifica e uscita 1', async () => {
   const writes = fake.state.writes.length;
   const r = await cli(['server', 'check', 'CIECO', '--yes']);
   assert.equal(r.status, 1, r.stderr + r.stdout);
-  assert.match(r.stdout, /stato di deploy: unknown/);
+  assert.match(r.stdout, /deploy state: unknown/);
   assert.equal(fake.state.writes.length, writes, 'unknown non deve scrivere nulla');
 });
 
@@ -223,7 +223,7 @@ test('check --sudo nessuno non toglie sudo senza conferma', async () => {
   // con --yes la rimozione è esplicita e il comando lo dice
   const gone = await cli(['server', 'check', 'TOGLISUDO', '--sudo', 'nessuno', '--yes']);
   assert.equal(gone.status, 1, gone.stderr + gone.stdout);
-  assert.match(gone.stdout, /sudo rimosso/);
+  assert.match(gone.stdout, /sudo removed/);
   const after = await cli(['server', 'check', 'TOGLISUDO', '--yes']);
   assert.equal(after.status, 1, after.stderr + after.stdout);
   assert.match(after.stdout, /sudo missing/);
@@ -254,7 +254,7 @@ test('check --sudo su un segreto v2: registra sudo e prepara deploy', async () =
   // la seconda volta: niente da fare, sempre 0
   const again = await cli(['server', 'check', 'VECCHIO2', '--yes']);
   assert.equal(again.status, 0, again.stderr + again.stdout);
-  assert.match(again.stdout, /niente da fare/);
+  assert.match(again.stdout, /nothing to do/);
 });
 
 test('--credentials vuoto non è accettato in silenzio', async () => {
@@ -271,4 +271,82 @@ test('host key ignota: nessuna accettazione automatica nemmeno con --yes', async
   assert.equal(r.status, 1, r.stderr + r.stdout);
   assert.match(r.stderr + r.stdout, /recogni|was not confirmed/);
   assert.equal(fake.state.writes.length, writes, 'niente scritture sul server');
+});
+
+// ── una persona al terminale: le domande si ripetono invece di buttare via tutto ──
+process.env.YANO_HOME = HOME; // prima dell'import: la cassaforte legge la home una volta sola
+const { serverCommand } = await import('../src/server.mjs');
+
+function person(answers) {
+  const io = {
+    asked: [], out: [], close() {}, tty: () => true,
+    ask: async (question) => { io.asked.push(question); return answers.length ? answers.shift() : ''; },
+    log: (m) => io.out.push(String(m)),
+    error: (m) => io.out.push(String(m)),
+  };
+  return io;
+}
+const saved = async () => (await cli(['vault', 'list'])).stdout;
+
+async function withUserHome(fn) {
+  const userHome = fs.mkdtempSync(path.join(os.tmpdir(), 'yano-userhome-'));
+  fs.mkdirSync(path.join(userHome, '.ssh'), { mode: 0o700 });
+  fs.writeFileSync(path.join(userHome, '.ssh', 'id_ed25519'), ADMIN_KEY.privateKey, { mode: 0o600 });
+  const real = process.env.HOME;
+  process.env.HOME = userHome;
+  try { return await fn(); } finally {
+    process.env.HOME = real;
+    fs.rmSync(userHome, { recursive: true, force: true });
+  }
+}
+
+test('risposta sbagliata o file inesistente: si ripete la domanda, senza ristampare quello che è stato scritto', async () => {
+  await host();
+  await withUserHome(async () => {
+    const io = person([String(PORT), 'ubuntu', 'hunter2-typed-here', 'KEY', '/nowhere/at/all', '~/.ssh/id_ed25519', 'nopass', 'nopasswd', '', 'n', 'y']);
+    assert.equal(await serverCommand('add', ['RIPROVA', '--host', '127.0.0.1'], io), 0, io.out.join('\n'));
+    assert.match(io.out.join('\n'), /try again/);
+    assert.ok(![...io.out, ...io.asked].join('\n').includes('hunter2'));
+  });
+  assert.match(await saved(), /RIPROVA/);
+});
+
+test('Invio alla domanda della chiave usa quella di ~/.ssh', async () => {
+  await host();
+  await withUserHome(async () => {
+    const io = person([String(PORT), 'ubuntu', '', '', 'nopasswd', '', '', 'y']);
+    assert.equal(await serverCommand('add', ['PREDEFINITA', '--host', '127.0.0.1'], io), 0, io.out.join('\n'));
+    assert.match(io.asked.join('\n'), /Private key file \[.*id_ed25519\]/);
+  });
+});
+
+test('accesso rifiutato: messaggio chiaro e niente salvato', async () => {
+  await host();
+  const io = person([String(PORT), 'Ubuntu', 'key', keyFile, 'nopasswd', '', '']);
+  await assert.rejects(
+    serverCommand('add', ['RIFIUTATO', '--host', '127.0.0.1'], io),
+    /could not log in as Ubuntu@127\.0\.0\.1: the server refused the login\. Nothing was saved/,
+  );
+  assert.doesNotMatch(await saved(), /RIFIUTATO/);
+});
+
+test('in automazione la risposta sbagliata resta un errore, mai ristampata', async () => {
+  await host();
+  const r = await cli(['server', 'add', 'AUTOMA', '--host', '127.0.0.1'], { input: `${PORT}\nubuntu\nsegreto-scritto-qui\n` });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /"key" or "password" \(nothing was saved\)/);
+  assert.ok(!`${r.stdout}${r.stderr}`.includes('segreto-scritto-qui'));
+});
+
+test('chiave con passphrase: riconosciuta e aperta solo con quella giusta', async () => {
+  const { keyProblem } = await import('../broker/lib/broker/ssh.mjs');
+  const { createRequire } = await import('node:module');
+  const ssh2 = createRequire(new URL('../broker/package.json', import.meta.url))('ssh2');
+  const locked = ssh2.utils.generateKeyPairSync('ed25519', { passphrase: 'pp', cipher: 'aes256-cbc', rounds: 16 });
+  assert.equal(keyProblem(locked.private), 'passphrase');
+  assert.equal(keyProblem(locked.private, 'wrong'), 'passphrase');
+  assert.equal(keyProblem(locked.private, 'pp'), null);
+  assert.equal(keyProblem(ADMIN_KEY.privateKey), null);
+  assert.equal(keyProblem('not a key'), 'invalid');
+  assert.equal(keyProblem(ADMIN_KEY.publicKey), 'invalid');
 });

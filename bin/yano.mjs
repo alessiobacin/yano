@@ -1274,6 +1274,8 @@ function reader() {
       }
       return new Promise((resolve) => waiters.push((value) => {
         delete rl._writeToOutput;
+        // l'Invio di un valore nascosto non va a schermo: senza, la domanda dopo resta sulla stessa riga
+        if (secret && process.stdin.isTTY) process.stdout.write('\n');
         resolve(value);
       }));
     },
