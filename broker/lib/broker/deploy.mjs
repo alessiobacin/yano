@@ -82,7 +82,8 @@ export function renderSudoers(profile = PROFILE) {
   const lines = ['# gestito da yano: non modificare a mano'];
   for (const command of profile.sudo ?? SUDO_COMMANDS) {
     if (FORBIDDEN.test(command) || command.includes('ALL')) throw new YError('BAD_REQUEST', `comando non ammesso nel sudoers: ${command}`);
-    lines.push(`${profile.user} = (root) NOPASSWD: ${command}`);
+    // il primo ALL è il campo "host" che la sintassi di sudoers richiede: senza, visudo rifiuta il file
+    lines.push(`${profile.user} ALL = (root) NOPASSWD: ${command}`);
   }
   return lines.join('\n') + '\n';
 }
@@ -204,7 +205,7 @@ export function planDeploy(observed, profile = {}) {
       describe: `add the deploy key to ${hh}/.ssh/authorized_keys (append only)`,
       steps: [
         { command: `install -d -m 0700 -o ${p.user} -g ${p.user} ${shellQuote(`${hh}/.ssh`)}` },
-        { command: `cat >> ${shellQuote(`${hh}/.ssh/authorized_keys`)}`, stdin: `${keyLine}\n` },
+        { command: `tee -a ${shellQuote(`${hh}/.ssh/authorized_keys`)} > /dev/null`, stdin: `${keyLine}\n` },
         { command: `chown ${p.user}:${p.user} ${shellQuote(`${hh}/.ssh/authorized_keys`)}` },
         { command: `chmod 0600 ${shellQuote(`${hh}/.ssh/authorized_keys`)}` },
       ],
@@ -224,7 +225,7 @@ export function planDeploy(observed, profile = {}) {
         // PRIMO passo: la copia di quello che c'è. Senza `|| true`: se la copia fallisce ci si
         // ferma, perché senza copia un guasto successivo non avrebbe niente da rimettere.
         { command: `sh -c 'if [ -e ${SUDOERS_PATH} ]; then cp -p ${SUDOERS_PATH} {{workdir}}/sudoers.bak; fi'` },
-        { command: 'cat > {{workdir}}/sudoers.new', stdin: wanted },
+        { command: 'tee {{workdir}}/sudoers.new > /dev/null', stdin: wanted },
         { command: 'visudo -cf {{workdir}}/sudoers.new' },
         { command: `install -m 0440 -o root -g root {{workdir}}/sudoers.new ${SUDOERS_PATH}` },
         // sentinella: da qui in poi è stato installato qualcosa in questa esecuzione
@@ -248,7 +249,7 @@ export function planDeploy(observed, profile = {}) {
       id: 'marker',
       describe: `write ${hh}/${MARKER}`,
       steps: [
-        { command: `cat > ${shellQuote(`${hh}/${MARKER}`)}`, stdin: JSON.stringify(created) + '\n' },
+        { command: `tee ${shellQuote(`${hh}/${MARKER}`)} > /dev/null`, stdin: JSON.stringify(created) + '\n' },
         { command: `chown ${p.user}:${p.user} ${shellQuote(`${hh}/${MARKER}`)}` },
       ],
     });

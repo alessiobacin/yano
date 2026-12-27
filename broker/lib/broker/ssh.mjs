@@ -89,8 +89,13 @@ export function sudoCommand(command, identity) {
     throw new YError('SUDO_UNAVAILABLE', 'sudo non configurato per questo segreto: aggiungilo con yano server check (o yano vault edit)');
   }
   if (identity.sudo.mode === 'nopasswd') return { command: `sudo -n ${rest}` };
-  // la password va sullo stdin: mai in argv, nei frame, nel registro o nei messaggi
-  return { command: `sudo -S -p '' ${rest}`, stdin: `${identity.sudo.password}\n` };
+  // la password va sullo stdin: mai in argv, nei frame, nel registro o nei messaggi.
+  // Se il server non la chiede (NOPASSWD) sudo non la legge e finirebbe nello stdin del comando,
+  // cioè dentro un file: in quel caso la prima riga la legge e la butta la shell.
+  return {
+    command: `if sudo -n true 2>/dev/null; then IFS= read -r yano_pw\nsudo -n ${rest}\nelse sudo -S -p '' ${rest}\nfi`,
+    stdin: `${identity.sudo.password}\n`,
+  };
 }
 
 /**

@@ -96,7 +96,8 @@ test('piano: lettura fallita -> unknown, nessuna azione', () => {
 
 test('sudoers: nessun ALL, nessuna shell o editor, un comando per riga', () => {
   const text = renderSudoers(profile);
-  assert.ok(!/\bALL\b/.test(text), text);
+  // ALL solo come campo host, mai come comando o utente concesso
+  assert.ok(text.trim().split('\n').slice(1).every((l) => /^deploy ALL = \(root\) NOPASSWD: \/(?!.*\bALL\b)/.test(l)), text);
   for (const bad of ['bash', 'sh ', 'vi', 'nano', 'sed', 'tee', 'chown', 'chmod', 'rm ', 'dd ', 'sudo']) {
     assert.ok(!new RegExp(`(^|[\\s:,/])${bad.trim()}([\\s,]|$)`).test(text), `${bad} in ${text}`);
   }
@@ -116,8 +117,8 @@ test('applyDeploy: sudoers non valido -> nessun file installato, errore, temp to
   const run = fakeRun({ '^sudo visudo -cf': () => ({ code: 1, stdout: '', stderr: 'parse error' }) });
   await assert.rejects(() => applyDeploy(run, [sudoersAction()]), /sudoers/);
   const all = run.calls.map((c) => c.command);
-  const cat = all.find((c) => c.startsWith('sudo cat > '));
-  const dir = cat.slice('sudo cat > '.length, cat.lastIndexOf('/'));
+  const cat = all.find((c) => c.startsWith('sudo tee /tmp/'));
+  const dir = cat.split(' ')[2].replace(/\/sudoers[.]new$/, '');
   assert.ok(!all.some((c) => c.startsWith(`sudo install -m 0440 -o root -g root ${dir}/sudoers.new `)), 'il file nuovo non deve essere installato');
   assert.ok(all.includes(`sudo rm -rf ${dir}`), 'la cartella temporanea si toglie');
 });
@@ -139,7 +140,7 @@ test('applyDeploy: sudoers usa una cartella mktemp fresca per esecuzione, non no
         assert.ok(p === dir || p.startsWith(`${dir}/`), `${p} non sta in ${dir}: ${c}`);
       }
     }
-    assert.ok(calls.includes(`sudo cat > ${dir}/sudoers.new`), 'il nuovo file sta nella cartella di questa esecuzione');
+    assert.ok(calls.includes(`sudo tee ${dir}/sudoers.new > /dev/null`), 'il nuovo file sta nella cartella di questa esecuzione');
   }
 });
 
@@ -165,7 +166,7 @@ test('applyDeploy: copia di sicurezza fallita -> ci si ferma prima di scrivere, 
   host.state.cpBroken = true;
   const calls = [];
   await assert.rejects(() => applyDeploy(hostRun(host, calls), [sudoersAction({ exists: true, content: renderSudoers(profile), valid: false })]), /sudoers/);
-  assert.ok(!calls.some((c) => c.startsWith('sudo cat > ')), 'niente file nuovo dopo una copia fallita');
+  assert.ok(!calls.some((c) => c.startsWith('sudo tee ')), 'niente file nuovo dopo una copia fallita');
   assert.ok(!calls.some((c) => c.startsWith('sudo visudo -cf ')), 'niente validazione dopo una copia fallita');
   assert.ok(!calls.some((c) => c.startsWith('sudo install -m 0440')), 'niente install dopo una copia fallita');
   assert.equal(host.read('/etc/sudoers.d/yano-deploy').content, live, 'il vivo non si tocca');
@@ -252,7 +253,7 @@ test('applyDeploy: piano pronto applicato in ordine, stdout mai usato come verit
   assert.ok(run.calls.some((c) => c.command.startsWith('sudo useradd') && c.command.includes('--user-group deploy')));
   assert.ok(run.calls.some((c) => c.command.includes('sudo passwd -l deploy')));
   assert.ok(run.calls.some((c) => c.stdin === `${KEY}\n`), 'la chiave si aggiunge da stdin');
-  assert.ok(run.calls.some((c) => /^sudo cat > \/tmp\/yano-deploy[.]\w+\/sudoers[.]new$/.test(c.command) && c.stdin.includes('# gestito da yano')));
+  assert.ok(run.calls.some((c) => /^sudo tee \/tmp\/yano-deploy[.]\w+\/sudoers[.]new > \/dev\/null$/.test(c.command) && c.stdin.includes('# gestito da yano')));
   // ogni passo passa da sudo: senza, su un host vero fallirebbe tutto
   assert.ok(run.calls.every((c) => c.command.startsWith('sudo ')), run.calls.map((c) => c.command).join(' | '));
 });

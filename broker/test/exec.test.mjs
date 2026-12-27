@@ -389,7 +389,12 @@ test('sudo con password: il server riceve sudo -S -p "" e la password solo sullo
   try {
     const r = await call(url, '/v1/exec', { token: agent.token, body: { secret: 'srv', command: 'sudo systemctl restart yano-app.service' } });
     assert.equal(r.status, 200, r.text);
-    assert.deepEqual(sshd.execs, [`sudo -S -p '' systemctl restart yano-app.service`]);
+    assert.deepEqual(sshd.execs, [[
+      'if sudo -n true 2>/dev/null; then IFS= read -r yano_pw',
+      'sudo -n systemctl restart yano-app.service',
+      "else sudo -S -p '' systemctl restart yano-app.service",
+      'fi',
+    ].join('\n')]);
     assert.equal(sshd.stdinByCommand.at(-1).stdin, `${TEST_SUDO_PW}\n`, 'la password passa dallo stdin');
     assert.ok(!r.text.includes(TEST_SUDO_PW), 'nessun frame contiene la password');
     const audit = readFileSync(join(home, 'audit.log'), 'utf8');

@@ -196,7 +196,9 @@ async function probeSudo(secret, admin, io) {
     throw new Error(`sudo does not work: ${e.message}`);
   }
   if (probe.code !== 0) throw new Error(`sudo does not work (exit ${probe.code}): is the password right?`);
-  io.log(`sudo: ${secret.sudo.mode} (works)`);
+  // `env` davanti: il comando parte così com'è, senza la password, per sapere se il server la chiede
+  const unused = secret.sudo.mode === 'password' && (await admin.run('env sudo -k -n true')).code === 0;
+  io.log(`sudo: ${secret.sudo.mode} (${unused ? 'this server does not ask for it now: stored, not verified' : 'works'})`);
 }
 
 async function applyAndVerify(secret, plan, io, admin) {

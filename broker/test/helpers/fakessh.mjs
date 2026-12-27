@@ -60,7 +60,7 @@ export async function startFakeSsh({
             return;
           }
           // La password di sudo arriva dopo: si aspetta la chiusura dello stdin prima di rispondere.
-          if (info.command.startsWith('sudo -S')) {
+          if (/^(sudo -S|if sudo -n true)/.test(info.command)) {
             stream.on('end', () => {
               stream.write(`ran:${info.command}\n`);
               stream.exit(0);

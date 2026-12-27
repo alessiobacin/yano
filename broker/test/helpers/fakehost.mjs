@@ -1,7 +1,7 @@
 // Un host Linux finto, abbastanza per l'osservazione e il piano di deploy: nessun valore reale.
 // La shell dei comandi si legge come uno script; quello che non conosce risponde 127.
 
-const SUDO_LINE = /^\w+ = \(root\) NOPASSWD: \/\S+/;
+const SUDO_LINE = /^\w+ ALL = \(root\) NOPASSWD: \/\S+/;
 
 export function createHost({
   admin = 'ubuntu', adminPassword = 'admin-pw', sudoPassword = 'sudo-pw', nopasswd = false,
@@ -48,10 +48,13 @@ export function createHost({
 
   // Come su un host vero: senza root questi comandi falliscono. Un finto server permissivo
   // nasconderebbe proprio il bug (osservazione e piano devono passare da sudo).
-  const PRIVILEGED = /^(useradd|usermod|gpasswd|passwd |install |chown |chmod |visudo )|^cat (\/etc\/|\/home\/[^/]+\/\.ssh\/)|^cat >>? \/etc\/|^cat >> \/home\/[^/]+\/\.ssh\//;
+  const PRIVILEGED = /^(useradd|usermod|gpasswd|passwd |install |chown |chmod |visudo )|^cat (\/etc\/|\/home\/[^/]+\/\.ssh\/)|^cat >>? \/etc\/|^cat >> \/home\/[^/]+\/\.ssh\/|^tee /;
 
   /** Esegue un comando come utente `ctx.user`, con `asRoot` se passa da sudo. */
-  function exec(command, entry, ctx, isRoot) {
+  function exec(line, entry, ctx, isRoot) {
+    // Come in una shell vera: con il redirect dopo un comando root il file lo scrive l'utente normale.
+    if (isRoot && /^(cat|tee|echo|printf)\b.* >>? (?!\/dev\/null$)\S+$/.test(line)) return { code: 1, stdout: '', stderr: 'bash: Permission denied\n' };
+    const command = line.replace(/ > \/dev\/null$/, '');
     const out = (s, code = 0) => ({ code, stdout: s === undefined ? '' : s.endsWith('\n') ? s : s + '\n', stderr: '' });
     // due frammenti di shell usati dal piano sudoers: backup e ripristino
     if (command.startsWith('sh -c ')) {
@@ -175,13 +178,13 @@ export function createHost({
       state.writes.push(command);
       return out('');
     }
-    if ((m = /^cat >> (\S+)$/.exec(command))) {
+    if ((m = /^(?:cat >>|tee -a) (\S+)$/.exec(command))) {
       const old = read(m[1]);
       write(m[1], (old?.content ?? '') + entry.stdin, old?.owner ?? ctx.user, old?.mode ?? '0644');
       state.writes.push(command);
       return out('');
     }
-    if ((m = /^cat > (\S+)$/.exec(command))) {
+    if ((m = /^(?:cat >|tee) (\S+)$/.exec(command))) {
       write(m[1], entry.stdin, ctx.user, '0644');
       state.writes.push(command);
       return out('');
@@ -205,7 +208,9 @@ export function createHost({
     return out(`comando finto non gestito: ${command}`.trim(), 127);
   }
 
-  const waitsStdin = (command) => /^cat > |^cat >> |^sudo -S /.test(command);
+  const waitsStdin = (command) => /^cat > |^cat >> |^tee |^sudo -S /.test(command);
+  // la forma del broker quando il segreto ha la password di sudo
+  const GUARDED = /^if sudo -n true 2>\/dev\/null; then IFS= read -r yano_pw\nsudo -n ([\s\S]+)\nelse sudo -S -p '' [\s\S]+\nfi$/;
 
   /** onCommand per fakessh: sudo emulato, stdin atteso dove serve. */
   function onCommand(stream, info, entry, ctx) {
@@ -218,6 +223,17 @@ export function createHost({
     };
     const raw = info.command;
     // sudo: senza -S/-n è l'identità di deploy e vale il suo sudoers (qui niente root)
+    const guarded = GUARDED.exec(raw);
+    if (guarded) {
+      return void stream.on('end', () => {
+        const nl = entry.stdin.indexOf('\n');
+        const password = entry.stdin.slice(0, nl);
+        entry.stdin = entry.stdin.slice(nl + 1);
+        // nopasswd: la riga la butta la shell; altrimenti la legge sudo e deve essere giusta
+        if (!state.nopasswd && password !== state.sudoPassword) return run('sudo: authentication failed', false);
+        run(guarded[1], true);
+      });
+    }
     if (raw.startsWith('sudo -S -p \'\' ')) {
       const rest = raw.slice("sudo -S -p '' ".length);
       return void stream.on('end', () => {
