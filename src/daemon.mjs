@@ -3372,7 +3372,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       mcptools.appendUsage(mcptools.cleanRecord(record, agent), path.join(HOME, "mcp-usage.jsonl"));
       return { ok: true };
     },
-    async guard({ taskId, role, server, command, why, missing }) {
+    async guard({ taskId, role, server, command, why, missing, detail }) {
       const task = need(taskId);
       if (typeof role !== "string" || !role.trim()) throw new Error("invalid request: role must be a non-empty string");
       if (server != null && (typeof server !== "string" || !server.trim())) throw new Error("invalid request: server must be a non-empty string");
@@ -3411,7 +3411,8 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const cmd = command.trim();
       if (cmd.length > 2000) throw new Error("invalid request: command too long (at most 2000 characters)");
       // Il motivo lo scrive l'agente e finisce in coda: una riga sola, salvata ripulita.
-      const motivo = engine.cleanWhy(why);
+      // detail: la richiesta per un server porta anche dove è finito il backup.
+      const motivo = engine.cleanWhy(why, detail === true ? 300 : undefined);
       if (!motivo) throw new Error("authorization request without a reason: why is required (one line saying what is lost)");
       const label = srv ? `[${srv}] ${cmd}` : cmd;
       const decided = task.approvals?.findLast((a) => (a.server ?? null) === (srv ?? null) && (a.raw ?? a.command) === cmd);

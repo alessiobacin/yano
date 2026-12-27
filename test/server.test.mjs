@@ -303,7 +303,7 @@ async function withUserHome(fn) {
 test('risposta sbagliata o file inesistente: si ripete la domanda, senza ristampare quello che è stato scritto', async () => {
   await host();
   await withUserHome(async () => {
-    const io = person([String(PORT), 'ubuntu', 'hunter2-typed-here', 'KEY', '/nowhere/at/all', '~/.ssh/id_ed25519', 'nopass', 'nopasswd', '', 'n', 'y']);
+    const io = person([String(PORT), 'ubuntu', 'hunter2-typed-here', 'KEY', '/nowhere/at/all', '~/.ssh/id_ed25519', 'nopass', 'nopasswd', '', '', 'n', 'y']);
     assert.equal(await serverCommand('add', ['RIPROVA', '--host', '127.0.0.1'], io), 0, io.out.join('\n'));
     assert.match(io.out.join('\n'), /try again/);
     assert.ok(![...io.out, ...io.asked].join('\n').includes('hunter2'));
@@ -314,10 +314,23 @@ test('risposta sbagliata o file inesistente: si ripete la domanda, senza ristamp
 test('Invio alla domanda della chiave usa quella di ~/.ssh', async () => {
   await host();
   await withUserHome(async () => {
-    const io = person([String(PORT), 'ubuntu', '', '', 'nopasswd', '', '', 'y']);
+    const io = person([String(PORT), 'ubuntu', '', '', 'nopasswd', '', '', '', 'y']);
     assert.equal(await serverCommand('add', ['PREDEFINITA', '--host', '127.0.0.1'], io), 0, io.out.join('\n'));
     assert.match(io.asked.join('\n'), /Private key file \[.*id_ed25519\]/);
   });
+});
+
+test('gestione completa: sudo pieno per deploy, niente domanda sul gruppo docker, cartelle lasciate come sono', async () => {
+  const { fake } = await host();
+  await withUserHome(async () => {
+    const io = person([String(PORT), 'ubuntu', '', '', 'nopasswd', '', 'y', 'y']);
+    assert.equal(await serverCommand('add', ['PIENO', '--host', '127.0.0.1'], io), 0, io.out.join('\n'));
+    assert.ok(!io.asked.some((q) => q.startsWith('docker group')));
+    assert.match(io.out.join('\n'), /FULL administration: any command as root/);
+    assert.match(io.out.join('\n'), /WARNING: no backup disk/);
+  });
+  assert.match(fake.read('/etc/sudoers.d/yano-deploy').content, /^deploy ALL = \(ALL:ALL\) NOPASSWD: ALL$/m);
+  assert.equal(fake.state.appDir.exists, false, 'le cartelle delle applicazioni non si toccano');
 });
 
 test('accesso rifiutato: messaggio chiaro e niente salvato', async () => {

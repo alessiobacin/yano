@@ -260,6 +260,31 @@ subito).
 `&&` non viene riscritto e fallisce sul server. Le credenziali non-server (API, database, DNS) usano
 `yano vault`/`yano env` come prima. Un tipo di segreto nuovo non esiste.
 
+### Gestione completa di un server, dischi di rete e backup
+
+Quanto sopra è la gestione **limitata**. Per un server che gli agenti devono riparare, configurare e
+su cui devono installare software si sceglie la gestione **completa** (`sudo` pieno per `deploy`, ogni
+comando passa dal broker ed è scritto nel registro):
+
+```bash
+yano server add web1 --full                      # oppure: yano server manage web1 full|limited
+yano storage add box-web1 --share //u123456-sub1.your-storagebox.de/u123456-sub1 --user u123456-sub1
+yano server mount web1 box-web1 --backup         # cifs cifrato, al riavvio, backup ogni notte
+yano server backup web1                          # backup subito
+```
+
+- **Libero**: tutto ciò che non è nell'elenco sotto (riavvio di servizi, pacchetti, file di configurazione).
+- **Prima il backup, poi la domanda** (`src/delicate.mjs`): cancellare applicazioni, file o database,
+  modifiche ai dati, dischi e partizioni, reboot, accessi (ssh, utenti), rete, comandi che non si
+  riescono a leggere. Il broker legge anche gli script che il comando esegue. Il backup finisce in
+  `<disco>/yano-backups/<server>/`; la richiesta dice dove, oppure dice che non c'è.
+- **Firewall**: il broker salva le regole, fa il cambio e si ricollega; se il server non risponde più
+  le regole di prima tornano da sole.
+- La chiave del disco sta nella cassaforte; sul server finisce in `/etc/yano/<disco>.cred` (0600 root).
+  Un sotto-account per server, così un server non vede i backup degli altri.
+- **Limiti**: con `sudo` pieno nessun filtro riconosce tutto, e un server può cancellare i file sul
+  disco che monta: la protezione vera è uno snapshot del disco, che il server non può toccare.
+
 ### Conferme
 
 I comandi che possono **perdere dati** e quelli che possono **chiuderti fuori dal server**

@@ -10,6 +10,8 @@ import { tailnetOrigin } from './mfa/tailnet.mjs';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DEPLOY_USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
 const APP_DIR_RE = /^\/[^\s]*$/;
+const SHARE_RE = /^\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._$/-]+$/;
+const MOUNT_RE = /^\/mnt\/[A-Za-z0-9._-]{1,40}$/;
 // utenti di sistema che non possono essere l'identità degli agenti
 const RESERVED_USERS = new Set(['root', 'daemon', 'bin', 'sys', 'nobody', 'docker']);
 
@@ -21,6 +23,13 @@ function normalizeSudo(sudo) {
   const out = { mode: sudo.mode };
   if (sudo.mode === 'password') out.password = reqString(sudo.password, 'password sudo');
   return out;
+}
+
+/** Disco montato sul server: quale segreto, dove, e se ci vanno i backup. */
+function normalizeMount(mount) {
+  if (!NAME_RE.test(String(mount?.storage ?? ''))) throw new YError('BAD_REQUEST', 'mount.storage not valid');
+  if (!MOUNT_RE.test(String(mount.path ?? ''))) throw new YError('BAD_REQUEST', 'mount path must be /mnt/<name>');
+  return { storage: mount.storage, path: mount.path, ...(mount.backup ? { backup: true } : {}) };
 }
 
 /** Identità degli agenti: utente senza password con una chiave custodita dal broker. */
@@ -347,6 +356,12 @@ function normalizeBase(name, def = {}) {
         throw new YError('BAD_REQUEST', 'deploy.user non può coincidere con l amministratore: servono due identità');
       }
     }
+    // «full»: l'agente amministra tutto il server (sudo pieno); le operazioni delicate restano all'utente
+    if (def.management === 'full') {
+      if (!out.deploy) throw new YError('BAD_REQUEST', 'full management needs a deploy profile');
+      out.management = 'full';
+    }
+    if (def.mounts?.length) out.mounts = def.mounts.map(normalizeMount);
     return out;
   }
   if (kind === 'web') {
@@ -372,6 +387,16 @@ function normalizeBase(name, def = {}) {
       password: reqString(def.password, 'password'),
     };
   }
+  // disco di rete (storage box): lo monta `yano server mount`, gli agenti non lo usano mai
+  if (kind === 'storage') {
+    const share = reqString(def.share, 'share');
+    if (!SHARE_RE.test(share)) throw new YError('BAD_REQUEST', 'share must look like //host/folder');
+    const user = reqString(def.user, 'utente');
+    if (/[\s,=]/.test(user)) throw new YError('BAD_REQUEST', 'storage user: no spaces, commas or =');
+    const password = secretText(def.password, 'password', 512);
+    if (/[\r\n]/.test(password)) throw new YError('BAD_REQUEST', 'storage password: one line only');
+    return { kind: 'storage', share, user, password };
+  }
   if (kind === 'api') return normalizeApi(def);
   if (kind === 'db') return normalizeDb(def);
   if (kind === 'generic') return normalizeGeneric(def);
@@ -386,7 +411,7 @@ function normalizeBase(name, def = {}) {
     if (def.account !== undefined) out.account = reqString(def.account, 'account');
     return out;
   }
-  throw new YError('BAD_REQUEST', 'kind deve essere ssh, web, api, db, generic o totp');
+  throw new YError('BAD_REQUEST', 'kind deve essere ssh, web, api, db, storage, generic o totp');
 }
 
 /** Valori da oscurare nell'output: mai esposti, sempre presenti al redattore. */
@@ -404,7 +429,7 @@ export function secretValues(name, s) {
     out.push([name, s.password]);
   } else if (s.kind === 'api') {
     out.push([name, s.key]);
-  } else if (s.kind === 'db') {
+  } else if (s.kind === 'db' || s.kind === 'storage') {
     out.push([name, s.password]);
   } else if (s.kind === 'generic') {
     out.push([name, s.value]);

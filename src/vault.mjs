@@ -75,7 +75,7 @@ export function list() {
     kind: s.kind,
     target: targetOf(s),
     // un generic custodito senza modo d'uso non è usabile dagli agenti
-    agents: s.kind !== 'generic' || !!s.use,
+    agents: s.kind !== 'storage' && (s.kind !== 'generic' || !!s.use),
     use: s.use ? { mode: s.use.mode, env: s.use.env, command: s.use.command } : null,
     agentOnly: !!s.mcp?.agentOnly,
     // chi lo usa davvero: coppie <team>/<agente>, mai il team intero
@@ -87,6 +87,7 @@ export function targetOf(s) {
   if (s.kind === 'ssh') return `${s.user}@${s.host}:${s.port}`;
   if (s.kind === 'web' || s.kind === 'api') return s.origin;
   if (s.kind === 'db') return `${s.engine}://${s.host}:${s.port}/${s.database}`;
+  if (s.kind === 'storage') return s.share;
   return '(stored)';
 }
 

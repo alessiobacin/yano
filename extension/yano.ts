@@ -517,8 +517,9 @@ export default async function (pi: ExtensionAPI) {
       await call({ op: "guard", taskId, role, server, missing: server, why: String(err?.message ?? "") });
       return `Manca la credenziale di ${server}: il task è in pausa. Chi ha chiesto il lavoro deve lanciare nel terminale: yano server check ${server}. Password e chiavi non si chiedono in chat. Consegna con verdict "needs_user" indicando quel comando.`;
     };
-    const refuse = async (server: string, command: string, why: string) => {
-      const r: any = await call({ op: "guard", taskId, role, server, command, why });
+    // detail: nel motivo del broker c'è anche dove è finito il backup, serve più spazio.
+    const refuse = async (server: string, command: string, why: string, detail = false) => {
+      const r: any = await call({ op: "guard", taskId, role, server, command, why, detail });
       if (r.allowed) return null;
       return r.denied
         ? `Negato: chi ha chiesto il lavoro non autorizza questo comando (${why}). Trova un'altra strada.`
@@ -575,7 +576,18 @@ export default async function (pi: ExtensionAPI) {
       throw err;
     };
     const exec = async (server: string, command: string, timeoutSeconds: number) => {
-      const { text } = await api("/v1/exec", { secret: server, command, timeoutMs: timeoutSeconds * 1000, taskId });
+      // Prima di un'operazione delicata il broker fa il backup: se dura molto si aspetta e si ritenta.
+      const deadline = Date.now() + 75 * 60_000;
+      let text = "";
+      for (;;) {
+        try {
+          ({ text } = await api("/v1/exec", { secret: server, command, timeoutMs: timeoutSeconds * 1000, taskId }));
+          break;
+        } catch (err: any) {
+          if (err.code !== "BACKUP_RUNNING" || Date.now() > deadline) throw err;
+          await new Promise((resolve) => setTimeout(resolve, 30_000));
+        }
+      }
       let out = "";
       let err = "";
       let code = 0;
@@ -616,7 +628,7 @@ export default async function (pi: ExtensionAPI) {
       } catch (err: any) {
         if (err.status === 404) throw new Error(`${secretName}: segreto non in cassaforte o non concesso a questo team (vedi yano_servers).`);
         if (err.status !== 428) throw err;
-        const reason = await refuse(secretName, command, err.error?.message ?? "operazione da confermare");
+        const reason = await refuse(secretName, command, err.error?.message ?? "operazione da confermare", true);
         if (reason) throw new Error(reason);
         try {
           return await api(pathName, body);
@@ -776,7 +788,7 @@ export default async function (pi: ExtensionAPI) {
     pi.registerTool({
       name: "yano_ssh",
       label: "yano ssh",
-      description: "Esegue un comando su un server registrato (vedi yano_servers). I comandi che possono perdere dati o chiudere fuori dal server richiedono l'autorizzazione di chi ha chiesto il lavoro",
+      description: "Esegue un comando su un server registrato (vedi yano_servers). Sui server in gestione completa sei deploy con sudo senza password: ripara e installa liberamente; prima di cancellazioni, modifiche ai database, riavvii e accessi il sistema fa da solo il backup e chiede conferma all'utente. I comandi che possono perdere dati o chiudere fuori dal server richiedono sempre l'autorizzazione di chi ha chiesto il lavoro",
       parameters: Type.Object({
         server: Type.String({ description: "nome del server, come lo elenca yano_servers" }),
         command: Type.String(),

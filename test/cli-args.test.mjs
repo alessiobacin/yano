@@ -49,6 +49,7 @@ const CASES = {
   import: { argv: ["paperclip", "--source", "segreto-ssh", "--apply"], values: { "--source": "segreto-ssh", "--apply": true }, positional: ["paperclip"] },
   server: { argv: ["add", "s1", "--host", "h", "--auth", "key"], values: { "--host": "h", "--auth": "key" }, positional: ["add", "s1"] },
   setup: { argv: [], values: {}, positional: [] },
+  storage: { argv: ["add", "disco", "--share", "//h/f", "--user", "u1"], values: { "--share": "//h/f", "--user": "u1" }, positional: ["add", "disco"] },
   log: { argv: ["t1"], values: {}, positional: ["t1"] },
   tasklog: { argv: ["t1", "--json"], values: { "--json": true }, positional: ["t1"] },
   live: { argv: ["--once"], values: { "--once": true }, positional: [] },

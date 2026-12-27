@@ -1,7 +1,7 @@
 // Un host Linux finto, abbastanza per l'osservazione e il piano di deploy: nessun valore reale.
 // La shell dei comandi si legge come uno script; quello che non conosce risponde 127.
 
-const SUDO_LINE = /^\w+ ALL = \(root\) NOPASSWD: \/\S+/;
+const SUDO_LINE = /^\w+ ALL = (\(root\) NOPASSWD: \/\S+|\(ALL:ALL\) NOPASSWD: ALL$)/;
 
 export function createHost({
   admin = 'ubuntu', adminPassword = 'admin-pw', sudoPassword = 'sudo-pw', nopasswd = false,

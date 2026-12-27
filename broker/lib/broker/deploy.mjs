@@ -55,7 +55,8 @@ export function sudoCommandsFrom(content, user = PROFILE.user) {
     .split('\n')
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith('#'))
-    .map((l) => (user ? l.replace(new RegExp(`^${user}\\s*=\\s*\\(root\\)\\s*NOPASSWD:\\s*`), '') : l))
+    // `deploy ALL = (root) NOPASSWD: /comando`: resta il comando (per la gestione completa, `ALL`)
+    .map((l) => (user ? l.replace(new RegExp(`^${user}\\s+(?:ALL\\s*)?=\\s*\\([^)]*\\)\\s*NOPASSWD:\\s*`), '') : l))
     .filter(Boolean);
 }
 
@@ -80,6 +81,8 @@ function generateWithSshKeygen(comment) {
 /** Il file sudoers del profilo: prima riga fissa, poi una riga per comando. Nessun ALL. */
 export function renderSudoers(profile = PROFILE) {
   const lines = ['# gestito da yano: non modificare a mano'];
+  // gestione completa, scelta dall'utente per questo server: root su tutto
+  if (profile.full) return [...lines, `${profile.user} ALL = (ALL:ALL) NOPASSWD: ALL`, ''].join('\n');
   for (const command of profile.sudo ?? SUDO_COMMANDS) {
     if (FORBIDDEN.test(command) || command.includes('ALL')) throw new YError('BAD_REQUEST', `comando non ammesso nel sudoers: ${command}`);
     // il primo ALL è il campo "host" che la sintassi di sudoers richiede: senza, visudo rifiuta il file
@@ -189,7 +192,8 @@ export function planDeploy(observed, profile = {}) {
   }
 
   const ownerOk = o.appDir.exists && o.appDir.owner === p.user && o.appDir.group === p.user && o.appDir.mode === '755';
-  if (!ownerOk) {
+  // con la gestione completa le cartelle restano di chi le ha: deploy ci arriva con sudo
+  if (!ownerOk && !p.full) {
     differs.push(o.appDir.exists ? `${p.appDir} belongs to ${o.appDir.owner}:${o.appDir.group} (${o.appDir.mode}), not to ${p.user}` : `${p.appDir} does not exist`);
     actions.push({
       id: 'appDir',
@@ -217,7 +221,7 @@ export function planDeploy(observed, profile = {}) {
     differs.push(o.sudoers.exists ? `sudoers of ${p.user} differs from the expected one` : `sudoers of ${p.user} missing`);
     actions.push({
       id: 'sudoers',
-      describe: `install ${SUDOERS_PATH} (${(p.sudo ?? SUDO_COMMANDS).length} commands, 0440 root:root) after visudo -cf`,
+      describe: `install ${SUDOERS_PATH} (${p.full ? 'FULL administration: any command as root, without password' : `${(p.sudo ?? SUDO_COMMANDS).length} commands`}, 0440 root:root) after visudo -cf`,
       // cartella tutta nostra, creata da root con modo 0700 a ogni esecuzione: nessun nome fisso
       // in /tmp, quindi nessun file preesistente da riusare o da farsi piantare da un altro utente.
       workdir: 'mktemp -d /tmp/yano-deploy.XXXXXXXX',

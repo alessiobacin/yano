@@ -10,12 +10,15 @@ import * as vault from './vault.mjs';
 import { normalizeSecret } from '../broker/lib/model.mjs';
 import { keyProblem, lookupHostKeys, openSession, scanHostKey } from '../broker/lib/broker/ssh.mjs';
 import { PROFILE, applyDeploy, generateDeployKey, observeDeploy, planDeploy } from '../broker/lib/broker/deploy.mjs';
+import { backupLine, runBackup } from '../broker/lib/broker/backup.mjs';
+import { mountScript, unmountScript } from '../broker/lib/broker/disk.mjs';
 
 const FLAGS = {
   '--host': 'host', '--port': 'port', '--user': 'user', '--auth': 'auth', '--key-file': 'keyFile',
   '--sudo': 'sudo', '--app-dir': 'appDir', '--deploy-user': 'deployUser',
+  '--share': 'share', '--path': 'path',
 };
-const BOOL = new Set(['--docker', '--yes', '--password-stdin', '--sudo-password-stdin']);
+const BOOL = new Set(['--docker', '--yes', '--password-stdin', '--sudo-password-stdin', '--full', '--backup']);
 
 function parseFlags(argv) {
   const out = {};
@@ -139,6 +142,7 @@ const profileOf = (secret, publicKey) => ({
   user: secret.deploy?.user ?? PROFILE.user,
   appDir: secret.deploy?.appDir ?? PROFILE.appDir,
   docker: !!secret.deploy?.docker,
+  full: secret.management === 'full',
   sudo: PROFILE.sudo,
   ...(publicKey ? { publicKey } : {}),
 });
@@ -225,9 +229,15 @@ async function applyAndVerify(secret, plan, io, admin) {
 function summary(secret, observed, name) {
   const lines = [
     `${name}: ok — ${secret.deploy?.user ?? 'deploy'}@${secret.host}:${secret.port}`,
-    `  applications folder: ${secret.deploy?.appDir ?? PROFILE.appDir} (owner ${secret.deploy?.user ?? 'deploy'})`,
-    `  sudo: ${secret.deploy ? PROFILE.sudo.length : 0} commands granted (no ALL, no shell or editor)`,
-    `  docker: ${secret.deploy?.docker ? 'enabled (same as root)' : 'not enabled'}`,
+    ...(secret.management === 'full'
+      ? ['  management: FULL — the agents administer the whole server; deletions, database changes, reboots and access changes ask you after a backup']
+      : [
+          `  applications folder: ${secret.deploy?.appDir ?? PROFILE.appDir} (owner ${secret.deploy?.user ?? 'deploy'})`,
+          `  management: limited — sudo for ${secret.deploy ? PROFILE.sudo.length : 0} commands on yano services only (yano server manage ${name} full)`,
+          `  docker: ${secret.deploy?.docker ? 'enabled (same as root)' : 'not enabled'}`,
+        ]),
+    ...(secret.mounts ?? []).map((m) => `  disk: ${m.path} (${m.storage}${m.backup ? ', backups' : ''})`),
+    ...(secret.management === 'full' && !secret.mounts?.some((m) => m.backup) ? [`  WARNING: no backup disk — yano server mount ${name} <disk> --backup`] : []),
   ];
   if (observed) lines.push(`  authorized deploy keys: ${observed.authorizedKeys.split('\n').filter(Boolean).length}`);
   return lines.join('\n');
@@ -274,8 +284,12 @@ export async function addCommand(name, argv, io = defaultIo()) {
   } else if (sudoMode === 'nopasswd') sudo = { mode: 'nopasswd' };
 
   const appDir = flags.appDir ?? (await io.ask('Applications folder [/var/www]: ') || '/var/www');
+  let full = !!flags.full;
+  if (!full && io.tty()) {
+    full = isYes(await io.ask('Full management? The agents can repair, install and configure anything (root); deletions, database changes, reboots and access changes still ask you, after a backup [y/N] '));
+  }
   let docker = !!flags.docker;
-  if (!docker && io.tty()) {
+  if (!docker && !full && io.tty()) {
     const answer = await io.ask('docker group? It equals root on the server (not recommended) [y/N] ');
     docker = isYes(answer);
   }
@@ -284,6 +298,7 @@ export async function addCommand(name, argv, io = defaultIo()) {
   const def = normalizeSecret(name, {
     kind: 'ssh', host, port, user, auth,
     ...(sudo ? { sudo } : {}),
+    ...(full ? { management: 'full' } : {}),
     deploy: { user: flags.deployUser ?? PROFILE.user, appDir, docker, privateKey: key.privateKey, publicKey: key.publicKey },
   });
 
@@ -384,6 +399,144 @@ export async function checkCommand(name, argv, io = defaultIo()) {
   return state === 'ready' ? 0 : 1;
 }
 
+/** Il server registrato, con le credenziali di amministratore: serve a ciò che cambia il server. */
+function managedServer(name, usage) {
+  if (!name) throw new Error(`usage: ${usage}`);
+  const secret = vault.secret(name);
+  if (!secret) throw new Error(`server "${name}" not registered: yano server add ${name}`);
+  if (secret.kind !== 'ssh' || !secret.deploy || !secret.sudo) throw new Error(`${name} is not a prepared server: yano server check ${name}`);
+  assertHostKeyKnown(secret);
+  return secret;
+}
+
+const openAdmin = (secret, timeoutMs) => openSession({ secret, home: vault.home, as: 'admin', timeoutMs });
+
+async function confirm(io, flags, question) {
+  if (flags.yes) return;
+  if (!io.tty()) throw new Error('confirmation required: add --yes or run it from a terminal');
+  if (!isYes(await io.ask(`${question} [y/N] `))) throw new Error('cancelled: no change to the server');
+}
+
+/** `yano server manage <name> full|limited` */
+export async function manageCommand(name, argv, io = defaultIo()) {
+  const [mode, ...rest] = argv;
+  const usage = 'yano server manage <name> full|limited';
+  if (mode !== 'full' && mode !== 'limited') throw new Error(`usage: ${usage}`);
+  const flags = parseFlags(rest);
+  const current = managedServer(name, usage);
+  const wanted = { ...current, ...(mode === 'full' ? { management: 'full' } : {}) };
+  if (mode === 'limited') delete wanted.management;
+  const admin = await openAdmin(current, 60000);
+  try {
+    await probeSudo(current, admin, io);
+    const plan = planDeploy(await observeDeploy(asRun(admin), profileOf(wanted)), profileOf(wanted, current.deploy.publicKey));
+    if (await confirmPlan(plan, flags, io, { name, state: plan.state })) await applyAndVerify(wanted, plan, io, admin);
+  } finally {
+    admin.close();
+  }
+  vault.editSecret(name, { management: wanted.management ?? null });
+  io.log(summary(wanted, null, name));
+  return 0;
+}
+
+/** `yano server mount <name> <disk> [--path /mnt/x] [--backup]` */
+export async function mountCommand(name, argv, io = defaultIo()) {
+  const [storage, ...rest] = argv;
+  const usage = 'yano server mount <name> <disk> [--path /mnt/…] [--backup]';
+  if (!storage || storage.startsWith('--')) throw new Error(`usage: ${usage}`);
+  const flags = parseFlags(rest);
+  const secret = managedServer(name, usage);
+  const disk = vault.secret(storage);
+  if (disk?.kind !== 'storage') throw new Error(`"${storage}" is not a registered disk: yano storage add ${storage}`);
+  const mountPath = flags.path ?? (flags.backup ? '/mnt/backup' : `/mnt/${storage.toLowerCase()}`);
+  const backup = !!flags.backup;
+  const others = (secret.mounts ?? []).filter((m) => m.path !== mountPath && m.storage !== storage).map((m) => (backup ? { storage: m.storage, path: m.path } : m));
+  const mounts = [...others, { storage, path: mountPath, ...(backup ? { backup: true } : {}) }];
+  // valida percorso e nome prima di toccare il server
+  normalizeSecret(name, { ...secret, mounts });
+  io.log(`on ${name} I will:`);
+  io.log('  - install cifs-utils if missing');
+  io.log(`  - save the key of ${storage} in /etc/yano/${storage}.cred, readable by root only`);
+  io.log(`  - mount ${disk.share} on ${mountPath} (also after a reboot, via /etc/fstab) and try a write`);
+  if (backup) io.log('  - back up databases, configuration and applications there every night, keeping 14 days');
+  await confirm(io, flags, `Proceed on ${name}?`);
+  const admin = await openAdmin(secret, 15 * 60_000);
+  try {
+    const r = await admin.run('sudo bash -s', { stdin: mountScript({ disk, storage, path: mountPath, server: name, backup, owner: backup ? 'root' : secret.deploy.user }) });
+    if (r.code !== 0) throw new Error(`the disk was not mounted: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ')} (nothing was saved)`);
+  } finally {
+    admin.close();
+  }
+  vault.editSecret(name, { mounts });
+  io.log(`${name}: ${disk.share} mounted on ${mountPath}${backup ? ' — backups every night and before delicate operations' : ''}`);
+  if (backup) io.log(`  first backup now: yano server backup ${name}`);
+  return 0;
+}
+
+/** `yano server unmount <name> <disk>`: smonta e toglie la chiave; i file sul disco restano. */
+export async function unmountCommand(name, argv, io = defaultIo()) {
+  const [storage, ...rest] = argv;
+  const usage = 'yano server unmount <name> <disk>';
+  if (!storage) throw new Error(`usage: ${usage}`);
+  const flags = parseFlags(rest);
+  const secret = managedServer(name, usage);
+  const mount = secret.mounts?.find((m) => m.storage === storage);
+  if (!mount) throw new Error(`${storage} is not mounted on ${name}`);
+  await confirm(io, flags, `Unmount ${mount.path} from ${name}? The files on the disk stay${mount.backup ? '; the nightly backup stops' : ''}`);
+  const admin = await openAdmin(secret, 60000);
+  try {
+    const r = await admin.run('sudo bash -s', { stdin: unmountScript({ storage, path: mount.path, backup: !!mount.backup }) });
+    if (r.code !== 0) throw new Error(`unmount failed: ${r.stderr.trim().slice(0, 200)}`);
+  } finally {
+    admin.close();
+  }
+  vault.editSecret(name, { mounts: secret.mounts.filter((m) => m !== mount && m.storage !== storage) });
+  io.log(`${name}: ${mount.path} unmounted`);
+  return 0;
+}
+
+/** `yano server backup <name>`: un backup adesso. */
+export async function backupCommand(name, argv, io = defaultIo()) {
+  const secret = managedServer(name, 'yano server backup <name>');
+  io.log(`backing up ${name}… (databases, configuration, applications)`);
+  const admin = await openAdmin(secret, 60 * 60_000);
+  try {
+    // lo script vuole root: la sessione di amministratore lo ottiene col sudo registrato
+    const run = (command, opts) => admin.run(command.replace(/^sudo -n /, 'sudo '), opts);
+    const result = await runBackup({ run, server: name, secret, label: 'manual' });
+    io.log(backupLine(result));
+    return result.ok ? 0 : 1;
+  } finally {
+    admin.close();
+  }
+}
+
+/** `yano storage add <name>`: un disco di rete (storage box). La password si chiede di nascosto. */
+export async function storageCommand(sub, rest, io = defaultIo()) {
+  try {
+    const [name, ...argv] = rest;
+    if (sub === 'list' || !sub) {
+      const disks = vault.list().filter((s) => s.kind === 'storage');
+      io.log(disks.length ? disks.map((d) => `${d.name}  ${d.target}`).join('\n') : 'no disks: yano storage add <name>');
+      return 0;
+    }
+    if (sub !== 'add' || !name) throw new Error('usage: yano storage add <name> [--share //host/folder] [--user …] | yano storage list');
+    const flags = parseFlags(argv);
+    if (!vault.initialized()) throw new Error('vault not initialized: yano vault init');
+    if (vault.list().some((s) => s.name === name)) throw new Error(`secret "${name}" already registered`);
+    const share = flags.share ?? (await required(io, 'Share (like //u123456-sub1.your-storagebox.de/u123456-sub1): ', 'the share is required'));
+    const user = flags.user ?? (await retry(io, async () => (await io.ask(`User [${share.slice(2).split('.')[0]}]: `)) || share.slice(2).split('.')[0], 'the user is required'));
+    const password = flags['password-stdin'] ? await stdinValue() : await required(io, 'Password of the disk (not shown): ', 'the password cannot be empty', { secret: true });
+    vault.addSecret(name, { kind: 'storage', share, user, password });
+    io.log(`disk ${name} saved (no value shown). Mount it: yano server mount <server> ${name} [--backup]`);
+    return 0;
+  } finally {
+    io.close?.();
+  }
+}
+
+const SERVER_USAGE = 'usage: yano server add|check <name> | manage <name> full|limited | mount <name> <disk> [--backup] | unmount <name> <disk> | backup <name>';
+
 /** `yano server <add|check>`: un solo ingresso, stesso io iniettabile nei test. */
 export async function serverCommand(sub, rest, io) {
   const own = !io;
@@ -392,7 +545,9 @@ export async function serverCommand(sub, rest, io) {
   try {
     if (sub === "add") return await addCommand(name, argv, out);
     if (sub === "check") return await checkCommand(name, argv, out);
-    throw new Error("usage: yano server add <name> | yano server check <name>");
+    const more = { manage: manageCommand, mount: mountCommand, unmount: unmountCommand, backup: backupCommand }[sub];
+    if (more) return await more(name, argv, out);
+    throw new Error(SERVER_USAGE);
   } finally {
     out.close?.();
   }

@@ -42,6 +42,14 @@ export function recordApproval({ home, secret, command, ok, by = 'utente', taskI
   return entry;
 }
 
+/** Come `consumeApproval`, senza consumare: serve a decidere cosa preparare prima di eseguire. */
+export function peekApproval({ home, secret, command, agent = null }) {
+  const entry = read(home).findLast((r) => r.digest === keyOf(agent, secret, command));
+  if (!entry) return 'none';
+  if (!entry.ok) return 'denied';
+  return entry.usedAt ? 'none' : 'ok';
+}
+
 /** 'ok' se approvato (e lo consuma), 'denied' se negato, 'none' se non c'è nulla per quell'agente. */
 export function consumeApproval({ home, secret, command, agent = null }) {
   const wanted = keyOf(agent, secret, command);

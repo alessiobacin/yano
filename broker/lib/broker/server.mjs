@@ -11,8 +11,9 @@ import { bearer, json, readJson, readRaw, sendError } from '../proto.mjs';
 import { canUse, scopedSecret } from './auth.mjs';
 import { authenticate } from './policy.mjs';
 import { classify, classifyHttp, dbReadOnly, digest, httpCommand } from '../../../src/classify.mjs';
+import { armFirewall, assess, guardDelicate, makeBackups, FIREWALL_GRACE_SEC } from './managed.mjs';
 import { REV } from '../../../src/rev.mjs';
-import { consumeApproval } from './approvals.mjs';
+import { consumeApproval, peekApproval } from './approvals.mjs';
 import { commandFromArgv, identityOf, openSession, runSsh, sudoCommand } from './ssh.mjs';
 import { observeDeploy, planDeploy, sudoCommandsFrom } from './deploy.mjs';
 import { runLogin } from './web.mjs';
@@ -32,6 +33,7 @@ export const VERSION = '0.1.0';
 function targetOf(s) {
   if (s.kind === 'ssh') return { host: s.host, port: s.port, user: s.deploy?.user ?? s.user };
   if (s.kind === 'web' || s.kind === 'api') return { origin: s.origin };
+  if (s.kind === 'storage') return { share: s.share };
   if (s.kind === 'db') return { engine: s.engine, host: s.host, port: s.port, database: s.database };
   // di un seed TOTP escono solo i metadati: il seed non compare mai
   if (s.kind === 'totp') return { issuer: s.issuer ?? null, account: s.account ?? null, digits: s.digits, period: s.period };
@@ -120,6 +122,7 @@ export async function startBroker({
   allowLoopbackHooks = false, // solo per i test: il guard Tailscale resta davanti al wiring vero
   login = runLogin,
   mfaDeps = {},
+  firewallGraceSec = FIREWALL_GRACE_SEC,
   // Rilascio (contratto t67): i test iniettano le loro dipendenze, nessun ssh vero.
   appsFile = join(dirname(controlDir), 'apps.json'),
   release = null,
@@ -153,6 +156,8 @@ export async function startBroker({
     onLine: (line) => appendAudit({ ts: new Date().toISOString(), action: 'mcp', client: 'broker', result: 'output', line }, home),
   });
 
+  const backups = makeBackups({ home });
+
   const releaseDeps = release ?? defaultDeps({ secretOf: (n) => current().secrets?.[n], home, connect });
   // La destinazione del DB di production serve alla terza sonda dell'egress (contratto t67, D).
   const dbTarget = release?.dbTarget ?? ((name) => {
@@ -174,11 +179,12 @@ export async function startBroker({
     let task;
     let action;
     let approved;
+    let logged; // il comando, registrato solo per i server in gestione completa
     let audited = false;
     const audit = (fields) => {
       if (audited) return;
       audited = true;
-      const entry = { ts: new Date().toISOString(), client, team, agent, task, ...fields };
+      const entry = { ts: new Date().toISOString(), client, team, agent, task, ...(logged ? { command: logged } : {}), ...fields };
       for (const [k, v] of Object.entries(entry)) if (typeof v === 'string') entry[k] = redact(v);
       appendAudit(
         Object.fromEntries(Object.entries(entry).filter(([, v]) => v !== undefined)),
@@ -198,6 +204,32 @@ export async function startBroker({
       }
       if (verdict === 'denied') throw new YError('APPROVAL_DENIED', `l'utente non autorizza questo comando su ${secretName}: ${why}`, { digest: key, secret: secretName, reason: level });
       throw new YError('APPROVAL_REQUIRED', `comando fermato, serve l'autorizzazione di chi ha chiesto il lavoro: ${why}`, { digest: key, secret: secretName, reason: level });
+    };
+
+    // Server in gestione completa: tutto passa, tranne ciò che è delicato (backup, poi il sì) e il
+    // firewall, che passa con il ripristino automatico. Restituisce come eseguire il comando.
+    const managedGate = async (secret, command, timeoutMs) => {
+      logged = command.slice(0, 2000);
+      const risk = await assess({ secret, home, command });
+      if (risk.level === 'delicate') {
+        const key = digest(secretName, command);
+        const q = { home: controlDir, secret: secretName, command, agent: agent ?? null };
+        await guardDelicate({ backups, name: secretName, secret, key, risk, decision: peekApproval(q), consume: () => { if (consumeApproval(q) !== 'ok') throw new YError('APPROVAL_REQUIRED', risk.why, { digest: key, secret: secretName }); } });
+        approved = key;
+      }
+      if (!risk.firewall) return (run) => run;
+      const net = await armFirewall({ secret, home, windowSec: Math.ceil(timeoutMs / 1000) + firewallGraceSec });
+      return (run) => async (cb) => {
+        let kept = false;
+        try {
+          return await run(cb);
+        } finally {
+          kept = await net.confirm();
+          cb.onStderr(kept
+            ? 'yano: the server still answers, the firewall change is kept\n'
+            : `yano: the server stopped answering: the previous firewall rules come back within ${net.windowSec} s\n`);
+        }
+      };
     };
 
     // Limite di frequenza: vale anche per le rotte che avviano lavoro costoso (browser, IMAP, ssh).
@@ -294,10 +326,10 @@ export async function startBroker({
         const target = `${identityOf(secret, 'deploy').user}@${secret.host}:${secret.port}`;
         const command = commandFromArgv(argv);
         limit(secretName, secret);
-        gate(secret, command);
+        const wrap = secret.management === 'full' ? await managedGate(secret, command, timeoutMs) : (gate(secret, command), (run) => run);
         // sudo si valida prima di aprire il canale: senza configurazione nessuna connessione
         sudoCommand(command, identityOf(secret, 'deploy'));
-        return await runStream({ secret, target, timeoutMs, invoke: (cb) => runSsh({ secret, command, home, timeoutMs, ...cb }) });
+        return await runStream({ secret, target, timeoutMs, invoke: wrap((cb) => runSsh({ secret, command, home, timeoutMs, ...cb })) });
       }
 
       if (req.method === 'POST' && path === '/v1/exec') {
@@ -311,9 +343,9 @@ export async function startBroker({
         const timeoutMs = timeout(body, 120000, 900000);
         const target = `${identityOf(secret, 'deploy').user}@${secret.host}:${secret.port}`;
         limit(secretName, secret);
-        gate(secret, command);
+        const wrap = secret.management === 'full' ? await managedGate(secret, command, timeoutMs) : (gate(secret, command), (run) => run);
         sudoCommand(command, identityOf(secret, 'deploy'));
-        return await runStream({ secret, target, timeoutMs, invoke: (cb) => runSsh({ secret, command, home, timeoutMs, ...cb }) });
+        return await runStream({ secret, target, timeoutMs, invoke: wrap((cb) => runSsh({ secret, command, home, timeoutMs, ...cb })) });
       }
 
       // Capacità di un server, in sola lettura: nessuna rotta amministrativa, nessuna scrittura.
@@ -333,7 +365,7 @@ export async function startBroker({
           return json(res, 200, { name: secretName, kind: 'web', target: { origin: secret.origin }, ok: true, reason: null, checkedAt });
         }
         const failure = (why) => `${secretName}: ${why} — yano server check ${secretName}`;
-        const profile = { user: secret.deploy?.user ?? 'deploy', appDir: secret.deploy?.appDir ?? '/var/www', docker: secret.deploy?.docker ?? false };
+        const profile = { user: secret.deploy?.user ?? 'deploy', appDir: secret.deploy?.appDir ?? '/var/www', docker: secret.deploy?.docker ?? false, full: secret.management === 'full' };
         // una connessione per fase: l'osservazione è di sola lettura, tanti comandi brevi
         let ssh = 'unknown';
         let sudo = 'unknown';

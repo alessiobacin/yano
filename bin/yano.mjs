@@ -2127,6 +2127,11 @@ try {
     if (a !== "paperclip") throw new Error("usage: yano import paperclip --source <ssh-secret> [--team <team>] [--apply] [--apply-permissions]");
     process.exitCode = (await paperclip.command(args.slice(1))).exit;
   }
+  else if (cmd === "storage") {
+    process.exitCode = await serverCli.storageCommand(a, args.slice(1), {
+      ask, log: console.log, error: console.error, tty: () => process.stdin.isTTY === true,
+    });
+  }
   else if (cmd === "server") {
     process.exitCode = await serverCli.serverCommand(a, args.slice(1), {
       ask, log: console.log, error: console.error, tty: () => process.stdin.isTTY === true,

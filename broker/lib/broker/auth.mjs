@@ -11,6 +11,8 @@ export function hashToken(token) {
  * né un'identità legacy.
  */
 export function canUse(id, name, secret) {
+  // la chiave di un disco serve solo a yano per montarlo: mai a un agente, nemmeno con "*"
+  if (secret?.kind === 'storage') return id.kind === 'host';
   if (secret?.mcp?.agentOnly) {
     if (id.kind === 'host') return true;
     return id.kind === 'agent' && (id.allow ?? []).includes(name);
