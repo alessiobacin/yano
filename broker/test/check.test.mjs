@@ -17,7 +17,7 @@ const ADMIN_PW = 'Admin-Pw-321';
 const SUDO_PW = 'Sudo-Pw-654';
 
 /** Broker + server finto pronto (o nello stato richiesto). */
-async function scenario({ host: hostState = {}, sudo = { mode: 'password', password: SUDO_PW }, deploy = true, name = 'COMMON' } = {}) {
+async function scenario({ host: hostState = {}, sudo = { mode: 'password', password: SUDO_PW }, deploy = true, name = 'COMMON', management } = {}) {
   const key = generateDeployKey();
   const fake = createHost({ sudoPassword: SUDO_PW, deployMarker: deploy ? '{"managedBy":"yano","user":"deploy"}' : null, ...hostState });
   const sshd = await startFakeSsh({ user: ['ubuntu', 'deploy'], password: ADMIN_PW, acceptKey: true, onCommand: fake.onCommand });
@@ -25,7 +25,7 @@ async function scenario({ host: hostState = {}, sudo = { mode: 'password', passw
   if (deploy) {
     fake.state.users.deploy = { uid: 1001, gid: 1001, home: '/home/deploy', shell: '/bin/bash', locked: true, groups: ['deploy'] };
     fake.write('/home/deploy/.ssh/authorized_keys', `${key.publicKey}\n`, 'deploy', '0600');
-    fake.write('/etc/sudoers.d/yano-deploy', renderSudoers(PROFILE), 'root', '0440');
+    fake.write('/etc/sudoers.d/yano-deploy', renderSudoers({ ...PROFILE, full: management === 'full' }), 'root', '0440');
     Object.assign(fake.state.appDir, { exists: true, owner: hostState.appDirOwner ?? 'deploy', group: hostState.appDirOwner ?? 'deploy', mode: '755' });
   }
   const home = mkdtempSync(join(tmpdir(), 'ysecret-check-'));
@@ -34,6 +34,7 @@ async function scenario({ host: hostState = {}, sudo = { mode: 'password', passw
     kind: 'ssh', host: '127.0.0.1', port: sshd.port, user: 'ubuntu', auth: { type: 'password', password: ADMIN_PW },
     ...(sudo ? { sudo } : {}),
     ...(deploy ? { deploy: { privateKey: key.privateKey } } : {}),
+    ...(management ? { management } : {}),
   });
   data.secrets.bank = normalizeSecret('bank', {
     kind: 'web', origin: 'https://app.example.com', loginUrl: 'https://app.example.com/login',
@@ -197,5 +198,18 @@ test('/v1/check: 401 senza token, 403 su segreto non concesso, 404 su segreto in
   } finally {
     await broker.close();
     await sshd.close();
+  }
+});
+
+test('/v1/check su un server in gestione completa: pronto anche se la cartella app è di root', async () => {
+  const { broker, url, host, sshd } = await scenario({ management: 'full', host: { appDirOwner: 'root' } });
+  try {
+    const r = await check(url, host.token, 'COMMON');
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.deploy.state, 'ready', r.text);
+    assert.equal(r.json.ok, true);
+  } finally {
+    broker.close();
+    sshd.close();
   }
 });

@@ -415,7 +415,7 @@ export async function startBroker({
         }
         // lo stato viene dallo stesso piano che applica la CLI: anche differs è un esito vero
         const plan = observed
-          ? planDeploy(observed, { user: secret.deploy?.user ?? 'deploy', appDir: secret.deploy?.appDir ?? '/var/www', docker: !!secret.deploy?.docker, publicKey: secret.deploy?.publicKey })
+          ? planDeploy(observed, { user: secret.deploy?.user ?? 'deploy', appDir: secret.deploy?.appDir ?? '/var/www', docker: !!secret.deploy?.docker, publicKey: secret.deploy?.publicKey, full: profile.full })
           : null;
         const state = !secret.deploy ? 'absent' : !plan ? 'unknown' : plan.state;
         const ready = state === 'ready';
