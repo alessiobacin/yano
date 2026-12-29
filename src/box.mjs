@@ -260,7 +260,9 @@ const provisionAgentsNow = async (team, { timeoutMs = Number(process.env.YANO_PR
 // Container acceso e aggiornato. Se ci sono agenti al lavoro l'aggiornamento aspetta.
 export async function ensureBox(team, { log = console.log, build = true, busy } = {}) {
   const secrets = ensureSecrets(boxTeams().concat(team));
-  if (build) await buildImage(team, { log });
+  // Senza l'immagine del tag corrente (il sorgente è cambiato dopo l'ultima costruzione) il lancio dell'agente
+  // fallirebbe per sempre con "Unable to find image": build:false non vale se l'immagine manca (t224, 29/12).
+  if (build || !(await hasImage(team))) await buildImage(team, { log });
   const tag = imageTag(team);
   const env = boxEnv(team, secrets);
   const container = loadTeam(team).container ?? {};
