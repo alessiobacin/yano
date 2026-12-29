@@ -606,6 +606,8 @@ export function gateRelease(task) {
 function independent(task, ids, checker, { lead = false, family = false, allowFallback = false } = {}) {
   // In solo non si confrontano i modelli: basta che qualcuno controlli (anche se di chi ha lavorato non c'è traccia).
   if (task.models?.mode === "solo") return checker.length > 0;
+  // Tutti i passi controllati sono saltati (es. repair saltato dopo la diagnosi): nessun autore da confrontare, il controllo non può essere in conflitto (t224 restava bloccato per sempre).
+  if (!ids.length) return checker.length > 0;
   // Un passo senza autori (merge, piano chiuso dal capo, passi saltati) non ha chi confrontare: non rende impossibile il controllo degli altri.
   const withAuthors = ids.filter((id) => task.steps[id].authorModels?.length);
   return withAuthors.length > 0 && withAuthors.every((id) => {
