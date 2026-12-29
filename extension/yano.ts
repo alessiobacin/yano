@@ -614,8 +614,8 @@ export default async function (pi: ExtensionAPI) {
       description: "Elenca i segreti che questo team può usare (server, api, db, programmi) e la loro destinazione",
       parameters: Type.Object({}),
       async execute() {
-        const { text } = await api("/v1/secrets");
-        const { secrets } = JSON.parse(text);
+        const { text: body } = await api("/v1/secrets");
+        const { secrets } = JSON.parse(body);
         const usable = secrets.filter((s: any) => s.usable);
         if (!usable.length) return text("Nessun segreto usabile concesso a questo team.");
         return text(usable.map((s: any) => `${s.name}  ${s.kind}  ${destination(s)}`).join("\n"));
