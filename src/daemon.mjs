@@ -51,6 +51,7 @@ import { preflight } from "./preflight.mjs";
 import * as selfUpdateApi from "./selfupdate.mjs";
 import * as codeMapApi from "./codemap.mjs";
 import { reindexCode, engineCodeConfig } from "./omcode.mjs";
+import { measureIsolated } from "./browserbridge/run.mjs";
 import { run as childRun } from "./child.mjs";
 import * as herdrApi from "./herdr.mjs";
 import * as queueApi from "./queue.mjs";
@@ -193,7 +194,7 @@ export function splitBrokerEnv(env, vaultInfo, secrets = {}) {
   return { env: clean, secrets: hidden };
 }
 
-export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {}, capAdvisor = askAdvisor, memorySearch = omSearch, watched = null } = {}) {
+export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxApi, procs = procsApi, log = console.log, graceMs = 90_000, tickMs = 30_000, envRetryMs = 60_000, watch = {}, boxed = (team) => !!team.container, notifier = createNotifier({ log }), deliver = sendTelegram, visual, update = {}, tests = {}, credentials = { missing: vault.missingCredentials }, analyst = {}, whatsapp = whatsappApi, fallback = {}, capAdvisor = askAdvisor, memorySearch = omSearch, watched = null, browser = measureIsolated } = {}) {
   const dir = path.join(HOME, "tasks");
   fs.mkdirSync(dir, { recursive: true });
   const tasks = new Map(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
@@ -3307,6 +3308,25 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       return { accepted: true };
     },
     // Avanzamento dichiarato dall'agente: percentuale fatta e minuti che mancano. Sposta la scadenza dell'incarico.
+    // Misura della pagina col browser del Mac (src/browserbridge). La porta è quella del task, decisa qui.
+    async browser({ taskId, path: page, measures, label, screenshot }) {
+      const task = tasks.get(taskId);
+      if (!task || task.status !== "running") throw new Error(`task ${taskId} is not running`);
+      const out = await browser({ path: page, measures, label, screenshot }, { port: task.port, container: task.box ? boxApi.boxName(task.team) : undefined });
+      const dir = path.join(task.worktree ?? task.root, ".yano", "browser");
+      for (const r of out.results ?? []) {
+        if (!r.png) continue;
+        // Nome fisso, preso dalle misure note: mai un percorso scelto dall'agente.
+        const file = path.join(dir, `${path.basename(r.measure)}.png`);
+        const data = Buffer.from(r.png, "base64");
+        delete r.png;
+        // Via un eventuale collegamento messo lì dall'agente: si scrive un file nuovo.
+        if (task.box) { await boxes.exec(task.team, ["rm", "-f", file]); await boxes.writeFile(task.team, file, data); }
+        else { fs.mkdirSync(dir, { recursive: true }); fs.rmSync(file, { force: true }); fs.writeFileSync(file, data); }
+        r.screenshot = file;
+      }
+      return out;
+    },
     async progress({ taskId, role, assignmentId, percent, remainingMin, note: text }) {
       const task = need(taskId);
       const a = task.assignments[role];
@@ -4217,6 +4237,20 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         (async () => {
           try { await ops.mcpUsage({ record: early.record, agent: id }); } catch (err) { log(`mcp metrica: ${err.message}`); }
           if (early.reqId) await client.send(T.reply(early.reqId, teamTopics(team)), { ok: true });
+        })().catch((err) => log(`error: ${err.stack}`));
+        return;
+      }
+      // Il browser sul Mac è lento e non cambia lo stato dei task: fuori dalla catena. Un team misura solo i suoi task.
+      if (early?.op === "browser") {
+        (async () => {
+          let reply;
+          try {
+            if (team && !owns(team, early.taskId)) throw new Error(`team ${team} cannot run browser on ${early.taskId}`);
+            reply = { ok: true, data: await ops.browser(early) };
+          } catch (err) {
+            reply = { ok: false, error: err.message };
+          }
+          if (early.reqId) await client.send(T.reply(early.reqId, team ? teamTopics(team) : "yano"), reply);
         })().catch((err) => log(`error: ${err.stack}`));
         return;
       }

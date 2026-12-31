@@ -32,6 +32,7 @@ const CASES = {
   help: { argv: ["mcp"], values: {}, positional: ["mcp"] },
   persist: { argv: ["on"], values: {}, positional: ["on"] },
   watch: { argv: [], values: {}, positional: [] },
+  browser: { argv: ["off"], values: {}, positional: ["off"] },
   studio: { argv: ["start", "--port", "3190", "--dev"], values: { "--port": "3190", "--dev": true }, positional: ["start"] },
   boot: { argv: [], values: {}, positional: [] },
   autostart: { argv: ["on"], values: {}, positional: ["on"] },

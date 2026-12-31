@@ -1342,6 +1342,24 @@ Variabili: `YANO_VISUAL_MODELS`, `YANO_VISUAL_MAX_CALLS` (16), `YANO_VISUAL_TIME
 
 I test usano un finto server del modello su `127.0.0.1:3300`: nessuna chiamata reale.
 
+## Browser delle prove sul Mac
+
+Un browser nel container pesa molto sulla memoria. Gli agenti dei container hanno quindi lo strumento `yano_browser`: chiedono una misura di una pagina della propria app (elementi troppo larghi, scorrimento orizzontale, errori in console, aree toccabili piccole, axe, rettangolo di un'etichetta e cosa c'è al suo centro, screenshot) e il motore la fa con un browser **sul Mac**, restituendo solo il risultato. Le foto finiscono in `.yano/browser/` del worktree.
+
+```
+yano browser status    # acceso? quale browser?
+yano browser off       # si torna al browser nel container (anche YANO_MAC_BROWSER=0)
+```
+
+L'app resta nel container e non pubblica porte: un solo `docker exec -i` porta le connessioni fino alla porta riservata del task (vale anche se l'app ascolta solo sul proprio localhost). Il browser è `chromium` di Homebrew, Chromium o Chrome (`YANO_BROWSER_PATH` per sceglierlo); se manca, è spento o non parte, l'agente riceve un avviso e usa `playwright-cli` nel container.
+
+**Cosa il browser sul Mac non può fare** (provato in `test/browserbridge.test.mjs` con una pagina ostile e il browser vero):
+
+- raggiungere servizi locali: la sua unica rete è un proxy di yano che ammette la porta del task e gli indirizzi pubblici sulle porte 80 e 443. Loopback (cassaforte 3200, gateway 7046, mqtt 1883, memoria), reti private, Tailscale `100.64.0.0/10`, IPv6 non globale e le reti del Mac sono rifiutati, anche dopo un redirect, con un nome DNS che punta in casa, con WebSocket, WebRTC o WebTransport. L'indirizzo si risolve e si controlla nel proxy, che poi si collega proprio a quello;
+- usare i tuoi dati: profilo nuovo e vuoto a ogni misura, ambiente ripulito, niente cookie, niente download, niente `file://`, nessuna porta di debug (comando via pipe), nessuna modalità stealth.
+
+**Limiti dichiarati.** La **QA visuale automatica** del motore gira ancora nel container (usa `playwright-cli`): il ponte serve le misure chieste dagli agenti. Niente login (profilo vuoto) né clic: per quelli resta il browser del container. Il browser non ha una sandbox di macOS attorno, oltre a quella di Chromium: aggiornalo.
+
 ## Test eseguiti dal motore
 
 La suite del progetto la esegue **il motore**, non gli agenti: prima di ogni incarico di controllo (review, QA, security, giudizio) garantisce il rapporto del commit corrente. Stesso commit = stesso rapporto, anche dopo un riavvio; la suite parte **una volta sola** con un limite di tempo (`YANO_TESTS_TIMEOUT_MS`, default 10 minuti), poi si riusa. Prima del merge il rapporto deve anche essere stato scritto dopo l'inizio del passo: un rapporto vecchio, con lo stesso millisecondo di inizio o di un altro commit viene invalidato nel diario e la suite riesegue. Se passa il merge prosegue; se fallisce, il primo test fallito e i segnali di ambiente tornano al backend. Prima della suite, se mancano moduli dichiarati, il motore esegue `npm ci --ignore-scripts` nella radice; in `broker/` controlla sempre anche `aedes`, `ssh2` e `mqtt`: gli script di installazione non eseguono codice del progetto fuori dalla sandbox.
@@ -1432,6 +1450,7 @@ eventi strutturati, mai trascrizioni, diff o file.
 
 | `yano whatsapp setup\|status\|consent\|optout\|send\|approve\|list\|cancel\|off` | invio WhatsApp per progetto: canale, coda, intervallo e tetto, consenso e opt-out, approvazione dal terminale |
 | `yano memory [status\|list\|search\|retry\|rm\|stats\|start]` | memoria degli agenti: salvati/in attesa/falliti, cosa ha scritto yano, ricerca, recupero e riscrittura, cancellazione a monte, misura, avvio |
+| `yano browser [status\|on\|off]` | browser sul Mac per le misure chieste dagli agenti nei container |
 | `yano shots <url>`, `yano demo <cartella>` | screenshot e app di prova |
 
 ### Tipi di sviluppo: veloce, medio, approfondito

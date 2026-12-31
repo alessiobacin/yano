@@ -247,7 +247,7 @@ export default async function (pi: ExtensionAPI) {
   const text = (v: unknown) => ({ content: [{ type: "text" as const, text: clip(typeof v === "string" ? v : JSON.stringify(v, null, 2)) }], details: {} });
   const call = async (msg: object) => {
     // Una consegna fa girare le prove prima della risposta: con 3 minuti l'agente andava in timeout e ritentava a vuoto.
-    const r: any = await request(client, msg, ["create", "submit"].includes((msg as any).op) ? 900_000 : 180_000);
+    const r: any = await request(client, msg, ["create", "submit"].includes((msg as any).op) ? 900_000 : (msg as any).op === "browser" ? 600_000 : 180_000);
     if (!r.ok) throw new Error(r.error);
     return r.data;
   };
@@ -830,6 +830,21 @@ export default async function (pi: ExtensionAPI) {
       if (!current) return text("Nessun incarico aperto.");
       const r = await consult(current.id, "richiesta dell'agente", p.question);
       return text(r.advice ?? `Consulenza non disponibile: ${r.why}. Prosegui da solo.`);
+    },
+  });
+  // Solo nei container: le misure le fa il browser del Mac, così qui non serve aprirne uno.
+  if (process.env.YANO_TEAM_TOKEN) pi.registerTool({
+    name: "yano_browser",
+    label: "yano browser",
+    description: "Misura una pagina della TUA app (avviata sulla porta riservata del task) con un browser sul Mac: elementi troppo larghi, scorrimento orizzontale, errori in console, aree toccabili piccole, violazioni axe, rettangolo e hit-test di un'etichetta, screenshot (file da leggere con read). Profilo vuoto a ogni misura: niente login. Per cliccare e compilare usa playwright-cli; se risponde fallback, usa playwright-cli anche per misurare.",
+    parameters: Type.Object({
+      path: Type.String({ description: "percorso nella tua app, es. /login" }),
+      measures: Type.Optional(Type.Array(Type.String({ description: "desktop-1280x800 (default), desktop-1440x900, desktop-1920x1080, phone-360x740, phone-390x844, phone-430x932, phone-844x390, tablet-820x1180, tablet-1180x820" }))),
+      label: Type.Optional(Type.String({ description: "testo o etichetta di un elemento: rettangolo e cosa c'è al suo centro" })),
+      screenshot: Type.Optional(Type.Boolean({ description: "default true" })),
+    }),
+    async execute(_id: string, p: any) {
+      return text(await call({ op: "browser", taskId, path: p.path, measures: p.measures, label: p.label, screenshot: p.screenshot }));
     },
   });
   pi.registerTool({

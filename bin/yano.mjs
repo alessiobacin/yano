@@ -2139,6 +2139,14 @@ try {
     // Un controllo riuscito fa ripartire subito i task in pausa per una credenziale, senza aspettare il timer.
     if (process.exitCode === 0 && enginePid()) await engine({ op: "recheck" }, { print: false }).catch(() => {});
   }
+  else if (cmd === "browser") {
+    const bridge = await import("../src/browserbridge/index.mjs");
+    if (a === "on" || a === "off") bridge.setEnabled(a === "on");
+    else if (a && a !== "status") throw new Error("usage: yano browser status|on|off");
+    const s = bridge.status();
+    console.log(`Mac browser for agent measurements: ${!s.enabled ? "off" : s.browser ? "on" : "on, but no browser found (agents use the one in the container)"}`);
+    if (s.browser) console.log(`browser: ${s.browser}`);
+  }
   else if (cmd === "setup") await setup(a);
   else if (cmd === "log") logCommand(a, b);
   else if (cmd === "tasklog") await tasklogCommand(...args);

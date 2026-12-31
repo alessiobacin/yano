@@ -21,6 +21,8 @@ export const COMMANDS = [
   c("build", "Engine", "Builds or refreshes the Docker container of the teams.", [["yano build [team]", "build team containers"]], ["yano build dev"]),
   c("gc", "Engine", "Removes the worktrees of cancelled or finished tasks. Without --apply it only shows what it would remove; branches are kept.", [["yano gc [--apply] [--keep-hours N]", "clean old worktrees"]], ["yano gc", "yano gc --apply --keep-hours 24"]),
 
+  c("browser", "Engine", "The browser on this computer that measures app pages for agents in containers, so they need not run one. Empty profile; it reaches only the task's app and the public internet.", [["yano browser status|on|off", "state, switch on or off"]], ["yano browser status", "yano browser off"]),
+
   c("studio", "Interface", "Yano Studio, the web interface, as a background service on 127.0.0.1:3100. It is rebuilt when its sources change.", [["yano studio start|stop|restart|status [--port N] [--dev]", "run the web interface"]], ["yano studio start", "yano studio stop"]),
   c("live", "Interface", "Live feed used by Yano Studio: one JSON line when tasks change and when the screen of a watched agent changes (send {\"watch\":[\"t12\"]} on stdin).", [["yano live [--once]", "live feed (--once: task list and exit)"]], ["yano live --once"]),
   c("page", "Interface", "The small read-only status page and its access keys.", [["yano page", "status page: on/off, address, keys"], ["yano page key add <name> | yano page key rm <name>", "create or revoke a key"], ["yano page serve [--port N] [--host 127.0.0.1]", "run it in the foreground"]], ["yano page key add phone"]),

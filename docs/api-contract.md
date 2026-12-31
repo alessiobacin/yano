@@ -13625,3 +13625,16 @@ Questi rossi NON sono di t205: vanno ai task counts/EN/corso separati (followup 
 non si allarga t205. Commit dei 4 file nel worktree non eseguibile dall'agente (bare in
 `/work/repos/d0fc8d92b3d7.git` di proprietà `node`, lock negato): commit/merge li fa yano sui file
 elencati in consegna.
+
+## Browser sul Mac (q82)
+
+Op del motore `browser` (MQTT, fuori dalla catena dei task): `{ op: "browser", taskId, path, measures?, label?, screenshot? }`. Un team la può chiedere solo per i propri task; il task deve essere `running`.
+
+- `path`: percorso dell'app, comincia con `/` (mai un indirizzo). La porta è `task.port`, decisa dal motore.
+- `measures`: id di `src/visual/measures.mjs` (default `desktop-1280x800`); `label`: al massimo 200 caratteri; `screenshot`: default `true`.
+
+Risposta: `{ results: [{ measure, url, overflow, scrollWidth, hscroll, smallTargets, consoleErrors, axe, label, screenshot? }], blocked: ["host:porta rifiutati"] }`. `label` è `{ present, selector?, rect?, hit? }`: `hit` è il selettore di ciò che sta al centro. `screenshot` è il percorso del PNG in `.yano/browser/`. Nessun testo della pagina viaggia nella risposta, salvo selettori (tag, id, classi).
+
+Ponte spento o senza browser: `{ fallback: true, warning }`.
+
+Rete del browser: solo il proxy di `src/browserbridge/proxy.mjs` (con password casuale). Ammessi `127.0.0.1`/`localhost`/`::1` sulla porta del task (portati all'app, nel container tramite `docker exec -i`) e indirizzi pubblici su 80/443; tutto il resto risponde 403.

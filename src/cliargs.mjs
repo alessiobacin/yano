@@ -425,5 +425,6 @@ export const SPECS = {
   help: { flags: {} },
   persist: { flags: {} },
   watch: { flags: {} },
+  browser: { flags: {} },
   studio: { flags: { "--port": true, "--dev": false } },
 };
