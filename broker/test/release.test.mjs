@@ -77,7 +77,7 @@ function harness({
       if (command.includes('crontab -l -u')) return { code: 0, stdout: crontab, stderr: '' };
       if (command.includes('ls /etc/cron.d')) return { code: 0, stdout: Object.keys(cron).join('\n'), stderr: '' };
       // Il deploy di production la mette in linea: da lì l'URL risponde (finto server).
-      if (/systemctl restart yano-sito\.service/.test(command)) deployed = true;
+      if (/yano-deploy-ctl restart yano-sito\.service/.test(command)) deployed = true;
       return { code: 0, stdout: '', stderr: '' };
     },
   };
@@ -240,7 +240,7 @@ test('criterio 15: il backup viene prima del deploy; backup fallito → 502 e ni
   const out = await runPromote({ ...h, name: 'sito', commit: staged.commit, digest: staged.digest, taskId: 't42' });
   assert.equal(out.backup.includes('sito-def5678'), true);
   const dumpAt = h.events.findLastIndex((e) => e.kind === 'dump');
-  const deployAt = h.events.findIndex((e) => e.kind === 'ssh' && e.command.includes('systemctl restart yano-sito'));
+  const deployAt = h.events.findIndex((e) => e.kind === 'ssh' && e.command.includes('restart yano-sito'));
   assert.ok(dumpAt >= 0 && deployAt > dumpAt, 'backup prima del deploy');
   const state = readState(h.controlDir, 'sito');
   assert.equal(state.environments.production.backupKind, 'adopted');
@@ -256,7 +256,7 @@ test('criterio 15: il backup viene prima del deploy; backup fallito → 502 e ni
   const staged2 = await runStaging({ ...failing, name: 'sito', commit: 'def5678' });
   recordDecision({ controlDir: failing.controlDir, app: 'sito', commit: staged2.commit, digest: staged2.digest, ok: true, ...APPROVAL });
   await assert.rejects(runPromote({ ...failing, name: 'sito', commit: staged2.commit, digest: staged2.digest }), (e) => e.code === 'BACKUP_FAILED');
-  assert.ok(!failing.events.some((e) => e.kind === 'ssh' && e.command.includes('systemctl restart yano-sito')));
+  assert.ok(!failing.events.some((e) => e.kind === 'ssh' && e.command.includes('restart yano-sito')));
 });
 
 test('criterio 14: rollback initial rimuove il record, adopted torna fuori yano', async () => {
@@ -268,7 +268,7 @@ test('criterio 14: rollback initial rimuove il record, adopted torna fuori yano'
   const back = await runRollback({ ...green, name: 'sito', remote: green.remote, db: green.db });
   assert.equal(back.from, promoted.backup);
   // L'unità fermata è quella dell'app: mai un nome fisso (review t67).
-  const stopped = green.events.filter((e) => e.kind === 'ssh' && e.command.includes('systemctl stop'));
+  const stopped = green.events.filter((e) => e.kind === 'ssh' && e.command.includes(' stop yano-'));
   assert.ok(stopped.some((e) => e.command.includes('yano-sito.service')), 'ferma yano-sito.service');
   assert.ok(!stopped.some((e) => e.command.includes('yano-production')), 'nessuna unità inventata');
   assert.equal(readState(green.controlDir, 'sito').environments.production, undefined, 'greenfield davvero');

@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { dirname, join } from 'node:path';
 import { YError } from '../errors.mjs';
 import { liveNow } from '../../../src/apps.mjs';
+import { CTL_PATH } from './deploy.mjs';
 
 const MAX_HISTORY = 200;
 
@@ -535,7 +536,7 @@ export async function runStaging({ controlDir, app, name, commit, taskId, remote
     }
     const server = app.staging.server;
     // 2. staging spento e inaccessibile prima di toccare i dati.
-    await remote.run(server, 'sudo -n systemctl stop yano-staging.service');
+    await remote.run(server, `sudo -n ${CTL_PATH} stop yano-staging.service`);
     // 3. deploy del candidato: staging deve essere esattamente al commit richiesto, altrimenti
     //    l'approvazione certificherebbe una stringa e non il codice.
     // shortcut: la directory dell'app è /var/www/<app>, non un percorso dichiarato in apps.json.
@@ -550,7 +551,7 @@ export async function runStaging({ controlDir, app, name, commit, taskId, remote
     if (head.code !== 0 || !(at === commit || at.startsWith(commit))) {
       throw new YError('VERSION_UNKNOWN', `staging non è al commit ${commit}`);
     }
-    await remote.run(server, 'sudo -n systemctl start yano-staging.service');
+    await remote.run(server, `sudo -n ${CTL_PATH} start yano-staging.service`);
     // 4. protezioni applicate e verificate.
     const proven = await protections({ remote, db, httpGet, dbTarget, app: { ...app, nameHint: name } });
     const dataMode = liveNow(app, state) ? 'anonymized' : 'fake';
@@ -579,7 +580,7 @@ export async function runStaging({ controlDir, app, name, commit, taskId, remote
       }
     } else {
       // Greenfield: nessun dato reale da copiare, si usa il seed. Nessun comando di copia.
-      await remote.run(server, 'sudo -n systemctl restart yano-staging.service');
+      await remote.run(server, `sudo -n ${CTL_PATH} restart yano-staging.service`);
     }
     const digest = digestOf(commit, taskId);
     state.environments.staging = { commit, digest, at: new Date().toISOString(), taskId, healthy: true, dataMode, protections: proven };
@@ -618,7 +619,7 @@ export async function runPromote({ controlDir, app, name, commit, digest, taskId
     history(state, `backup ${backup} (${backupKind}) prima del deploy`);
     writeState(controlDir, state);
     // deploy + health: la produzione si tocca solo ora.
-    await remote.run(app.production.server, `sudo -n systemctl restart yano-${name}.service`);
+    await remote.run(app.production.server, `sudo -n ${CTL_PATH} restart yano-${name}.service`);
     const health = await httpGet(app.production.url).catch(() => null);
     // Un 404 è un deploy rotto, non una production sana: gli utenti paganti non devono vederlo.
     if (!health || health.status >= 400) {
@@ -644,12 +645,12 @@ export async function runRollback({ controlDir, app, name, to, remote, db }) {
     if (!backup) throw new YError('NO_BACKUP', 'nessun backup da ripristinare');
     try {
       await db.restore(app.database.productionSecret, readFileSync(backupFile(controlDir, name, backup.id), 'utf8'));
-      if (backup.kind !== 'initial') await remote.run(app.production.server, `sudo -n systemctl restart yano-${name}.service`);
+      if (backup.kind !== 'initial') await remote.run(app.production.server, `sudo -n ${CTL_PATH} restart yano-${name}.service`);
     } catch {
       throw new YError('ROLLBACK_FAILED', 'ripristino del database non riuscito');
     }
     // L'unità è quella dell'app: un nome fisso fermerebbe un servizio che non esiste (o quello sbagliato).
-    await remote.run(app.production.server, `sudo -n systemctl stop yano-${name}.service`).catch(() => ({}));
+    await remote.run(app.production.server, `sudo -n ${CTL_PATH} stop yano-${name}.service`).catch(() => ({}));
     if (backup.kind === 'initial') {
       delete state.environments.production; // torna greenfield: liveNow ridiventa falso
     } else if (backup.kind === 'adopted') {

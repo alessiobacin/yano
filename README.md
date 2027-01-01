@@ -250,10 +250,11 @@ quello che c'era vivono in una cartella `mktemp -d` (0700) creata da root per **
 nessun nome fisso in `/tmp`, e se la copia di sicurezza non riesce ci si ferma prima di scrivere. In
 caso di guasto si ripristina **solo** una copia fatta in quella stessa esecuzione e che passa
 `visudo -cf`; alla fine la cartella viene rimossa, quindi non resta niente. Il sudo concesso è un elenco
-**chiuso**: `systemctl start|stop|restart|reload|status` e `journalctl -u` solo per unità
-`yano-*.service`. Niente `ALL`, niente shell, editor, `cp`/`mv`/`rm`, `chmod`/`chown`, nessun argomento
-libero: aggiungere un comando è una modifica al codice. `sshd_config`, `root` e gli altri utenti non
-vengono mai toccati.
+**chiuso**: un solo comando, `/usr/local/sbin/yano-deploy-ctl` (script di root `0755 root:root`),
+che accetta `start|stop|restart|reload|status|log` e il nome di un'unità `yano-<nome>.service`, poi
+chiama `systemctl` o `journalctl -u`. Niente wildcard negli argomenti (visudo le rifiuta), niente `ALL`,
+niente shell, editor, `cp`/`mv`/`rm`, `chmod`/`chown`, nessun argomento libero: aggiungere un comando è
+una modifica al codice. `sshd_config`, `root` e gli altri utenti non vengono mai toccati.
 - Il gruppo **docker equivale a root**: spento per default, si attiva solo con la scelta esplicita
   dell'utente dopo l'avviso, e vale come differenza da confermare.
 - Un utente `deploy` che esiste **senza il marker** `~deploy/.yano-deploy` è `unmanaged`: yano mostra

@@ -10,15 +10,35 @@ import { YError } from '../errors.mjs';
 
 const { utils } = ssh2;
 
+/**
+ * Wrapper di root: unico comando in sudoers. Valida verbo e nome dell'unità prima di chiamare
+ * systemctl/journalctl, così sudoers non ha wildcard negli argomenti (visudo le rifiuta).
+ */
+export const CTL_PATH = '/usr/local/sbin/yano-deploy-ctl';
+export const CTL_SCRIPT = `#!/bin/sh
+set -eu
+verb=\${1:-}
+unit=\${2:-}
+case "$verb" in
+  start|stop|restart|reload|status|log) ;;
+  *) echo "yano-deploy-ctl: verbo non ammesso" >&2; exit 1 ;;
+esac
+# solo unità yano-<nome>.service, senza percorsi né altri argomenti
+case "$unit" in
+  *[!A-Za-z0-9._-]*) echo "yano-deploy-ctl: unità non ammessa" >&2; exit 1 ;;
+  yano-[A-Za-z0-9]*.service) ;;
+  *) echo "yano-deploy-ctl: unità non ammessa" >&2; exit 1 ;;
+esac
+[ "$#" -eq 2 ] || { echo "yano-deploy-ctl: troppi argomenti" >&2; exit 1; }
+# --no-pager: da root un pager (less) aprirebbe una shell
+if [ "$verb" = log ]; then
+  exec /usr/bin/journalctl --no-pager -u "$unit"
+fi
+exec /usr/bin/systemctl --no-pager "$verb" "$unit"
+`;
+
 /** L'elenco chiuso dei comandi che deploy può eseguire come root. Aggiungerne uno è una modifica al codice. */
-export const SUDO_COMMANDS = [
-  '/usr/bin/systemctl start yano-*.service',
-  '/usr/bin/systemctl stop yano-*.service',
-  '/usr/bin/systemctl restart yano-*.service',
-  '/usr/bin/systemctl reload yano-*.service',
-  '/usr/bin/systemctl status yano-*.service',
-  '/usr/bin/journalctl -u yano-*.service',
-];
+export const SUDO_COMMANDS = [CTL_PATH];
 
 // Comandi che non devono MAI comparire in un sudoers generato: root libero, shell, editor, copie.
 const FORBIDDEN = /(^|[\s:,/])(ALL|sh|bash|dash|zsh|vi|vim|nano|ed|sed|tee|cp|mv|rm|chmod|chown|dd|env|su|sudo|python3?|perl|awk)([\s,]*$|[\s,])/;
@@ -84,7 +104,8 @@ export function renderSudoers(profile = PROFILE) {
   // gestione completa, scelta dall'utente per questo server: root su tutto
   if (profile.full) return [...lines, `${profile.user} ALL = (ALL:ALL) NOPASSWD: ALL`, ''].join('\n');
   for (const command of profile.sudo ?? SUDO_COMMANDS) {
-    if (FORBIDDEN.test(command) || command.includes('ALL')) throw new YError('BAD_REQUEST', `comando non ammesso nel sudoers: ${command}`);
+    const args = command.trim().split(/\s+/).slice(1).join(' ');
+    if (FORBIDDEN.test(command) || command.includes('ALL') || /[*?[\]]/.test(args)) throw new YError('BAD_REQUEST', `comando non ammesso nel sudoers: ${command}`);
     // il primo ALL è il campo "host" che la sintassi di sudoers richiede: senza, visudo rifiuta il file
     lines.push(`${profile.user} ALL = (root) NOPASSWD: ${command}`);
   }
@@ -129,6 +150,7 @@ export async function observeDeploy(run, profile = {}) {
   const keys = id.ok ? await read(root, `cat ${shellQuote(`${hh}/.ssh/authorized_keys`)}`) : { ok: false, out: '' };
   const sudo = await read(root, `cat ${shellQuote(SUDOERS_PATH)}`);
   const valid = sudo.ok ? (await read(root, `visudo -cf ${shellQuote(SUDOERS_PATH)}`)).ok : null;
+  const ctl = await read(root, `cat ${CTL_PATH}`);
   return {
     user: {
       name: p.user,
@@ -144,6 +166,7 @@ export async function observeDeploy(run, profile = {}) {
     authorizedKeys: keys.ok ? keys.out : '',
     sudoers: { exists: sudo.ok, content: sudo.ok ? sudo.out : '', valid },
     docker: groups.includes('docker'),
+    ctl: ctl.ok ? ctl.out : '',
   };
 }
 
@@ -217,11 +240,14 @@ export function planDeploy(observed, profile = {}) {
   }
 
   const wanted = renderSudoers(p);
-  if (!o.sudoers.exists || o.sudoers.content !== wanted || o.sudoers.valid === false) {
-    differs.push(o.sudoers.exists ? `sudoers of ${p.user} differs from the expected one` : `sudoers of ${p.user} missing`);
+  const sudoersWrong = !o.sudoers.exists || o.sudoers.content !== wanted || o.sudoers.valid === false;
+  const ctlWrong = o.ctl !== CTL_SCRIPT;
+  if (sudoersWrong || ctlWrong) {
+    if (sudoersWrong) differs.push(o.sudoers.exists ? `sudoers of ${p.user} differs from the expected one` : `sudoers of ${p.user} missing`);
+    if (ctlWrong) differs.push(o.ctl ? `${CTL_PATH} differs from the expected one` : `${CTL_PATH} missing`);
     actions.push({
       id: 'sudoers',
-      describe: `install ${SUDOERS_PATH} (${p.full ? 'FULL administration: any command as root, without password' : `${(p.sudo ?? SUDO_COMMANDS).length} commands`}, 0440 root:root) after visudo -cf`,
+      describe: `install ${CTL_PATH} and ${SUDOERS_PATH} (${p.full ? 'FULL administration: any command as root, without password' : `${(p.sudo ?? SUDO_COMMANDS).length} commands`}, 0440 root:root) after visudo -cf`,
       // cartella tutta nostra, creata da root con modo 0700 a ogni esecuzione: nessun nome fisso
       // in /tmp, quindi nessun file preesistente da riusare o da farsi piantare da un altro utente.
       workdir: 'mktemp -d /tmp/yano-deploy.XXXXXXXX',
@@ -231,6 +257,8 @@ export function planDeploy(observed, profile = {}) {
         { command: `sh -c 'if [ -e ${SUDOERS_PATH} ]; then cp -p ${SUDOERS_PATH} {{workdir}}/sudoers.bak; fi'` },
         { command: 'tee {{workdir}}/sudoers.new > /dev/null', stdin: wanted },
         { command: 'visudo -cf {{workdir}}/sudoers.new' },
+        { command: 'tee {{workdir}}/yano-deploy-ctl > /dev/null', stdin: CTL_SCRIPT },
+        { command: `install -m 0755 -o root -g root {{workdir}}/yano-deploy-ctl ${CTL_PATH}` },
         { command: `install -m 0440 -o root -g root {{workdir}}/sudoers.new ${SUDOERS_PATH}` },
         // sentinella: da qui in poi è stato installato qualcosa in questa esecuzione
         { command: 'touch {{workdir}}/installed' },
@@ -303,7 +331,7 @@ if [ -n "$home" ] && [ -f "$keys" ]; then
   left=$(grep -vF -- ${shellQuote(blob)} "$keys") || [ $? -eq 1 ]
   printf '%s\\n' "$left" > "$keys"
 fi
-${sudoers ? `rm -f ${shellQuote(sudoersPath)}\n` : ''}`;
+${sudoers ? `rm -f ${shellQuote(sudoersPath)} ${CTL_PATH}\n` : ''}`;
 }
 
 export async function applyDeploy(run, actions) {

@@ -10,7 +10,7 @@ import { startBroker } from '../lib/broker/server.mjs';
 import { addHostToken, addAgentToken, savePolicy } from '../lib/broker/policy.mjs';
 import { startFakeSsh } from './helpers/fakessh.mjs';
 import { createHost } from './helpers/fakehost.mjs';
-import { PROFILE, generateDeployKey, renderSudoers } from '../lib/broker/deploy.mjs';
+import { PROFILE, generateDeployKey, renderSudoers, CTL_PATH, CTL_SCRIPT } from '../lib/broker/deploy.mjs';
 
 const PASS = 'passphrase-di-prova';
 const ADMIN_PW = 'Admin-Pw-321';
@@ -26,6 +26,7 @@ async function scenario({ host: hostState = {}, sudo = { mode: 'password', passw
     fake.state.users.deploy = { uid: 1001, gid: 1001, home: '/home/deploy', shell: '/bin/bash', locked: true, groups: ['deploy'] };
     fake.write('/home/deploy/.ssh/authorized_keys', `${key.publicKey}\n`, 'deploy', '0600');
     fake.write('/etc/sudoers.d/yano-deploy', renderSudoers({ ...PROFILE, full: management === 'full' }), 'root', '0440');
+    fake.write(CTL_PATH, CTL_SCRIPT, 'root', '0755');
     Object.assign(fake.state.appDir, { exists: true, owner: hostState.appDirOwner ?? 'deploy', group: hostState.appDirOwner ?? 'deploy', mode: '755' });
   }
   const home = mkdtempSync(join(tmpdir(), 'ysecret-check-'));

@@ -1,7 +1,7 @@
 // Un host Linux finto, abbastanza per l'osservazione e il piano di deploy: nessun valore reale.
 // La shell dei comandi si legge come uno script; quello che non conosce risponde 127.
 
-const SUDO_LINE = /^\w+ ALL = (\(root\) NOPASSWD: \/\S+|\(ALL:ALL\) NOPASSWD: ALL$)/;
+const SUDO_LINE = /^\w+ ALL = \(root\) NOPASSWD: (\/\S+)(?: (.*))?$/;
 
 export function createHost({
   admin = 'ubuntu', adminPassword = 'admin-pw', sudoPassword = 'sudo-pw', nopasswd = false,
@@ -45,7 +45,12 @@ export function createHost({
   const sudoersValid = (content) => {
     if (state.visudoBroken) return false;
     const lines = String(content).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-    return lines.length > 0 && lines.every((l) => SUDO_LINE.test(l));
+    return lines.length > 0 && lines.every((l) => {
+      if (/^\w+ ALL = \(ALL:ALL\) NOPASSWD: ALL$/.test(l)) return true;
+      const m = SUDO_LINE.exec(l);
+      // come visudo: niente wildcard negli argomenti dei comandi
+      return !!m && !(m[2] && /[*?[\]]/.test(m[2]));
+    });
   };
 
   // Come su un host vero: senza root questi comandi falliscono. Un finto server permissivo
@@ -176,11 +181,11 @@ export function createHost({
       state.writes.push(command);
       return out('');
     }
-    if ((m = /^install -m 0440 -o root -g root (\S+) (\S+)$/.exec(command))) {
-      const from = read(m[1]);
+    if ((m = /^install -m (0440|0755) -o (\w+) -g (\w+) (\S+) (\S+)$/.exec(command))) {
+      const from = read(m[4]);
       if (!from) return out('', 1);
-      if (!sudoersValid(from.content)) return out('', 1);
-      write(m[2], from.content, 'root', '0440');
+      if (m[5].startsWith('/etc/sudoers.d/') && !sudoersValid(from.content)) return out('', 1);
+      write(m[5], from.content, m[2], m[1]);
       state.writes.push(command);
       return out('');
     }

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { startFakeSsh } from '../broker/test/helpers/fakessh.mjs';
 import { createHost } from '../broker/test/helpers/fakehost.mjs';
-import { PROFILE, generateDeployKey, renderSudoers } from '../broker/lib/broker/deploy.mjs';
+import { CTL_PATH, CTL_SCRIPT, PROFILE, generateDeployKey, renderSudoers } from '../broker/lib/broker/deploy.mjs';
 
 let PORT;
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'yano-server-cli-'));
@@ -32,6 +32,7 @@ async function host({ deploy = false, marker = null, ...patch } = {}) {
     fake.state.users.deploy = { uid: 1001, gid: 1001, home: '/home/deploy', shell: '/bin/bash', locked: true, groups: ['deploy'] };
     fake.write('/home/deploy/.ssh/authorized_keys', `${ADMIN_KEY.publicKey}\n`, 'deploy', '0600');
     fake.write('/etc/sudoers.d/yano-deploy', renderSudoers(PROFILE), 'root', '0440');
+    fake.write(CTL_PATH, CTL_SCRIPT, 'root', '0755');
     Object.assign(fake.state.appDir, { exists: true, owner: 'deploy', group: 'deploy', mode: '755' });
   }
   trustHost(sshd.knownHostsLine());

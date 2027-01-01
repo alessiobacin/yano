@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import ssh2 from 'ssh2';
 import {
-  PROFILE, SUDO_COMMANDS, applyDeploy, generateDeployKey, observeDeploy, planDeploy, renderSudoers,
+  CTL_PATH, CTL_SCRIPT, PROFILE, SUDO_COMMANDS, applyDeploy, generateDeployKey, observeDeploy, planDeploy, renderSudoers,
 } from '../lib/broker/deploy.mjs';
 import { createHost } from './helpers/fakehost.mjs';
 
@@ -20,6 +21,7 @@ const observed = (patch = {}) => ({
   appDir: { path: '/var/www', exists: true, owner: 'deploy', group: 'deploy', mode: '755' },
   authorizedKeys: `${KEY}\n`,
   sudoers: { exists: true, content: renderSudoers(profile), valid: true },
+  ctl: CTL_SCRIPT,
   docker: false,
   ...patch,
 });
@@ -104,11 +106,39 @@ test('sudoers: nessun ALL, nessuna shell o editor, un comando per riga', () => {
   const lines = text.trim().split('\n');
   assert.equal(lines[0], '# gestito da yano: non modificare a mano');
   assert.equal(lines.length, SUDO_COMMANDS.length + 1);
-  assert.ok(text.includes('restart yano-*.service'));
+  assert.deepEqual(SUDO_COMMANDS, [CTL_PATH]);
+  assert.ok(!text.includes('*'), 'nessuna wildcard nel sudoers');
+});
+
+test('sudoers: visudo rifiuta wildcard negli argomenti, il file generato passa', () => {
+  const host = createHost({});
+  const old = 'deploy ALL = (root) NOPASSWD: /usr/bin/systemctl restart yano-*.service\n';
+  host.write('/tmp/sudoers.new', old, 'root', '0600');
+  assert.equal(host.exec('visudo -cf /tmp/sudoers.new', {}, { user: 'root' }, true).code, 1);
+  host.write('/tmp/sudoers.new', renderSudoers(profile), 'root', '0600');
+  assert.equal(host.exec('visudo -cf /tmp/sudoers.new', {}, { user: 'root' }, true).code, 0);
+});
+
+test('wrapper: verbo e unità validati prima di systemctl/journalctl', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yano-ctl-'));
+  for (const bin of ['systemctl', 'journalctl']) {
+    fs.writeFileSync(path.join(dir, bin), `#!/bin/sh\necho ${bin} "$@"\n`, { mode: 0o755 });
+  }
+  const script = path.join(dir, 'ctl');
+  // sul container i binari veri non ci sono: si puntano ai finti, la logica resta quella del file
+  fs.writeFileSync(script, CTL_SCRIPT.replace(/\/usr\/bin\//g, `${dir}/`), { mode: 0o755 });
+  const run = (...args) => spawnSync('/bin/sh', [script, ...args], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}` } });
+  assert.equal(run('restart', 'yano-sito.service').stdout.trim(), 'systemctl --no-pager restart yano-sito.service');
+  assert.equal(run('log', 'yano-sito.service').stdout.trim(), 'journalctl --no-pager -u yano-sito.service');
+  for (const args of [['rm', 'yano-sito.service'], ['restart', 'yano-sito.service;id'], ['restart', 'yano-'], ['restart', 'yano-sito.timer'], ['restart', '-sito'], ['restart', 'ssh.service'], ['restart', 'yano-sito.service', 'ssh.service'], ['restart', 'yano-a/../x.service']]) {
+    const r = run(...args);
+    assert.notEqual(r.status, 0, args.join(' '));
+    assert.equal(r.stdout, '');
+  }
 });
 
 test('sudoers: un comando vietato viene rifiutato prima di scrivere', () => {
-  for (const command of ['ALL', '/bin/bash', '/usr/bin/tee /etc/passwd', 'sudo -i', '/usr/bin/vi /etc/sudoers']) {
+  for (const command of ['ALL', '/bin/bash', '/usr/bin/tee /etc/passwd', 'sudo -i', '/usr/bin/vi /etc/sudoers', '/usr/bin/systemctl restart yano-*.service']) {
     assert.throws(() => renderSudoers({ ...profile, sudo: [command] }), /non ammesso/);
   }
 });
@@ -209,6 +239,10 @@ test('applyDeploy: esito positivo -> sudoers atteso 0440 root:root e niente resi
   assert.equal(live.content, renderSudoers(profile));
   assert.equal(live.owner, 'root');
   assert.equal(live.mode, '0440');
+  const ctl = host.read(CTL_PATH);
+  assert.equal(ctl.content, CTL_SCRIPT);
+  assert.equal(ctl.owner, 'root');
+  assert.equal(ctl.mode, '0755');
   assert.deepEqual([...host.state.files.keys()].filter((k) => k.startsWith('/tmp/yano-deploy.')), [], 'niente resta dopo');
 });
 
@@ -267,6 +301,7 @@ test('osservazione: usa solo comandi di lettura', async () => {
     '^(sudo )?cat .*authorized_keys$': `${KEY}\n`,
     '^stat -c': 'deploy deploy 755\n',
     '^(sudo )?cat /etc/sudoers.d/yano-deploy$': renderSudoers(profile),
+    '^(sudo )?cat /usr/local/sbin/yano-deploy-ctl$': CTL_SCRIPT,
     '^(sudo )?cat .*[.]yano-deploy$': '{"managedBy":"yano","user":"deploy"}\n',
     '^(sudo )?visudo -cf': '',
   });
@@ -324,5 +359,17 @@ test('chiave di deploy: 50 generazioni di fila si leggono sempre, senza getPubli
     assert.equal(utils.parseKey(privateKey).type, 'ssh-ed25519');
     assert.equal(utils.parseKey(publicKey).type, 'ssh-ed25519');
     assert.match(publicKey, /^ssh-ed25519 [A-Za-z0-9+/=]+ yano-deploy$/);
+  }
+});
+
+test('piano: sudoers giusto ma wrapper mancante o cambiato -> si rimette', async () => {
+  const host = createHost({});
+  host.write('/etc/sudoers.d/yano-deploy', renderSudoers(profile), 'root', '0440');
+  for (const content of [null, '#!/bin/sh\nexec /bin/sh\n']) {
+    if (content) host.write(CTL_PATH, content, 'root', '0755');
+    const plan = planDeploy(await observeDeploy(hostRun(host, []), profile), profile);
+    assert.ok(plan.actions.some((a) => a.id === 'sudoers'), String(content));
+    assert.ok(plan.differs.some((d) => d.includes(CTL_PATH)));
+    assert.ok(!plan.differs.some((d) => d.startsWith('sudoers of')));
   }
 });

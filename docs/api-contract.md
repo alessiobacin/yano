@@ -2643,7 +2643,7 @@ Risposta `200` (ssh):
   "ssh": "ok",
   "sudo": "password",
   "deploy": { "state": "ready", "user": "deploy", "appDir": "/var/www", "docker": false,
-              "sudo": ["/usr/bin/systemctl restart yano-*.service", "…"] },
+              "sudo": ["/usr/local/sbin/yano-deploy-ctl"] },
   "reason": null,
   "checkedAt": "2026-11-29T09:00:00.000Z" }
 ```
@@ -2853,7 +2853,7 @@ non deve diventare "nessuna credenziale richiesta".
 | chiave | ed25519 generata dal broker con `ssh-keygen -q -t ed25519 -N '' -C yano-deploy` quando c'è; se `ssh-keygen` manca si usa la generazione di `ssh2`, con la chiave **riletta e verificata** (`parseKey(...).type`). Mai `getPublicSSH`. Privata nella cassaforte (`deploy.privateKey`), pubblica in `~deploy/.ssh/authorized_keys` (dir `0700`, file `0600`, proprietario `deploy`), **aggiunta** se manca, mai riscritta |
 | directory app | `appDir` (default `/var/www`), **almeno due livelli** (né `/` né `/var`, `/etc`, `/home`), proprietario `deploy:deploy`, modo `0755`; nessun altro percorso viene toccato |
 | sudo | `/etc/sudoers.d/yano-deploy` (`0440`, `root:root`), prima riga `# gestito da yano: non modificare a mano`, poi **una riga per comando** dell'elenco in codice. Validato con `visudo -cf <file temporaneo>` **prima** di installarlo e con `visudo -c` dopo; se `visudo -cf` fallisce non si installa nulla. **Nomi fissi nel temporaneo mai**: ogni esecuzione crea una cartella sua con `mktemp -d /tmp/yano-deploy.XXXXXXXX` (modo `0700`, `root`) e ci mette dentro `sudoers.new` (il file nuovo), `sudoers.bak` (la copia di quello che c'è) e `installed` (sentinella). Nessun file preesistente viene letto, riusato o ripristinato: il percorso viene dall'stdout di `mktemp` di **questa** esecuzione e deve essere un percorso assoluto semplice, altrimenti `DEPLOY_FAILED` senza toccare niente. La copia di quello che c'è è il **primo** passo (prima del temporaneo e del `visudo -cf`) e se la copia fallisce l'azione si ferma: niente `|| true`, nessun passo successivo. Il ripristino (`onFail`) gira **solo** se l'install è avvenuto (sentinella `installed`) e **solo** da una `sudoers.bak` creata in questa esecuzione che passa `visudo -cf`; se il file vivo non c'era, quello installato viene tolto. La cartella temporanea viene rimossa sempre (`rm -rf`), dopo il ripristino: dopo un esito positivo o negativo non resta niente. Uscita 1 |
-| elenco sudo | esplicito e chiuso: `systemctl start|stop|restart|reload|status` e `journalctl -u` **solo** per unità `yano-*.service`; niente `ALL`, niente shell (`sh`, `bash`), editor (`vi`, `nano`, `ed`, `sed`, `tee`), `cp`/`mv`/`rm`/`chmod`/`chown`/`dd`, `env`, `su`, `sudo`, e nessun argomento libero che dia root. Aggiungere un comando è una **modifica al codice** |
+| elenco sudo | esplicito e chiuso: un solo comando `/usr/local/sbin/yano-deploy-ctl` (script `0755 root:root` installato dallo stesso profilo), che valida `start|stop|restart|reload|status|log` e un'unità `yano-<nome>.service` prima di chiamare `systemctl`/`journalctl -u`. Nessuna wildcard negli argomenti (visudo la rifiuta), niente `ALL`, niente shell (`sh`, `bash`), editor (`vi`, `nano`, `ed`, `sed`, `tee`), `cp`/`mv`/`rm`/`chmod`/`chown`/`dd`, `env`, `su`, `sudo`, e nessun argomento libero che dia root. Aggiungere un comando è una **modifica al codice** |
 | docker | gruppo `docker` **spento per default**; `--docker` lo attiva dopo aver mostrato l'avviso «il gruppo docker equivale a root». Attivarlo/disattivarlo è una differenza da confermare |
 | marker | `~deploy/.yano-deploy` (JSON `{managedBy:"yano", user, createdAt}`). Utente esistente **senza** marker → stato `unmanaged`: si mostrano le differenze e si chiede conferma, non si sovrascrive mai in silenzio |
 | sshd | **mai** toccato: nessuna modifica a `sshd_config`, `root` o altri utenti |
@@ -10536,8 +10536,8 @@ meccanismo di `approvals.mjs`:
 Regole comuni: bearer, body ≤ 64 KiB, nessun valore di segreto in risposta, registro
 `action:"release"` con soli nomi, **solo identità `host`** (token di team → `403 HOST_ONLY`). Il
 progetto lo prende **solo** da `apps.json`. Comandi usati sul server: solo quelli già ammessi dal
-profilo deploy (`deploy.mjs` `SUDO_COMMANDS`, esteso con `systemctl` per `yano-*.service|*.timer`,
-`nft`/`ufw` e la lettura di `ss -ltn`, `crontab -l`, `systemctl list-timers`).
+profilo deploy (`deploy.mjs` `SUDO_COMMANDS`: wrapper `yano-deploy-ctl` per `yano-*.service`, più
+`systemctl` per `*.timer`, `nft`/`ufw` e la lettura di `ss -ltn`, `crontab -l`, `systemctl list-timers`).
 
 ### `POST /v1/release/preflight`
 input `{ "app": "sito" }`
