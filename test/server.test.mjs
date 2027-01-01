@@ -363,3 +363,24 @@ test('chiave con passphrase: riconosciuta e aperta solo con quella giusta', asyn
   assert.equal(keyProblem('not a key'), 'invalid');
   assert.equal(keyProblem(ADMIN_KEY.publicKey), 'invalid');
 });
+
+test('server add/check: finché nessun agente ha il server lo dice, e lo autorizza solo con un sì', async () => {
+  const vault = await import('../src/vault.mjs');
+  await host();
+  const granted = () => Object.entries(vault.loadPolicy(vault.dir).agents ?? {}).filter(([, a]) => a.secrets?.includes('ACCESSO')).map(([k]) => k).sort();
+  await withUserHome(async () => {
+    const no = person([String(PORT), 'ubuntu', '', '', 'nopasswd', '', '', '', 'y']);
+    assert.equal(await serverCommand('add', ['ACCESSO', '--host', '127.0.0.1'], no), 0, no.out.join('\n'));
+    assert.match(no.asked.join('\n'), /No agent can use ACCESSO yet/);
+    assert.match(no.out.join('\n'), /WARNING: no agent can use ACCESSO/);
+    assert.deepEqual(granted(), []);
+  });
+
+  const yes = person(['y']);
+  await serverCommand('check', ['ACCESSO', '--yes'], yes);
+  assert.deepEqual(granted(), ['remediation/fixer', 'remediation/triage', 'remediation/verifier'], yes.out.join('\n'));
+
+  const again = person([]);
+  await serverCommand('check', ['ACCESSO', '--yes'], again);
+  assert.ok(!again.asked.some((q) => /No agent can use/.test(q)));
+});

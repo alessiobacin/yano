@@ -208,6 +208,10 @@ yano server check COMMON    # ripetibile: controlla e ripara, mostrando le diffe
 yano server check OLD --sudo password   # segreto registrato prima: aggiunge sudo e il profilo deploy
 ```
 
+Registrare un server non lo apre a nessun agente. Se nessuno lo può ancora usare, `yano server add` e
+`yano server check` lo dicono e chiedono se autorizzare la squadra remediation (triage, fixer, verifier);
+senza un terminale stampano il comando `yano vault allow <squadra>/<agente> <server>`.
+
 Un segreto registrato con `yano vault add` (senza sudo, senza profilo deploy) non viene mai toccato
 da `yano server check`: senza `--sudo` il comando si ferma e lo dice. Con `--sudo` registra la
 credenziale di amministrazione e crea il profilo deploy con la chiave custodita dal broker.

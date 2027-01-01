@@ -328,8 +328,23 @@ export async function addCommand(name, argv, io = defaultIo()) {
   }
   io.log(summary(def, after, name));
   if (trust.added) io.log('  host key: added after your confirmation');
+  if (state === 'ready') await offerAccess(name, io);
   // solo ready è un successo: unknown, differs o absent escono 1
   return state === 'ready' ? 0 : 1;
+}
+
+// Registrare un server non lo apre a nessun agente: qui lo si chiede, o si dice il comando da dare.
+const REMEDIATION = ['triage', 'fixer', 'verifier'].map((role) => `remediation/${role}`);
+async function offerAccess(name, io) {
+  const agents = Object.values(vault.loadPolicy(vault.dir).agents ?? {});
+  if (agents.some((a) => a.secrets?.includes(name) || a.secrets?.includes('*'))) return;
+  if (io.tty() && isYes(await io.ask(`No agent can use ${name} yet. Allow the remediation team (triage, fixer, verifier) to use it? [y/N] `))) {
+    for (const agent of REMEDIATION) {
+      vault.grant(vault.dir, agent, [name]);
+      if (!vault.agentToken(vault.dir, agent)) vault.addAgentToken(vault.dir, agent);
+    }
+    io.log(`  access: ${REMEDIATION.join(', ')} (to remove: yano vault deny <agent> ${name})`);
+  } else io.log(`  WARNING: no agent can use ${name} yet — yano vault allow remediation/fixer ${name} (same for remediation/triage and remediation/verifier)`);
 }
 
 /** `yano server check <nome>`: ripetibile senza effetti collaterali. */
@@ -397,6 +412,7 @@ export async function checkCommand(name, argv, io = defaultIo()) {
     admin.close();
   }
   io.log(summary(secret, after, name));
+  if (state === 'ready') await offerAccess(name, io);
   return state === 'ready' ? 0 : 1;
 }
 
