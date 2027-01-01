@@ -9,7 +9,7 @@ import readline from 'node:readline';
 import * as vault from './vault.mjs';
 import { normalizeSecret } from '../broker/lib/model.mjs';
 import { keyProblem, lookupHostKeys, openSession, scanHostKey } from '../broker/lib/broker/ssh.mjs';
-import { PROFILE, applyDeploy, generateDeployKey, observeDeploy, planDeploy } from '../broker/lib/broker/deploy.mjs';
+import { PROFILE, applyDeploy, generateDeployKey, observeDeploy, planDeploy, revokeScript } from '../broker/lib/broker/deploy.mjs';
 import { backupLine, runBackup } from '../broker/lib/broker/backup.mjs';
 import { mountScript, unmountScript } from '../broker/lib/broker/disk.mjs';
 import * as serverwatch from './serverwatch.mjs';
@@ -17,9 +17,9 @@ import * as serverwatch from './serverwatch.mjs';
 const FLAGS = {
   '--host': 'host', '--port': 'port', '--user': 'user', '--auth': 'auth', '--key-file': 'keyFile',
   '--sudo': 'sudo', '--app-dir': 'appDir', '--deploy-user': 'deployUser',
-  '--share': 'share', '--path': 'path',
+  '--share': 'share', '--path': 'path', '--agent': 'agent',
 };
-const BOOL = new Set(['--docker', '--yes', '--password-stdin', '--sudo-password-stdin', '--full', '--backup']);
+const BOOL = new Set(['--docker', '--yes', '--password-stdin', '--sudo-password-stdin', '--full', '--backup', '--access', '--keep-server']);
 
 function parseFlags(argv) {
   const out = {};
@@ -434,6 +434,80 @@ async function confirm(io, flags, question) {
   if (!isYes(await io.ask(`${question} [y/N] `))) throw new Error('cancelled: no change to the server');
 }
 
+/** `yano server delete <name>`: toglie l'autorizzazione agli agenti (--access, --agent) oppure tutto il server. */
+export async function deleteCommand(name, argv, io = defaultIo()) {
+  const usage = 'yano server delete <name> [--access [--agent <team/agent>]] [--keep-server] [--yes]';
+  if (!name) throw new Error(`usage: ${usage}`);
+  const flags = parseFlags(argv);
+  const secret = vault.secret(name);
+  if (!secret) throw new Error(`server "${name}" not registered`);
+  if (secret.kind !== 'ssh') throw new Error(`${name} is not an ssh server (kind ${secret.kind}): yano vault rm ${name}`);
+  const policy = vault.loadPolicy(vault.dir);
+  const agents = Object.entries(policy.agents ?? {});
+  const holders = [
+    ...agents.filter(([, a]) => a.secrets?.includes(name)).map(([k]) => k),
+    ...(policy.orchestrator?.secrets?.includes(name) ? ['orchestrator'] : []),
+  ];
+  const star = agents.filter(([, a]) => a.secrets?.includes('*')).map(([k]) => k);
+
+  if (flags.access || flags.agent) {
+    const wanted = flags.agent ? holders.filter((h) => h === flags.agent) : holders;
+    if (star.length) io.log(`still allowed through "*": ${star.join(', ')} (yano vault deny <team>/<agent> ${name})`);
+    if (!wanted.length) {
+      io.log(flags.agent ? `${flags.agent} has no access to ${name} by name` : `no agent has access to ${name} by name`);
+      return flags.agent ? 1 : 0;
+    }
+    await confirm(io, flags, `Remove access to ${name} from ${wanted.join(', ')}? The server stays registered.`);
+    for (const who of wanted) {
+      if (who === 'orchestrator') vault.revokeOrchestrator(vault.dir, [name]);
+      else vault.revoke(vault.dir, who, [name]);
+    }
+    io.log(`${name}: access removed from ${wanted.join(', ')} (to give it again: yano server check ${name})`);
+    if (secret.management === 'full' && wanted.length === holders.length) io.log(`  the automatic check is still on for ${name}: yano server watch off ${name}`);
+    return 0;
+  }
+
+  const clean = !!(secret.deploy && secret.sudo) && !flags['keep-server'];
+  const address = (s) => `${s.host}:${s.port ?? 22}`;
+  // due registrazioni dello stesso server condividono le regole sudo: si toglie solo la chiave di questa
+  const shared = vault.list().some((s) => {
+    if (s.name === name || s.kind !== 'ssh') return false;
+    const other = vault.secret(s.name);
+    return !!other.deploy && address(other) === address(secret);
+  });
+  io.log(`deleting ${name} (${secret.user}@${secret.host}):`);
+  if (holders.length) io.log(`  - agents lose access: ${holders.join(', ')}`);
+  if (clean) {
+    for (const m of secret.mounts ?? []) io.log(`  - unmount ${m.storage} from ${m.path} (the files on the disk stay${m.backup ? '; the nightly backup stops' : ''})`);
+    io.log(`  - on the server: remove yano's deploy key${shared ? ' (sudo rules stay: another registration uses them)' : ' and its sudo rules'}; the user ${secret.deploy.user}, applications and data stay`);
+  } else io.log(`  - the server is not touched${secret.deploy ? `: the user ${secret.deploy.user}, its key and sudo rules stay there` : ''}`);
+  io.log('  - forget the server and its stored credentials on this Mac (cannot be undone)');
+  await confirm(io, flags, `Delete ${name}?`);
+
+  if (clean) {
+    try {
+      assertHostKeyKnown(secret);
+      const admin = await openAdmin(secret, 5 * 60_000);
+      try {
+        const run = async (script) => {
+          const r = await admin.run('sudo bash -s', { stdin: script });
+          if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ') || `exit ${r.code}`);
+        };
+        for (const m of secret.mounts ?? []) await run(unmountScript({ storage: m.storage, path: m.path, backup: !!m.backup }));
+        await run(revokeScript({ user: secret.deploy.user, publicKey: secret.deploy.publicKey, sudoers: !shared }));
+      } finally {
+        admin.close();
+      }
+    } catch (error) {
+      throw new Error(`the server could not be cleaned up: ${error.message} — ${name} was not deleted. If the server is gone: yano server delete ${name} --keep-server`);
+    }
+  }
+  vault.removeSecret(name);
+  serverwatch.configure({ off: serverwatch.config().off.filter((n) => n !== name) });
+  io.log(`${name} deleted`);
+  return 0;
+}
+
 /** `yano server manage <name> full|limited` */
 export async function manageCommand(name, argv, io = defaultIo()) {
   const [mode, ...rest] = argv;
@@ -552,7 +626,7 @@ export async function storageCommand(sub, rest, io = defaultIo()) {
   }
 }
 
-const SERVER_USAGE = 'usage: yano server add|check <name> | manage <name> full|limited | mount <name> <disk> [--backup] | unmount <name> <disk> | backup <name> | watch [status|on|off [<name>]|check|coolify <secret|none>]';
+const SERVER_USAGE = 'usage: yano server add|check <name> | delete <name> [--access [--agent <team/agent>]] [--keep-server] | manage <name> full|limited | mount <name> <disk> [--backup] | unmount <name> <disk> | backup <name> | watch [status|on|off [<name>]|check|coolify <secret|none>]';
 
 /** `yano server watch`: il controllo automatico dei server completi e di Coolify. */
 async function watchCommand(sub, argv, io) {
@@ -611,7 +685,7 @@ export async function serverCommand(sub, rest, io) {
   try {
     if (sub === "add") return await addCommand(name, argv, out);
     if (sub === "check") return await checkCommand(name, argv, out);
-    const more = { manage: manageCommand, mount: mountCommand, unmount: unmountCommand, backup: backupCommand, watch: watchCommand }[sub];
+    const more = { delete: deleteCommand, manage: manageCommand, mount: mountCommand, unmount: unmountCommand, backup: backupCommand, watch: watchCommand }[sub];
     if (more) return await more(name, argv, out);
     throw new Error(SERVER_USAGE);
   } finally {

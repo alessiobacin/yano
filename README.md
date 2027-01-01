@@ -212,6 +212,17 @@ Registrare un server non lo apre a nessun agente. Se nessuno lo può ancora usar
 `yano server check` lo dicono e chiedono se autorizzare la squadra remediation (triage, fixer, verifier);
 senza un terminale stampano il comando `yano vault allow <squadra>/<agente> <server>`.
 
+```bash
+yano server delete COMMON --access                          # toglie l'autorizzazione a tutti gli agenti; il server resta
+yano server delete COMMON --access --agent remediation/fixer   # solo a un agente
+yano server delete COMMON                                   # toglie il server
+yano server delete COMMON --keep-server                     # server spento o sparito: cancella solo la registrazione
+```
+
+`delete` chiede conferma (`--yes` per non chiederla). Togliendo il server smonta i dischi (i file restano), rimuove dal
+server la chiave di deploy di yano e le sue regole sudo, poi cancella le credenziali sul Mac. L'utente `deploy`, le
+applicazioni e i dati restano. Se il server non risponde non cancella nulla.
+
 Un segreto registrato con `yano vault add` (senza sudo, senza profilo deploy) non viene mai toccato
 da `yano server check`: senza `--sudo` il comando si ferma e lo dice. Con `--sudo` registra la
 credenziale di amministrazione e crea il profilo deploy con la chiave custodita dal broker.

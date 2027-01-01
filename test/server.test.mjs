@@ -384,3 +384,68 @@ test('server add/check: finché nessun agente ha il server lo dice, e lo autoriz
   await serverCommand('check', ['ACCESSO', '--yes'], again);
   assert.ok(!again.asked.some((q) => /No agent can use/.test(q)));
 });
+
+test('server delete --access toglie solo l\'autorizzazione; senza, toglie il server e l\'accesso di yano', async () => {
+  const vault = await import('../src/vault.mjs');
+  const { fake } = await host();
+  const granted = () => Object.entries(vault.loadPolicy(vault.dir).agents ?? {}).filter(([, a]) => a.secrets?.includes('VIA')).map(([k]) => k).sort();
+  await withUserHome(async () => {
+    const add = person([String(PORT), 'ubuntu', '', '', 'nopasswd', '', '', '', 'y', 'y']);
+    assert.equal(await serverCommand('add', ['VIA', '--host', '127.0.0.1'], add), 0, add.out.join('\n'));
+  });
+  vault.grant(vault.dir, 'remediation/fixer', ['VIA']);
+  vault.grant(vault.dir, 'remediation/triage', ['VIA']);
+  vault.grant(vault.dir, 'dev/tutto', ['*']);
+
+  await assert.rejects(serverCommand('delete', ['VIA'], person(['n'])), /cancelled/);
+  assert.match(await saved(), /VIA/);
+
+  await serverCommand('delete', ['VIA', '--access', '--agent', 'remediation/fixer', '--yes'], person([]));
+  assert.ok(!granted().includes('remediation/fixer'));
+  assert.ok(granted().includes('remediation/triage'));
+  await serverCommand('delete', ['VIA', '--access'], person(['y']));
+  assert.deepEqual(granted(), []);
+  assert.match(await saved(), /VIA/);
+  assert.equal(fake.state.scripts.length, 0, 'togliere l\'autorizzazione non tocca il server');
+
+  fake.state.scriptBroken = true;
+  await assert.rejects(serverCommand('delete', ['VIA', '--yes'], person([])), /was not deleted.*--keep-server/);
+  assert.match(await saved(), /VIA/);
+  fake.state.scriptBroken = false;
+
+  const key = vault.secret('VIA').deploy.publicKey.split(' ')[1];
+  const del = person(['y']);
+  assert.equal(await serverCommand('delete', ['VIA'], del), 0, del.out.join('\n'));
+  assert.match(fake.state.scripts.at(-1), new RegExp(key.replace(/[+]/g, '\\+')));
+  assert.doesNotMatch(await saved(), /VIA/);
+  assert.ok(vault.loadPolicy(vault.dir).agents['dev/tutto'].secrets.includes('*'), 'chi aveva "*" lo conserva');
+
+  await assert.rejects(serverCommand('delete', ['VIA', '--yes'], person([])), /not registered/);
+});
+
+test('lo script che toglie l\'accesso leva solo la chiave di yano e le sue regole sudo', async () => {
+  const { revokeScript } = await import('../broker/lib/broker/deploy.mjs');
+  const { spawnSync } = await import('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yano-revoke-'));
+  fs.mkdirSync(path.join(dir, '.ssh'));
+  const keys = path.join(dir, '.ssh', 'authorized_keys');
+  const sudoers = path.join(dir, 'sudoers');
+  const mine = generateDeployKey().publicKey;
+  const other = generateDeployKey('altro').publicKey;
+  const run = (options) => spawnSync('bash', ['-s'], { encoding: 'utf8', input: `getent() { echo 'deploy:x:1:1::${dir}:/bin/bash'; }\n${revokeScript({ publicKey: mine, sudoersPath: sudoers, ...options })}` });
+  try {
+    fs.writeFileSync(keys, `${other}\n${mine}\n`);
+    fs.writeFileSync(sudoers, 'x');
+    assert.equal(run({}).status, 0);
+    assert.equal(fs.readFileSync(keys, 'utf8'), `${other}\n`);
+    assert.ok(!fs.existsSync(sudoers));
+    fs.writeFileSync(keys, `${mine}\n`);
+    fs.writeFileSync(sudoers, 'x');
+    assert.equal(run({ sudoers: false }).status, 0, 'anche quando non resta nessuna chiave');
+    assert.equal(fs.readFileSync(keys, 'utf8').trim(), '');
+    assert.ok(fs.existsSync(sudoers));
+    assert.throws(() => revokeScript({ publicKey: 'x; rm -rf /' }), /invalid/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

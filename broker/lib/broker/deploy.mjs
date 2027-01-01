@@ -292,6 +292,20 @@ async function prepare(root, action) {
  * Esegue le azioni del piano, come root: un passo fallito ferma tutto e nulla viene dato per
  * applicato. `cleanup` gira sempre (file temporanei), `onFail` solo se il passo fallisce.
  */
+/** Toglie da un server l'accesso di yano: la chiave di deploy e, se richiesto, le sue regole sudo. Utente, applicazioni e dati restano. */
+export function revokeScript({ user = PROFILE.user, publicKey, sudoers = true, sudoersPath = SUDOERS_PATH }) {
+  const blob = /^(?:ssh|ecdsa)-[A-Za-z0-9-]+ ([A-Za-z0-9+/=]{40,})(?: |$)/.exec(String(publicKey ?? '').trim())?.[1];
+  if (!blob) throw new Error('invalid deploy public key');
+  return `set -eu
+home=$(getent passwd ${shellQuote(user)} | cut -d: -f6)
+keys="$home/.ssh/authorized_keys"
+if [ -n "$home" ] && [ -f "$keys" ]; then
+  left=$(grep -vF -- ${shellQuote(blob)} "$keys") || [ $? -eq 1 ]
+  printf '%s\\n' "$left" > "$keys"
+fi
+${sudoers ? `rm -f ${shellQuote(sudoersPath)}\n` : ''}`;
+}
+
 export async function applyDeploy(run, actions) {
   const applied = [];
   const root = rootOnly(run);

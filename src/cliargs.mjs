@@ -370,7 +370,7 @@ export const SPECS = {
   vault: { flags: { "--kind": true, "--program": true, "--env": true, "--password-stdin": false, "--host": false, "--rotate": false } },
   projects: { flags: {} },
   import: { flags: { "--source": true, "--team": true, "--apply": false, "--apply-permissions": false } },
-  server: { flags: { "--host": true, "--user": true, "--auth": true, "--key-file": true, "--sudo": true, "--full": false, "--path": true, "--backup": false } },
+  server: { flags: { "--host": true, "--user": true, "--auth": true, "--key-file": true, "--sudo": true, "--full": false, "--path": true, "--backup": false, "--access": false, "--agent": true, "--keep-server": false, "--yes": false } },
   storage: { flags: { "--share": true, "--user": true } },
   setup: { flags: {} },
   log: { flags: {} },

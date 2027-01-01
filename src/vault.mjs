@@ -277,7 +277,12 @@ export function removeSecret(name) {
   delete data.secrets[name];
   writeVault(home, pass, data);
   // un permesso su un segreto che non esiste più è rumore: si toglie a ogni agente che lo aveva
-  for (const key of Object.keys(loadPolicy(dir).agents)) revoke(dir, key, [name]);
+  // si toglie solo il nome: chi aveva "*" continua ad averlo
+  const policy = loadPolicy(dir);
+  for (const rules of [...Object.values(policy.agents), policy.orchestrator]) {
+    if (rules?.secrets) rules.secrets = rules.secrets.filter((s) => s !== name);
+  }
+  savePolicy(dir, policy);
   return name;
 }
 

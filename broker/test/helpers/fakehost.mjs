@@ -26,6 +26,8 @@ export function createHost({
     tmpCounter: 0,
     tmpDirs: [], // cartelle create da mktemp in questa vita dell'host
     writes: [], // comandi che modificano il server
+    scripts: [], // script passati a `sudo bash -s`
+    scriptBroken: false,
   };
   if (deployMarker) addUser(state, deployUser, { marker: deployMarker, groups: ['deploy'] });
 
@@ -55,6 +57,10 @@ export function createHost({
     // Come in una shell vera: con il redirect dopo un comando root il file lo scrive l'utente normale.
     if (isRoot && /^(cat|tee|echo|printf)\b.* >>? (?!\/dev\/null$)\S+$/.test(line)) return { code: 1, stdout: '', stderr: 'bash: Permission denied\n' };
     const command = line.replace(/ > \/dev\/null$/, '');
+    if (command === 'bash -s') {
+      state.scripts.push(entry.stdin);
+      return { code: state.scriptBroken ? 1 : 0, stdout: '', stderr: state.scriptBroken ? 'boom\n' : '' };
+    }
     const out = (s, code = 0) => ({ code, stdout: s === undefined ? '' : s.endsWith('\n') ? s : s + '\n', stderr: '' });
     // due frammenti di shell usati dal piano sudoers: backup e ripristino
     if (command.startsWith('sh -c ')) {
@@ -208,7 +214,7 @@ export function createHost({
     return out(`comando finto non gestito: ${command}`.trim(), 127);
   }
 
-  const waitsStdin = (command) => /^cat > |^cat >> |^tee |^sudo -S /.test(command);
+  const waitsStdin = (command) => /^cat > |^cat >> |^tee |^sudo -S |^bash -s$/.test(command);
   // la forma del broker quando il segreto ha la password di sudo
   const GUARDED = /^if sudo -n true 2>\/dev\/null; then IFS= read -r yano_pw\nsudo -n ([\s\S]+)\nelse sudo -S -p '' [\s\S]+\nfi$/;
 
