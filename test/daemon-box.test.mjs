@@ -26,6 +26,8 @@ const { HOME } = await import("../src/config.mjs");
 
 // Tutto ciò che il motore chiede al container passa di qui: si registra, non si esegue.
 const calls = [];
+const owners = []; // [worktree, uid] di ogni passaggio di proprietà
+const UIDS = { backend: 2001, cto: 2002, frontend: 2003, qa: 2004, reviewer: 2005, security: 2006 };
 const boxes = {
   APP: "/opt/yano",
   AGENT_DIR: "/home/node/yano-agent",
@@ -35,7 +37,8 @@ const boxes = {
   ensureBox: () => {},
   createBoxWorktree: (_team, project, id) => ({ team: "dev", root: project, base: "main", worktree: `/work/tasks/${id}`, branch: `yano/${id}` }),
   writeFile: () => {},
-  chownBoxWorktree: () => {}, // t171: fake, nessun docker
+  chownBoxWorktree: (_team, worktree, uid) => { owners.push([worktree, uid]); }, // t171: fake, nessun docker
+  agentIdentity: (_team, role) => ({ uid: UIDS[role], home: "/home/node/agents", agentDir: "/home/node/agents/pi", gitConfig: "/home/node/agents/.gitconfig" }),
   copyIn: (_team, files) => files,
   killAgents: () => {},
   removeBoxWorktree: () => {},
@@ -151,4 +154,28 @@ test("le prove dichiarate girano nel container e chiudono l'attesa", async () =>
   assert.equal(opts.cwd, task.worktree, "nel worktree del task dentro il container");
   assert.deepEqual(opts.env, { TMPDIR: task.tmp }, "TMPDIR del task, non quella del Mac");
   assert.ok(fs.existsSync(path.join(task.root, ".yano", "proofs", task.id, ".yano", "tests", "declared.json")), "il rapporto resta sul Mac")
+});
+
+test("il worktree è di chi ha l'incarico: gli agenti senza lavoro non lo prendono, e torna a un autore già acceso", async () => {
+  const task = await create(mkProject("box-owner"), "proprietà del worktree");
+  const of = () => owners.filter(([w]) => w === task.worktree).map(([, uid]) => uid);
+  const assigned = Object.keys(task.assignments).map((role) => UIDS[role]);
+  assert.deepEqual([...new Set(of())].filter((uid) => !assigned.includes(uid)), [], "solo chi ha un incarico");
+
+  // l'autore è acceso sul suo passo, poi un altro agente si è preso il worktree
+  task.steps.plan.status = "done";
+  task.admitted = true;
+  task.steps.backend.status = "working";
+  task.assignments = { backend: { id: `${task.id}-90`, role: "backend", step: "backend", kind: "work" } };
+  task.tabs = { ...task.tabs, backend: { ...(task.tabs?.backend ?? {}), tab: "w:backend", step: "backend" } };
+  task.agentUid = UIDS.security;
+  const before = of().length;
+  const agent = connect();
+  clients.push(agent);
+  await new Promise((r) => agent.once("connect", r));
+  await agent.subscribeAsync(T.inbox(`${task.id}.backend`), { qos: 1 });
+  await agent.publishAsync(T.presence(`${task.id}.backend`), JSON.stringify({ online: true }), { retain: true, qos: 1 });
+  for (const end = Date.now() + 5000; of().length === before && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(of().at(-1), UIDS.backend);
+  assert.equal(task.agentUid, UIDS.backend);
 });

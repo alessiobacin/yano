@@ -464,6 +464,16 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const BUSY_STEP = /^(working|reviewing|escalating|judging|scanning|testing)/;
   const teamBusy = (team, exceptId) => [...tasks.values()].some((t) => t.team === team && t.id !== exceptId && t.status === "running" && !t.paused &&
     (Object.keys(t.assignments ?? {}).length > 0 || Object.values(t.steps ?? {}).some((st) => BUSY_STEP.test(String(st?.status ?? "")))));
+  // Il worktree nel container è di un solo uid alla volta (t171): segue chi ha l'incarico, non l'ultimo avviato.
+  // Chi non ha incarichi non lo prende, e un controllo non lo toglie a un altro ruolo che sta scrivendo (t228:
+  // l'autore, già acceso, tornava al lavoro sui file di un altro agente e non poteva scriverli).
+  const takeWorktree = async (task, role, uid) => {
+    const mine = task.assignments?.[role];
+    if (!mine) return;
+    if (mine.kind !== "work" && Object.entries(task.assignments).some(([r, a]) => r !== role && a.kind === "work" && a.working)) return;
+    await boxes.chownBoxWorktree?.(task.team, task.worktree, uid);
+    task.agentUid = uid;
+  };
   const dispatch = async (task, role) => {
     const a = task.assignments[role];
     if (!a) return;
@@ -511,6 +521,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     if (!ref || (ref.step ?? "idle") !== a.step || (a.kind === "review" && ref.assignment !== a.id)) return relaunch(agentId(task, role));
     // Prima di ogni incarico di controllo il rapporto del commit corrente; se c'è già si riusa.
     if (CONTROL_KINDS.has(a.kind)) await testsStep(task, a);
+    // Agente già acceso: nessun riavvio, quindi il worktree gli va ripassato qui se nel frattempo era di un altro.
+    const uid = task.box ? boxes.agentIdentity?.(task.team, role)?.uid : null;
+    if (uid && uid !== task.agentUid) await takeWorktree(task, role, uid);
     // Il cronometro del passo parte con l'incarico, dopo la suite: quel tempo non è dell'agente.
     a.since = Date.now();
     a.working = true;
@@ -1713,8 +1726,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       where = { cwd: task.worktree, promptFile: `${boxes.RUN_DIR}/${id}.md`, box: { name: boxes.boxName(task.team), root: boxes.APP, agentDir: identity.agentDir, home: identity.home, user: identity.uid, gitConfig: identity.gitConfig } };
       // t171: a ogni cambio agente l'ownership del worktree passa al suo uid (prima era del
       // gruppo agents: chiunque poteva riscrivere .git/config e rubare il token al git della vittima).
-      await boxes.chownBoxWorktree?.(task.team, task.worktree, identity.uid);
-      task.agentUid = identity.uid;
+      await takeWorktree(task, role, identity.uid);
       await boxes.writeFile(task.team, where.promptFile, prompt);
     } else fs.writeFileSync(promptFile, prompt);
     // I nomi di production non arrivano all'agente nemmeno se concessi (t67, G1).
