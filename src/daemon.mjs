@@ -733,7 +733,12 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
         if (!sp.blockedBy?.kind && /tetto di consumo/.test(String(sp.blockReason ?? ""))) { sp.blockedBy = { kind: "cap" }; save(task); }
       }
       for (const id of Object.keys(st.since)) if (!blocked.includes(id)) delete st.since[id];
-      if (!blocked.length) { if (st.retries || st.orch || st.owner) { task.stuck = { since: {}, retries: 0 }; save(task); } continue; }
+      if (!blocked.length) {
+        // Una ripresa automatica che si ri-blocca subito (es. domanda al proprietario) non deve azzerare il conto: altrimenti il ciclo riparte ogni 20 min per sempre.
+        const recentRetry = st.lastRetry && now - st.lastRetry < 60 * 60_000;
+        if (!recentRetry && (st.retries || st.orch || st.owner || st.total)) { task.stuck = { since: {}, retries: 0 }; save(task); }
+        continue;
+      }
       for (const id of blocked) st.since[id] ??= now;
       // Tetto, giri esauriti, troppe consegne, divisione: non si riprova a tempo, si decide (capo, poi orchestratore).
       for (const id of blocked.filter((i) => engine.HOLD_KINDS.has(task.steps[i].blockedBy?.kind))) {
@@ -746,12 +751,14 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       const waiting = blocked.filter((i) => !engine.HOLD_KINDS.has(task.steps[i].blockedBy?.kind));
       if (!waiting.length) continue;
       const oldest = Math.min(...waiting.map((id) => st.since[id]));
-      const act = unfreezeApi.decideStuck({ blockedMs: now - oldest, retries: st.retries, orchestratorNotified: !!st.orch, ownerNotified: !!st.owner });
+      const act = unfreezeApi.decideStuck({ blockedMs: now - oldest, retries: Math.max(st.retries, st.total ?? 0), orchestratorNotified: !!st.orch, ownerNotified: !!st.owner });
       if (!act) continue;
       log(`[${task.id}] unblocking step ${waiting.join(", ")}: ${act.type} — ${act.why}`);
       try {
         if (act.type === "retry") {
           st.retries += 1;
+          st.total = (st.total ?? 0) + 1;
+          st.lastRetry = now;
           save(task);
           await apply(task, engine.retry(task, `ripresa automatica (${act.why})`, { auto: true }));
         } else if (act.type === "orchestrator") {
