@@ -1,12 +1,36 @@
 // Rete di sicurezza per chi lavora su server veri: la classificazione dei comandi sta in
 // src/classify.mjs (la applica il broker, che è l'unico che esegue sui server) e qui vale per il
 // bash degli agenti sul Mac. Codice deterministico: è una rete contro gli errori, non un isolamento.
-import { classify } from "./classify.mjs";
+import { classify, danger, unquoteShell } from "./classify.mjs";
+import { RISKY_CODE } from "./delicate.mjs";
 
 /** Motivo per cui il comando va fermato, oppure null se è manutenzione ordinaria. */
 export function dataLoss(command) {
   const { level, why } = classify(command);
   return level === "safe" ? null : why;
+}
+
+const HINT = "scrivi il codice in un file del worktree e lancia quello, oppure usa un comando semplice";
+// Ciò che arriva da fuori e si esegue senza poterlo leggere: nel container non si chiede, si rifiuta e basta.
+const FETCH_AND_RUN = /\|\s*(sudo\s+)?(env\s+)?(\S*\/)?((?:ba|z|k|da|fi|c)?sh|python[0-9.]*|perl|ruby|node|php|lua)\b|\beval\b|\bbase64\s+(-d|--decode|-D)\b|\b(?:source|\.)\s+\S+\s*[<|]/;
+
+/**
+ * Cosa fare di un comando bash di un agente: pass, ask (decide l'utente) o refuse (subito, con un'alternativa).
+ * Nel container (`boxed`) un comando che non si sa analizzare non vale un'attesa: lo stesso codice in un file
+ * partirebbe senza chiedere niente, quindi passa se non contiene operazioni distruttive, altrimenti si rifiuta.
+ * L'utente si interpella solo per una vera perdita di dati. Sul Mac resta la regola di sempre: si chiede.
+ */
+export function localRisk(command, { boxed = false } = {}) {
+  const { level, why } = classify(command);
+  if (level === "safe") return { action: "pass", why: "" };
+  // Cancellare file del proprio worktree (percorsi relativi) si recupera da git.
+  const relative = (reason) => reason === "cancella file" && !/\brm\b[^;&|]*\s(\/|~|\$|\.\.)/.test(command);
+  if (level === "dangerous") return relative(why) ? { action: "pass", why: "" } : { action: "ask", why };
+  const loss = danger(unquoteShell(command), String(command));
+  if (loss && !relative(loss)) return { action: "ask", why: loss };
+  if (!boxed) return { action: "ask", why };
+  if (FETCH_AND_RUN.test(command) || (/\s-{1,2}(c|e|r|eval)\b|<</.test(command) && RISKY_CODE.test(command))) return { action: "refuse", why, hint: HINT };
+  return { action: "pass", why: "" };
 }
 
 // Il quoting della shell spezza i nomi (`~/.super"memory"/...`, `'api'-key`, `$''`): si tolgono

@@ -23,9 +23,6 @@ export const DEFAULTS = {
   workedResetMs: env("YANO_WATCH_WORKED_RESET_MS", 180_000),
   // Se Herdr non sa dire lo stato, conta come fermo solo con attività vecchia di questo tempo.
   unknownStaleMs: env("YANO_WATCH_UNKNOWN_STALE_MS", 300_000),
-  // Passo bloccato che nessuno riprende: nuovo avviso all'orchestratore ogni tanto, poi allarme.
-  blockedRenotifyMs: env("YANO_WATCH_BLOCKED_RENOTIFY_MS", 10 * 60_000),
-  maxRenotify: env("YANO_WATCH_MAX_RENOTIFY", 3),
   // Incarico troppo lungo anche se l'agente lavora: prima lo si sollecita a chiudere, poi si avvisa.
   hurryMs: env("YANO_WATCH_HURRY_MS", 30 * 60_000),
   overdueMs: env("YANO_WATCH_OVERDUE_MS", 60 * 60_000),
@@ -66,7 +63,6 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 export function createWatchdog({ now = Date.now, cfg = {} } = {}) {
   const c = { ...DEFAULTS, ...cfg };
   const agents = new Map();
-  const blocked = new Map();
 
   const fresh = (assignmentId, t) => ({
     assignmentId,
@@ -193,31 +189,11 @@ export function createWatchdog({ now = Date.now, cfg = {} } = {}) {
     return done("restart", "restart", `${why}: riavvio ${s.restarts}/${c.maxRestarts}`, idleFor);
   }
 
-  // Passo bloccato in attesa di qualcuno: ogni tanto si risolleva l'orchestratore, alla fine si avvisa l'utente.
-  function observeBlocked(key) {
-    const t = now();
-    let b = blocked.get(key);
-    if (!b) {
-      b = { lastAt: t, renotifies: 0, alerted: false };
-      blocked.set(key, b);
-      return "none";
-    }
-    if (b.alerted || t - b.lastAt < c.blockedRenotifyMs) return "none";
-    b.lastAt = t;
-    if (b.renotifies < c.maxRenotify) {
-      b.renotifies += 1;
-      return "renotify";
-    }
-    b.alerted = true;
-    return "alert";
-  }
-
-  const forget = (key) => (agents.delete(key), blocked.delete(key));
-  function sweep(agentKeys, blockedKeys = new Set()) {
+  const forget = (key) => void agents.delete(key);
+  function sweep(agentKeys) {
     for (const k of [...agents.keys()]) if (!agentKeys.has(k)) agents.delete(k);
-    for (const k of [...blocked.keys()]) if (!blockedKeys.has(k)) blocked.delete(k);
   }
   const snapshot = () => Object.fromEntries([...agents].map(([k, s]) => [k, { assignmentId: s.assignmentId, nudges: s.nudges, restarts: s.restarts, ...s.last }]));
 
-  return { observe, observeBlocked, forget, sweep, snapshot, cfg: c };
+  return { observe, forget, sweep, snapshot, cfg: c };
 }

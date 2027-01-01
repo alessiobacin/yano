@@ -762,6 +762,29 @@ del tutto mentre il processo che l'ha lanciato resta vivo; `reap` non lascia pid
 incarico oltre il limite del passo **e** un comando appeso arriva `unstick` e nessuna consulenza,
 e la consulenza torna al giro dopo.
 
+## Attese: chi le chiude e quando
+
+Ogni attesa ha un tipo, chi la risolve, un evento che la chiude e una scadenza.
+
+| Attesa | Cosa si ferma | Chi la chiude | Se nessuno risponde |
+|---|---|---|---|
+| Comando da autorizzare | solo quel comando: il task va avanti | tu: `yano approve <task> [r2]` | scade quando il passo è consegnato o il task finisce |
+| Domanda del team | il passo che la fa | tu, con una risposta | promemoria dopo 1 ora; nessuna ripresa automatica |
+| Accesso a un server | il passo | tu: codice su Telegram, o `yano vault allow` | promemoria dopo 1 ora; riparte da solo appena concesso |
+| Credenziale | il passo | `yano server check` / `yano env set` | come sopra |
+| Guasto che può passare (modello, rete, limiti) | il passo | il motore | 10 min orchestratore, 20 e 50 ripresa, 80 decide l'orchestratore, 150 decidi tu |
+| Permessi, immagine, doppioni nel container | il passo | il motore li ripara (2 tentativi) | poi la riga sopra |
+
+- Il conto è per passo e per causa: una ripresa che si ri-blocca per lo stesso motivo non lo azzera.
+- Più comandi possono aspettare insieme (al massimo 5): con più di uno serve il numero (`r1`, `r2`…).
+- La sola lettura non chiede mai conferma (`src/readonly.mjs`). Nel container un comando che non si può analizzare passa se non distrugge niente, altrimenti viene rifiutato subito con un'alternativa.
+
+### Concedere un server da Telegram
+Quando un agente cerca un server che il team non può usare (o il brief ne nomina uno), ti arriva un messaggio con un codice. Rispondi `ACCESSO 123456`, e nient'altro: il codice lo genera e lo controlla il motore, nessun modello lo vede. Vale una volta, 24 ore; dopo 5 codici sbagliati decadono tutti. Il permesso va ai ruoli del task, per quel server. Una production di un'app si concede solo dal terminale. Chi può scrivere dal tuo Telegram può usare il codice: per togliere un permesso, `yano vault deny <team>/<agente> <server>`.
+
+### Lavori lunghi
+Suite, scansioni, QA visuale, creazione dei container e aggiornamento del motore girano fuori dalla corsia (`src/lane.mjs`): gli altri task, le risposte e gli sblocchi non aspettano più. Le operazioni sullo stesso task restano in ordine.
+
 ## Celeris: decisioni veloci
 
 Celeris (`celeris-1.1-decision`) risponde a domande sì/no o a scelta in decine di millisecondi. Il
@@ -1578,6 +1601,7 @@ con l'elenco dei mancanti.
   riconosciuto (nessun inventario autorevole, il task si ferma). Le esclusioni si dichiarano in
   `.refactor/inventory.json` (`{"version":1,"exclude":["dist/"]}`) e sono congelate con la suite.
 - `yano parity <task> [--json]` — il referto dell'ultimo gate.
+- `yano approve <task> [<richiesta>]` — autorizza un comando in attesa (`r1`, `r2`… se sono più di uno).
 - `yano approve <task>` — autorizza la proposta (o nega con `--no`).
 - `yano approve <task> --decide <bug>=copy|fix` — un bug della vecchia app per volta: `copy` conserva
   il comportamento (il test resta fallito su entrambi i lati), `fix` lo corregge (il test passa da

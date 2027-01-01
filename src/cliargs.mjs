@@ -169,13 +169,15 @@ export function parseModelTask(argv) {
 // approve: --no, --decide <bug>=copy|fix (ripetibile), --unfreeze "motivo" (contratto v36, J).
 export function parseApprove(argv) {
   const [taskId, ...rest] = argv;
-  if (!taskId) throw uso('yano approve <task> [--no] [--decide <bug>=copy|fix ...] [--unfreeze "motivo"]');
+  if (!taskId) throw uso('yano approve <task> [<request>] [--no] [--decide <bug>=copy|fix ...] [--unfreeze "motivo"]');
   let ok = true;
   let why;
+  let request;
   const decide = [];
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
-    if (token === "--no") ok = false;
+    if (/^r\d+$/.test(token) && request === undefined) request = token;
+    else if (token === "--no") ok = false;
     else if (token === "--decide") {
       const value = rest[++i];
       const [id, decision] = String(value ?? "").split("=");
@@ -186,7 +188,7 @@ export function parseApprove(argv) {
       if (why === undefined) throw uso('--unfreeze "motivo"');
     } else throw uso(`unknown flag: ${token}`);
   }
-  return { taskId, ok, ...(decide.length ? { decide } : {}), ...(why !== undefined ? { unfreeze: why } : {}) };
+  return { taskId, ok, ...(request ? { request } : {}), ...(decide.length ? { decide } : {}), ...(why !== undefined ? { unfreeze: why } : {}) };
 }
 
 export function parseInventory(argv) {

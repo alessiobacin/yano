@@ -29,7 +29,7 @@ const SQL_WRITE = /\b(drop|truncate|delete\s+from|insert\s+into|update\s+[\w."`]
 const MONGO_WRITE = /\.(drop|dropDatabase|deleteOne|deleteMany|remove|updateOne|updateMany|replaceOne|insertOne|insertMany|renameCollection|findOneAnd(Delete|Update|Replace)|bulkWrite|dropIndex(es)?)\s*\(/;
 const REDIS_WRITE = /\b(redis-cli|valkey-cli)\b[^|;&\n]*\s(flushall|flushdb|del|unlink|restore|rename|migrate|shutdown|config\s+set|set|expire)\b/i;
 const MIGRATION = /\b(prisma\s+(migrate\s+(deploy|dev|reset|resolve)|db\s+(push|execute|seed))|drizzle-kit\s+(push|migrate|drop)|supabase\s+(db\s+(push|reset)|migration\s+(up|repair))|knex\s+(migrate|seed)\S*|sequelize(-cli)?\s+db:(migrate|seed|drop)\S*|alembic\s+(upgrade|downgrade)|rails\s+db:(migrate|drop|reset|seed|rollback)\S*|manage\.py\s+(migrate|flush|loaddata)|typeorm\s+(migration:(run|revert)|schema:(sync|drop))|(npm|pnpm|yarn|bun)\s+(run\s+)?[\w:-]*(migrat|db:reset|db:drop|db:push|seed)[\w:-]*)/;
-const RISKY_CODE = /\b(rmtree|os\.(remove|unlink|rmdir|system|popen)|unlink(Sync)?|rm(Sync|dirSync)?\s*\(|fs\.(rm|unlink|rmdir|writeFile|truncate)\w*|subprocess|child_process|exec(Sync|File|FileSync)?\s*\(|system\s*\(|popen|FileUtils|DROP\s|DELETE\s+FROM|TRUNCATE|dropDatabase|deleteMany)\b/i;
+export const RISKY_CODE = /\b(rmtree|os\.(remove|unlink|rmdir|system|popen)|unlink(Sync)?|rm(Sync|dirSync)?\s*\(|fs\.(rm|unlink|rmdir|writeFile|truncate)\w*|subprocess|child_process|exec(Sync|File|FileSync)?\s*\(|system\s*\(|popen|FileUtils|DROP\s|DELETE\s+FROM|TRUNCATE|dropDatabase|deleteMany)\b/i;
 
 const base = (word) => String(word).replace(/^.*\//, '');
 const flags = (args) => args.filter((a) => a.startsWith('-'));

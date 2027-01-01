@@ -148,6 +148,14 @@ const SECRET_ENV = new Set(['YANO_VAULT_TOKEN', 'YANO_MQTT_PASSWORD', 'YANO_MCP'
 const trivial = (k, v) => v === '' || v == null || (k === 'YANO_MCP' && v === '{}');
 
 // Scrive uno script di lancio: evita limiti di lunghezza del terminale.
+// Un agente che muore appena partito: si scrive il codice di uscita e la tab resta aperta, così il motore legge l'errore.
+// Il percorso si ricava dallo script stesso: nel comando dell'agente non compaiono percorsi del Mac.
+const onQuickExit = [
+  "code=$?",
+  `if [ "$code" -ne 0 ] && [ "$SECONDS" -lt 60 ]; then printf '{"code":%d,"secs":%d}\\n' "$code" "$SECONDS" > "\${0%.sh}.exit"; echo "yano: agent exited with code $code after $SECONDS s"; sleep 900; fi`,
+  "exit $code",
+];
+
 export function launchScript({ id, env, cwd, args, container, secrets = {}, runDir = path.join(HOME, "run"), user = null }) {
   const file = path.join(runDir, `${id}.sh`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -165,8 +173,10 @@ export function launchScript({ id, env, cwd, args, container, secrets = {}, runD
   // gruppo primario 2000 (agents) esplicito: nei container nati prima del gruppo, `--user uid` dava gid 0 e il worktree (g+w, setgid agents) risultava non scrivibile
   const asUser = container && user ? `--user ${Number(user)}:2000 ` : "";
   const lines = container
-    ? [`exec docker exec -it ${fromFile}${asUser}${Object.entries({ TERM: "xterm-256color", COLORTERM: "truecolor", ...safe }).map(([k, v]) => `-e ${q(`${k}=${v}`)}`).join(" ")} -w ${q(cwd)} ${q(container)} ${user ? `sh -c ${q('umask 0002; exec pi-bolt "$@"')} pi-bolt` : "pi-bolt"} ${args.map(q).join(" ")}`]
+    ? [`docker exec -it ${fromFile}${asUser}${Object.entries({ TERM: "xterm-256color", COLORTERM: "truecolor", ...safe }).map(([k, v]) => `-e ${q(`${k}=${v}`)}`).join(" ")} -w ${q(cwd)} ${q(container)} ${user ? `sh -c ${q('umask 0002; exec pi-bolt "$@"')} pi-bolt` : "pi-bolt"} ${args.map(q).join(" ")}`, ...onQuickExit]
     : ["unset NODE_ENV OMNI_CODE_KEY OMNI_CODE_URL", ...(entries.length ? [`. ${q(secretFile)}`] : []), ...exports, `cd ${q(cwd)} || exit 1`, `exec pi-bolt ${args.map(q).join(" ")}`];
+  // Un esito vecchio non deve passare per quello di questo avvio.
+  fs.rmSync(path.join(path.dirname(file), `${id}.exit`), { force: true });
   fs.writeFileSync(file, ["#!/bin/bash", ...lines].join("\n") + "\n", { mode: 0o700 });
   return file;
 }

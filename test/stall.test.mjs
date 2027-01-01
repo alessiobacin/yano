@@ -362,7 +362,7 @@ test("pause: agente fermo, attesa dell'utente, motore ai test, agente caduto —
 
   // Attesa dell'utente (credenziali, comandi): pausa.
   start();
-  task.pending = { kind: "command", label: "comando da autorizzare", command: "ls" };
+  task.pending = { kind: "credentials", label: "servono credenziali: X", names: ["X"], commands: [] };
   await workTick(h);
   assert.deepEqual(advises(h), [], "con il task in attesa dell'utente non si consulta");
   assert.equal(a.since, undefined);

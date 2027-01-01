@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, readJson } from "./config.mjs";
+import { isCommand } from "./requests.mjs";
 
 // Cause di blocco. `infra`: è un problema della piattaforma, non del lavoro: non è un compito per un task né per l'orchestratore.
 // `repair`: l'id della riparazione automatica che il motore sa fare.
@@ -20,15 +21,22 @@ export const CAUSES = {
   indipendenza: { label: "independence check", infra: false, repair: null },
   sovrapposizione: { label: "overlap with another task", infra: false, repair: null },
   domanda: { label: "question for the user", infra: false, repair: null },
+  accesso: { label: "access or credential missing", infra: false, repair: null },
   sconosciuta: { label: "cause not recognized", infra: false, repair: null },
 };
 
 // L'ordine conta: la prima regola che combacia vince (i permessi prima delle dipendenze: `npm ci` fallito per EACCES è un problema di permessi).
+const ACCESS = /segreto non autorizzato|non autorizzato per agent|\bgrant\b|accesso (al|a|negato)|credenzial|yano (server|vault) /i;
+// In una domanda le parole dell'agente parlano spesso di un server lontano («permission denied» su sudo): è un guasto
+// del nostro container solo se cita il nostro worktree o i nostri utenti (t229, 01/01: «riparato» e ripreso a vuoto).
+const OURS = /\/work\/|worktree|COMMIT_EDITMSG|\buid ?\d{4}|gruppo (agents|2000)/i;
+export const WAITS_USER = new Set(["domanda", "accesso"]);
+
 const RULES = [
   ["immagine", /pull access denied|unable to find image|repository does not exist|immagine .{0,40}mancante/i],
   ["permessi", /\bEACCES\b|permission denied|non scrivibile|scrivibile dall'uid|COMMIT_EDITMSG|operation not permitted|gruppo (agents|2000)|gid=?0\b/i],
   ["duplicati", /copie? (vive|duplicat)|due copie|doppion|rubar\w* il collegamento|session taken over|presenza.{0,20}salta/i],
-  ["collegamento", /non si collega|MCP connection closed|pane .{0,20}sparito|agente non collegato/i],
+  ["collegamento", /non si collega|l'agente non parte|MCP connection closed|pane .{0,20}sparito|agente non collegato/i],
   ["provider", /\b(402|429|503)\b|quota|usage limit|rate limit|GoUsageLimit|free_quota|overloaded|api_error|fornitore/i],
   ["consumo", /tetto di consumo|compattazion/i],
   ["test", /test (falliti|failed)|prova non conforme|consegna rifiutata|suite (rossa|fallita)|\bnpm test\b/i],
@@ -45,6 +53,11 @@ export function classify(reason, blockedBy = null) {
   if (kind === "limits") cause = "limiti";
   else if (kind === "cap") cause = "consumo";
   else if (kind === "independence") cause = "indipendenza";
+  else if (kind === "credentials") cause = "accesso";
+  else if (kind === "question") {
+    const infra = RULES.find(([id, re]) => CAUSES[id].infra && re.test(text));
+    cause = infra && OURS.test(text) ? infra[0] : ACCESS.test(text) ? "accesso" : "domanda";
+  }
   else for (const [id, re] of RULES) if (re.test(text)) { cause = id; break; }
   cause ??= "sconosciuta";
   return { cause, ...CAUSES[cause] };
@@ -67,7 +80,7 @@ export function taskRow(task, now = Date.now()) {
       return { step: id, cause: c.cause, label: c.label, infra: c.infra, repair: c.repair, reason: String(s.blockReason ?? "").slice(0, 200), minutes: minutesSince(lastEntry(task, id)?.at, now) };
     });
   const working = Object.values(task.assignments ?? {}).map((a) => a.role);
-  const idle = task.status === "running" && !task.paused && !task.pending && !task.engineBusy && !working.length && !blocked.length;
+  const idle = task.status === "running" && !task.paused && (!task.pending || isCommand(task.pending)) && !task.engineBusy && !working.length && !blocked.length;
   return {
     id: task.id, title: task.title, team: task.team ?? "dev", status: task.status, steps, blocked, working,
     paused: task.paused ? { by: task.paused.by, reason: task.paused.reason } : null,

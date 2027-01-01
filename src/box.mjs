@@ -177,6 +177,9 @@ async function configure(team, secrets) {
   await writeFile(team, `${AGENT_DIR}/caveman.json`, JSON.stringify({ defaultLevel: "full", showStatus: true }));
 }
 
+/** Riscrive modelli e password del gateway in un container già acceso, senza ricrearlo. */
+export const refreshModels = (team) => configure(team, ensureSecrets(boxTeams().concat(team)));
+
 // Case, .gitconfig e permessi dei volumi di ogni agente: idempotente, a ogni avvio (nessuna passata ricorsiva su /work/tasks).
 // Gira in un container usa-e-getta con le capability predefinite di Docker: il container degli
 // agenti resta senza capability (--cap-drop ALL), dove un `docker exec --user 0` non potrebbe

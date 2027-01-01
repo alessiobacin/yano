@@ -60,7 +60,7 @@ test("segreti: arrivano all'agente senza comparire nello script di lancio", () =
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.equal(execFileSync("bash", ["-c", `. "$1"; printf %s "$MIO"`, "_", file], { encoding: "utf8" }), value);
   const boxed = herdr.launchScript({ id: "t1.cto", env: {}, cwd: "/work", args: [], container: "yano-dev", secrets: { MIO: value } });
-  assert.match(fs.readFileSync(boxed, "utf8"), /exec docker exec -it --env-file /);
+  assert.match(fs.readFileSync(boxed, "utf8"), /^docker exec -it --env-file /m);
   assert.equal(fs.readFileSync(boxed.replace(/\.sh$/, ".secrets"), "utf8"), `MIO=${value}\n`);
   herdr.launchScript({ id: "t1.qa", env: {}, cwd: tmp, args: [] });
   assert.ok(!fs.existsSync(file), "tolto il segreto, il file sparisce");

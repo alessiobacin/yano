@@ -58,7 +58,7 @@ const COMMON = [
   tool("status", "Stato dei task, o dettaglio di uno", { taskId: str("es. t3") }),
   tool("cancel", "Annulla un task e chiude i suoi agenti", { taskId: str("es. t3") }, ["taskId"]),
 ];
-const APPROVE = tool("approve", "Autorizza o nega il comando in attesa (campo pending di status). Solo tu che hai chiesto il lavoro puoi decidere", { taskId: str("es. t3"), ok: { type: "boolean", description: "true autorizza, false nega" } }, ["taskId", "ok"]);
+const APPROVE = tool("approve", "Autorizza o nega il comando in attesa (campo pending di status). Solo tu che hai chiesto il lavoro puoi decidere", { taskId: str("es. t3"), request: str("numero della richiesta, es. r2 (campo request di status): serve se sono più di una"), ok: { type: "boolean", description: "true autorizza, false nega" } }, ["taskId", "ok"]);
 export const TOOLS = {
   orchestrator: [
     tool("send_request", "Invia un messaggio all'orchestratore (una richiesta o la risposta a una sua domanda). Le risposte si leggono con read_replies", { text: str("messaggio") }, ["text"]),
@@ -96,7 +96,7 @@ export async function callTool(api, key, team, name, args) {
     // Solo sui task chiesti da questo stesso canale.
     const task = await own(args.taskId);
     if (task.requestedBy && task.requestedBy !== `MCP ${key.name}`) throw new Error("this task was not requested by you");
-    return api.approve({ taskId: args.taskId, ok: args.ok === true, by: `MCP ${key.name}` });
+    return api.approve({ taskId: args.taskId, ...(args.request ? { request: String(args.request) } : {}), ok: args.ok === true, by: `MCP ${key.name}` });
   }
   if (name === "cancel") {
     await own(args.taskId);
@@ -142,7 +142,8 @@ export function handler(api, log = console.log) {
     if (method === "ping") return ok({});
     if (method === "tools/list") return ok({ tools: TOOLS[team ? "team" : "orchestrator"] });
     if (method !== "tools/call") return reply(200, { jsonrpc: "2.0", id, error: { code: -32601, message: "unknown method" } });
-    log(`mcp ${key.name}: ${params.name}${team ? ` (team ${team})` : ""}`);
+    // Le letture a ciclo (ogni 20 secondi) erano due terzi del log: si scrive solo ciò che cambia qualcosa.
+    if (!["status", "read_replies", "pending"].includes(params.name)) log(`mcp ${key.name}: ${params.name}${team ? ` (team ${team})` : ""}`);
     try {
       const result = await callTool(api, key, team, params.name, params.arguments ?? {});
       ok({ content: [{ type: "text", text: JSON.stringify(result, null, 2) }] });

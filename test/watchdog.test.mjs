@@ -108,27 +108,10 @@ test("un nuovo incarico riparte da zero", () => {
   assert.equal(wd.snapshot().k.nudges, 0);
 });
 
-test("passi bloccati senza che nessuno li riprenda: nuovo avviso a cadenza, poi allarme una volta sola", () => {
-  const { wd, at } = make();
-  at(0);
-  assert.equal(wd.observeBlocked("t1.s3", { reason: "x" }), "none");
-  at(1000);
-  assert.equal(wd.observeBlocked("t1.s3", { reason: "x" }), "renotify");
-  at(1500);
-  assert.equal(wd.observeBlocked("t1.s3", { reason: "x" }), "none");
-  at(2000);
-  assert.equal(wd.observeBlocked("t1.s3", { reason: "x" }), "renotify");
-  at(3000);
-  assert.equal(wd.observeBlocked("t1.s3", { reason: "x" }), "alert");
-  at(4000);
-  assert.equal(wd.observeBlocked("t1.s3", { reason: "x" }), "none");
-});
-
 test("sweep dimentica ciò che non è più attivo", () => {
   const { wd } = make();
   wd.observe("k1", obs());
   wd.observe("k2", obs());
-  wd.observeBlocked("b1", {});
   wd.sweep(new Set(["k1"]));
   assert.deepEqual(Object.keys(wd.snapshot()), ["k1"]);
 });

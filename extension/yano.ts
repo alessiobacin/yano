@@ -390,7 +390,7 @@ export default async function (pi: ExtensionAPI) {
           : m.event === "still_blocked"
           ? "È ancora fermo: leggi yano_status, capisci perché e sbloccalo ora con yano_retry e indicazioni nuove. Se serve una sua decisione, chiedigliela."
           : "Occupatene tu (yano_status, controlli da shell, yano_retry con indicazioni). Interpella " + owner + " solo se serve davvero una sua decisione.";
-        const extra = `${m.diary && m.event === "task_done" ? `\nDiario: ${m.diary}` : ""}${m.pending ? `\nIn attesa di autorizzazione: ${m.pending}\nChiedi a chi ha richiesto il lavoro (spiegando cosa si perderebbe) e registra la sua risposta con yano_approve. Non decidere tu.` : ""}`;
+        const extra = `${m.diary && m.event === "task_done" ? `\nDiario: ${m.diary}` : ""}${m.pending ? `\nIn attesa di autorizzazione: ${m.pending}\nChiedi a chi ha richiesto il lavoro (spiegando cosa si perderebbe) e registra la sua risposta con yano_approve (con il numero della richiesta). Non decidere tu.` : ""}`;
         say(`[avviso yano] task ${m.taskId} "${m.title}": ${m.event}${m.step ? ` (${m.step})` : ""}${m.reason ? `. ${m.reason}` : ""}\n${todo}${extra}`);
       }
     });
@@ -441,7 +441,8 @@ export default async function (pi: ExtensionAPI) {
     tool("yano_queue_add", "Mette in coda un task (usalo invece di yano_queue add): progetto, titolo, brief completo e team sono obbligatori", Type.Object({ project: Type.String({ description: "percorso assoluto del progetto" }), title: Type.String({ description: "titolo breve" }), description: Type.String({ description: "il brief completo concordato" }), team: Type.String({ description: "team scelto" }), development: Type.String({ description: "corsia: veloce | medio | approfondito" }), playbook: Type.Optional(Type.String({ description: "playbook del team, se ne ha più di uno" })), after: Type.Optional(Type.Array(Type.String({ description: "id di voci da attendere" }))), needsUser: Type.Optional(Type.Boolean()), parallel: Type.Optional(Type.Boolean()), replaces: Type.Optional(Type.String({ description: "quando dividi una voce in pezzi più piccoli: id della voce originale (q129). Chi aspettava l'originale aspetterà i pezzi, invece di fermarsi" })) }), (p) => call({ op: "queue", action: "add", ...p }));
     tool("yano_retry", "Riprende un task bloccato, passando un'indicazione o la decisione dell'utente", Type.Object({ taskId: Type.String(), note: Type.String() }), (p) => call({ op: "retry", ...p }));
     tool("yano_app_environments", "Configura gli ambienti obbligatori di un'app (sviluppo, staging, production): chiede prima dove girano staging e production", Type.Object({ name: Type.String({ description: "nome dell'app" }), config: Type.Object({}, { description: "la configurazione degli ambienti (vedi docs/api-contract.md §A). Il target di production e production.live sono obbligatori: nessun default" }) }), (p) => call({ op: "appEnvironments", ...p }));
-    tool("yano_approve", "Registra la risposta di chi ha chiesto il lavoro su un comando rischioso o sulle eccezioni alla scansione (mai di tua iniziativa)", Type.Object({ taskId: Type.String(), ok: Type.Boolean(), by: Type.String({ description: "chi ha deciso e da dove, es. nome via chat o Telegram" }) }), (p) => call({ op: "approve", ...p }));
+    tool("yano_approve", "Registra la risposta di chi ha chiesto il lavoro su un comando rischioso o sulle eccezioni alla scansione (mai di tua iniziativa)", Type.Object({ taskId: Type.String(), request: Type.Optional(Type.String({ description: "numero della richiesta, es. r2: serve se sono più di una" })), ok: Type.Boolean(), by: Type.String({ description: "chi ha deciso e da dove, es. nome via chat o Telegram" }) }), (p) => call({ op: "approve", ...p }));
+    tool("yano_access", "Chiede all'utente l'accesso di un team a un server della cassaforte. Riceve lui un codice su Telegram: tu non lo vedi e non puoi concederlo", Type.Object({ team: Type.String(), server: Type.String(), taskId: Type.Optional(Type.String()), why: Type.String({ description: "perché serve, in una riga" }) }), (p) => call({ op: "accessRequest", ...p }));
     tool("yano_extend", "Proroga il tetto di token di un task bloccato dal tetto (motivata, al massimo 10M alla volta, mai oltre il doppio del tetto) e riprende i passi fermi", Type.Object({ taskId: Type.String(), tokens: Type.Number({ description: "token da aggiungere, al massimo 10000000" }), reason: Type.String({ description: "perché serve e cosa manca per chiudere" }) }), (p) => call({ op: "orchExtend", ...p }));
     tool("yano_close", "Annulla un task e chiude i suoi agenti", Type.Object({ taskId: Type.String() }), (p) => call({ op: "close", ...p }));
     tool("yano_recurring", "Richieste ricorrenti (quando l'utente chiede di fare qualcosa a cadenza fissa): list, add, edit, remove. `when`: \"HH:MM\" (ogni giorno) o cron a 5 campi in ora locale, es. \"0 9 * * 1\" = lunedì alle 9", Type.Object({ action: Type.String({ description: "list | add | edit | remove" }), id: Type.Optional(Type.String()), when: Type.Optional(Type.String()), text: Type.Optional(Type.String({ description: "la richiesta completa, comprensibile senza questa conversazione" })), enabled: Type.Optional(Type.Boolean()) }), (p) => call({ op: "recurring", ...p }));
@@ -509,10 +510,18 @@ export default async function (pi: ExtensionAPI) {
   if (vaultUrl && vaultToken) {
     const guard = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "guard.mjs")).href);
     const classify = await import(pathToFileURL(path.join(process.env.YANO_ROOT!, "src", "classify.mjs")).href);
+    const boxed = (await import("node:fs")).existsSync("/.dockerenv");
+    // Una richiesta ferma solo questo comando: il resto del lavoro va avanti (analisi del 01/01).
+    const waitText = (why: string) => `Fermato: ${why}. La richiesta è registrata. Il resto del lavoro non si ferma: vai avanti con ciò che non dipende da questo comando o trova un'alternativa. Solo se senza non puoi finire, consegna con verdict "needs_user": comando, cosa si perderebbe, alternativa, in 3 righe.`;
     // Credenziale mancante: il task va in pausa, non si chiede nessun valore in chat.
     const missingReason = async (err: any, server: string) => {
-      if (![404, 424].includes(Number(err?.status))) return null;
       const code = String(err?.code ?? err?.error?.code ?? "");
+      // Il server c'è ma a questo agente non è concesso: l'attesa si chiude da sola quando il permesso arriva.
+      if (Number(err?.status) === 403 && code === "FORBIDDEN" && /non autorizzato per/.test(String(err?.message ?? ""))) {
+        await call({ op: "guard", taskId, role, server, missing: server, access: true, why: String(err?.message ?? "") });
+        return `Non hai accesso a ${server}: la richiesta è già partita e il lavoro riprende da solo appena arriva. Non riprovare. Se puoi fare altro senza questo server fallo, poi consegna con verdict "needs_user" in una riga.`;
+      }
+      if (![404, 424].includes(Number(err?.status))) return null;
       if (!["NOT_FOUND", "SUDO_UNAVAILABLE"].includes(code)) return null;
       await call({ op: "guard", taskId, role, server, missing: server, why: String(err?.message ?? "") });
       return `Manca la credenziale di ${server}: il task è in pausa. Chi ha chiesto il lavoro deve lanciare nel terminale: yano server check ${server}. Password e chiavi non si chiedono in chat. Consegna con verdict "needs_user" indicando quel comando.`;
@@ -523,7 +532,7 @@ export default async function (pi: ExtensionAPI) {
       if (r.allowed) return null;
       return r.denied
         ? `Negato: chi ha chiesto il lavoro non autorizza questo comando (${why}). Trova un'altra strada.`
-        : `Fermato: ${why}. Serve l'autorizzazione di chi ha chiesto il lavoro. Consegna con verdict "needs_user" spiegando il comando, cosa si perderebbe e l'alternativa.`;
+        : waitText(why);
     };
     // Permessi MCP del profilo dell'agente (anche per le chiamate dentro uno script codemode: passano di qui).
     // L'identità è quella dell'agente avviato dal motore (YANO_AGENT), non un campo del modello.
@@ -551,12 +560,12 @@ export default async function (pi: ExtensionAPI) {
       const command = String(event.input?.command ?? "");
       const blocked = guard.localBlock(command);
       if (blocked) return { block: true, reason: blocked };
-      const why = guard.dataLoss(command);
-      // Cancellare file del proprio worktree (percorsi relativi) si recupera da git.
-      if (!why || (why === "cancella file" && !/\brm\b[^;&|]*\s(\/|~|\$|\.\.)/.test(command))) return;
+      const { action, why, hint } = guard.localRisk(command, { boxed });
+      if (action === "pass") return;
+      if (action === "refuse") return { block: true, reason: `Non eseguito: ${why}. Non serve un'autorizzazione: ${hint}.` };
       const r: any = await call({ op: "guard", taskId, role, server: "locale", command, why });
       if (r.allowed) return;
-      return { block: true, reason: r.denied ? `Negato: chi ha chiesto il lavoro non autorizza \`${command}\` (${why}).` : `Fermato: ${why}. Serve l'autorizzazione di chi ha chiesto il lavoro.` };
+      return { block: true, reason: r.denied ? `Negato: chi ha chiesto il lavoro non autorizza \`${command}\` (${why}). Trova un'altra strada.` : waitText(why) };
     });
     const api = async (path: string, body?: object) => {
       const res = await fetch(`${vaultUrl}${path}`, {
@@ -626,6 +635,7 @@ export default async function (pi: ExtensionAPI) {
       try {
         return await api(pathName, body);
       } catch (err: any) {
+        if (err.status === 403) { const waiting = await missingReason(err, secretName); if (waiting) throw new Error(waiting); }
         if (err.status === 404) throw new Error(`${secretName}: segreto non in cassaforte o non concesso a questo team (vedi yano_servers).`);
         if (err.status !== 428) throw err;
         const reason = await refuse(secretName, command, err.error?.message ?? "operazione da confermare", true);

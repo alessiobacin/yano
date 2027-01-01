@@ -303,10 +303,12 @@ export function tick({ beats, tasks, notifier, log = () => {}, home = HOME, now 
   const r = reconcile(readState(home), found, now);
   writeState(r, home);
   for (const f of r.opened) log(`consumi: ${f.text}`);
-  if (r.opened.length && notifier) {
-    const top = [...r.opened].sort((a, b) => (a.severity === "alta" ? 0 : 1) - (b.severity === "alta" ? 0 : 1)).slice(0, 5);
-    const more = r.opened.length - top.length;
-    notifier.raise("usage:new", `yano: ${r.opened.length} problemi di consumo o contesto:\n${top.map((f) => `• ${f.text}`).join("\n")}${more > 0 ? `\n… e altri ${more} (yano usage)` : ""}`);
+  // Su Telegram solo ciò che costa davvero: il resto sta in `yano usage` e nel log.
+  const loud = r.opened.filter((f) => f.severity === "alta");
+  if (loud.length && notifier) {
+    const top = loud.slice(0, 5);
+    const more = loud.length - top.length;
+    notifier.raise("usage:new", `yano: ${loud.length} problemi di consumo o contesto:\n${top.map((f) => `• ${f.text}`).join("\n")}${more > 0 ? `\n… e altri ${more} (yano usage)` : ""}`);
   }
   return r;
 }

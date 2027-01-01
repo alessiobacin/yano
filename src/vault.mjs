@@ -203,6 +203,12 @@ export function grantTeam(team, roles, name) {
   return added;
 }
 
+/** L'agente (`team/ruolo`) può già usare questo segreto? */
+export function granted(agent, name) {
+  const secrets = loadPolicy(dir).agents?.[agent]?.secrets ?? [];
+  return secrets.includes(name) || secrets.includes("*");
+}
+
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 /**

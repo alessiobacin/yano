@@ -22,6 +22,7 @@ export const KIND_LABEL = {
 /** L'ultima voce di history per un passo, di qualunque tipo: un tipo nuovo non fa sparire un'attesa. */
 export const lastStepEntry = (task, id) => (task.history ?? []).findLast((h) => h.step === id);
 
+const COMMAND_TASKS = new Set(["done", "cancelled", "review_pending", "release_pending"]);
 const projectOf = (value) => (value ? path.basename(value) : null);
 
 const brief = (value, max) => (typeof value === "string" && value.trim() ? (value.length > max ? `${value.slice(0, max)}…` : value) : null);
@@ -38,12 +39,13 @@ function reviewDetail(task) {
 }
 
 // Il passo indicato da `task.pending` non si elenca due volte; gli altri passi bloccati sì.
-function pendingOf(task) {
-  const p = task.pending;
+function pendingOf(task, p = task.pending) {
   if (!p) return null;
+  // Un task finito non ha più comandi da autorizzare (t229: la richiesta restava in elenco dopo il merge).
+  if (p.kind === "command" && COMMAND_TASKS.has(task.status)) return null;
   const id = task.id;
   const base = { task: id, title: task.title, project: projectOf(task.root ?? task.worktree), since: p.at ?? lastStepEntry(task, p.step)?.at ?? null };
-  if (p.kind === "command") return { ...base, kind: "approval", why: p.label ?? null, commands: [`yano approve ${id}`, `yano approve ${id} --no`], detail: { command: brief(p.command, 2000), reason: brief(p.why, 600), role: p.role ?? null, server: p.server ?? null } };
+  if (p.kind === "command") return { ...base, kind: "approval", why: p.label ?? null, ...(p.id ? { request: p.id } : {}), commands: [`yano approve ${id}${p.id ? ` ${p.id}` : ""}`, `yano approve ${id}${p.id ? ` ${p.id}` : ""} --no`], detail: { command: brief(p.command, 2000), reason: brief(p.why, 600), role: p.role ?? null, server: p.server ?? null } };
   if (p.kind === "scan") return { ...base, kind: "scan", why: p.label ?? null, commands: [`yano approve ${id}`, `yano approve ${id} --no`] };
   if (p.kind === "credentials") return { ...base, kind: "credentials", why: p.label ?? null, commands: [...(p.commands ?? [])] };
   // Anche l'ok per una proposta o per una pubblicazione aspetta l'utente: senza questa riga non compariva da nessuna parte.
@@ -57,6 +59,7 @@ export function waitingOf(task) {
   const out = [];
   const pending = pendingOf(task);
   if (pending) out.push(pending);
+  for (const r of task.requests ?? []) { const w = pendingOf(task, r); if (w) out.push(w); }
   const handled = task.pending?.step;
   // Solo un task in corso (o in pausa) ha passi bloccati da riprendere.
   if (task.status === "running" || task.status === "paused") {

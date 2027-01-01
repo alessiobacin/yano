@@ -13638,3 +13638,16 @@ Risposta: `{ results: [{ measure, url, overflow, scrollWidth, hscroll, smallTarg
 Ponte spento o senza browser: `{ fallback: true, warning }`.
 
 Rete del browser: solo il proxy di `src/browserbridge/proxy.mjs` (con password casuale). Ammessi `127.0.0.1`/`localhost`/`::1` sulla porta del task (portati all'app, nel container tramite `docker exec -i`) e indirizzi pubblici su 80/443; tutto il resto risponde 403.
+
+## Attese (01/01/2027)
+
+Sostituisce: «a request is already waiting» (v31), i richiami del watchdog sui passi bloccati e la ripresa a tempo delle domande.
+
+- `task.pending` `{ kind: "command", id: "r1", label, server, command, why, role, step, at }`; le altre richieste in `task.requests`. `isCommand(pending)` non ferma il task: `engine.gateable` lo fa passare dal cancello dei percorsi.
+- Op `guard`: un comando diverso si accoda (massimo 5, poi errore). `access: true` con `missing`: il ruolo non può usare il server → `pending` `{ kind: "credentials", access: "<team>/<ruolo>", names }`.
+- Op `approve`: `request` facoltativo; obbligatorio con più richieste aperte o se una è scaduta senza risposta. Ritorna `{ command, request, approved }`. Riprende solo il passo che ha chiesto.
+- Op `accessRequest` `{ team, server, why, taskId? }` (solo host): `{ granted: true }` oppure `{ asked: true, note }`. Il codice va solo a Telegram e a `~/.yano/access.json` (0600).
+- Op `retry`: `steps` facoltativo, per riprendere solo alcuni passi.
+- `step.blockedBy.kind`: nuovi `question` e `credentials`. `supervision.classify` ha la causa `accesso`.
+- `task.waits[passo]` `{ cause, delivered, since, blockedAt, retries, repairs, told, orch, owner, askedAt }`: il conto della scala (`src/unfreeze.mjs`).
+- `~/.yano/run/<agente>.exit` `{ code, secs }`: agente in container uscito con errore entro 60 secondi. Stesso errore due volte → passo bloccato con il motivo.

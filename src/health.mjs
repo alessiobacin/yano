@@ -211,7 +211,22 @@ export async function probeModel(model = AUTO_MODEL, team) {
     : await exec("pi-bolt", [...args, "Rispondi solo: ok"], { timeout: 90_000, env: { ...process.env, PI_CODING_AGENT_DIR: AGENT_DIR } });
   const served = servedModels(r.out);
   const ok = r.ok && served.length > 0 && (model === AUTO_MODEL || isRouterModel(model) || served.every((m) => leaf(m) === leaf(model)));
-  return result(`model ${model}`, ok, served.length ? `answered by ${served.join(", ")}` : r.err.slice(-200) || "no answer");
+  return result(`model ${model}`, ok, served.length ? `answered by ${served.join(", ")}` : providerError(r.out) || r.err.slice(-200) || "no answer");
+}
+
+// Il motivo vero sta nel JSON della risposta: su stderr c'è solo l'avviso innocuo sul nome del modello.
+export const providerError = (out) => {
+  const m = /"errorMessage":"((?:[^"\\]|\\.)*)"/.exec(String(out ?? ""));
+  return m ? m[1].replace(/\\(.)/g, "$1").slice(0, 200) : "";
+};
+
+// Un container fermo da giorni può avere ancora la password vecchia del gateway: si riscrive e si riprova una volta.
+// Prima restava rosso finché il team non riceveva un task, pur funzionando.
+async function probeTeamModel(model, team) {
+  const r = await probeModel(model, team);
+  if (r.ok || !team || !/^401\b/.test(r.detail ?? "")) return r;
+  try { await box.refreshModels(team); } catch { return r; }
+  return probeModel(model, team);
 }
 
 export async function listModels() {
@@ -325,7 +340,7 @@ export async function checkTeam(name, maxAgeMs = 0, { probe = false } = {}) {
     ...[...clis].map((c) => cached(key(`cli ${c}`), maxAgeMs, async () => at(await checkCli(c, inBox)))),
     ...[...mcps].map(([k, [n, c]]) => cached(key(k), maxAgeMs, async () => at(await checkMcp(n, c.url ? c : run(c), 60_000, secrets)))),
   ]);
-  const models = probe ? await Promise.all(teamModels(name).map((m) => cached(key(`modello ${m}`), 30 * 60_000, async () => at(await probeModel(m, inBox))))) : [];
+  const models = probe ? await Promise.all(teamModels(name).map((m) => cached(key(`modello ${m}`), 30 * 60_000, async () => at(await probeTeamModel(m, inBox))))) : [];
   const gateway = inBox ? [await checkGateway()] : [];
   return [...(inBox ? [result(`container ${name}`, true, box.boxName(name))] : []), ...gateway, ...checks, ...models, checkModelRule(name), ...missing, await checkTeamModels(name)];
 }

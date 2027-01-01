@@ -72,11 +72,14 @@ test('autorizzazione: solo il comando identico approvato passa, e il broker la r
   assert.equal(live.steps.diagnose.status, 'working');
   assert.deepEqual(await guard('comando A'), { allowed: true, denied: false });
   assert.deepEqual(await guard('comando A', 'web2'), { allowed: false }, 'lo stesso comando su un altro server non è approvato');
-  // Una richiesta diversa non sostituisce quella in attesa: prima si decide quella.
-  await assert.rejects(guard('comando A --altro'), /a request is already waiting \(\[web2\] comando A\): solve it before asking for another/);
-  assert.equal((await call({ op: 'status', taskId: task.id })).pending.label, '[web2] comando A');
-  await call({ op: 'approve', taskId: task.id, ok: false, by: 'MCP monitor' });
+  // Una richiesta diversa si mette in coda accanto a quella in attesa, e un «sì» senza numero non vale più.
   assert.deepEqual(await guard('comando A --altro'), { allowed: false });
+  const two = await call({ op: 'status', taskId: task.id });
+  assert.equal(two.pending.label, '[web2] comando A');
+  assert.deepEqual(two.requests.map((r) => r.label), ['[web1] comando A --altro']);
+  await assert.rejects(call({ op: 'approve', taskId: task.id, ok: true }), /say which request: yano approve/);
+  await call({ op: 'approve', taskId: task.id, request: two.pending.id, ok: false, by: 'MCP monitor' });
+  assert.equal((await call({ op: 'status', taskId: task.id })).pending.label, '[web1] comando A --altro', 'la seconda sale al primo posto');
   await call({ op: 'approve', taskId: task.id, ok: true, by: 'MCP monitor' });
 
   // la decisione sta dove la legge il broker: comando + server, monouso

@@ -1,6 +1,7 @@
 // Classificazione deterministica dei comandi remoti: la applica il broker, mai il giudizio di un agente.
 // È una rete contro gli errori, non un isolamento: l'elenco non copre tutto (vedi README).
 import { createHash } from 'node:crypto';
+import { withoutReads } from './readonly.mjs';
 
 const TEMP = /^["']?(\/tmp\/|\/var\/tmp\/|\/var\/cache\/|\/var\/log\/[^ ]*\.(gz|\d+)\b)/;
 
@@ -42,7 +43,7 @@ const UNANALYZABLE = [
   [/\bxargs\b[^|;&]*\b(?:ba|z)?sh\b|\bfind\b[^|;&]*-exec\s+(\S*\/)?(?:ba|z)?sh\b/, 'esegue una shell su ciò che trova'],
   [/\b(?:ba|z|k|da)?sh\s+-(?:c|s|l?c)\b/, 'shell con codice in linea'],
   [/\b(?:source|\.)\s+\S+\s*[<|]/, 'esegue codice che arriva da fuori'],
-  [/\b(?:curl|wget)\b[^|;&]*(?:-o|-O)\s*\/|>\s*[^|;&]*\.(?:sh|py|pl)\b/, 'scarica uno script da eseguire'],
+  [/\b(?:curl|wget)\b[^|;&]*\s-[a-zA-Z]*[oO]\s*\/(?!dev\/null\b)|>\s*[^|;&]*\.(?:sh|py|pl)\b/, 'scarica uno script da eseguire'],
 ];
 
 /**
@@ -57,20 +58,28 @@ export function unquoteShell(text) {
 
 /** safe | dangerous | unanalyzable, con il motivo in italiano. */
 export function classify(command) {
-  const raw = String(command ?? '');
+  if (!unquoteShell(command ?? '').trim()) return { level: 'dangerous', why: 'comando vuoto' };
+  // Le letture (elenco chiuso in readonly.mjs) non si giudicano: resta solo ciò che potrebbe cambiare qualcosa.
+  const raw = withoutReads(command) ?? String(command);
   const text = unquoteShell(raw);
-  if (!text.trim()) return { level: 'dangerous', why: 'comando vuoto' };
+  if (!text.trim()) return { level: 'safe', why: '' };
   for (const [re, why] of UNANALYZABLE) if (re.test(text) || re.test(raw)) return { level: 'unanalyzable', why };
-  for (const [re, why] of DATA) if (re.test(text) || re.test(raw)) return { level: 'dangerous', why };
-  for (const [re, why] of LOCKOUT) if (re.test(text) || re.test(raw)) return { level: 'dangerous', why };
+  const why = danger(text, raw);
+  return why ? { level: 'dangerous', why } : { level: 'safe', why: '' };
+}
+
+/** Cosa può far perdere dati o accesso, anche dentro un comando che non si analizza fino in fondo. */
+export function danger(text, raw = text) {
+  for (const [re, why] of DATA) if (re.test(text) || re.test(raw)) return why;
+  for (const [re, why] of LOCKOUT) if (re.test(text) || re.test(raw)) return why;
   // Cancellazioni semplici: libere solo su file temporanei, cache e log già ruotati.
   for (const part of text.split(/[;&|\n]+/)) {
     const m = /(^|\s)(rm|unlink)\s+(.*)$/.exec(part);
     if (!m || /\b(docker|compose|npm|git|apt|pip)\s*$/.test(part.slice(0, m.index))) continue;
     const targets = m[3].trim().split(/\s+/).filter((t) => !t.startsWith("-") && !/^\d?>/.test(t));
-    if (!targets.length || targets.some((t) => !TEMP.test(t) || t.includes(".."))) return { level: 'dangerous', why: 'cancella file' };
+    if (!targets.length || targets.some((t) => !TEMP.test(t) || t.includes(".."))) return 'cancella file';
   }
-  return { level: 'safe', why: '' };
+  return null;
 }
 
 // Rotte HTTP che possono pagare, cancellare o togliere accessi.

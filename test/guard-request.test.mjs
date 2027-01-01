@@ -102,12 +102,21 @@ test('pending gi√† aperto: una richiesta diversa non lo sovrascrive, la stessa √
   assert.deepEqual(await guard(task, { command: 'comando A' }), { allowed: false });
   assert.deepEqual(live(task).pending, first);
 
-  // diverso per comando o per server: errore chiaro, pending e passo intatti
-  await assert.rejects(guard(task, { command: 'comando B' }), /a request is already waiting \(\[web1\] comando A\): solve it before asking for another/);
-  await assert.rejects(guard(task, { command: 'comando A', server: 'web2' }), /a request is already waiting \(\[web1\] comando A\): solve it before asking for another/);
-  await assert.rejects(guard(task, { missing: ['API_KEY'], command: undefined }), /a request is already waiting/);
+  // diverso per comando o per server: si aggiunge in coda, la prima e il passo restano intatti
+  assert.deepEqual(await guard(task, { command: 'comando B' }), { allowed: false });
+  assert.deepEqual(await guard(task, { command: 'comando A', server: 'web2' }), { allowed: false });
+  assert.deepEqual(await guard(task, { command: 'comando B' }), { allowed: false }, 'idempotente anche in coda');
   assert.deepEqual(live(task).pending, first);
+  assert.deepEqual(live(task).requests.map((r) => r.id), ['r2', 'r3']);
   assert.equal(live(task).steps.diagnose.status, step, 'passo intatto');
+  // oltre il massimo si rifiuta: l'agente trova un'altra strada
+  await guard(task, { command: 'comando C' });
+  await guard(task, { command: 'comando D' });
+  await assert.rejects(guard(task, { command: 'comando E' }), /5 requests are already waiting/);
+  // una credenziale ferma davvero il passo: passa davanti, i comandi restano in coda
+  assert.deepEqual(await guard(task, { missing: ['API_KEY'], command: undefined }), { allowed: false, missing: ['API_KEY'] });
+  assert.equal(live(task).pending.kind, 'credentials');
+  assert.equal(live(task).requests[0].id, 'r1');
 
   // e una credenziale in attesa non si sostituisce con un comando (n√© si duplica con altri nomi)
   const creds = await newTask();
@@ -116,7 +125,7 @@ test('pending gi√† aperto: una richiesta diversa non lo sovrascrive, la stessa √
   assert.equal(waiting.kind, 'credentials');
   assert.deepEqual(await guard(creds, { missing: ['API_KEY'], command: undefined }), { allowed: false, missing: ['API_KEY'] });
   assert.equal(live(creds).pending.at, waiting.at, 'idempotente: il pending non si riscrive');
-  await assert.rejects(guard(creds, { command: 'comando A' }), /a request is already waiting/);
+  assert.deepEqual(await guard(creds, { command: 'comando A' }), { allowed: false });
   await assert.rejects(guard(creds, { missing: ['ALTRA_KEY'], command: undefined }), /a request is already waiting/);
   assert.deepEqual(live(creds).pending, waiting);
 });

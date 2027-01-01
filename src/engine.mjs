@@ -8,6 +8,7 @@ import { normalizeMany, overlap } from "./paths.mjs";
 import { entries as memoryEntries, section as memorySection } from "./memory.mjs";
 import { fileFor as diaryFile } from "./diary.mjs";
 import * as celeris from "./celeris.mjs";
+import { isCommand, parkCommand } from "./requests.mjs";
 import { proofIssue, validProof } from "./tests.mjs";
 import { modelFamily } from "./review.mjs";
 import { effectiveLimits as limitsEffective } from "./limits.mjs";
@@ -22,10 +23,16 @@ const BUSY = new Set(["working", "reviewing", "escalating", "fixing", "judging",
 
 // Un task della coda occupa un posto se sta girando e non è fermo in attesa di qualcuno:
 // bloccato o con una domanda aperta lascia partire le altre voci (contratto v12, C4).
-export const occupying = (task) => {
+const openWork = (task) => {
   const steps = Object.values(task.steps ?? {});
-  return task.status === "running" && !task.pending && !steps.some((s) => s.status === "blocked") && steps.some((s) => s.status !== "done");
+  return task.status === "running" && !steps.some((s) => s.status === "blocked") && steps.some((s) => s.status !== "done");
 };
+// Un comando da autorizzare non ferma il task: se qualcuno lavora, il posto resta occupato.
+const held4user = (task) => !!task.pending && !(isCommand(task.pending) && Object.keys(task.assignments ?? {}).length > 0);
+export const occupying = (task) => openWork(task) && !held4user(task);
+// Chi passa dal cancello dei percorsi. Un task con un comando da autorizzare ci passa sempre: prima ne restava fuori,
+// non veniva mai ammesso e i passi dopo il piano aspettavano la risposta (t229, 96 minuti persi l'01/01).
+export const gateable = (task) => occupying(task) || (task.status === "running" && !!task.paused) || (openWork(task) && isCommand(task.pending));
 
 export function createTask(playbook, meta) {
   // Modalità rilascio (contratto t67, E1): il playbook lo dice (`app: true`), il motore lo impone.
@@ -126,6 +133,7 @@ function schedule(task) {
       if (step.blocks?.[cur.block]?.status === "done") continue;
     }
     // Deploy: prima dell'ok umano il passo non parte, va in attesa (contratto I1).
+    if (d.pauseBefore && isCommand(task.pending) && !task.decisions?.[d.pauseBefore]) parkCommand(task);
     if (d.pauseBefore && !task.pending && !task.decisions?.[d.pauseBefore]) {
       step.status = "approval";
       task.pending = { kind: d.pauseBefore, step: d.id, label: `deploy in ${d.pauseBefore}: a human ok is needed`, at: new Date().toISOString() };
@@ -1062,6 +1070,13 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     step.blockedPhase = a.kind;
     record(task, { ...entry, type: "question", text: summary });
     log(task, `${role} asks for a decision on ${id}: ${summary}`);
+    // Accesso o credenziale già chiesti dal motore: l'attesa si chiude da sola, una seconda domanda è rumore.
+    if (task.pending?.kind === "credentials" && task.pending.step === id) {
+      step.blockedBy = { kind: "credentials", at: new Date().toISOString() };
+      return { ok: true, effects: [...schedule(task)] };
+    }
+    // Una domanda aspetta una risposta, non un altro tentativo: nessuna ripresa a tempo (49 su 56 inutili).
+    step.blockedBy = { kind: "question", at: new Date().toISOString() };
     return { ok: true, effects: [{ type: "notify", event: "question", step: id, reason: summary }, ...schedule(task)] };
   }
   if (!VERDICTS[a.kind].includes(verdict)) {
@@ -1224,6 +1239,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
     if (oldBugs?.length) {
       const bugs = oldBugs.map((b) => ({ id: String(b.id).trim(), title: String(b.title ?? b.id), test: b.test, observed: String(b.observed), expected: String(b.expected), by: role, at: new Date().toISOString() }));
       const prev = task.pending?.kind === "bugs" ? task.pending.bugs : [];
+      parkCommand(task);
       task.pending = { kind: "bugs", step: id, bugs: [...prev, ...bugs], label: `bugs of the old app to decide: ${[...prev, ...bugs].map((b) => b.id).join(", ")}`, at: new Date().toISOString() };
       record(task, { type: "bug", step: id, role, text: bugs.map((b) => b.id).join(", ") });
       effects.push({ type: "notify", event: "bugs", step: id });
@@ -1276,6 +1292,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
           log(task, `saltato: ${s}`);
         }
         step.status = "approval";
+        parkCommand(task);
         task.pending = { kind: d.approveAfter, step: id, label: "rewrite proposal: a human ok is needed", at: new Date().toISOString() };
         record(task, { type: "approval", step: id, text: "proposta in attesa dell'ok umano" });
         effects.push({ type: "commit", step: id, files: step.files });
@@ -1343,6 +1360,7 @@ export function submit(task, role, { assignmentId, verdict, summary = "", files 
         return { tool: s.tool, rule: s.rule, file: s.file, line: s.line ?? g?.line ?? null, commit: s.commit ?? g?.commit ?? null, reason: String(s.reason).trim() };
       });
       const where = (e) => `${e.tool} ${e.rule} ${e.file}:${e.line ?? "?"}`;
+      parkCommand(task);
       task.pending = { kind: "scan", step: id, label: `scan exceptions: ${entries.length} reports (${entries.map(where).join("; ")})`, entries };
       step.status = "approval";
       record(task, { type: "judgment", role, step: id, verdict: "proposed", text: entries.map((e) => `- ${where(e)} — ${e.reason}`).join("\n") });
@@ -1542,7 +1560,7 @@ export function cleanWhy(why, max = WHY_MAX) {
  * un'autorizzazione (non c'è nulla da autorizzare). Riprende da solo quando il controllo passa.
  * I comandi si costruiscono QUI dai nomi validati: quello che dice l'agente non li scrive.
  */
-export function credentialsMissing(task, { step, names = [], server, why = "" } = {}) {
+export function credentialsMissing(task, { step, names = [], server, why = "", access = null } = {}) {
   const s = task.steps[step];
   if (!s) return { ok: false, error: `unknown step: ${step}`, effects: [] };
   let clean;
@@ -1552,14 +1570,17 @@ export function credentialsMissing(task, { step, names = [], server, why = "" } 
     return { ok: false, error: e.message, effects: [] };
   }
   if (!clean.length) return { ok: false, error: "at least one credential name is required", effects: [] };
-  const commands = clean.map((n) => (n !== server && ENV_NAME.test(n) ? `yano env set ${n}` : `yano server check ${n}`));
+  // `access`: il server c'è ma il ruolo non può usarlo ({ agent, known }). Serve un permesso, non una credenziale.
+  const commands = clean.map((n) => (access ? (access.known ? `yano vault allow ${access.agent} ${n}` : `yano server add ${n}`) : n !== server && ENV_NAME.test(n) ? `yano env set ${n}` : `yano server check ${n}`));
   const elenco = clean.join(", ");
   const motivo = cleanWhy(why);
-  const label = `servono credenziali: ${elenco}`;
-  task.pending = { kind: "credentials", step, names: clean, why: motivo, label, commands, at: new Date().toISOString() };
+  const label = access ? `serve l'accesso a ${elenco}` : `servono credenziali: ${elenco}`;
+  parkCommand(task);
+  task.pending = { kind: "credentials", step, names: clean, why: motivo, label, commands, ...(access ? { access: access.agent } : {}), at: new Date().toISOString() };
   s.status = "blocked";
+  s.blockedBy = { kind: "credentials", at: task.pending.at };
   // il motivo lo scrive l'agente: resta un motivo (una riga, corto) e si vede che è una sua dichiarazione
-  s.blockReason = `manca una credenziale: ${elenco}${motivo ? ` (motivo dichiarato dall'agente: ${motivo})` : ""}`;
+  s.blockReason = `${access ? "manca l'accesso al server" : "manca una credenziale"}: ${elenco}${motivo ? ` (motivo dichiarato dall'agente: ${motivo})` : ""}`;
   // solo nomi e comandi: nessun valore, mai
   log(task, `${s.blockReason} — run in the terminal: ${commands.join("; ")}`);
   record(task, { type: "blocked", step, kind: "credentials", text: `${elenco}: ${commands.join("; ")}` });
@@ -1949,9 +1970,10 @@ export function escalateBlocked(task, id, why) {
   return { ok: true, effects: schedule(task) };
 }
 
-export function retry(task, note, { auto = false } = {}) {
+export function retry(task, note, { auto = false, only = null } = {}) {
   // shortcut: retry globale non riapre mai una attesa limits aperta (t196 H1); upgrade se serve sblocco mirato -> resumeLimits.
-  const blocked = Object.entries(task.steps).filter(([, s]) => s.status === "blocked" && !(auto && HOLD_KINDS.has(s.blockedBy?.kind)) && !(s.blockedBy?.kind === "limits" && (task.limitsPending ?? []).some((p) => p.kind === "limits" && p.id === s.blockedBy.pending)));
+  // `only`: riprende quei passi e basta (la risposta a una richiesta non riapre le domande degli altri passi).
+  const blocked = Object.entries(task.steps).filter(([sid, s]) => s.status === "blocked" && (!only || only.includes(sid)) && !(auto && HOLD_KINDS.has(s.blockedBy?.kind)) && !(s.blockedBy?.kind === "limits" && (task.limitsPending ?? []).some((p) => p.kind === "limits" && p.id === s.blockedBy.pending)));
   if (!blocked.length) return { ok: false, error: "no blocked step", effects: [] };
   // O tutti o niente: un conflitto ancora aperto non tocca nemmeno gli altri passi bloccati.
   for (const [id] of blocked) {
@@ -2352,7 +2374,7 @@ export function conflicts(list, limits) {
   const cap = Math.max(1, limits?.maxParallelOverlapping ?? 1);
   const policy = limits?.overlapPolicy ?? "wait";
   // Un task fermo per sovrapposizione resta in lista anche se nel frattempo un suo passo si è bloccato: senza, il fermo restava per sempre (t92) e nessun sblocco lo vedeva.
-  const live = list.filter((x) => occupying(x) || (x.status === "running" && x.paused));
+  const live = list.filter(gateable);
   const num = (id) => Number(String(id).replace(/^t/, "")) || 0;
   const setOf = (t) => [...new Set([...(t.paths ?? []), ...(t.touched ?? [])])];
   const out = {};
@@ -2427,7 +2449,8 @@ export function summarize(task) {
     ...(task.parity ? { parity: { verdict: task.parity.verdict, coverage: task.parity.coverage } } : {}),
     ...(task.decisions ? { decisions: task.decisions } : {}),
     ...(task.differences?.length ? { differences: task.differences } : {}),
-    ...(task.pending ? { pending: { kind: task.pending.kind, label: task.pending.label } } : {}),
+    ...(task.pending ? { pending: { kind: task.pending.kind, label: task.pending.label, ...(task.pending.kind === "command" && task.pending.id ? { request: task.pending.id } : {}) } } : {}),
+    ...(task.requests?.length ? { requests: task.requests.map((r) => ({ request: r.id, label: r.label })) } : {}),
     ...(task.review ? { review: { ...task.review, ...(task.approved ? { approved: task.approved } : {}) } } : {}),
     steps: Object.fromEntries(task.playbook.steps.map((d) => [d.id, `${task.steps[d.id].status}${task.steps[d.id].round ? ` (giro ${task.steps[d.id].round})` : ""}`])),
     blocked: task.playbook.steps.filter((d) => task.steps[d.id].status === "blocked").map((d) => d.id),
@@ -2614,8 +2637,8 @@ export function brief(task, a, pkg, mems = []) {
   if (d.role !== a.role && a.kind !== "review") lines.push(`Ruolo originale: ${d.role}.`);
   if (step.feedback.length && a.kind !== "review") lines.push(``, `Da correggere (più recente in fondo):`, ...step.feedback.slice(-3).map((f) => `- ${f}`));
   if (task.images?.length) lines.push(``, `Immagini allegate dall'utente: aprile con read per vederle.`, ...task.images.map((f) => `- ${f}`));
-  lines.push(``, task.playbook.autonomy ?? `Lavora in autonomia: nessuno risponde a domande durante il task, nelle scelte ordinarie decidi tu e dichiaralo in summary. Usa verdict "needs_user" (domanda in summary) solo per azioni distruttive o irreversibili, spese, credenziali mancanti o requisiti in contraddizione.`);
-  lines.push(`In summary scrivi cosa hai fatto, i problemi incontrati e come li hai risolti: finisce nel diario del progetto.`);
+  lines.push(``, task.playbook.autonomy ?? `Lavora in autonomia: nessuno risponde a domande durante il task, nelle scelte ordinarie decidi tu e dichiaralo in summary. Usa verdict "needs_user" (domanda in summary) solo per azioni distruttive o irreversibili, spese, credenziali mancanti o requisiti in contraddizione. La domanda la legge una persona sul telefono: massimo 5 righe, prima cosa ti serve, poi perché, poi le scelte con la tua proposta; prove e dettagli in un file del task.`);
+  lines.push(`In summary scrivi cosa hai fatto, i problemi incontrati e come li hai risolti: completo ma stringato, una riga per fatto, senza premesse né ripetizioni. Finisce nel diario del progetto.`);
   lines.push(``, `Quando hai finito chiama lo strumento yano_submit con assignmentId="${a.id}" e verdict ${VERDICTS[a.kind].map((v) => `"${v}"`).join(" oppure ")}.`);
   if (a.kind === "gate") lines.push(`Se hai scritto file da conservare (rapporti) elencali in files: li committa yano.`);
   // I gate del playbook lavorano insieme sullo stesso commit: nessuno modifica i file.

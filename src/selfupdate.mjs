@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, ROOT, readJson, writeJson } from "./config.mjs";
-import { commitFiles, head } from "./git.mjs";
+import { changedBetween, commitFiles, head } from "./git.mjs";
+import { sameRev } from "./rev.mjs";
 import { checkAll, staleFails } from "./health.mjs";
 import { install } from "./deps.mjs";
 import { ensureReport, runTargeted } from "./tests.mjs";
@@ -168,6 +169,7 @@ export async function execute(state, { root = ROOT, deps = (files) => install(fi
     await notify(next, `yano is not updating: ${reason}. The queue is stopped.${advise(next.phase)}`);
     return next;
   }
+  const tested = tryHead(root);
   let report;
   try {
     await deps(state.files ?? []);
@@ -192,6 +194,14 @@ export async function execute(state, { root = ROOT, deps = (files) => install(fi
     const next = save(testsFailed(state, reason));
     await notify(next, `yano is not updating: ${reason}. The engine stays on the working code and the queue is stopped.${advise(next.phase)}`);
     return next;
+  }
+  // La suite gira mentre il resto del motore lavora: se intanto main è cambiato, il verde è di un altro commit.
+  const moved = tryHead(root);
+  if (moved && tested && !sameRev(moved, tested)) {
+    log(`update: main moved to ${short(moved)} during the suite, checking again`);
+    let files = state.files ?? [];
+    try { files = changedBetween(root, state.from, moved); } catch { /* restano i file noti */ }
+    return save({ ...state, commit: moved, files, at: at() });
   }
   // La suite può scrivere in main file dell'update: senza commit bloccherebbero il prossimo merge.
   // Si committano solo i file dichiarati dall'update (mai quelli dell'utente) e solo se sono cambiati.
