@@ -3936,7 +3936,9 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
       }
       if (!taskId) return [...tasks.values()].map(engine.summarize);
       const task = need(taskId);
-      return { ...engine.summarize(task), requestedBy: task.requestedBy, diary: diaryFile(task), pending: task.pending, usage: engine.usages(task), consults: (task.consults ?? []).map((c) => ({ ...c, stepStatus: task.steps[c.step].status })), agents: Object.fromEntries(Object.entries(watchdog.snapshot()).filter(([k]) => k.startsWith(`${task.id}.`))), blockReasons: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.status === "blocked").map(([k, s]) => [k, s.blockReason])), results: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.summary).map(([k, s]) => [k, s.summary])), log: task.log.slice(-15), online: [...online].filter((a) => a.startsWith(`${task.id}.`)) };
+      return { ...engine.summarize(task), ...(task.description ? { brief: String(task.description).slice(0, 2000) } : {}),
+        titles: Object.fromEntries((task.playbook?.steps ?? []).filter((d) => d.title).map((d) => [d.id, d.title])),
+        requestedBy: task.requestedBy, diary: diaryFile(task), pending: task.pending, usage: engine.usages(task), consults: (task.consults ?? []).map((c) => ({ ...c, stepStatus: task.steps[c.step].status })), agents: Object.fromEntries(Object.entries(watchdog.snapshot()).filter(([k]) => k.startsWith(`${task.id}.`))), blockReasons: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.status === "blocked").map(([k, s]) => [k, s.blockReason])), results: Object.fromEntries(Object.entries(task.steps).filter(([, s]) => s.summary).map(([k, s]) => [k, s.summary])), log: task.log.slice(-15), online: [...online].filter((a) => a.startsWith(`${task.id}.`)) };
     },
     // Comando di avvio della QA visuale quando l'app non ha script npm run dev/start (es. una
     // pagina server-rendered). Lo dichiara il coordinatore; non è in TEAM_OPS: un team in

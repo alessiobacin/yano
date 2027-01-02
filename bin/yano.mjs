@@ -1082,6 +1082,8 @@ async function teamCommand(sub, ...rest) {
         process.exitCode = 1;
       }
     }
+    // Il broker deve conoscere i team nuovi: si aggiorna adesso, non al primo task (il riavvio perderebbe la risposta a chi lo crea).
+    if (hadBoxes && enginePid()) await health.startBroker().catch((err) => console.log(`    broker: ${err.message}`));
     if (!hadBoxes && enginePid()) console.log("Riavvia yano (yano down e up).");
     else console.log("The container of an imported team starts with its first task.");
   } else if (sub === "diff") {

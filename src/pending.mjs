@@ -30,7 +30,7 @@ const brief = (value, max) => (typeof value === "string" && value.trim() ? (valu
 // Il necessario per spiegare una richiesta a chi non legge codice (pagina Inbox di Studio).
 function reviewDetail(task) {
   return {
-    asked: brief(task.brief, 2000),
+    asked: brief(task.brief ?? task.description, 2000),
     checks: ["visual", "qa", "security"]
       .map((step) => ({ step, text: brief(String(task.steps?.[step]?.summary ?? "").split("\n")[0], 400) }))
       .filter((c) => c.text),
@@ -75,7 +75,7 @@ export function waitingOf(task) {
         project: projectOf(task.root ?? task.worktree),
         since: last?.at ?? null,
         why: step.blockReason ?? last?.text ?? null,
-        detail: { step: d.id, asked: brief(task.brief, 2000) },
+        detail: { step: d.id, asked: brief(task.brief ?? task.description, 2000) },
         commands: [question ? `yano retry ${task.id} "<risposta>"` : `yano retry ${task.id} "<indicazione>"`],
       });
     }

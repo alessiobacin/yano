@@ -17,12 +17,13 @@ const herdr = async (...args) => {
 const load = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
 const cut = (text, max) => { const s = String(text ?? "").replace(/\s+/g, " ").trim(); return s.length > max ? `${s.slice(0, max)}…` : s; };
 const CLOSED = new Set(["done", "cancelled"]);
-const RECENT = 8;
+const RECENT = 40;
 
 function taskView(t) {
   const history = t.history ?? [];
   const last = history.at(-1);
   const steps = Object.entries(t.steps ?? {});
+  const titles = Object.fromEntries((t.playbook?.steps ?? []).map((d) => [d.id, d.title]));
   return {
     id: t.id,
     title: t.title ?? t.id,
@@ -34,7 +35,7 @@ function taskView(t) {
     updatedAt: last?.at ?? t.createdAt ?? "",
     activeMinutes: Math.round((t.activeMs ?? 0) / 60_000),
     tokens: steps.reduce((n, [, s]) => n + (s.usage?.input ?? 0) + (s.usage?.output ?? 0) + (s.usage?.cacheRead ?? 0), 0),
-    steps: steps.map(([id, s]) => ({ id, status: s.status, round: s.round ?? 0, reason: s.status === "blocked" ? cut(s.blockReason ?? s.reason, 300) : null })),
+    steps: steps.map(([id, s]) => ({ id, title: titles[id] ?? null, status: s.status, round: s.round ?? 0, reason: s.status === "blocked" ? cut(s.blockReason ?? s.reason, 300) : null })),
     agents: CLOSED.has(t.status) ? [] : Object.entries(t.tabs ?? {}).map(([role, tab]) => {
       const a = t.assignments?.[role];
       return { role, step: a?.step ?? tab.step ?? null, kind: a?.kind ?? null, busy: !!a && a.working !== false, assigned: !!a, percent: a?.progress?.percent ?? null, note: cut(a?.progress?.note, 160) || null };
