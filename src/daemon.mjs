@@ -505,6 +505,11 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
   const BUSY_STEP = /^(working|reviewing|escalating|judging|scanning|testing)/;
   const teamBusy = (team, exceptId) => [...tasks.values()].some((t) => t.team === team && t.id !== exceptId && t.status === "running" && !t.paused &&
     (Object.keys(t.assignments ?? {}).length > 0 || Object.values(t.steps ?? {}).some((st) => BUSY_STEP.test(String(st?.status ?? "")))));
+  // Un container resta acceso finché il team ha un task aperto (o un'app da provare).
+  const needsBox = (team) => [...tasks.values()].some((t) => t.team === team && !["done", "cancelled", "suspended"].includes(t.status) &&
+    !(t.status === "review_pending" && !t.appCommand));
+  const idleMin = Number(process.env.YANO_BOX_IDLE_MIN ?? boxApi.IDLE_MIN);
+  const idleBoxTick = () => (idleMin > 0 ? boxes.stopIdle?.({ busy: needsBox, idleMs: idleMin * 60_000, log }) : null);
   // Il worktree nel container è di un solo uid alla volta (t171): segue chi ha l'incarico, non l'ultimo avviato.
   // Chi non ha incarichi non lo prende, e un controllo non lo toglie a un altro ruolo che sta scrivendo (t228:
   // l'autore, già acceso, tornava al lavoro sui file di un altro agente e non poteva scriverli).
@@ -4612,7 +4617,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     roundWaiting = true;
     queued(() => { roundWaiting = false; return round(); }).catch((err) => log(`error: ${err.stack}`));
   };
-  const timers = tickMs ? [setInterval(() => { nextRound(); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`live failures: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000), setInterval(() => serverWatchTick().catch((err) => log(`server watch: ${err.message}`)), 60_000)] : []), setInterval(() => { queued(() => solo("credenziali", () => ops.recheck())).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
+  const timers = tickMs ? [setInterval(() => { nextRound(); notifier.flush(); }, Math.min(tickMs, 10_000)), setInterval(() => monitor().catch((err) => log(err.message)), tickMs), setInterval(() => solo("container inattivi", async () => idleBoxTick()).catch((err) => log(`container inattivi: ${err.message}`)), Math.max(tickMs, 60_000)), setInterval(() => { try { consumptionTick(); } catch (err) { log(`consumi: ${err.message}`); } }, Math.max(tickMs, 60_000)), ...(probe ? [setInterval(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.everyMs ?? 3 * 60_000), setInterval(() => liveTick().catch((err) => log(`live failures: ${err.message}`)), fallback.liveMs ?? 10_000), setTimeout(() => modelFallback().catch((err) => log(`fallback: ${err.message}`)), fallback.firstMs ?? 30_000), setInterval(() => serverWatchTick().catch((err) => log(`server watch: ${err.message}`)), 60_000)] : []), setInterval(() => { queued(() => solo("credenziali", () => ops.recheck())).catch((err) => log(`credenziali: ${err.message}`)); }, recheckMs)] : [];
   // Pulizia oraria dei worktree dei task conclusi da oltre 24 h (solo avviso; YANO_GC=apply la esegue da sola, YANO_GC=0 la spegne, YANO_GC_KEEP_HOURS la regola).
   if (tickMs && process.env.YANO_GC !== "0") {
     const sweep = async () => {

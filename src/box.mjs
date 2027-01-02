@@ -48,15 +48,58 @@ export const boxed = (team) => !!loadTeam(team).container;
 export const boxTeams = () => listTeams().filter((t) => t.container).map((t) => t.name);
 
 const MAX = 64 * 1024 * 1024;
-export const docker = async (args, options = {}) => String((await runOrThrow("docker", args, { encoding: "utf8", maxBuffer: MAX, stdio: ["pipe", "pipe", "pipe"], ...options })) ?? "").trim();
 const tryDocker = (args) => run("docker", args, { encoding: "utf8", maxBuffer: MAX });
+
+// Container inattivi: si fermano dopo un po' senza lavoro (volumi e configurazione restano) e si
+// riaccendono da soli al primo comando. `used` è l'ultimo uso visto da questo processo.
+export const IDLE_MIN = 15;
+const used = new Map();
+const nameIn = (args) => args.find((a) => /^yano-[\w-]+$/.test(a));
+const touch = (name) => name && used.set(name, Date.now());
+const asleep = (text) => /is not running/i.test(String(text ?? ""));
+const call = async (args, options) => String((await runOrThrow("docker", args, { encoding: "utf8", maxBuffer: MAX, stdio: ["pipe", "pipe", "pipe"], ...options })) ?? "").trim();
+export const docker = async (args, options = {}) => {
+  if (args[0] !== "exec") return call(args, options);
+  const name = nameIn(args);
+  touch(name);
+  try { return await call(args, options); }
+  catch (err) {
+    if (!name || !asleep(`${err.stderr ?? ""} ${err.message}`)) throw err;
+    await call(["start", name]);
+    return call(args, options);
+  }
+};
+
+// Ferma i container dei team senza lavoro da `idleMs`. `busy(team)` lo dice il motore.
+export async function stopIdle({ busy, idleMs, teams = boxTeams(), now = Date.now(), run: docker_ = tryDocker, log = () => {} }) {
+  const stopped = [];
+  for (const team of teams) {
+    const name = boxName(team);
+    if (busy(team)) { used.set(name, now); continue; }
+    // Motore appena partito: il conto comincia adesso.
+    if (!used.has(name)) { used.set(name, now); continue; }
+    if (now - used.get(name) < idleMs) continue;
+    const r = await docker_(["inspect", "-f", "{{.State.Running}}", name]);
+    if (r.status !== 0 || String(r.stdout).trim() !== "true" || busy(team)) continue;
+    if ((await docker_(["stop", "-t", "5", name])).status !== 0) continue;
+    stopped.push(team);
+    log(`container ${name}: fermo, nessun lavoro da ${Math.round(idleMs / 60_000)} minuti`);
+  }
+  return stopped;
+}
 
 // Comando dentro il container di un team.
 export const exec = async (team, args, { cwd, input } = {}) =>
   docker(["exec", ...(input === undefined ? [] : ["-i"]), ...(cwd ? ["-w", cwd] : []), boxName(team), ...args], input === undefined ? {} : { input });
 // Comando dentro il container con esito (mai un'eccezione): le prove dichiarate dei task in container.
-export const execStatus = (team, command, { cwd, env = {}, timeoutMs } = {}) =>
-  run("docker", ["exec", ...(cwd ? ["-w", cwd] : []), ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), boxName(team), ...command], { encoding: "utf8", maxBuffer: MAX, ...(timeoutMs ? { timeout: timeoutMs } : {}) });
+export const execStatus = async (team, command, { cwd, env = {}, timeoutMs } = {}) => {
+  const go = () => run("docker", ["exec", ...(cwd ? ["-w", cwd] : []), ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), boxName(team), ...command], { encoding: "utf8", maxBuffer: MAX, ...(timeoutMs ? { timeout: timeoutMs } : {}) });
+  touch(boxName(team));
+  const r = await go();
+  if (r.status === 0 || !asleep(r.stderr)) return r;
+  await tryDocker(["start", boxName(team)]);
+  return go();
+};
 export const writeFile = (team, file, content) => exec(team, ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", file], { input: content });
 
 // L'immagine cambia solo se cambia ciò che ci finisce dentro. Per un team fuori dalla repo i suoi file
@@ -157,6 +200,13 @@ const state = async (team) => {
   return { running: running === "true", config };
 };
 export const running = async (team) => !!(await state(team))?.running;
+// Riaccende un container che esiste ma è fermo: false se non esiste.
+export const wake = async (team) => {
+  const now = await state(team);
+  if (!now) return false;
+  touch(boxName(team));
+  return now.running || (await tryDocker(["start", boxName(team)])).status === 0;
+};
 const hasAgents = async (team) => {
   for (const uid of agentUids(team)) {
     if ((await tryDocker(["exec", "--user", String(uid), boxName(team), "sh", "-c", "grep -qsz '^YANO_AGENT=' /proc/[0-9]*/environ"])).status === 0) return true;
@@ -263,6 +313,7 @@ const provisionAgentsNow = async (team, { timeoutMs = Number(process.env.YANO_PR
 // Container acceso e aggiornato. Se ci sono agenti al lavoro l'aggiornamento aspetta.
 export async function ensureBox(team, { log = console.log, build = true, busy } = {}) {
   const secrets = ensureSecrets(boxTeams().concat(team));
+  touch(boxName(team));
   // Senza l'immagine del tag corrente (il sorgente è cambiato dopo l'ultima costruzione) il lancio dell'agente
   // fallirebbe per sempre con "Unable to find image": build:false non vale se l'immagine manca (t224, 29/12).
   if (build || !(await hasImage(team))) await buildImage(team, { log });
@@ -334,7 +385,16 @@ const lockRepo = (team, repo) => exec(team, lockRepoArgs(repo));
 
 // Sincrono per contratto: git dentro il container, un comando da ~100 ms, usato da mergeTask.
 // L'uid dell'agente è opzionale: senza, il commit lo fa l'utente di default (root), utile al merge.
-export const worktreeGit = (team, worktree, uid = null) => (...args) => String(execFileSync("docker", ["exec", ...(uid ? ["--user", String(uid)] : []), ...Object.entries(neutralGitEnv()).flatMap(([k, v]) => ["-e", `${k}=${v}`]), boxName(team), "git", "-C", worktree, ...args], { encoding: "utf8", maxBuffer: MAX, stdio: ["ignore", "pipe", "pipe"] }) ?? "").trim();
+export const worktreeGit = (team, worktree, uid = null) => (...args) => {
+  const go = () => String(execFileSync("docker", ["exec", ...(uid ? ["--user", String(uid)] : []), ...Object.entries(neutralGitEnv()).flatMap(([k, v]) => ["-e", `${k}=${v}`]), boxName(team), "git", "-C", worktree, ...args], { encoding: "utf8", maxBuffer: MAX, stdio: ["ignore", "pipe", "pipe"] }) ?? "").trim();
+  touch(boxName(team));
+  try { return go(); }
+  catch (err) {
+    if (!asleep(`${err.stderr ?? ""} ${err.message}`)) throw err;
+    execFileSync("docker", ["start", boxName(team)], { stdio: "ignore" });
+    return go();
+  }
+};
 
 // Ritrasferimento ownership worktree+gitdir a un nuovo uid (handoff tra agenti, t171):
 // nel container degli agenti manca CAP_CHOWN e node non tocca file altrui, quindi gira

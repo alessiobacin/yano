@@ -785,6 +785,9 @@ Quando un agente cerca un server che il team non può usare (o il brief ne nomin
 ### Lavori lunghi
 Suite, scansioni, QA visuale, creazione dei container e aggiornamento del motore girano fuori dalla corsia (`src/lane.mjs`): gli altri task, le risposte e gli sblocchi non aspettano più. Le operazioni sullo stesso task restano in ordine.
 
+## Container inattivi
+Il container di un team senza task aperti si ferma dopo 15 minuti (`YANO_BOX_IDLE_MIN`, 0 = mai) e si riaccende da solo al primo comando. Volumi e configurazione restano. Un task in verifica con un'app da provare tiene il container acceso.
+
 ## Celeris: decisioni veloci
 
 Celeris (`celeris-1.1-decision`) risponde a domande sì/no o a scelta in decine di millisecondi. Il
