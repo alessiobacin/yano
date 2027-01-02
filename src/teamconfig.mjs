@@ -7,9 +7,13 @@ import os from "node:os";
 import path from "node:path";
 import { DIRECTOR, HOME, OUTSIDE_TEAMS, REPO_TEAMS, ROOT, agentDirOf, canonicalTeam, existsTeam, isOverride, listTeams, loadLevels, loadTeam, readJson, resolveTeam, teamDir, writeJson } from "./config.mjs";
 import * as mcpManage from "./mcpmanage.mjs";
+import { guideState } from "./apiguide.mjs";
+import { operationsFrom } from "./apitools.mjs";
+import * as env from "./env.mjs";
+import { KNOWN } from "./mcpknown.mjs";
 import { AGENT_FORMAT, FORMAT, dockerfileFor, pack, unpack } from "./pack.mjs";
 import { dropShipped, fillShipped } from "./shipped.mjs";
-import { addedSkills, apiSpecFiles, skillLibrary, skillMeta } from "./teamextras.mjs";
+import { addedCli, addedSkills, apiSpecFiles, skillCatalog, skillLibrary, skillMeta } from "./teamextras.mjs";
 import * as vault from "./vault.mjs";
 
 export const CREATOR = "team-and-agent-builder";
@@ -47,7 +51,18 @@ export function overview() {
     agents: Object.keys(t.agents ?? {}).length,
     playbooks: playbookNames(t),
     removable: Boolean(rawTeam(t.name).origin),
+    missing: missingOf(t.name),
   }));
+}
+
+// Quanto manca perché funzionino le cose ACCESE: chiavi non fornite e accessi dal browser non fatti.
+function missingOf(team) {
+  const gaps = new Set();
+  for (const s of mcpManage.servers({ team })) {
+    for (const k of s.keys) if (!k.engine && !k.set) gaps.add(k.name);
+    if (s.auth === "oauth" && !s.connected) gaps.add(`login ${s.name}`);
+  }
+  return gaps.size;
 }
 
 const grantedSecrets = () => {
@@ -57,12 +72,16 @@ const grantedSecrets = () => {
     return {};
   }
 };
-const apiOperations = (file) => {
-  try {
-    return Object.values(readJson(file).paths ?? {}).reduce((n, methods) => n + Object.keys(methods).filter((m) => /^(get|post|put|patch|delete|head)$/i.test(m)).length, 0);
-  } catch {
-    return 0;
-  }
+const apiView = (team, secret, { file, source }, home, registered) => {
+  let operations = 0;
+  let hash;
+  try { const read = operationsFrom(readJson(file), secret); operations = read.ops.length; hash = read.hash; } catch { /* specifica illeggibile: zero operazioni */ }
+  // `key`: la chiave è in cassaforte? null = non si sa (cassaforte non leggibile).
+  return { secret, source, operations, key: registered ? registered.has(secret) : null, guide: guideState(team, secret, hash, home) };
+};
+// Solo nomi e tipi dei segreti, per proporre quelli che ci sono già.
+const vaultSecrets = () => {
+  try { return vault.initialized() ? vault.list() : []; } catch { return null; }
 };
 
 /** Un team com'è davvero: capi, modelli, skill, MCP, segreti concessi e flussi. */
@@ -83,6 +102,11 @@ export function detail(name, { home = HOME } = {}) {
   const lead = playbooks[0]?.escalateTo ?? null;
   const overlay = mcpManage.loadOverlay(home);
   const grants = grantedSecrets();
+  const secrets = vaultSecrets();
+  const vaultNames = (secrets ?? []).filter((s) => ["generic", "api"].includes(s.kind)).map((s) => s.name);
+  const catalog = new Set(skillCatalog(home).map((s) => s.name));
+  const linked = env.read();
+  const keyView = (k) => ({ name: k.name, set: k.set, vault: k.set ? [] : mcpManage.vaultMatches(k.name, vaultNames), ...(env.refOf(linked[k.name]) ? { from: env.refOf(linked[k.name]) } : {}) });
   const agents = Object.entries(team.agents ?? {}).map(([role, a]) => {
     const isDirector = director && role === DIRECTOR;
     const own = overlay.agents[`${name}/${role}`]?.servers ?? {};
@@ -104,9 +128,21 @@ export function detail(name, { home = HOME } = {}) {
         name: s.name,
         target: s.target,
         added: Boolean(own[s.name]),
-        keys: s.keys.filter((k) => !k.engine).map((k) => ({ name: k.name, set: k.set })),
+        keys: s.keys.filter((k) => !k.engine).map(keyView),
+        ...(s.auth === "oauth" ? { auth: "oauth", connected: s.connected, ownClient: s.ownClient } : {}),
+        ...(Object.hasOwn(KNOWN, s.name) && KNOWN[s.name].get ? { get: KNOWN[s.name].get } : {}),
+        test: s.last ? { ok: s.last.ok, at: s.last.at, tools: s.last.tools?.length ?? 0, ...(s.last.error ? { error: s.last.error } : {}) } : null,
       })),
-      cli: Object.keys(a.cli ?? {}),
+      // Ciò che il team si è portato dietro ma non è acceso per questo agente.
+      available: {
+        mcp: mcpManage.available(name, role, { team, home, vaultNames }),
+        skills: (a.skillsAvailable ?? []).filter((s) => catalog.has(s) && !(a.skills ?? []).includes(s) && !added.includes(s)),
+      },
+      flows: playbooks.filter((p) => p.escalateTo === role || p.steps.some((s) => s.role === role || s.review === role)).map((p) => p.title ?? p.name),
+      cli: [
+        ...Object.entries(a.cli ?? {}).map(([c, note]) => ({ name: c, note: String(note ?? ""), added: false })),
+        ...Object.entries(addedCli(name, role, home)).map(([c, x]) => ({ name: c, note: x.note, added: true })),
+      ],
       secrets: grants[`${name}/${role}`]?.secrets ?? [],
     };
   });
@@ -120,7 +156,8 @@ export function detail(name, { home = HOME } = {}) {
     reportsTo: raw.reportsTo ?? null,
     lead,
     agents,
-    apis: [...apiSpecFiles(name, home)].map(([secret, { file, source }]) => ({ secret, source, operations: apiOperations(file) })),
+    container: Boolean(team.container),
+    apis: [...apiSpecFiles(name, home)].map(([secret, spec]) => apiView(name, secret, spec, home, secrets && new Set(secrets.map((s) => s.name)))),
     playbooks: playbooks.map((p) => ({ name: p.name, title: p.title ?? p.name, description: p.description ?? "", lead: p.escalateTo ?? null, steps: p.steps.map(step) })),
   };
 }

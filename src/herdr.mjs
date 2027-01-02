@@ -6,6 +6,7 @@ import { HOME, ROOT, BROKER, AUTO_MODEL, teamDir, agentDirOf, readJson, writeJso
 import { agentSettings, readModels } from "./context.mjs";
 import { toolTimeoutMs, testTimeoutMs } from "./procs.mjs";
 import { neutralGitEnv } from "./git.mjs";
+import { piArgs } from "./providers.mjs";
 import * as mcptools from "./mcptools.mjs";
 import { apiMode } from "./mcpmanage.mjs";
 
@@ -76,14 +77,19 @@ export function prepareAgentDirs({ source = path.join(os.homedir(), ".pi", "agen
 // Gli MCP che richiedono variabili non impostate si lasciano spenti; negli indirizzi le ${VAR} si
 // sostituiscono qui, perché pi le espande solo in env e headers. Se la variabile è in cassaforte,
 // l'MCP passa dal broker: il programma lo avvia lui col segreto nel suo ambiente.
-export function usableMcp(mcp = {}, values = {}, { vault } = {}) {
+export function usableMcp(mcp = {}, values = {}, { vault, oauth } = {}) {
   const routed = new Map();
   for (const s of vault?.secrets ?? []) if (s.use?.mode === "mcp" && s.use.env) routed.set(s.use.env, s);
   // MCP remoto via HTTP con bearer: un segreto api custodito, instradato al ponte del broker.
   const remote = new Map();
   for (const s of vault?.secrets ?? []) if (s.kind === "api") remote.set(s.name, s);
   const out = {};
-  for (const [name, { requires, ...config }] of Object.entries(mcp)) {
+  for (const [name, { requires, auth, client, scopes, params, ...config }] of Object.entries(mcp)) {
+    // Accesso dal browser: il token lo mette il gateway, qui basta la password del team (nell'ambiente del container).
+    if (auth === "oauth") {
+      if (oauth?.ready(name)) out[name] = { url: `${oauth.base}/mcp/${name}`, headers: { authorization: "Bearer ${YANO_TEAM_TOKEN}" }, exposure: config.exposure ?? "deferred" };
+      continue;
+    }
     const needed = requires ?? [];
     if (needed.some((k) => !values[k] && !routed.has(k) && !remote.has(k))) continue;
     // Il programma del broker riceve solo PATH e la variabile del suo segreto: un MCP che vuole
@@ -128,7 +134,7 @@ export function agentCommand({ id, role, cwd, team, spec, promptFile, step, sess
   const apiDir = team ? path.join(teamDir(team), "apis") : null;
   const apiSpecs = apiDirAt ?? (apiDir && fs.existsSync(apiDir) && !(box && path.relative(ROOT, apiDir).startsWith("..")) ? inside(apiDir) : null);
   if (spec.excludeTools?.length) args.push("--exclude-tools", spec.excludeTools.join(","));
-  args.push("--provider", "llmproxy", "--model", spec.model);
+  args.push(...piArgs(spec.model));
   const env = { PI_CODING_AGENT_DIR: box?.agentDir ?? agentDir, PONYTAIL_DEFAULT_MODE: "full", YANO_AGENT: id, YANO_ROLE: role, ...(team ? { YANO_TEAM: team } : {}), YANO_ROOT: root, ...(apiSpecs ? { YANO_API_SPECS: apiSpecs, YANO_API_MODE: apiMode() } : {}), YANO_MCP: JSON.stringify(mcptools.shape(spec.mcp ?? {}, { mode: spec.mcpMode ?? process.env.YANO_MCP_MODE, policy: spec.mcpPolicy })), ...(mcptools.normalizePolicy(spec.mcpPolicy) ? { YANO_MCP_POLICY: JSON.stringify(mcptools.normalizePolicy(spec.mcpPolicy)) } : {}), YANO_BASH_TIMEOUT_MS: String(toolTimeoutMs()), YANO_TEST_TIMEOUT_MS: String(testTimeoutMs()) };
   // git non esegue hook: un hook scritto da un altro agente del container girerebbe con l'ambiente
   // della vittima (quindi col suo token). GIT_CONFIG_* vale più di qualsiasi config di repo.

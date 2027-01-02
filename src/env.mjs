@@ -16,6 +16,8 @@ export const CORE = [
   { name: "CELERIS_API_KEY", description: "Celeris key (fast decisions of the engine), engine only", secret: true },
   { name: "CELERIS_BASE_URL", description: "Facoltativo: indirizzo di Celeris (default https://inference.celeris.ai/celeris-1-decision)" },
 ];
+// Le chiavi dei provider di modelli restano al gateway.
+const isEngineOnly = (name) => ENGINE_ONLY.has(name) || /^LLM_[A-Z0-9_]+_API_KEY$/.test(name);
 const ENGINE_ONLY = new Set(["LLMPROXY_API_KEY", "LLMPROXY_BASE_URL", "TELEGRAM_BOT_TOKEN", "CELERIS_API_KEY", "CELERIS_BASE_URL", "OMNI_CODE_KEY", "OMNI_CODE_URL"]);
 
 // Nomi che cambierebbero il comportamento dei processi.
@@ -43,6 +45,17 @@ export function parse(text) {
 }
 export const read = () => (fs.existsSync(file) ? parse(fs.readFileSync(file, "utf8")) : {});
 export const get = (name) => read()[name] || process.env[name] || "";
+
+// Una variabile può rimandare a un segreto della cassaforte (`vault:<nome>`): il valore resta cifrato lì
+// e si legge solo quando serve.
+const REF = /^vault:([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
+export const refOf = (value) => REF.exec(value ?? "")?.[1] ?? null;
+// Chi legge la cassaforte lo dice src/vault.mjs: questo file gira anche nei container, che non la hanno.
+let reader = () => "";
+export const readVaultWith = (fn) => { reader = fn; };
+const resolve = (value) => (refOf(value) ? reader(refOf(value)) : value);
+/** Il valore vero di una variabile, anche se sta in cassaforte. */
+export const value = (name) => resolve(get(name));
 export const owner = () => read().YANO_OWNER || "l'utente";
 
 function save(text) {
@@ -124,14 +137,22 @@ export function grant(team, name) {
   writeJson(grantsFile, all);
 }
 
+// Chiavi degli MCP che l'utente ha acceso o aggiunto agli agenti di un team (~/.yano/mcp-servers.json).
+const addedKeys = (team) => {
+  const file = path.join(HOME, "mcp-servers.json");
+  if (!fs.existsSync(file)) return [];
+  const servers = Object.entries(readJson(file).agents ?? {}).filter(([k]) => k.startsWith(`${team}/`)).flatMap(([, a]) => Object.values(a.servers ?? {})).filter(Boolean);
+  return [...new Set(servers.flatMap((s) => s.requires ?? []))].filter((n) => !RESERVED.test(n));
+};
+
 // Ciò che riceve un agente: l'orchestratore tutto tranne i segreti del motore, un team solo il suo.
 export function envFor(scope, team, protectedNames = []) {
-  const values = Object.fromEntries(Object.entries(read()).filter(([k, v]) => v && !ENGINE_ONLY.has(k) && !k.startsWith("YANO_")));
+  const values = Object.fromEntries(Object.entries(read()).filter(([k, v]) => v && !isEngineOnly(k) && !k.startsWith("YANO_")));
   if (scope === "orchestrator") return {}; // nessun valore di .env: le credenziali passano dal broker
   const spec = team ?? listTeams().find((t) => t.name === scope);
-  const names = [...(spec ? teamVariables(spec).map((v) => v.name) : []), ...(grants()[scope] ?? [])];
+  const names = [...(spec ? teamVariables(spec).map((v) => v.name) : []), ...addedKeys(scope), ...(grants()[scope] ?? [])];
   // Fail-closed al punto d'uso (contratto t67, G1): un nome di production non entra mai.
-  return Object.fromEntries(names.filter((n) => values[n] && !protectedNames.includes(n)).map((n) => [n, values[n]]));
+  return Object.fromEntries(names.filter((n) => values[n] && !protectedNames.includes(n)).map((n) => [n, resolve(values[n])]).filter(([, v]) => v));
 }
 
 // Segreti salvati con la versione precedente (vault.json): passano nel .env una volta sola.

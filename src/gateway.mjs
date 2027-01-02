@@ -12,6 +12,10 @@ import { cacheSessionId } from "./context.mjs";
 import { REV } from "./rev.mjs";
 import { codeConfig } from "./omcode.mjs";
 import * as envVault from "./env.mjs";
+import "./vault.mjs"; // le chiavi dei provider possono stare in cassaforte
+import * as providers from "./providers.mjs";
+import * as mcpOauth from "./mcpoauth.mjs";
+import { teamUses } from "./mcpmanage.mjs";
 
 export const PORT = Number(process.env.YANO_GATEWAY_PORT || 7046);
 
@@ -62,7 +66,7 @@ function recordFailure(file, model, status, team, log) {
 const sameToken = (a, b) => typeof a === "string" && typeof b === "string" &&
   timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
-export function startGateway({ port = PORT, failures = availabilityFile(), llm = llmUpstream, memory = memoryUpstream, code = codeUpstream, celeris = celerisUpstream, tokens = () => readSecrets()?.gateway ?? {}, log = () => {} } = {}) {
+export function startGateway({ port = PORT, failures = availabilityFile(), llm = llmUpstream, memory = memoryUpstream, code = codeUpstream, celeris = celerisUpstream, direct = providers, oauth = mcpOauth, uses = teamUses, tokens = () => readSecrets()?.gateway ?? {}, log = () => {} } = {}) {
   const teamOf = (req) => {
     const token = req.headers["x-api-key"] || String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
     return token ? Object.entries(tokens()).find(([, t]) => sameToken(t, token))?.[0] : undefined;
@@ -83,12 +87,21 @@ export function startGateway({ port = PORT, failures = availabilityFile(), llm =
         res.writeHead(200, { "content-type": "application/json" });
         return res.end(JSON.stringify({ name: "gateway", rev: REV, pid: process.pid }));
       }
+      // Ritorno dal browser dopo un accesso OAuth: lo protegge lo `state`, usa e getta.
+      if (url.pathname === "/oauth/callback" && req.method === "GET") {
+        let text;
+        try { text = `${await oauth.finish(Object.fromEntries(url.searchParams))}: collegato. Puoi chiudere questa pagina. / Connected. You can close this page.`; } catch (err) { text = `Non riuscito / Failed: ${err.message}`; }
+        res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+        return res.end(text);
+      }
       const team = teamOf(req);
       if (!team) return reply(res, 401, "password del team mancante o sbagliata");
 
       let target;
       let headers;
       const space = /^\/memory\/([A-Za-z0-9_-]+)\/(\w+)$/.exec(url.pathname);
+      const directReq = /^\/direct\/([a-z][a-z0-9-]*)(\/[a-z0-9_/]+)$/.exec(url.pathname);
+      const mcpReq = /^\/mcp\/([a-z0-9_-]{1,40})$/.exec(url.pathname);
       const codeReq = /^\/code\/(?:v1\/)?([a-z_]+)$/.exec(url.pathname);
       if (url.pathname.startsWith("/llm/")) {
         const route = url.pathname.slice(4);
@@ -106,6 +119,23 @@ export function startGateway({ port = PORT, failures = availabilityFile(), llm =
         const strict = req.headers["x-llmproxy-strict-model"];
         if (strict === "true" || strict === "false") headers["x-llmproxy-strict-model"] = strict;
         else if (strictDefault() && req.method === "POST") headers["x-llmproxy-strict-model"] = "true";
+      } else if (directReq) {
+        // Un provider diretto (OpenAI, Anthropic…): solo inferenza, con la chiave che sta sul Mac.
+        target = req.method === "POST" ? direct.target(directReq[1], directReq[2]) : null;
+        if (!target) return reply(res, 403, "operazione non consentita");
+        const secret = direct.key(directReq[1]);
+        if (!secret) return reply(res, 401, `manca la chiave di ${directReq[1]}: yano env set ${direct.keyName(directReq[1])}`);
+        target += url.search;
+        headers = { ...direct.headers(directReq[1], secret) };
+        for (const h of ["content-type", "accept", "anthropic-version", "anthropic-beta", "user-agent"]) if (req.headers[h]) headers[h] = req.headers[h];
+      } else if (mcpReq) {
+        // Server MCP con accesso dal browser: il token sta qui, l'agente presenta solo la password del team.
+        if (!["POST", "GET", "DELETE"].includes(req.method) || !uses(team, mcpReq[1])) return reply(res, 403, `il team ${team} non può usare l'MCP ${mcpReq[1]}`);
+        let up;
+        try { up = await oauth.access(mcpReq[1]); } catch (err) { log(`gateway: mcp ${mcpReq[1]}: ${err.message}`); return reply(res, 502, err.message); }
+        target = up.url;
+        headers = { authorization: `Bearer ${up.token}` };
+        for (const h of ["content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"]) if (req.headers[h]) headers[h] = req.headers[h];
       } else if (url.pathname === "/celeris/v1/systemone") {
         if (req.method !== "POST") return reply(res, 403, "operazione non consentita");
         const up = celeris();
@@ -139,12 +169,20 @@ export function startGateway({ port = PORT, failures = availabilityFile(), llm =
       for await (const c of req) chunks.push(c);
       let model = null;
       if (url.pathname === "/llm/v1/messages") { try { model = JSON.parse(Buffer.concat(chunks).toString()).model ?? null; } catch { /* corpo non JSON: nessun modello */ } }
+      if (directReq) {
+        try { model = direct.idOf(directReq[1], JSON.parse(Buffer.concat(chunks).toString()).model); } catch { /* sotto: rifiutato */ }
+        if (!direct.allowed(team, model)) {
+          log(`gateway: ${team} rifiutato su ${model ?? directReq[1]}`);
+          return reply(res, 403, `il team ${team} non può usare ${model ?? directReq[1]}`);
+        }
+      }
       const r = await fetch(target, { method: req.method, headers, body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks), signal: abort.signal, redirect: "manual" });
-      recordFailure(failures, model, r.status, team, log);
+      // Una chiave diretta rifiutata non torna a funzionare da sola: vale come credito finito.
+      recordFailure(failures, model, directReq && [401, 403].includes(r.status) ? 402 : r.status, team, log);
       // Se llmProxy ha servito un altro modello, resta scritto: è consumo non voluto.
       if (r.headers.get("x-llmproxy-model-substituted") === "true") log(`gateway: SOSTITUZIONE modello per ${team}: servito ${r.headers.get("x-llmproxy-model") ?? "?"}`);
       const out = {};
-      for (const h of ["content-type", "cache-control", "retry-after", "request-id"]) if (r.headers.get(h)) out[h] = r.headers.get(h);
+      for (const h of ["content-type", "cache-control", "retry-after", "request-id", "mcp-session-id"]) if (r.headers.get(h)) out[h] = r.headers.get(h);
       res.writeHead(r.status, out);
       // Streaming: ogni pezzo passa appena arriva.
       if (!r.body) return res.end();

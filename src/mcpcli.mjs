@@ -2,6 +2,7 @@
 import { splitArgs, SPECS } from "./cliargs.mjs";
 import * as m from "./mcpmanage.mjs";
 import * as server from "./mcp.mjs";
+import * as oauth from "./mcpoauth.mjs";
 
 const print = (json, data, text) => console.log(json ? JSON.stringify(data, null, 2) : text());
 const usage = (line) => new Error(`usage: ${line}`);
@@ -23,12 +24,13 @@ function list(values) {
     console.log(`\n  ${s.name}  [${s.type}]  ${state}`);
     console.log(`    ${s.target}`);
     if (s.keys.length) console.log(`    keys: ${s.keys.map((k) => `${k.name} ${k.engine ? "(set by the engine)" : k.set ? "(set)" : "(MISSING)"}`).join(", ")}`);
+    if (s.auth === "oauth") console.log(`    sign-in: ${s.connected ? "connected" : `MISSING (yano mcp login ${s.name})`}`);
     console.log(`    agents: ${s.agents.map((a) => `${a.agent} [${a.mode}]`).join(", ")}`);
   }
   if (!rows.length) console.log("  none");
 }
 
-export async function mcpCommand(args, { setSecret }) {
+export async function mcpCommand(args, { setSecret, readSecret }) {
   const at = args.indexOf("--");
   const command = at < 0 ? [] : args.slice(at + 1);
   const { values, positional } = splitArgs(at < 0 ? args : args.slice(0, at), SPECS.mcp);
@@ -53,6 +55,30 @@ export async function mcpCommand(args, { setSecret }) {
     if (!a || !team || !role) throw usage("yano mcp add <name> --team <team> --role <role> [--env VARIABLE] (--url <url> | --from <team>/<role> | -- <command> [args…])");
     m.addServer({ team, role, name: a, url: values["--url"], command: command[0], args: command.slice(1), keys: values["--env"] ? values["--env"].split(",") : [], from: values["--from"] });
     return console.log(`added "${a}" to ${team}/${role}; it applies to the next agent started. Check it: yano mcp test ${a}`);
+  }
+  if (sub === "enable") {
+    // Tutto ciò che è già completo, per ogni agente del team: nessuna chiave o accesso da fornire.
+    if (a === "all" && team && !role) {
+      const on = m.enableReady(team);
+      return console.log(on.length ? `enabled: ${on.join(", ")}` : "nothing is ready: give the missing keys first (yano team show)");
+    }
+    if (!a || !team || !role) throw usage("yano mcp enable <name[,name…]> --team <team> --role <role> [--url https://…]");
+    // Anche più d'uno, separati da virgole.
+    for (const name of a.split(",")) {
+      const r = m.enableServer({ team, role, name, url: values["--url"] });
+      console.log([`enabled "${name}" for ${team}/${role}; it applies to the next agent started`, ...r.missing.map((k) => `  still missing: yano env set ${k}`), ...(r.connect ? [`  still missing: yano mcp login ${name}`] : [])].join("\n"));
+    }
+    return;
+  }
+  if (sub === "login") {
+    if (!a) throw usage("yano mcp login <name> [--client-id <id>] (the client secret is read from stdin or asked for, hidden)");
+    const clientId = values["--client-id"];
+    const url = await oauth.begin(a, m.oauthConfig(a), { clientId, clientSecret: clientId ? await readSecret(`client secret of ${a}`) : undefined });
+    return print(json, { url }, () => `Open this address in your browser and sign in:\n\n${url}\n`);
+  }
+  if (sub === "logout") {
+    if (!a) throw usage("yano mcp logout <name>");
+    return console.log(oauth.forget(a) ? `${a}: signed out` : `${a} was not connected`);
   }
   if (sub === "rm") {
     if (!a || !team || !role) throw usage("yano mcp rm <name> --team <team> --role <role>");
@@ -93,5 +119,5 @@ export async function mcpCommand(args, { setSecret }) {
     server.removeKey(b);
     return console.log(`key "${b}" revoked`);
   }
-  throw usage("yano mcp [list|test|add|rm|mode|secret|stats|server|key] …  (yano help mcp)");
+  throw usage("yano mcp [list|test|enable|login|logout|add|rm|mode|secret|stats|server|key] …  (yano help mcp)");
 }

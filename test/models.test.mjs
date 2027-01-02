@@ -142,7 +142,7 @@ test("yano model set workers: doppioni rifiutati, un modello solo non basta, un 
   saveLevels(DEFAULT_LEVELS);
 });
 
-test("yano model set <team> <ruolo>: eccezione nel team.json, levels.json non si tocca", async () => {
+test("yano model set <team> <ruolo>: eccezione in ~/.yano, levels.json non si tocca", async () => {
   saveLevels(DEFAULT_LEVELS);
   outside("prova", { agents: { cto: { level: "manager", prompt: "a.md" }, backend: { level: "worker", prompt: "b.md" }, frontend: { level: "worker", prompt: "b.md" }, reviewer: { level: "worker", prompt: "c.md" }, qa: { level: "worker", prompt: "c.md" }, security: { level: "worker", prompt: "c.md" } } });
   const levels = fs.readFileSync(levelsFile, "utf8");
@@ -153,11 +153,13 @@ test("yano model set <team> <ruolo>: eccezione nel team.json, levels.json non si
   assert.equal(fs.readFileSync(teamFile, "utf8"), original, "nessuna modifica parziale");
 
   await setModel(["prova", "reviewer", "group:altro"], deps());
-  assert.equal(JSON.parse(fs.readFileSync(teamFile, "utf8")).agents.reviewer.model, "group:altro");
+  assert.equal(fs.readFileSync(teamFile, "utf8"), original, "la scelta non tocca il file del team");
+  assert.equal(loadTeam("prova").agents.reviewer.model, "group:altro");
   assert.equal(fs.readFileSync(levelsFile, "utf8"), levels, "levels.json non cambia per un'eccezione");
 
   await setModel(["prova", "advisor", "off"], deps());
   assert.equal(JSON.parse(fs.readFileSync(teamFile, "utf8")).advisor.model, null);
+  assert.equal(JSON.parse(fs.readFileSync(teamFile, "utf8")).agents.reviewer.model, undefined, "la scelta di un agente non finisce nel team.json");
   assert.equal(resolveTeam(loadTeam("prova"), loadPlaybook("feature"), DEFAULT_LEVELS).advisor, null);
 });
 
@@ -176,7 +178,9 @@ test("yano model set <team>: l'eccezione non scavalca il divieto di gratuiti per
   assert.equal(fs.readFileSync(teamFile, "utf8"), original, "nessuna scrittura");
   // Un lavoratore gratuito resta ammesso: il divieto è per orchestrazione e consulenza.
   await setModel(["prova", "reviewer", free], deps());
-  assert.equal(JSON.parse(fs.readFileSync(teamFile, "utf8")).agents.reviewer.model, free);
+  assert.equal(loadTeam("prova").agents.reviewer.model, free);
+  await setModel(["prova", "reviewer", "off"], deps());
+  assert.equal(loadTeam("prova").agents.reviewer.model, undefined, "off: torna il modello del livello");
 });
 
 test("un manager o un advisor gratuito scritto nel team.json non passa, nemmeno con @account", () => {

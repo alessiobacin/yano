@@ -5,6 +5,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { HOME, ROOT, listTeams, loadTeam, readJson, writeJson } from "./config.mjs";
+import * as envFile from "./env.mjs";
+import * as known from "./mcpknown.mjs";
+import * as oauth from "./mcpoauth.mjs";
 import { DEFAULT_MODE, MODES, estimateTokens, normalizeMode, readUsage, USAGE_FILE } from "./mcptools.mjs";
 
 export const API_MODES = ["progressive", "classic"];
@@ -66,7 +69,7 @@ export function servers(filter = {}, home = HOME) {
   const byName = new Map();
   for (const a of agents(filter, home)) {
     for (const [name, config] of Object.entries(a.servers)) {
-      const s = byName.get(name) ?? { name, type: config.url ? "http" : "stdio", target: config.url ?? [config.command, ...(config.args ?? [])].join(" "), keys: needs(config).map((k) => ({ name: k, set: Boolean(values[k]), ...(ENGINE_KEYS.has(k) ? { engine: true } : {}) })), agents: [], config, last: catalog[name] ?? null };
+      const s = byName.get(name) ?? { name, type: config.url ? "http" : "stdio", ...(config.auth === "oauth" ? { auth: "oauth", connected: oauth.connected(name), ownClient: config.client === "manual" && !oauth.hasClient(name, config) } : {}), target: config.url ?? [config.command, ...(config.args ?? [])].join(" "), keys: needs(config).map((k) => ({ name: k, set: Boolean(values[k]), ...(ENGINE_KEYS.has(k) ? { engine: true } : {}) })), agents: [], config, last: catalog[name] ?? null };
       s.agents.push({ agent: `${a.team}/${a.role}`, mode: a.mode });
       byName.set(name, s);
     }
@@ -103,6 +106,79 @@ export function addServer({ team, role, name, url, command, args = [], keys = []
   saveOverlay(overlay, home);
   return config;
 }
+
+/**
+ * I server che il team si è portato dietro ma che nessuno ha ancora acceso per questo agente, con ciò che manca:
+ * chiavi (solo i nomi), accesso dal browser, indirizzo. Sono scelte pronte, non configurazioni da scrivere.
+ */
+export function available(team, role, { team: spec = loadTeam(team), home = HOME, vaultNames = [] } = {}) {
+  const values = { ...process.env, ...envFileValues(home) };
+  const active = applyOverlay(spec.agents?.[role] ?? {}, team, role, loadOverlay(home)).mcp;
+  const out = new Map();
+  for (const [raw, entry] of Object.entries(spec.mcpAvailable ?? {})) {
+    if (!entry.roles?.includes(role)) continue;
+    const name = known.canonical(raw);
+    if (active[name] || out.has(name)) continue;
+    const config = known.complete(name, entry.config);
+    const info = Object.hasOwn(known.KNOWN, name) ? known.KNOWN[name] : {};
+    out.set(name, {
+      name, it: info.it ?? entry.about?.it ?? "", en: info.en ?? entry.about?.en ?? "", ...(info.get ? { get: info.get } : {}),
+      configured: Boolean(config),
+      target: config ? config.url ?? [config.command, ...(config.args ?? [])].join(" ") : "",
+      ...(config?.auth === "oauth" ? { auth: "oauth", connected: oauth.connected(name), ownClient: config.client === "manual" && !oauth.hasClient(name, config) } : {}),
+      keys: (config ? needs(config) : []).map((k) => ({ name: k, set: Boolean(values[k]), vault: vaultMatches(k, vaultNames) })),
+    });
+  }
+  return [...out.values()];
+}
+
+const plain = (s) => String(s).toUpperCase().replace(/[^A-Z0-9]/g, "");
+/** Segreti già in cassaforte che sembrano la chiave cercata (per nome): si propongono, decide l'utente. */
+export function vaultMatches(key, names) {
+  const wanted = [plain(key), plain(key.replace(/_(ACCESS_)?TOKEN$|_API_KEY$/, ""))].filter((w, i) => w.length >= (i ? 9 : 5));
+  return names.filter((n) => wanted.some((w) => plain(n).endsWith(w)));
+}
+
+const availableConfig = (team, role, name, url) => {
+  const raw = Object.entries(loadTeam(team).mcpAvailable ?? {}).find(([n, e]) => known.canonical(n) === name && e.roles?.includes(role));
+  const config = raw ? known.complete(name, raw[1].config) : Object.hasOwn(known.KNOWN, name) ? known.complete(name, null) : null;
+  if (!raw && !config) throw new Error(`"${name}" is not among the servers ready for ${team}/${role} (see: yano team show ${team})`);
+  if (config) return config;
+  if (!url) throw new Error(`${name}: its address is missing (yano mcp enable ${name} --team ${team} --role ${role} --url https://…)`);
+  const u = new URL(url);
+  if (u.protocol !== "https:" || u.username || u.search) throw new Error("the address must start with https:// and carry no credentials");
+  // Un server MCP remoto senza chiave quasi sempre chiede di entrare dal browser.
+  return { url, auth: "oauth", exposure: "deferred" };
+};
+
+/** Accende un server pronto. Ciò che manca non blocca: resta spento per l'agente finché non arriva. */
+export function enableServer({ team, role, name, url }, home = HOME) {
+  const key = agentKey(team, role);
+  const config = availableConfig(team, role, name, url);
+  const keys = needs(config);
+  const overlay = loadOverlay(home);
+  ((overlay.agents[key] ??= {}).servers ??= {})[name] = { ...config, ...(keys.length ? { requires: keys } : {}) };
+  saveOverlay(overlay, home);
+  return { missing: keys.filter((k) => !envFileValues(home)[k]), connect: config.auth === "oauth" && !oauth.connected(name) };
+}
+
+/** Accende a ogni agente del team i server a cui non manca niente. */
+export function enableReady(team, home = HOME) {
+  const spec = loadTeam(team);
+  return Object.keys(spec.agents).flatMap((role) => available(team, role, { team: spec, home })
+    .filter((s) => s.configured && s.keys.every((k) => k.set) && !(s.auth === "oauth" && !s.connected))
+    .map((s) => { enableServer({ team, role, name: s.name }, home); return `${role}/${s.name}`; }));
+}
+
+/** La configurazione OAuth di un server, acceso o solo pronto (serve all'accesso dal browser). */
+export function oauthConfig(name) {
+  for (const a of agents()) if (a.servers[name]?.auth === "oauth") return a.servers[name];
+  const config = known.complete(name, null);
+  if (config?.auth === "oauth") return config;
+  throw new Error(`no MCP server "${name}" with browser sign-in`);
+}
+/** Il team ha un agente a cui questo server è stato acceso? Lo chiede il gateway a ogni richiesta. */
+export const teamUses = (team, name) => agents({ team }).some((a) => a.servers[name]?.auth === "oauth");
 
 export function removeServer({ team, role, name }, home = HOME) {
   const key = agentKey(team, role);
@@ -196,6 +272,7 @@ export async function test({ name, team, role, timeoutMs = 45_000 } = {}, home =
   const list = servers({ team, role }, home).filter((s) => !name || s.name === name);
   if (name && !list.length) throw new Error(`no MCP server named "${name}" (see: yano mcp list)`);
   const values = { ...process.env, ...envFileValues(home) };
+  for (const [k, v] of Object.entries(values)) if (envFile.refOf(v)) values[k] = envFile.value(k);
   const catalog = loadCatalog(home);
   const results = [];
   for (const s of list) {
@@ -206,7 +283,12 @@ export async function test({ name, team, role, timeoutMs = 45_000 } = {}, home =
     else {
       const started = Date.now();
       try {
-        const tools = await (s.type === "http" ? probeHttp : probeStdio)(s.config, values, timeoutMs);
+        let config = s.config;
+        if (s.auth === "oauth") {
+          const { url, token } = await oauth.access(s.name);
+          config = { url, headers: { Authorization: `Bearer ${token}` } };
+        }
+        const tools = await (s.type === "http" ? probeHttp : probeStdio)(config, values, timeoutMs);
         result = { ok: true, tools: tools.map((t) => t.name), schemaTokens: estimateTokens(tools), ms: Date.now() - started };
       } catch (err) {
         result = { ok: false, error: String(err.message).slice(0, 300) };

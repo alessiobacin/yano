@@ -5,6 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { applyFallback, swapText, modeText } from "../src/fallback.mjs";
 import { ROOT, HOME, BROKER, OUTSIDE_TEAMS, existsTeam, listTeams, loadPlaybook, loadTeam, teamRuleErrors, loadLevels, levelsFile, readActive, levelsHash, resolveTeam, seedLevels, setModel, teamDir, writeJson, readJson } from "../src/config.mjs";
+import * as apiGuide from "../src/apiguide.mjs";
+import * as apiSource from "../src/apisource.mjs";
+import * as providers from "../src/providers.mjs";
 import * as health from "../src/health.mjs";
 import { compactTokens, compactionFor, effectiveThreshold, readModels } from "../src/context.mjs";
 import { connect, request } from "../src/bus.mjs";
@@ -824,6 +827,24 @@ function cli(sub, team = "dev", role, command, note) {
 
 // Livelli (contratto v32): uno sguardo ai modelli risolti, o un cambio che o passa tutto o non scrive.
 async function modelCommand(sub, ...rest) {
+  // Provider diretti (OpenAI, Anthropic…): chi è pronto, i loro modelli, quelli aggiunti a mano.
+  if (sub === "providers") {
+    const list = providers.overview();
+    return console.log(rest.includes("--json") ? JSON.stringify(list) : list.map((p) => `${p.ready ? "✓" : " "} ${p.id.padEnd(14)} ${p.label.padEnd(18)} ${p.ready ? "ready" : `yano env set ${p.keyName}`}`).join("\n"));
+  }
+  if (sub === "list") {
+    const json = rest.includes("--json");
+    const which = rest.find((a) => !a.startsWith("--")) ?? "llmproxy";
+    const models = which === "llmproxy" ? await health.listModels() : (await providers.listModels(which)).map((m) => providers.idOf(which, m));
+    return console.log(json ? JSON.stringify(models) : models.join("\n"));
+  }
+  if (sub === "provider") {
+    const { values, positional: [action, id] } = splitArgs(rest, SPECS.model);
+    if (action === "rm" && id) { providers.remove(id); return console.log(`provider ${id} removed`); }
+    if (action !== "add" || !id || !values["--url"]) throw new Error("usage: yano model provider add <name> --url <https://…/v1> [--api openai|anthropic] [--label text] [--no-key] | rm <name>");
+    providers.add(id, { url: values["--url"], api: values["--api"], label: values["--label"], noKey: values["--no-key"] === true });
+    return console.log(`provider ${id} added${values["--no-key"] ? "" : `; now its key: yano env set ${providers.keyName(id)}`}`);
+  }
   if (sub === "set") {
     const message = await setModel(rest, { listModels: health.listModels, probeModel: health.probeModel });
     console.log(`${message}. Applies to new tasks.`);
@@ -953,6 +974,24 @@ async function teamManageCommand(sub, rest) {
     return console.log(`team ${args[0]} is back to the version shipped with yano`);
   }
   if (sub === "proposals") return out(teamConfig.proposals(), (list) => list.map((p) => `${p.status.padEnd(10)} ${p.type.padEnd(6)} ${p.name}${p.into ? ` → ${p.into}` : ""}  ${p.path}`).join("\n") || "No package delivered by the creator team.");
+  if (sub === "cli") {
+    const [action, team, role, command, ...more] = args;
+    const option = (name) => (more.indexOf(name) >= 0 ? more[more.indexOf(name) + 1] : undefined);
+    if (action === "rm" && command) {
+      teamExtras.removeCli({ team, role, name: command });
+      return console.log(`removed the command ${command} from ${team}/${role}`);
+    }
+    if (action !== "add" || !command) throw new Error('usage: yano team cli add <team> <role> <command> [--apt package | --npm package] [--note "what it is for"] | rm <team> <role> <command>');
+    const packages = { apt: option("--apt"), npm: option("--npm") };
+    packFile.withPackages("", { apt: [packages.apt].filter(Boolean), npm: [packages.npm].filter(Boolean) }); // stessi controlli dei pacchetti di un team
+    teamExtras.addCli({ team, role, name: command, note: option("--note"), ...packages });
+    console.log(`added the command ${command} to ${team}/${role}; it applies to the next agent started`);
+    if (!packages.apt && !packages.npm) return;
+    // L'immagine con il pacchetto nuovo si prepara subito, in sottofondo: il prossimo lavoro la trova pronta.
+    const out = fs.openSync(path.join(HOME, "build.log"), "a", 0o600);
+    spawn(process.execPath, [import.meta.filename, "build", team], { detached: true, stdio: ["ignore", out, out] }).unref();
+    return console.log(`the container of ${team} is being prepared with the new package (a few minutes)`);
+  }
   if (sub === "skill") {
     const [action, team, role, what] = args;
     if (action === "list" || !action) return out(teamExtras.skillCatalog().map(({ name, description, source }) => ({ name, description, source })), (list) => list.map((s) => `${s.name.padEnd(34)} ${s.source}`).join("\n"));
@@ -966,7 +1005,7 @@ async function teamManageCommand(sub, rest) {
 }
 
 async function teamCommand(sub, ...rest) {
-  if (["show", "export", "apply", "reset", "proposals", "skill"].includes(sub)) return teamManageCommand(sub, rest);
+  if (["show", "export", "apply", "reset", "proposals", "skill", "cli"].includes(sub)) return teamManageCommand(sub, rest);
   const lastSource = fs.existsSync(sourcesFile) ? readJson(sourcesFile).last : undefined;
   const where = (name) => (teamDir(name).startsWith(OUTSIDE_TEAMS + path.sep) ? "~/yano-work/teams" : "repo");
   if (!sub) {
@@ -1368,6 +1407,12 @@ async function setVariable(name, value, team) {
 }
 
 async function envCommand(sub = "list", name, ...rest) {
+  // La variabile usa un segreto già in cassaforte, senza copiarne il valore.
+  if (sub === "link") {
+    if (!rest[0]) throw new Error("usage: yano env link <NAME> <secret>");
+    vault.linkEnv(env.checkName(name), rest[0]);
+    return console.log(`${name} now uses the secret ${rest[0]} of the vault. Applies to agents started from now on.`);
+  }
   let team;
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === "--team" && rest[i + 1]) team = rest[++i];
@@ -1395,7 +1440,7 @@ async function envCommand(sub = "list", name, ...rest) {
     if (name === "TELEGRAM_BOT_TOKEN") fs.rmSync(notify.configFile, { force: true });
     env.remove(name);
     console.log(`${name} eliminata`);
-  } else throw new Error("usage: yano env [list|init|set|rm|apply|path]");
+  } else throw new Error("usage: yano env [list|init|set|link|rm|apply|path]");
 }
 
 // --- Gestore segreti: solo da terminale. I valori non si passano mai come argomento e non si stampano mai. ---
@@ -1872,17 +1917,58 @@ async function apiCommand(...rest) {
   const team = values["--team"] ?? "dev";
   if (!existsTeam(team)) throw new Error(`unknown team: ${team}`);
   const dir = path.join(teamDir(team), "apis");
-  if (sub === "add") {
-    if (!a || !b) throw new Error("usage: yano api add <secret> <openapi.json> [--team t]");
-    if (!/^[A-Za-z0-9_-]+$/.test(a)) throw new Error("the secret name has only letters, digits, - and _");
-    const spec = JSON.parse(fs.readFileSync((await fileArgs([b], "spec.json"))[0], "utf8"));
-    const { ops, hash } = apitoolsApi.operationsFrom(spec, a);
-    // Aggiunta a mano: sta in ~/.yano, non nella cartella del team (che può essere la repo pubblica).
+  // La specifica sta in ~/.yano, non nella cartella del team (che può essere la repo pubblica); poi l'analisi parte da sé.
+  const store = (secret, spec) => {
+    if (!/^[A-Za-z0-9_-]{1,60}$/.test(secret ?? "")) throw new Error("the API name has only letters, digits, - and _");
+    const { ops, hash } = apitoolsApi.operationsFrom(spec, secret);
+    if (!ops.length) throw new Error("the description has no operations");
     const own = teamExtras.userApiDir(team);
     fs.mkdirSync(own, { recursive: true });
-    fs.writeFileSync(path.join(own, `${a}.json`), JSON.stringify(spec));
-    console.log(`${a}: ${ops.length} operations (fingerprint ${hash}) in ${path.join(own, a + ".json")}\nThe secret "${a}" must exist in the vault, of kind api and granted to the team (yano server).`);
+    fs.writeFileSync(path.join(own, `${secret}.json`), JSON.stringify(spec));
+    apiGuide.analyzeInBackground(team, secret);
+    return { ops, hash };
+  };
+  if (sub === "add") {
+    if (!a || !b) throw new Error("usage: yano api add <secret> <openapi.json|yaml|https://…> [--team t]");
+    const spec = await apiSource.read(/^https?:/.test(b) ? { url: b } : { text: fs.readFileSync((await fileArgs([b], "spec.json"))[0], "utf8") });
+    const { ops, hash } = store(a, spec);
+    console.log(`${a}: ${ops.length} operations (fingerprint ${hash}); a model is writing its short guide for the agents (yano api list --team ${team})`);
+    if (!vault.initialized() || !vault.list().some((s) => s.name === a)) console.log(`still missing its key: yano vault add ${a} --kind api --origin ${apitoolsApi.connection(apitoolsApi.upgrade(spec)).origin ?? "https://…"}`);
     return;
+  }
+  // Tutto in una volta, da Yano Studio: specifica, chiave e agenti arrivano in un JSON su stdin (mai negli argomenti).
+  if (sub === "new") {
+    const input = JSON.parse(await secretValueFromStdin());
+    const spec = await apiSource.read(input);
+    const found = apitoolsApi.connection(apitoolsApi.upgrade(spec));
+    const origin = input.origin || found.origin;
+    if (!origin) throw new Error("the description does not say the address of the API: give it");
+    const name = input.name;
+    const { ops } = apitoolsApi.operationsFrom(spec, name);
+    if (vault.list().some((s) => s.name === name)) throw new Error(`a secret "${name}" already exists: choose another name, or use yano api add`);
+    const methods = input.write ? [...new Set(["GET", "HEAD", ...ops.map((o) => o.method)])] : ["GET", "HEAD"];
+    const def = { kind: "api", origin, auth: found.auth, key: input.key, allow: { methods, paths: ["/*"] } };
+    await vault.checkApiTarget(name, def);
+    vault.addSecret(name, def);
+    store(name, spec);
+    vault.grantTeam(team, (input.roles ?? []).filter((r) => loadTeam(team).agents?.[r]), name);
+    console.log(`${name}: ${ops.length} operations${input.write ? "" : ", read only"}, key stored in the vault; a model is writing the short guide for the agents`);
+    return;
+  }
+  if (sub === "analyze") {
+    if (!a) throw new Error("usage: yano api analyze <secret> [--team t] [--force] [--background]");
+    if (values["--background"]) { apiGuide.analyzeInBackground(team, a); return console.log(`${a}: analysis started`); }
+    const g = await apiGuide.analyze(team, a, { force: values["--force"] === true, log: (m) => console.log(m) });
+    if (g.status !== "ok") throw new Error(`${a}: analysis failed after ${g.done}/${g.total} operations: ${g.error}`);
+    return console.log(`${a}: ${g.total} operations described with ${g.model ?? "the previous guide"} (~${g.tokens} tokens)`);
+  }
+  if (sub === "rm") {
+    if (!a) throw new Error("usage: yano api rm <secret> [--team t]");
+    const own = path.join(teamExtras.userApiDir(team), `${path.basename(a)}.json`);
+    if (!fs.existsSync(own)) throw new Error(`${a} was not added by hand to ${team}`);
+    fs.rmSync(own);
+    fs.rmSync(apiGuide.guideFile(team, path.basename(a)), { force: true });
+    return console.log(`${a}: description removed from ${team} (the key stays in the vault)`);
   }
   const cat = apitoolsApi.loadCatalog(dir);
   const own = apitoolsApi.loadCatalog(teamExtras.userApiDir(team));
@@ -1891,7 +1977,10 @@ async function apiCommand(...rest) {
   cat.problems.push(...own.problems);
   if (sub === "list") {
     if (values["--json"]) return console.log(JSON.stringify({ team, apis: cat.bySecret, problems: cat.problems }, null, 2));
-    for (const [k, v] of Object.entries(cat.bySecret)) console.log(`  ${k.padEnd(20)} ${String(v.operations).padStart(5)} operazioni  ${v.hash}`);
+    for (const [k, v] of Object.entries(cat.bySecret)) {
+      const g = apiGuide.guideState(team, k, v.hash);
+      console.log(`  ${k.padEnd(20)} ${String(v.operations).padStart(5)} operations  guide: ${g.status}${g.status === "running" ? ` ${g.done}/${g.total}` : ""}${g.purpose ? ` — ${g.purpose}` : ""}`);
+    }
     for (const p of cat.problems) console.log(`  ! ${p}`);
     if (!Object.keys(cat.bySecret).length) console.log(`No API in team ${team}. Add one: yano api add <secret> <openapi.json>`);
     return;
@@ -1901,7 +1990,7 @@ async function apiCommand(...rest) {
     const hits = apitoolsApi.search(cat.ops, a, { limit: Number(values["--limit"] ?? 5) });
     return console.log(hits.length ? hits.map(apitoolsApi.line).join("\n") : "No operation found.");
   }
-  throw new Error("usage: yano api add|list|search|mode");
+  throw new Error("usage: yano api add|list|search|analyze|rm|mode");
 }
 
 function mcptoolsCommand(...rest) {
@@ -2170,7 +2259,7 @@ try {
   }
   else if (cmd === "inventory") inventoryCommand(...args);
   else if (cmd === "parity") await parityCommand(...args);
-  else if (cmd === "mcp") await mcpCommand(args, { setSecret: (name) => envCommand("set", name) });
+  else if (cmd === "mcp") await mcpCommand(args, { setSecret: (name) => envCommand("set", name), readSecret });
   else if (cmd === "pending") await pendingCommand(...args);
   else if (cmd === "supervisione") supervisioneCommand(...args);
   else if (cmd === "mcptools") mcptoolsCommand(...args);

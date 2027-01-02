@@ -66,6 +66,7 @@ import { effectiveLevels, improve, swapText, modeText, stateKey } from "./fallba
 import { selectReviewer } from "./review.mjs";
 import * as profiles from "./profiles.mjs";
 import { availabilityFile } from "./gateway.mjs";
+import * as mcpOauth from "./mcpoauth.mjs";
 import { loadDeclaredLevels, levelsRuleErrors, levelsErrors, writeActive, readActive, levelsHash } from "./config.mjs";
 import * as teamsApi from "./teams.mjs";
 import * as projectsApi from "./projects.mjs";
@@ -1804,7 +1805,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const team = loadTeam(task.team);
     const spec = { ...team.agents[role], model };
     const promptFile = path.join(HOME, "run", `${id}.md`);
-    const clis = Object.entries(spec.cli ?? {}).map(([c, note]) => `- ${c}: ${note}`).join("\n") || "- nessuna in particolare";
+    const clis = [...Object.entries(spec.cli ?? {}), ...Object.entries(teamExtras.addedCli(task.team, role)).map(([c, x]) => [c, x.note])].map(([c, note]) => `- ${c}: ${note}`).join("\n") || "- nessuna in particolare";
     fs.mkdirSync(path.dirname(promptFile), { recursive: true });
     const prompt = `${owned(fs.readFileSync(path.join(agentDirOf(task.team, role), "prompts", spec.prompt), "utf8"))}\n## CLI assegnate al tuo ruolo\n${clis}\n\n## Regole\nLavori solo sugli incarichi che arrivano da yano. Ogni incarico si chiude con yano_submit.\n`;
     let where = { cwd: task.worktree, promptFile };
@@ -1830,7 +1831,7 @@ export function startDaemon({ herdr = herdrApi, health = healthApi, boxes = boxA
     const vaultInfo = vault.agentVault(task.team, task.box ? vault.urlForContainer() : vault.url(), role);
     // Skill e specifiche API aggiunte a mano stanno in ~/.yano: nel container vanno copiate.
     const extras = await teamExtras.launchExtras(task.team, role, task.box ? { runDir: boxes.RUN_DIR, write: (file, content) => boxes.writeFile(task.team, file, content) } : null);
-    const command = herdr.agentCommand({ id, role, step, session: assignment?.kind === "review" ? assignment.id : undefined, team: task.team, spec: ((s) => ({ ...s, mcp: herdrApi.usableMcp(s.mcp, { ...secrets, ...codeEnv }, { vault: vaultInfo }) }))(applyOverlay(spec, task.team, role)), extensions: team.extensions, ...extras, ...where });
+    const command = herdr.agentCommand({ id, role, step, session: assignment?.kind === "review" ? assignment.id : undefined, team: task.team, spec: ((s) => ({ ...s, mcp: herdrApi.usableMcp(s.mcp, { ...secrets, ...codeEnv }, { vault: vaultInfo, ...(task.box ? { oauth: { base: `http://host.docker.internal:${GATEWAY_PORT}`, ready: mcpOauth.connected } } : {}) }) }))(applyOverlay(spec, task.team, role)), extensions: team.extensions, ...extras, ...where });
     // L'agente non vede la HOME del motore: una chiave di memoria del Mac non è
     // raggiungibile per costruzione, non per una blacklist di comandi. Il container ha già la sua.
     const agentHome = !task.box ? sanitizedHome(task) : null;

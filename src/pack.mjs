@@ -333,6 +333,14 @@ export function unpack(file, dir) {
 }
 
 // Il Dockerfile lo scrive yano, dalle sole dipendenze dichiarate.
+/** Lo stesso Dockerfile con i pacchetti dei comandi aggiunti a mano agli agenti del team. */
+export function withPackages(text, { apt = [], npm = [] } = {}) {
+  for (const p of apt) if (!APT.test(p)) throw new Error(`invalid apt package: ${p}`);
+  for (const p of npm) if (!NPM.test(p)) throw new Error(`invalid npm package: ${p}`);
+  const run = `${apt.length ? `RUN apt-get update && apt-get install -y --no-install-recommends ${apt.join(" ")} && rm -rf /var/lib/apt/lists/*\n` : ""}${npm.length ? `RUN npm install -g ${npm.join(" ")} && npm cache clean --force\n` : ""}`;
+  return run ? text.replace(/^ARG TEAM.*\n/m, (line) => `${line}${run}`) : text;
+}
+
 export function dockerfileFor(dependencies = {}, template = fs.readFileSync(path.join(ROOT, "teams", "base.Dockerfile"), "utf8")) {
   const { apt = [], npm = [], rust } = dependencies;
   if (rust !== undefined && !RUST.test(String(rust))) throw new Error(`invalid rust version: ${rust}`);

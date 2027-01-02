@@ -1145,6 +1145,10 @@ il Dockerfile resta quello di prima (contratto v40 in `docs/api-contract.md`).
 
 Per dare una CLI in più a un agente: `yano cli add dev backend supabase "gestire il database"`.
 
+## Dotazioni degli agenti
+
+Strumenti MCP arrivati con un team, chiavi e accessi mancanti, modello di un singolo agente (llmProxy o altri provider), API studiate da un modello, comandi in più: [docs/agent-equipment.md](docs/agent-equipment.md).
+
 ## Modelli e controllo incrociato
 
 Salendo nell'organigramma sale la capacità del modello. I livelli stanno in un posto solo,

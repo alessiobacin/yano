@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { AUTO_MODEL, BROKER, HOME, bareModel, isRouterModel, ROOT, loadTeam, listTeams, teamRuleErrors, loadLevels, levelsErrors, resolveTeam, teamPlaybooks, readJson, teamDir, agentDirOf } from "./config.mjs";
 import { AGENT_DIR, EXTENSIONS, ORCHESTRATOR, usableMcp } from "./herdr.mjs";
+import * as providers from "./providers.mjs";
 import * as box from "./box.mjs";
 import * as env from "./env.mjs";
 import * as memory from "./memory.mjs";
@@ -203,6 +204,7 @@ export function servedModels(jsonl) {
 
 // Una richiesta vera (costa pochi token): il modello deve rispondere ed essere proprio quello chiesto.
 export async function probeModel(model = AUTO_MODEL, team) {
+  if (providers.isDirect(model)) return providers.probe(model);
   const args = ["-p", "--mode", "json", "--no-session", "--no-extensions", "--no-skills", "--no-context-files", "--no-mcp", "--no-approve"];
   if (model !== AUTO_MODEL) args.push("--provider", "llmproxy", "--model", model);
   // Per un team in container la prova passa da dentro: così copre anche il gateway.
@@ -258,7 +260,7 @@ const teamModels = (name) => [...new Set(Object.values(resolvedAgents(loadTeam(n
 // Un ruolo che punta a un modello non più servito: ruolo e modello per nome (contratto v27, F).
 // Un modello automatico non si controlla: non si sa chi risponde, quindi non si accusa nessuno.
 export const teamModelIssues = (agents, served) => Object.entries(agents)
-  .filter(([, a]) => a.model && a.model !== AUTO_MODEL && !served.includes(bare(a.model)))
+  .filter(([, a]) => a.model && a.model !== AUTO_MODEL && !providers.isDirect(a.model) && !served.includes(bare(a.model)))
   .map(([role, a]) => `role ${role}: model ${a.model} no longer exists (served: ${served.join(", ")})`);
 
 // La lista dei modelli si legge da llmProxy (o si inietta nei test) e si tiene 30 minuti sul solo successo.

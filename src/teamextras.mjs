@@ -114,6 +114,32 @@ export function removeSkill({ team, role, name }, home = HOME) {
   writeJson(extrasFile(home), data);
 }
 
+const CLI = /^[a-z0-9][a-z0-9._+-]{0,40}$/i;
+/** Un comando in più per un agente: il nome, a cosa serve e il pacchetto che lo installa nel container. */
+export function addCli({ team, role, name, note = "", apt, npm }, home = HOME) {
+  const spec = agentSpec(team, role);
+  if (!CLI.test(name ?? "")) throw new Error("command name: letters, digits, . _ + -");
+  if (spec.cli?.[name]) throw new Error(`${team}/${role} already has the command ${name}`);
+  const data = loadExtras(home);
+  const entry = (data.agents[`${team}/${role}`] ??= {});
+  entry.cli = { ...entry.cli, [name]: { note: String(note).replace(/\s+/g, " ").slice(0, 120), ...(apt ? { apt } : {}), ...(npm ? { npm } : {}) } };
+  writeJson(extrasFile(home), data);
+}
+export function removeCli({ team, role, name }, home = HOME) {
+  const data = loadExtras(home);
+  const entry = data.agents[`${team}/${role}`];
+  if (!entry?.cli?.[name]) throw new Error(`${team}/${role}: "${name}" was not added by hand`);
+  delete entry.cli[name];
+  writeJson(extrasFile(home), data);
+}
+export const addedCli = (team, role, home = HOME) => loadExtras(home).agents[`${team}/${role}`]?.cli ?? {};
+/** Pacchetti dei comandi aggiunti a mano agli agenti di un team: entrano nella sua immagine. */
+export function extraPackages(team, home = HOME) {
+  const all = Object.entries(loadExtras(home).agents).filter(([k]) => k.startsWith(`${team}/`)).flatMap(([, a]) => Object.values(a.cli ?? {}));
+  const of = (k) => [...new Set(all.map((c) => c[k]).filter(Boolean))].sort();
+  return { apt: of("apt"), npm: of("npm") };
+}
+
 /** Le skill aggiunte a mano che l'agente non ha già dal team e che esistono ancora in libreria. */
 export function addedSkills(team, role, home = HOME) {
   const own = loadTeam(team).agents?.[role]?.skills ?? [];
@@ -121,7 +147,7 @@ export function addedSkills(team, role, home = HOME) {
     .filter((n) => SKILL_NAME.test(n) && !own.includes(n) && fs.existsSync(path.join(skillLibrary(home), n, "SKILL.md")));
 }
 
-const specsIn = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort() : []);
+const specsIn = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".json") && !f.endsWith(".guide.json")).sort() : []);
 
 /** Specifiche API del team più quelle aggiunte dall'utente (che vincono), per nome del segreto. */
 export function apiSpecFiles(team, home = HOME) {
@@ -150,10 +176,12 @@ export async function launchExtras(team, role, box = null, home = HOME) {
   }
   let apiDirAt;
   const specs = apiSpecFiles(team, home);
-  if ([...specs.values()].some((s) => s.source === "user")) {
+  // La guida dell'analisi sta sempre fuori dal team, anche per una specifica che è nel team.
+  const guides = new Map([...specs.keys()].map((n) => [n, path.join(userApiDir(team, home), `${n}.guide.json`)]).filter(([, f]) => fs.existsSync(f)));
+  if (guides.size || [...specs.values()].some((s) => s.source === "user")) {
     apiDirAt = box ? path.posix.join(box.runDir, "apis", team) : path.join(home, "apis-run", team);
     if (!box) fs.rmSync(apiDirAt, { recursive: true, force: true });
-    for (const [name, { file }] of specs) {
+    for (const [name, { file }] of [...specs, ...[...guides].map(([n, f]) => [`${n}.guide`, { file: f }])]) {
       const content = fs.readFileSync(file, "utf8");
       if (box) await box.write(path.posix.join(apiDirAt, `${name}.json`), content);
       else {

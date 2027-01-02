@@ -8,10 +8,12 @@ import path from "node:path";
 import { HOME, REPO_TEAMS, ROOT, listTeams, loadTeam, teamDir } from "./config.mjs";
 import { run, runOrThrow } from "./child.mjs";
 import { ENGINE_ROOT, baseTag, buildArgs } from "./imagetag.mjs";
-import { dockerfileFor } from "./pack.mjs";
+import { dockerfileFor, withPackages } from "./pack.mjs";
+import { extraPackages } from "./teamextras.mjs";
 import { agentSettings } from "./context.mjs";
 import { ensureSecrets } from "./secrets.mjs";
 import { envFor } from "./env.mjs";
+import { forPi as providersForPi } from "./providers.mjs";
 import { PORT, llmUpstream } from "./gateway.mjs";
 import { vaultUrl as vaultBrokerUrl } from "./vault.mjs";
 import { neutralGitEnv } from "./git.mjs";
@@ -118,7 +120,14 @@ export function imageInputs(team) {
 // Il Dockerfile generico copia teams/${TEAM} dal contesto: per un team esterno il contesto è temporaneo.
 export function buildContext(team) {
   const dir = teamDir(team);
-  if (dir.startsWith(REPO_TEAMS + path.sep)) return { context: ROOT, dockerfile: path.join(dir, "Dockerfile"), cleanup: () => {} };
+  const packages = extraPackages(team);
+  if (dir.startsWith(REPO_TEAMS + path.sep)) {
+    const own = path.join(dir, "Dockerfile");
+    if (!packages.apt.length && !packages.npm.length) return { context: ROOT, dockerfile: own, cleanup: () => {} };
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "yano-dockerfile-"));
+    fs.writeFileSync(path.join(tmp, "Dockerfile"), withPackages(fs.readFileSync(own, "utf8"), packages));
+    return { context: ROOT, dockerfile: path.join(tmp, "Dockerfile"), cleanup: () => fs.rmSync(tmp, { recursive: true, force: true }) };
+  }
   const name = path.basename(dir);
   const context = fs.mkdtempSync(path.join(os.tmpdir(), "yano-ctx-"));
   for (const p of ["package.json", "package-lock.json", "bin", "src", "extension", "playbooks"]) fs.cpSync(path.join(ROOT, p), path.join(context, p), { recursive: true });
@@ -136,6 +145,7 @@ export function buildContext(team) {
   if (loadTeam(team).reportsTo && !text.includes("teams/org")) text = text.replace("COPY teams/${TEAM}", "COPY teams/org ./teams/org\nCOPY teams/${TEAM}");
   // src/ importa broker/lib/redact.mjs: senza, l'estensione non si carica e l'agente non parte mai.
   if (!text.includes("broker/lib/redact.mjs")) text = text.replace("COPY src ./src", "COPY src ./src\nCOPY broker/lib/redact.mjs ./broker/lib/redact.mjs");
+  text = withPackages(text, packages);
   if (text !== written) fs.writeFileSync(dockerfile, text);
   return { context, dockerfile, cleanup: () => fs.rmSync(context, { recursive: true, force: true }) };
 }
@@ -145,6 +155,8 @@ export function imageTag(team) {
   const h = createHash("sha256").update(baseTag());
   // team.json cambia per modelli e limiti, che non richiedono di ricostruire.
   for (const f of imageInputs(team)) if (!f.endsWith("team.json")) h.update(path.relative(ROOT, f)).update(fs.readFileSync(f));
+  const extra = extraPackages(team);
+  if (extra.apt.length || extra.npm.length) h.update(JSON.stringify(extra));
   return `yano-team-${team}:${h.digest("hex").slice(0, 12)}`;
 }
 export const hasImage = async (team) => (await tryDocker(["image", "inspect", imageTag(team)])).status === 0;
@@ -222,7 +234,7 @@ async function configure(team, secrets) {
   const host = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".pi", "agent", "models.json"), "utf8")).providers.llmproxy;
   llmUpstream(); // fallisce subito se manca la configurazione del Mac
   const llmproxy = { api: host.api, baseUrl: `http://host.docker.internal:${PORT}/llm`, apiKey: secrets.gateway[team], models: host.models };
-  await writeFile(team, `${AGENT_DIR}/models.json`, JSON.stringify({ providers: { llmproxy } }, null, 2));
+  await writeFile(team, `${AGENT_DIR}/models.json`, JSON.stringify({ providers: { llmproxy, ...providersForPi(`http://host.docker.internal:${PORT}`, secrets.gateway[team]) } }, null, 2));
   await writeFile(team, `${AGENT_DIR}/settings.json`, piSettings(host.models));
   await writeFile(team, `${AGENT_DIR}/caveman.json`, JSON.stringify({ defaultLevel: "full", showStatus: true }));
 }

@@ -58,13 +58,53 @@ export function compact(schema, depth = 0) {
 
 const text = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
 
+/** Swagger 2.0 portato alla forma 3.x, per quanto serve qui: parametri, corpo, risposte, indirizzo e chiave. */
+export function upgrade(spec) {
+  if (!spec || typeof spec !== "object" || !/^2\./.test(String(spec.swagger ?? ""))) return spec;
+  const param = (p) => (p?.$ref || p?.schema ? p : { ...p, schema: { type: p.type, format: p.format, enum: p.enum, items: p.items } });
+  const paths = Object.fromEntries(Object.entries(spec.paths ?? {}).map(([route, item]) => [route, Object.fromEntries(Object.entries(item).map(([k, op]) => {
+    if (k === "parameters") return [k, op.map((p) => param(deref(spec, p)))];
+    if (!METHODS.includes(k)) return [k, op];
+    const params = (op.parameters ?? []).map((p) => deref(spec, p));
+    const body = params.find((p) => p.in === "body");
+    const form = params.filter((p) => p.in === "formData");
+    const schema = body?.schema ?? (form.length ? { type: "object", properties: Object.fromEntries(form.map((p) => [p.name, { type: p.type }])), required: form.filter((p) => p.required).map((p) => p.name) } : null);
+    return [k, {
+      ...op, parameters: params.filter((p) => !["body", "formData"].includes(p.in)).map(param),
+      ...(schema ? { requestBody: { required: Boolean(body?.required ?? form.some((p) => p.required)), content: { "application/json": { schema } } } } : {}),
+      responses: Object.fromEntries(Object.entries(op.responses ?? {}).map(([code, r]) => [code, { description: r.description, ...(r.schema ? { content: { "application/json": { schema: r.schema } } } : {}) }])),
+    }];
+  }))]));
+  const schemes = Object.fromEntries(Object.entries(spec.securityDefinitions ?? {}).map(([k, v]) => [k, v.type === "basic" ? { type: "http", scheme: "basic" } : v]));
+  return { ...spec, openapi: "3.0.0", paths, servers: spec.host ? [{ url: `${spec.schemes?.includes("https") || !spec.schemes ? "https" : spec.schemes[0]}://${spec.host}${spec.basePath ?? ""}` }] : [], components: { ...spec.components, securitySchemes: schemes } };
+}
+
+const serverUrl = (spec) => {
+  const s = spec.servers?.[0];
+  if (!s?.url) return null;
+  try { return new URL(String(s.url).replace(/\{(\w+)\}/g, (_, k) => s.variables?.[k]?.default ?? k)); } catch { return null; }
+};
+
+/** Ciò che la descrizione dice da sé: origine e modo di presentare la chiave. Il resto lo mette l'utente. */
+export function connection(spec) {
+  const url = serverUrl(spec);
+  const schemes = Object.values(spec.components?.securitySchemes ?? {}).map((s) => deref(spec, s));
+  const pick = schemes.find((s) => s?.type === "apiKey" && ["header", "query"].includes(s.in)) ?? null;
+  const bearer = schemes.find((s) => (s?.type === "http" && /bearer/i.test(s.scheme ?? "")) || s?.type === "oauth2" || s?.type === "openIdConnect");
+  const auth = bearer || !pick ? { type: "header", name: "Authorization", scheme: "Bearer" } : pick.in === "query" ? { type: "query", name: pick.name } : { type: "header", name: pick.name, scheme: "" };
+  return { origin: url && /^https?:$/.test(url.protocol) ? url.origin : null, auth, title: text(spec.info?.title).slice(0, 80) };
+}
+
 /** Operazioni di una descrizione OpenAPI. `secret` è il segreto api della cassaforte che le serve. */
-export function operationsFrom(spec, secret) {
+export function operationsFrom(given, secret) {
+  const spec = upgrade(given);
   if (!spec || typeof spec !== "object" || !spec.paths || typeof spec.openapi !== "string" || !spec.openapi.startsWith("3.")) {
-    throw new Error("an OpenAPI 3.x description in JSON is required (openapi and paths fields)");
+    throw new Error("an OpenAPI 3.x (or Swagger 2.0) description in JSON is required (openapi and paths fields)");
   }
   const ops = [];
   const used = new Set();
+  // L'indirizzo può avere un percorso fisso (es. /v1): il broker conosce solo l'origine, quindi sta nelle operazioni.
+  const prefix = (serverUrl(spec)?.pathname ?? "").replace(/\/+$/, "");
   for (const [route, item] of Object.entries(spec.paths)) {
     const shared = (item.parameters ?? []).map((p) => deref(spec, p));
     for (const method of METHODS) {
@@ -88,7 +128,7 @@ export function operationsFrom(spec, secret) {
         return { code, description: text(d?.description).slice(0, 120), shape: s ? compact(s).slice(0, 400) : "" };
       });
       ops.push({
-        id: `${secret}.${name}`, secret, name, method: method.toUpperCase(), path: route,
+        id: `${secret}.${name}`, secret, name, method: method.toUpperCase(), path: prefix + route,
         summary: text(op.summary), description: text(op.description).slice(0, 600), tags: (op.tags ?? []).map(String),
         params, hasBody: Boolean(bodyDef), bodyRequired: bodyDef?.required === true, bodySchema: json?.schema ?? null,
         responses, deprecated: op.deprecated === true, unsupported: unsupported.map((p) => `${p.in}:${p.name}`),
@@ -101,13 +141,18 @@ export function operationsFrom(spec, secret) {
 
 /** Catalogo da una cartella: `<segreto>.json` per ogni segreto api. I file illeggibili si saltano e si segnalano. */
 export function loadCatalog(dir) {
-  const catalog = { ops: [], bySecret: {}, problems: [] };
+  const catalog = { ops: [], bySecret: {}, problems: [], guides: {} };
   let files = [];
   try { files = fs.readdirSync(dir).filter((f) => /^[A-Za-z0-9_-]+\.json$/.test(f)).sort(); } catch { return catalog; }
   for (const f of files) {
     const secret = f.slice(0, -5);
     try {
       const { ops, hash } = operationsFrom(JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")), secret);
+      // La guida scritta dall'analisi (src/apiguide.mjs), se c'è: aiuta a cercare e a scegliere.
+      let guide = null;
+      try { guide = JSON.parse(fs.readFileSync(path.join(dir, `${secret}.guide.json`), "utf8")); } catch { /* senza guida vale la specifica */ }
+      for (const o of ops) if (Object.hasOwn(guide?.ops ?? {}, o.name)) Object.assign(o, { use: guide.ops[o.name].use, find: guide.ops[o.name].find, care: guide.ops[o.name].care });
+      if (guide?.purpose) catalog.guides[secret] = guide;
       catalog.ops.push(...ops);
       catalog.bySecret[secret] = { operations: ops.length, hash };
     } catch (err) {
@@ -125,11 +170,11 @@ export function search(ops, query, { limit = 5, allowed = () => true } = {}) {
   const pool = ops.filter((o) => allowed(o));
   if (!q.length || !pool.length) return [];
   const docs = pool.map((o) => {
-    const f = { name: words(o.name), tags: words(o.tags.join(" ")), summary: words(o.summary), path: words(o.path), description: words(o.description) };
+    const f = { name: words(o.name), tags: words(o.tags.join(" ")), summary: words(o.summary), path: words(o.path), description: words(o.description), use: words(o.use ?? ""), find: words(o.find ?? "") };
     return { o, f, len: Object.values(f).reduce((n, a) => n + a.length, 0) || 1 };
   });
   const avg = docs.reduce((n, d) => n + d.len, 0) / docs.length;
-  const W = { name: 3, tags: 2, summary: 2, path: 1.5, description: 1 };
+  const W = { name: 3, find: 2.5, tags: 2, summary: 2, use: 1.5, path: 1.5, description: 1 };
   const scored = docs.map((d) => {
     let score = 0;
     for (const t of q) {
@@ -148,12 +193,40 @@ export function search(ops, query, { limit = 5, allowed = () => true } = {}) {
 }
 
 /** Una riga per risultato: è tutto ciò che entra nel contesto finché l'agente non chiede la descrizione. */
-export const line = (o) => `${o.id}  ${o.method} ${o.path}${o.summary ? ` — ${o.summary.slice(0, 110)}` : ""}${o.deprecated ? " (deprecata)" : ""}`;
+export const line = (o) => `${o.id}  ${o.method} ${o.path}${o.use || o.summary ? ` — ${(o.use || o.summary).slice(0, 130)}` : ""}${o.deprecated ? " (deprecata)" : ""}`;
+
+// Firma breve: nome e argomenti obbligatori. Basta per chiamare le operazioni semplici senza chiederne la descrizione.
+const signature = (o) => {
+  const body = o.bodySchema?.required?.length && o.bodySchema.properties ? `body:{${(o.bodySchema.required ?? []).slice(0, 8).join(",")}${Object.keys(o.bodySchema.properties).length > (o.bodySchema.required ?? []).length ? ",…" : ""}}` : o.hasBody ? "body" : "";
+  return `${o.name}(${[...o.params.filter((p) => p.required).map((p) => p.arg), ...(body ? [body] : [])].join(", ")})`;
+};
+
+/** Indice delle API da tenere sempre nel prompt: a cosa servono, operazioni principali, ricette. Con un tetto. */
+export function brief(catalog, { allowed = () => true, max = 2400 } = {}) {
+  const names = Object.keys(catalog.guides ?? {}).filter((s) => allowed(s));
+  const each = Math.floor(max / Math.max(1, names.length));
+  return names.map((secret) => {
+    const g = catalog.guides[secret];
+    const ops = new Map(catalog.ops.filter((o) => o.secret === secret).map((o) => [o.name, o]));
+    const lines = [`${secret}: ${g.purpose} (id = ${secret}.<operazione>)`];
+    for (const r of g.recipes ?? []) lines.push(`  ${r.goal}: ${r.steps.join(" → ")}`);
+    for (const n of g.notes ?? []) lines.push(`  nota: ${n}`);
+    for (const x of g.groups ?? []) lines.push(`  ${x.name}: ${x.ops.filter((n) => ops.has(n)).map((n) => signature(ops.get(n))).join("; ")}`);
+    let out = "";
+    for (const l of lines) {
+      if (out.length + l.length + 1 > each) { out += `\n  … altre operazioni: yano_api_search`; break; }
+      out += (out ? "\n" : "") + l;
+    }
+    return out;
+  }).join("\n");
+}
 
 /** Descrizione di una sola operazione, compatta: come chiamarla e che forma ha la risposta. */
 export function describe(o, { max = 3500 } = {}) {
   const out = [`${o.method} ${o.path}  [${o.id}]${o.deprecated ? "  (deprecata)" : ""}`];
   if (o.summary || o.description) out.push([o.summary, o.description].filter(Boolean).join(". ").slice(0, 700));
+  if (o.use) out.push(`Quando: ${o.use}`);
+  if (o.care) out.push(`Attenzione: ${o.care}`);
   if (o.params.length) {
     out.push("Argomenti:");
     for (const p of o.params) out.push(`  ${p.arg} (${p.in}${p.required ? ", obbligatorio" : ""}): ${compact(p.schema)}${p.description ? ` — ${p.description.slice(0, 120)}` : ""}`);

@@ -41,7 +41,7 @@ test("catalogo: operazioni, id stabili, nomi unici, descrizioni non OpenAPI rifi
   const dup = structuredClone(SHOP);
   dup.paths["/x"] = { get: { operationId: "listOrders" } };
   assert.ok(a.operationsFrom(dup, "shop").ops.some((o) => o.name === "list_orders_2"));
-  assert.throws(() => a.operationsFrom({ swagger: "2.0", paths: {} }, "x"), /OpenAPI 3/);
+  assert.throws(() => a.operationsFrom({ swagger: "1.2", paths: {} }, "x"), /OpenAPI 3/);
   assert.throws(() => a.operationsFrom(null, "x"), /OpenAPI 3/);
 });
 
@@ -120,7 +120,7 @@ test("cartella: un file per segreto, i file rotti si saltano e si segnalano", ()
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yano-apis-"));
   fs.writeFileSync(path.join(dir, "shop.json"), JSON.stringify(SHOP));
   fs.writeFileSync(path.join(dir, "rotto.json"), "{ non json");
-  fs.writeFileSync(path.join(dir, "vecchio.json"), JSON.stringify({ swagger: "2.0", paths: {} }));
+  fs.writeFileSync(path.join(dir, "vecchio.json"), JSON.stringify({ swagger: "1.2", paths: {} }));
   fs.writeFileSync(path.join(dir, "nota.txt"), "x");
   fs.writeFileSync(path.join(dir, "con spazi.json"), "{}");
   const c = a.loadCatalog(dir);

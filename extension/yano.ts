@@ -682,13 +682,17 @@ export default async function (pi: ExtensionAPI) {
       if (catalog.ops.length) {
         const classicApi = process.env.YANO_API_MODE === "classic";
         if (!classicApi) apiTokens = mcptools.estimateTokens(catalog.ops.map((o: any) => apitools.describe(o)).join("\n"));
+        const usable = async () => {
+          const { text: t } = await api("/v1/secrets");
+          return new Set(JSON.parse(t).secrets.filter((s: any) => s.usable).map((s: any) => s.name));
+        };
+        // Indice scritto dall'analisi dell'API: l'agente sa già cosa c'è e spesso chiama senza cercare.
+        const granted: any = await usable().catch(() => null);
+        const index = classicApi ? "" : apitools.brief(catalog, { allowed: (s: string) => !granted || granted.has(s) });
         const tools = apitools.createApiTools({
           catalog,
           policy: mcpPolicy,
-          usable: async () => {
-            const { text: t } = await api("/v1/secrets");
-            return new Set(JSON.parse(t).secrets.filter((s: any) => s.usable).map((s: any) => s.name));
-          },
+          usable,
           broker: async (secret: string, req: any, command: string) => {
             const { text: raw } = await approved("/v1/http", secret, { secret, taskId, ...req }, command);
             return JSON.parse(raw);
@@ -703,7 +707,7 @@ export default async function (pi: ExtensionAPI) {
         pi.registerTool({
           name: "yano_api_search",
           label: "yano api search",
-          description: `Cerca operazioni nelle API registrate (${Object.keys(catalog.bySecret).join(", ")}) per parole chiave. Non ne conosci gli schemi: cerca, poi descrivi, poi chiama`,
+          description: `Cerca operazioni nelle API registrate (${Object.keys(catalog.bySecret).join(", ")}) per parole chiave. Non ne conosci gli schemi: cerca, poi descrivi, poi chiama${index ? `. Indice (se l'operazione è qui e gli argomenti bastano, chiamala senza cercare):\n${index}` : ""}`,
           parameters: Type.Object({
             query: Type.String({ description: "cosa vuoi fare, in poche parole (es. rimborsa un pagamento)" }),
             secret: Type.Optional(Type.String({ description: "limita a una API" })),
@@ -721,7 +725,7 @@ export default async function (pi: ExtensionAPI) {
         pi.registerTool({
           name: "yano_api_call",
           label: "yano api call",
-          description: "Chiama un'operazione già descritta. args ha i nomi degli argomenti, il corpo sta in args.body. Le operazioni che possono pagare o cancellare richiedono l'autorizzazione di chi ha chiesto il lavoro" + (classicApi ? `\nOperazioni disponibili:\n${catalog.ops.map((o: any) => apitools.line(o)).join("\n")}` : ""),
+          description: "Chiama un'operazione già descritta o presente nell'indice di yano_api_search. args ha i nomi degli argomenti, il corpo sta in args.body. Le operazioni che possono pagare o cancellare richiedono l'autorizzazione di chi ha chiesto il lavoro" + (classicApi ? `\nOperazioni disponibili:\n${catalog.ops.map((o: any) => apitools.line(o)).join("\n")}` : ""),
           parameters: Type.Object({
             id: Type.String({ description: "identificatore segreto.operazione" }),
             args: Type.Optional(Type.Object({}, { additionalProperties: true, description: "oggetto con gli argomenti descritti" })),

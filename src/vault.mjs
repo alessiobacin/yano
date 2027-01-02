@@ -66,6 +66,28 @@ export function init({ secret } = {}) {
 }
 
 
+// Una variabile di .env può rimandare a un segreto (`vault:<nome>`): qui si legge, in memoria finché il file
+// della cassaforte non cambia (aprirla costa). Solo i tipi con un valore unico.
+let opened = { at: -1, secrets: {} };
+envFile.readVaultWith((name) => {
+  try {
+    const at = fs.statSync(vaultFile(home)).mtimeMs;
+    if (opened.at !== at) opened = { at, secrets: load(passphrase()).secrets };
+    const s = opened.secrets[name];
+    // Alcuni sono custoditi come intestazione intera ("Bearer …"): la parola la rimette chi la usa.
+    return String((s?.kind === "generic" ? s.value : s?.kind === "api" ? s.key : "") ?? "").replace(/^Bearer\s+/i, "");
+  } catch {
+    return "";
+  }
+});
+/** Collega una variabile a un segreto già custodito, senza copiarne il valore. */
+export function linkEnv(name, secretName) {
+  const s = secret(secretName);
+  if (!s) throw new Error(`secret "${secretName}" not registered`);
+  if (!["generic", "api"].includes(s.kind)) throw new Error(`${secretName} is ${s.kind}: only a generic or api secret has a single value`);
+  envFile.set(name, `vault:${secretName}`);
+}
+
 /** Nomi, destinazioni, modo d'uso e agenti autorizzati: mai i valori. */
 export function list() {
   const data = load(passphrase());
@@ -490,6 +512,7 @@ export function importEnv(name, { use, teams = listTeams() } = {}) {
   envFile.checkName(name);
   const value = envFile.read()[name];
   if (!value) throw new Error(`${name} is not set in ${envFile.file}`);
+  if (envFile.refOf(value)) throw new Error(`${name} already points to the vault (${envFile.refOf(value)})`);
   const pass = passphrase();
   const before = load(pass);
   if (before.secrets[name]) throw new Error(`secret "${name}" already in the vault: use yano vault edit ${name}`);

@@ -353,7 +353,7 @@ export function parseLimits(argv) {
 }
 
 
-const TEAM = { flags: { "--all": false, "--as": true, "--no-build": false, "--yes": false, "--into": true, "--check": false, "--outside": false, "--json": false } };
+const TEAM = { flags: { "--apt": true, "--npm": true, "--note": true, "--all": false, "--as": true, "--no-build": false, "--yes": false, "--into": true, "--check": false, "--outside": false, "--json": false } };
 const ENV = { flags: { "--team": true } };
 
 export const SPECS = {
@@ -383,11 +383,11 @@ export const SPECS = {
   approve: { flags: { "--no": false, "--decide": true, "--unfreeze": true } },
   inventory: { flags: { "--json": false } },
   parity: { flags: { "--json": false } },
-  mcp: { flags: { "--team": true, "--role": true, "--url": true, "--env": true, "--from": true, "--days": true, "--json": false } },
+  mcp: { flags: { "--team": true, "--role": true, "--url": true, "--env": true, "--from": true, "--days": true, "--json": false, "--client-id": true } },
   pending: { flags: { "--json": false, "--telegram": false } },
   supervisione: { flags: { "--json": false } },
   mcptools: { flags: { "--json": false, "--since": true } },
-  api: { flags: { "--team": true, "--json": false, "--limit": true } },
+  api: { flags: { "--team": true, "--json": false, "--limit": true, "--force": false, "--background": false } },
   page: { flags: { "--port": true, "--host": true } },
   memory: MEMORY,
   whatsapp: WHATSAPP,
@@ -401,7 +401,7 @@ export const SPECS = {
   logs: { flags: {} },
   demo: { flags: {} },
   cli: { flags: {} },
-  model: { flags: { "--control": true } },
+  model: { flags: { "--control": true, "--json": false, "--url": true, "--api": true, "--label": true, "--no-key": false } },
   shots: { flags: {} },
   status: { flags: {} },
   queue: { flags: { "--all": false, "--after": true, "--design": true, "--needs-user": false, "--parallel": false, "--dev": true, "--replaces": true } },

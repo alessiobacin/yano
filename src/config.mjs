@@ -41,7 +41,7 @@ export const listTeams = () => {
     .map((e) => canonicalTeam(e.name)));
   const seen = new Set();
   return [...new Set(names)].map((name) => readJson(path.join(teamDir(name), "team.json")))
-    .map((t) => withDirector({ ...t, name: canonicalTeam(t.name) }))
+    .map((t) => withAgentModels(withDirector({ ...t, name: canonicalTeam(t.name) })))
     .filter((t) => !seen.has(t.name) && seen.add(t.name));
 };
 // Il responsabile tecnico (CTO) non appartiene a un team: sta in teams/org e guida ogni team che dichiara
@@ -55,12 +55,35 @@ export const withDirector = (team) => {
   const director = { ...directorAgent(), ...(team.directorModel ? { model: team.directorModel } : {}) };
   return { ...team, agents: { [DIRECTOR]: director, ...members } };
 };
+// --- Modello scelto per un singolo agente: sta in ~/.yano, mai nel team.json (che può essere la repo pubblica) ---
+// Un modello diretto (non di llmProxy) si scrive `direct.<provider>:<modello>`, vedi src/providers.mjs.
+export const DIRECT_MODEL = /^direct\.([a-z][a-z0-9-]{1,30}):(.+)$/;
+export const agentModelsFile = path.join(HOME, "agent-models.json");
+export const agentModels = () => {
+  try { return { agents: {}, used: {}, ...readJson(agentModelsFile) }; } catch { return { agents: {}, used: {} }; }
+};
+export function chooseModel(team, role, model) {
+  const data = agentModels();
+  if (model) {
+    data.agents[`${team}/${role}`] = model;
+    // I task già partiti tengono il loro modello: il gateway deve continuare a servirlo.
+    if (DIRECT_MODEL.test(model)) data.used[team] = [...new Set([...(data.used[team] ?? []), model])];
+  } else delete data.agents[`${team}/${role}`];
+  fs.mkdirSync(HOME, { recursive: true });
+  writeJson(agentModelsFile, { version: 1, ...data });
+}
+function withAgentModels(team) {
+  const chosen = agentModels().agents;
+  const own = Object.keys(team.agents ?? {}).filter((r) => chosen[`${canonicalTeam(team.name)}/${r}`]);
+  if (!own.length) return team;
+  return { ...team, agents: { ...team.agents, ...Object.fromEntries(own.map((r) => [r, { ...team.agents[r], model: chosen[`${canonicalTeam(team.name)}/${r}`] }])) } };
+}
 const reportsToDirector = (name) => existsTeam(name) && readJson(path.join(teamDir(name), "team.json")).reportsTo === DIRECTOR;
 // Prompt e skill del responsabile stanno in teams/org, quelli degli altri ruoli nella cartella del team.
 export const agentDirOf = (team, role) => (role === DIRECTOR && reportsToDirector(team) ? ORG_DIR : teamDir(team));
 export const loadTeam = (name) => {
   if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`invalid team name: ${name}`);
-  return withDirector(readJson(path.join(teamDir(name), "team.json")));
+  return withAgentModels(withDirector(readJson(path.join(teamDir(name), "team.json"))));
 };
 // Un team può portarsi i propri playbook; altrimenti si usano quelli comuni.
 export const loadPlaybook = (name, team) => {
@@ -266,6 +289,12 @@ export function levelsRuleErrors(levels) {
 export async function setModel(args, { listModels, probeModel, levels = loadDeclaredLevels() } = {}) {
   const LEVELS = ["orchestrator", "manager", "workers", "advisor"];
   const [what, ...rest] = args;
+  // Togliere la scelta non chiede niente alla rete.
+  if (rest.length === 2 && rest[0] !== "advisor" && rest[1] === "off" && existsTeam(what)) {
+    if (!loadTeam(what).agents?.[rest[0]]) throw new Error(`unknown role: ${rest[0]}`);
+    chooseModel(canonicalTeam(what), rest[0], null);
+    return `${what}/${rest[0]} -> model of its level`;
+  }
   if (!what) throw new Error("usage: yano model set orchestrator|manager|advisor|workers <model> | <team> <role> <model|off>");
   let served;
   try {
@@ -274,7 +303,10 @@ export async function setModel(args, { listModels, probeModel, levels = loadDecl
     throw new Error(`model list not readable: ${err.message}`);
   }
   // Basta il nome senza provider, se è univoco.
-  const model = (wanted) => pickModel(served, wanted);
+  const model = (wanted) => {
+    if (!DIRECT_MODEL.test(wanted ?? "")) return pickModel(served, wanted);
+    throw new Error("a model of another provider can be chosen only for a single agent: yano model set <team> <role> <model>");
+  };
   const responds = async (m) => {
     const probe = await probeModel(m);
     if (!probe?.ok) throw new Error(`the model does not answer as required: ${probe?.detail ?? "no answer"}`);
@@ -322,20 +354,33 @@ export async function setModel(args, { listModels, probeModel, levels = loadDecl
     }
   } else {
     if (!role || !validModelId(role) || !candidate.agents?.[role]) throw new Error(`unknown role: ${role}`);
-    const m = model(wanted);
+    const direct = DIRECT_MODEL.test(wanted ?? "") && validModelId(wanted);
+    // La chiave di un altro provider sta sul Mac: la raggiunge solo chi passa dal gateway, cioè un container.
+    if (direct && !team.container) throw new Error(`team ${what} does not run in a container: only llmProxy models`);
+    const m = direct ? wanted : model(wanted);
     if (isManager(role)) notFree(m);
     await responds(m);
     candidate.agents[role].model = m;
   }
   // Un'eccezione tocca un team solo: si controllano le regole di quel team con i livelli di adesso.
   rules(teamRuleErrors(candidate, levels));
-  // Il responsabile tecnico non si scrive nel file del team: resta solo l'eventuale modello scelto per lui.
+  if (role !== "advisor") {
+    chooseModel(canonicalTeam(what), role, candidate.agents[role].model);
+    return `${what}/${role} -> ${candidate.agents[role].model}`;
+  }
+  // I modelli scelti per i singoli agenti e il responsabile tecnico non si scrivono nel file del team.
+  const chosen = agentModels().agents;
+  const before = readJson(path.join(teamDir(what), "team.json"));
+  for (const r of Object.keys(candidate.agents)) if (chosen[`${canonicalTeam(what)}/${r}`]) {
+    if (before.agents?.[r]?.model) candidate.agents[r].model = before.agents[r].model;
+    else delete candidate.agents[r].model;
+  }
+  // Il responsabile tecnico non si scrive nel file del team: lo aggiunge il motore.
   if (candidate.reportsTo === DIRECTOR) {
-    if (role === DIRECTOR) candidate.directorModel = candidate.agents[DIRECTOR].model;
     delete candidate.agents[DIRECTOR];
   }
   writeJson(path.join(teamDir(what), "team.json"), candidate);
-  return `${what}/${role} -> ${role === "advisor" ? candidate.advisor?.model ?? "off" : candidate.agents[role].model}`;
+  return `${what}/advisor -> ${candidate.advisor?.model ?? "off"}`;
 }
 
 // Installazione: valori di partenza solo se il file non c'è e solo con i modelli che llmProxy serve (v32, F).
