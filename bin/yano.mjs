@@ -18,7 +18,7 @@ import * as box from "../src/box.mjs";
 import * as recurring from "../src/recurring.mjs";
 import * as analyst from "../src/analyst.mjs";
 import * as queueFile from "../src/queue.mjs";
-import { limitsShow, setLimit, setParallelLimit, PARALLEL_FIELDS, PARALLEL_RANGES } from "../src/limits.mjs";
+import { limitsShow, parallelTouched, setLimit, setParallelLimit, PARALLEL_FIELDS, PARALLEL_RANGES } from "../src/limits.mjs";
 import * as notify from "../src/notify.mjs";
 import * as whatsapp from "../src/whatsapp.mjs";
 import * as mcp from "../src/mcp.mjs";
@@ -669,6 +669,10 @@ async function limitsCommand(...rest) {
   const { json, action } = parsed;
   if (action === "show") {
     const shown = limitsShow();
+    // Un campo mai toccato non vale il suo predefinito: il motore usa la regola storica (coda, 1 per progetto, 1 sugli stessi file).
+    const touched = parallelTouched();
+    const inForce = { maxParallelGlobal: queueFile.setMax(queueFile.load()), maxParallelSameProject: 1, maxParallelOverlapping: 1 };
+    for (const [name, value] of Object.entries(inForce)) if (!touched[name]) shown.parallel[name].value = shown.effective[name] = value;
     if (json) return console.log(JSON.stringify(shown, null, 2));
     for (const name of Object.keys(shown.fields)) {
       const f = shown.fields[name];

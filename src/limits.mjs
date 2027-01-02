@@ -123,7 +123,10 @@ function validateParallel(config) {
   const where = "limits.json: parallel";
   exactKeys(config.parallel ?? {}, PARALLEL_KEYS, where);
   for (const name of PARALLEL_FIELDS) {
-    exactKeys(config.parallel[name], PARALLEL_NUMERIC_KEYS, `${where}.${name}`);
+    // `chosen`: il valore l'ha scelto l'utente, anche se coincide col predefinito (altrimenti «4» non avrebbe effetto).
+    const { chosen, ...known } = config.parallel[name] ?? {};
+    if (chosen !== undefined && chosen !== true) fail(`${where}.${name}.chosen: only true is allowed`);
+    exactKeys(known, PARALLEL_NUMERIC_KEYS, `${where}.${name}`);
     text(config.parallel[name].description, `${where}.${name}.description`);
   }
   const policy = config.parallel.overlapPolicy;
@@ -468,9 +471,9 @@ export function parallelTouched() {
   try {
     const raw = JSON.parse(fs.readFileSync(activeFile(), "utf8"));
     if (!isPlain(raw) || !isPlain(raw.fields)) return out;
-    out.maxParallelGlobal = raw.fields.maxParallelGlobal?.default !== undefined && raw.fields.maxParallelGlobal.default !== DEFAULT_PARALLEL.maxParallelGlobal;
-    out.maxParallelSameProject = raw.fields.maxParallelSameProject?.default !== undefined && raw.fields.maxParallelSameProject.default !== DEFAULT_PARALLEL.maxParallelSameProject;
-    out.maxParallelOverlapping = raw.fields.maxParallelOverlapping?.default !== undefined && raw.fields.maxParallelOverlapping.default !== DEFAULT_PARALLEL.maxParallelOverlapping;
+    out.maxParallelGlobal = raw.parallel?.maxParallelGlobal?.chosen === true || raw.fields.maxParallelGlobal?.default !== undefined && raw.fields.maxParallelGlobal.default !== DEFAULT_PARALLEL.maxParallelGlobal;
+    out.maxParallelSameProject = raw.parallel?.maxParallelSameProject?.chosen === true || raw.fields.maxParallelSameProject?.default !== undefined && raw.fields.maxParallelSameProject.default !== DEFAULT_PARALLEL.maxParallelSameProject;
+    out.maxParallelOverlapping = raw.parallel?.maxParallelOverlapping?.chosen === true || raw.fields.maxParallelOverlapping?.default !== undefined && raw.fields.maxParallelOverlapping.default !== DEFAULT_PARALLEL.maxParallelOverlapping;
     out.overlapPolicy = raw.parallel?.overlapPolicy?.default !== undefined && raw.parallel.overlapPolicy.default !== DEFAULT_PARALLEL.overlapPolicy;
   } catch { /* file assente o rotto: nessun campo toccato */ }
   return out;
@@ -542,6 +545,7 @@ export function setParallelLimit(fieldName, value, opts = {}) {
     const lvl = defaultLevelName(field);
     field.levels[lvl] = value;
     field.default = value;
+    cfg.parallel[fieldName].chosen = true;
     validateConfig(cfg);
     if (opts.config === undefined) writeAtomic(file, JSON.stringify(cfg, null, 2) + "\n");
     return cfg;
